@@ -21,6 +21,19 @@
 4. Снять запрет может только человек (`release`, админка, суперадмин со свежим входом), после проверки по
    docs/BACKUP.md: посты на площадках за окно, отзывы доступа, паузы и удаления за окно. Пометки строк снятие запрета
    не снимает: непроверенная строка по-прежнему не уходит.
+5. Повторный импорт до снятия (Issue #622, A5-02, решение 146 предв.). Статья, импортированная после копии и
+   потерянная вместе с базой, при новом импорте получает новый id и новый ключ маркера: сверка окна ее пост не найдет.
+   Пока запрет действует, новая строка помечается (п. 3), и сверка отдает ее человеку (WordPress видит занятый slug);
+   после снятия пометки нет, и вышел бы второй пост. Поэтому `release` отказывает, пока после включения запрета не
+   было полного импорта обоих источников (`content_import_mark`: релиз и ech-content). ech-content можно пропустить
+   явным решением (`without_ext`), только если в базе нет ни одного его импорта (доставка не настроена).
+6. Разрыв по времени (Issue #622, A5-03). Откат снимка диска VPS и восстановление поверх той же базы сохраняют
+   опознание, поэтому п. 1 их не видит. Но последний запуск в такой базе старый: если с `last_run_at` прошло больше
+   RUN_GAP или он в будущем больше чем на CLOCK_SKEW, запрет включается сам (`run_gap`), окно от `last_run_at`.
+   Ложный запрет после долгого простоя (таймер выключали, сервер стоял) снимает человек тем же порядком.
+7. Выгрузка блогов (`blog.export_all`, A12-03) при запрете, пропавшей строке или смене опознания отказывает
+   (`publish_block`): восстановленная база с меньшим числом блогов иначе сняла бы страницы через час, еще до первого
+   запуска публикатора (его таймер может быть выключен).
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
@@ -32,7 +45,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import AuditLog, Publication, PublisherGuard
+from echo_api.models import AuditLog, ContentImportMark, Publication, PublisherGuard
 
 # идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0033
 IDENTITY_SQL = (
@@ -42,7 +55,11 @@ IDENTITY_SQL = (
 )
 # окно, если время последнего запуска неизвестно: копии моложе 36 часов (BACKUP.md), с запасом
 FALLBACK_WINDOW = timedelta(hours=48)
-REASONS = ("db_identity_changed", "guard_missing", "manual")
+# разрыв между запусками (п. 6): таймер раз в 5 минут, проход до 10 минут; час без запуска это простой или откат
+RUN_GAP = timedelta(hours=1)
+CLOCK_SKEW = timedelta(minutes=5)  # последний запуск «в будущем» на столько еще не считается откатом часов
+REASONS = ("db_identity_changed", "guard_missing", "manual", "run_gap")
+IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные клиенты) и закрытый ech-content (внешние)
 
 
 class GuardError(Exception):
@@ -125,8 +142,9 @@ def _enter(db: Session, g: PublisherGuard, now: datetime, reason: str, window_fr
     return _mark(db, now, reason)
 
 
-def check(db: Session, now: datetime) -> GuardState:
-    """Начало запуска публикатора, в транзакции вызывающего: опознать базу, при несовпадении включить запрет."""
+def check(db: Session, now: datetime, *, run_gap: timedelta | None = RUN_GAP) -> GuardState:
+    """Начало запуска публикатора, в транзакции вызывающего: опознать базу, при несовпадении или разрыве по времени
+    (п. 6) включить запрет. run_gap=None выключает разрыв (только тесты с перескоком поддельных часов)."""
     ident = db_identity(db)
     g = _row(db, lock=True)
     if g is None:
@@ -138,6 +156,10 @@ def check(db: Session, now: datetime) -> GuardState:
         # окно начинается не позже последнего запуска, записанного в копии: захват после него в копию не попал
         _enter(db, g, now, "db_identity_changed", g.last_run_at or now - FALLBACK_WINDOW)
         g.db_identity = ident
+    elif run_gap is not None and g.last_run_at is not None and (now - g.last_run_at > run_gap
+                                                                 or g.last_run_at > now + CLOCK_SKEW):
+        # откат снимка VPS или восстановление поверх той же базы (п. 6); время в будущем: окно не известно
+        _enter(db, g, now, "run_gap", g.last_run_at if g.last_run_at <= now else now - FALLBACK_WINDOW)
     g.last_run_at = now
     db.flush()
     return _state(g)
@@ -165,8 +187,51 @@ def _visible(note: str) -> int:
     return sum(1 for ch in note if not ch.isspace() and unicodedata.category(ch)[0] != "C")
 
 
-def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool) -> bool:
-    """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше)."""
+def imports(db: Session) -> dict:
+    """Последний полный импорт по источнику (п. 5) или None."""
+    marks = {m.source: m for m in db.scalars(select(ContentImportMark).execution_options(populate_existing=True))}
+    return {s: marks.get(s) for s in IMPORT_SOURCES}
+
+
+def missing_imports(db: Session, hold_since: datetime | None, *, without_ext: bool = False) -> list[str]:
+    """Источники без полного импорта, начатого после включения запрета (п. 5). ech-content пропускается только по
+    `without_ext` и только если его импортов в базе нет вовсе."""
+    out = []
+    for source, m in imports(db).items():
+        if m is not None and hold_since is not None and m.started_at >= hold_since:
+            continue
+        if source == "ext" and without_ext and m is None:
+            continue
+        out.append(source)
+    return out
+
+
+def record_import(db: Session, source: str, *, sha: str, commit_time: int | None, missing: int, rc: int,
+                  started_at: datetime, finished_at: datetime) -> None:
+    """Отметка полного импорта (п. 5): только `import-release` с кодом 0 или 3, в транзакции вызывающего."""
+    if source not in IMPORT_SOURCES or rc not in (0, 3):
+        raise ValueError("отметка импорта: источник release|ext и код 0|3")
+    values = dict(sha=sha, commit_time=commit_time, missing=missing, rc=rc, started_at=started_at,
+                  finished_at=finished_at)
+    db.execute(insert(ContentImportMark).values(source=source, **values)
+               .on_conflict_do_update(index_elements=[ContentImportMark.source], set_=values))
+
+
+def publish_block(db: Session) -> str | None:
+    """Для выгрузки блогов (п. 7): причина отказа или None. Только чтение: запрет включает публикатор или человек."""
+    g = _row(db, lock=False)
+    if g is None:
+        return "guard_missing"
+    if g.hold_since is not None:
+        return "restore_hold"
+    if g.db_identity != db_identity(db):
+        return "db_identity_changed"
+    return None
+
+
+def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, without_ext: bool = False) -> bool:
+    """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше).
+    Отказ, пока после включения запрета не было полного импорта обоих источников (п. 5)."""
     note = (note or "").strip()
     if not confirmed:
         raise GuardError("снятие запрета требует подтверждения: проверка по docs/BACKUP.md выполнена")
@@ -175,6 +240,13 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool) 
     g = _row(db, lock=True)
     if g is None or g.hold_since is None:
         return False
+    missing = missing_imports(db, g.hold_since, without_ext=without_ext)
+    if missing:
+        names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
+        hint = ("; без ech-content можно, только если его импортов в базе нет: в базе есть"
+                if "ext" in missing and without_ext else "")
+        raise GuardError("сначала полный импорт после включения запрета: " + ", ".join(names[s] for s in missing)
+                         + hint + " (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
     g.updated_at = now

@@ -18,6 +18,7 @@ PLATFORM_TABLES = {
     "notify_tg_update",  # принятые update_id Telegram: ключ идемпотентности webhook, не данные клиента (решение 51)
     "service_plan",  # справочник тарифов компании; пакет клиента service_package с client_id (решение 145)
     "publisher_guard",  # опознание базы и запрет публикатора после восстановления: один на платформу (решение 86)
+    "content_import_mark",  # последний полный импорт статей по источнику (release, ext): один на платформу (Issue #622)
 }
 
 

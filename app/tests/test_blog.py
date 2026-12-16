@@ -723,3 +723,36 @@ def test_reenable_after_disable_issues_new_token(web, db, gw, dns):
     second = token_of(web)
     put(web, description="x")  # обычная правка включенного блога токен не меняет
     assert token_of(web) == second
+
+
+def test_export_refused_while_publisher_hold_or_restored_db(db, capsys):
+    """Issue #622 (A12-03): выгрузка из восстановленной базы сняла бы блоги, вышедшие после копии, еще до решения
+    человека. При запрете публикатора, смене опознания базы или пропавшей строке запрета выгрузки нет (код 4, stdout пуст),
+    доставка ничего не меняет."""
+    from echo_api.publishing import restore_guard as rg
+
+    make_ready_blog(db)
+    assert len(b.export_all(db)["items"]) == 1
+    rg.hold(db, now(), window_from=now() - timedelta(hours=1))
+    db.commit()
+    with pytest.raises(b.ExportBlocked, match="restore_hold"):
+        b.export_all(db)
+    capsys.readouterr()
+    assert b.main(["export-all"]) == 4 and b.main(["export", "kuhni"]) == 4
+    out = capsys.readouterr()
+    assert out.out == "" and "запрет публикатора" in out.err
+
+    db.execute(text("UPDATE publisher_guard SET hold_since = NULL, db_identity = 'copy-of-another-db:1'"))
+    db.commit()
+    with pytest.raises(b.ExportBlocked, match="db_identity_changed"):
+        b.export_all(db)  # публикатор еще не запускался (таймер выключен), запрет не включен, а база уже другая
+    db.execute(text("DELETE FROM publisher_guard"))
+    db.commit()
+    with pytest.raises(b.ExportBlocked, match="guard_missing"):
+        b.export_all(db)
+    assert b.main(["export-all"]) == 4
+    from conftest import GUARD_ROW
+
+    db.execute(text(GUARD_ROW))
+    db.commit()
+    assert b.main(["export-all"]) == 0 and len(b.export_all(db)["items"]) == 1

@@ -201,10 +201,12 @@ def _run_lock_held(conn) -> bool:
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
-                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None):
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None,
+                 run_gap: timedelta | None = restore_guard.RUN_GAP):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
-        без проверки варианты каналов не публикуются."""
+        без проверки варианты каналов не публикуются. run_gap: разрыв между запусками, включающий запрет (Issue #622);
+        None только в тестах, где поддельные часы перескакивают часы между запусками, а таймер «не шел»."""
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError("ECHO_MARKER_SECRET: не короче 32 байт")
         self._sessions = sessions
@@ -220,6 +222,7 @@ class Publisher:
         if max_clients_per_run < 1:
             raise ValueError("max_clients_per_run: не меньше 1")
         self._max_clients = max_clients_per_run
+        self._run_gap = run_gap
         self._lock_lost = False
         self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
@@ -383,7 +386,7 @@ class Publisher:
     def guard_check(self, report: RunReport) -> bool:
         """True: действует запрет отправки после восстановления (включен сейчас или раньше и не снят человеком)."""
         with self._sessions() as db, db.begin():
-            st = restore_guard.check(db, self._clock())
+            st = restore_guard.check(db, self._clock(), run_gap=self._run_gap)
         if st.held:
             report.add("restore_hold")
         return st.held

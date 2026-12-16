@@ -33,6 +33,7 @@ from test_publisher import (
     variant,
 )
 
+from echo_api.database import session_factory
 from echo_api.models import AuditLog, Publication, PublisherGuard
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
@@ -62,6 +63,14 @@ def restore(db, snap: dict, identity: str = "copy-of-another-db:1") -> None:
             cols = ", ".join(row)
             db.execute(text("INSERT INTO %s (%s) VALUES (%s)" % (t, cols, ", ".join(":" + k for k in row))), row)
     db.execute(text("UPDATE publisher_guard SET db_identity = :i"), {"i": identity})
+    db.commit()
+
+
+def imported(db, at, sources=("release", "ext")) -> None:
+    """Полный импорт источников, начатый в `at` (как его записывает import-release, Issue #622)."""
+    for source in sources:
+        rg.record_import(db, source, sha="a" * 40, commit_time=1765000000 if source == "ext" else None, missing=0,
+                         rc=0, started_at=at, finished_at=at)
     db.commit()
 
 
@@ -110,6 +119,7 @@ def test_t4_restored_pending_is_reconciled_not_republished(db):
     clock.advance(hours=1)
     publisher(site(plat), clock, alerts).run_once()
     assert guard(db).hold_since is not None
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
     db.commit()
     publisher(site(plat), clock, alerts).run_once()
@@ -256,6 +266,7 @@ def test_identity_change_holds_marks_queue_and_sends_nothing(db):
     assert plat.calls == 0 and len(alerts) == 1, "оповещение о запрете один раз"
     rows = db.scalars(select(AuditLog.action).where(AuditLog.action == "publication_restore_check")).all()
     assert rows == ["publication_restore_check"]
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
     publisher(site(plat), clock, alerts).run_once()
@@ -311,6 +322,7 @@ def test_unreliable_reconcile_goes_to_human_and_never_posts(db, case):
     assert p.status == "unknown" and p.needs_human and p.maybe_posted and not p.restore_check
     assert p.last_reason.startswith("restore_window") and rep.counts["restore_needs_human"] == 1
     assert ch.reconciles == (1 if case == "ambiguous" else 0)
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
     clock.advance(hours=2)
@@ -377,6 +389,7 @@ def test_release_keeps_unchecked_rows_out_of_claims(db):
     aid = new_article(db, cid)
     clock = FakeClock()
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
     assert pub(db, aid).restore_check
@@ -403,6 +416,7 @@ def test_failed_rows_marked_and_checked_after_human_retry(db):
     uid = make_user(db)
     assert c.retry_failed(db, cid, pub(db, aid).id, user_id=uid, role="admin", now=clock())
     db.commit()
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=uid, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
     publisher(site(plat), clock).run_once()
@@ -418,6 +432,7 @@ def test_manual_rows_untouched_and_import_during_hold_marks_new_rows(db):
     assert pub(db, r.article_id).restore_check and not pub(db, r.article_id, "vk").restore_check  # vk ручной
     r2 = imp(db, cid, slug="a2", variants=[variant("tg")])
     assert pub(db, r2.article_id).restore_check and pub(db, r2.article_id, "tg").restore_check
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
     r3 = imp(db, cid, slug="a3")
@@ -478,10 +493,22 @@ def test_admin_routes(db, web, gw, monkeypatch):
     assert r.status_code == 409
     r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
     assert r.status_code == 200 and r.json()["held"] is True and r.json()["hold_reason"] == "manual"
+    assert r.json()["missing_imports"] == ["release", "ext"] and r.json()["imports"] == {"release": None, "ext": None}
     r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено", "confirmed": False}, headers=h)
     assert r.status_code == 400
+    # без импорта после включения запрета снять нельзя (Issue #622); без ech-content только явно и если его импортов нет
     r = web.post("/api/admin/publisher/guard/release", json={"note": "посты за окно проверены", "confirmed": True},
                  headers=h)
+    assert r.status_code == 400 and "импорт" in r.json()["detail"]
+    hold_since = guard(db).hold_since
+    imported(db, hold_since, ("release",))
+    r = web.get("/api/admin/publisher/guard", headers=h)
+    assert r.json()["missing_imports"] == ["ext"] and r.json()["imports"]["release"]["sha"] == "a" * 40
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "посты за окно проверены", "confirmed": True,
+                                                            "without_ext": "yes"}, headers=h)
+    assert r.status_code == 422, "without_ext только логическое"
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "посты за окно проверены", "confirmed": True,
+                                                            "without_ext": True}, headers=h)
     assert r.status_code == 200 and r.json()["held"] is False and r.json()["release_note"] == "посты за окно проверены"
     db.expire_all()
     acts = db.scalars(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id)).all()
@@ -542,6 +569,7 @@ def test_a5_release_note_must_have_visible_chars(db):
         rg.release(db, clock(), user_id=None, note="​" * 12, confirmed=True)
     with pytest.raises(rg.GuardError):
         rg.release(db, clock(), user_id=None, note="ок ​⁠﻿        ", confirmed=True)
+    imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)
     assert rg.release(db, clock(), user_id=None, note="посты сверены", confirmed=True)
 
 
@@ -564,3 +592,143 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
         assert guard(db).hold_since is not None
     finally:
         subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)
+
+
+# ---------- Issue #622: повторный импорт до снятия запрета (A5-02), разрыв по времени (A5-03) ----------
+
+def _lose_article_with_copy(db, cid, plat, clock, alerts):
+    """Копия снята до импорта статьи; статья импортирована, вышла; база восстановлена из копии (статьи в ней нет)."""
+    publisher(site(plat), clock, alerts).run_once()  # обычный запуск до копии: его время в копии
+    last = guard(db).last_run_at
+    aid = new_article(db, cid)
+    clock.advance(hours=1)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 1 and pub(db, aid).status == "published"
+    db.execute(text("DELETE FROM publication"))
+    db.execute(text("DELETE FROM article"))
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'copy-of-another-db:1', last_run_at = :t"), {"t": last})
+    db.commit()
+    clock.advance(hours=25)
+    plat.similar = True  # как WordPress: пост со slug статьи есть, ключ другой (новый id статьи после импорта)
+
+
+def test_a5_02_release_refused_until_reimport_and_no_second_post(db):
+    """Опыт аудита A5-02: статья, потерянная вместе с окном копии, снова импортируется. До Issue #622 снятие запрета
+    ничего не требовало, и импорт после снятия давал строку без пометки: второй пост. Теперь снятие отказывает, пока
+    после включения запрета не было полного импорта обоих источников; импорт во время запрета помечает строку, сверка
+    отдает ее человеку, второго поста нет."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    _lose_article_with_copy(db, cid, plat, clock, alerts)
+    publisher(site(plat), clock, alerts).run_once()
+    hold_since = guard(db).hold_since
+    assert hold_since == clock() and guard(db).hold_reason == "db_identity_changed"
+
+    with pytest.raises(rg.GuardError, match="статьи релиза.*ech-content"):
+        rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
+    db.rollback()
+    imported(db, hold_since - timedelta(seconds=1))  # импорт, начатый до включения запрета, не засчитывается
+    with pytest.raises(rg.GuardError, match="импорт"):
+        rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
+    db.rollback()
+
+    clock.advance(minutes=5)
+    aid = new_article(db, cid)  # повторный импорт той же статьи во время запрета: новый id и новый ключ
+    assert pub(db, aid).restore_check, "строка, созданная импортом во время запрета, помечена на сверку"
+    imported(db, clock())
+    clock.advance(minutes=5)
+    publisher(site(plat), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and plat.count() == 1, "занятый slug: решает человек"
+    assert rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
+    db.commit()
+    clock.advance(minutes=5)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 1 and plat.calls == 1, "второго поста нет"
+
+
+def test_a5_02_without_import_requirement_release_then_import_posts_twice(db):
+    """Контроль: то же, если запрет снят до импорта (так было до Issue #622; здесь снятие обходом в обход release)."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    _lose_article_with_copy(db, cid, plat, clock, alerts)
+    publisher(site(plat), clock, alerts).run_once()
+    db.execute(text("UPDATE publisher_guard SET hold_since = NULL"))
+    db.commit()
+    aid = new_article(db, cid)
+    assert not pub(db, aid).restore_check
+    clock.advance(minutes=5)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 2, "без требования импорта до снятия выходит второй пост"
+
+
+def test_release_import_rules(db):
+    clock = FakeClock(T0)
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=2))
+    db.commit()
+    hold_since = guard(db).hold_since
+    assert rg.missing_imports(db, hold_since) == ["release", "ext"]
+    imported(db, hold_since, ("release",))
+    assert rg.missing_imports(db, hold_since) == ["ext"]
+    assert rg.missing_imports(db, hold_since, without_ext=True) == []
+    # ech-content без импорта можно пропустить, только если его импортов в базе нет вовсе
+    imported(db, hold_since - timedelta(days=3), ("ext",))
+    assert rg.missing_imports(db, hold_since, without_ext=True) == ["ext"]
+    with pytest.raises(rg.GuardError, match="в базе есть"):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True, without_ext=True)
+    db.rollback()
+    imported(db, hold_since, ("ext",))
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    for bad in ({"source": "other", "rc": 0}, {"source": "ext", "rc": 1}):
+        with pytest.raises(ValueError):
+            rg.record_import(db, bad["source"], sha="a" * 40, commit_time=1, missing=0, rc=bad["rc"],
+                             started_at=clock(), finished_at=clock())
+
+
+def test_a5_03_run_gap_holds_like_restore(db, capsys):
+    """Откат снимка VPS или восстановление поверх той же базы: опознание прежнее, но последний запуск давний. Запрет
+    включается сам (run_gap), окно от последнего запуска, очередь помечается, отправки нет. Обычный ход (запуск не реже
+    часа) запрета не дает; разрыв меряется и по умолчанию Publisher (без run_gap в аргументах)."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0)
+
+    def run():
+        return Publisher(session_factory(), site(plat), alerts, secret=SECRET, clock=clock).run_once()
+
+    run()
+    clock.advance(minutes=60)
+    run()
+    assert guard(db).hold_since is None, "ровно час: еще обычный ход"
+    last = guard(db).last_run_at
+    aid = new_article(db, cid)
+    clock.advance(minutes=61)
+    report = run()
+    g = guard(db)
+    assert report.counts.get("restore_hold") == 1 and plat.calls == 0
+    assert g.hold_reason == "run_gap" and g.hold_since == clock() and g.window_from == last
+    # строку пометили и сразу сверили (только чтение площадки): поста нет, пометка снята, отправки при запрете нет
+    assert report.counts.get("restore_not_found") == 1 and pub(db, aid).last_reason == "restore_not_found"
+    assert pub(db, aid).status == "pending"
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "restore_hold yes reason=run_gap" in out and "restore_missing_imports release,ext" in out
+
+
+def test_a5_03_last_run_in_future_holds_with_fallback_window(db):
+    clock = FakeClock(T0)
+    plat, alerts = Platform(), Alerts()
+    publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
+    db.execute(text("UPDATE publisher_guard SET last_run_at = :t"), {"t": clock() + rg.CLOCK_SKEW})
+    db.commit()
+    publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
+    assert guard(db).hold_since is None, "в пределах расхождения часов"
+    future = clock() + rg.CLOCK_SKEW + timedelta(seconds=1)
+    db.execute(text("UPDATE publisher_guard SET last_run_at = :t"), {"t": future})
+    db.commit()
+    publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
+    g = guard(db)
+    assert g.hold_reason == "run_gap" and g.window_from == clock() - rg.FALLBACK_WINDOW

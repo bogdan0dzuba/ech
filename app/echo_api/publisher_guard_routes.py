@@ -3,6 +3,8 @@
 Только super_admin; изменения только со свежим входом (require_super_fresh). Снятие запрета это решение человека после
 проверки по docs/BACKUP.md (раздел «Публикатор после восстановления»): нужно явное подтверждение и запись, что
 проверено. Все изменения пишутся в platform_audit_log (без ПДн). Пометки строк на сверку снятие не снимает.
+Снятие отказывает, пока после включения запрета не было полного импорта статей обоих источников (Issue #622,
+решение 146 предв.): состояние показывает последние импорты и чего не хватает (`imports`, `missing_imports`).
 """
 from datetime import datetime
 
@@ -24,6 +26,13 @@ def _iso(v: datetime | None) -> str | None:
     return v.isoformat() if v is not None else None
 
 
+def _import_view(m) -> dict | None:
+    if m is None:
+        return None
+    return {"sha": m.sha, "rc": m.rc, "missing": m.missing, "started_at": _iso(m.started_at),
+            "finished_at": _iso(m.finished_at)}
+
+
 def _view(db: Session) -> dict:
     st = restore_guard.state(db)
     return {
@@ -34,6 +43,8 @@ def _view(db: Session) -> dict:
         "last_run_at": _iso(st.last_run_at),
         "released_at": _iso(st.released_at),
         "release_note": st.release_note,
+        "imports": {s: _import_view(m) for s, m in restore_guard.imports(db).items()},
+        "missing_imports": restore_guard.missing_imports(db, st.hold_since) if st.held else [],
         **restore_guard.counts(db),
     }
 
@@ -62,18 +73,22 @@ def guard_hold(body: HoldIn, admin: Admin = Depends(require_super_fresh), db: Se
 class ReleaseIn(BaseModel):
     note: StrictStr = Field(max_length=300)  # что проверено: посты за окно, отзывы доступа, паузы, удаления
     confirmed: StrictBool = False
+    # доставка ech-content не настроена (в базе ни одного ее импорта): снять без него, решение человека (BACKUP.md)
+    without_ext: StrictBool = False
 
 
 @router.post("/guard/release")
 def guard_release(body: ReleaseIn, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
     try:
-        done = restore_guard.release(db, now(), user_id=admin.user.id, note=body.note, confirmed=body.confirmed)
+        done = restore_guard.release(db, now(), user_id=admin.user.id, note=body.note, confirmed=body.confirmed,
+                                     without_ext=body.without_ext)
     except restore_guard.GuardError as e:
         db.rollback()
         return JSONResponse({"error": "bad_request", "detail": str(e)}, status_code=400)
     if not done:
         db.rollback()
         return JSONResponse({"error": "not_held"}, status_code=409)
-    access.audit(db, admin.user, "publisher_release", "publisher_guard")  # текст записи только в publisher_guard
+    access.audit(db, admin.user, "publisher_release", "publisher_guard",  # текст записи только в publisher_guard
+                 without_ext=body.without_ext)
     db.commit()
     return _view(db)

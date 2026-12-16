@@ -11,6 +11,9 @@ permissions:
 
 jobs:
   upload:
+    # Issue #617: секреты только в окружении с правилом «только main» и только на main (docs/DEPLOY-SECURITY.md)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

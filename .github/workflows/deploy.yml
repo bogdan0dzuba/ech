@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Какую версию (ветка или полный sha) собрать и выкатить'
+        description: 'Какую версию выкатить: main или полный sha коммита из main (ветки не принимаются, Issue 617)'
         default: main
         required: true
       rollback:
@@ -33,21 +33,75 @@ env:
   SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/runner/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15
 
 jobs:
+  verify:
+    name: Коммит из main с зелеными проверками
+    # Issue 617, решение 137 (docs/DEPLOY-SECURITY.md): выкатывается только коммит, который уже есть в main и у которого
+    # прошли обязательные проверки CI. Без секретов и без окружения; ждет проверки этого же слияния (push запускает CI и выкат
+    # одновременно). Независимо от этого задания то же сверяет правило допуска окружения production (этап 3 документа).
+    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - id: pick
+        name: Какой коммит выкатывать (main или полный sha из main)
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          want="${INPUT_REF:-main}"
+          if [ "$want" = main ]; then
+            sha="$GITHUB_SHA"
+          elif [[ "$want" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$want"
+          else
+            echo "::error::ref '$want' не принят: только main или полный sha коммита из main (ветки и короткие sha не выкатываются, Issue 617)"; exit 1
+          fi
+          # GITHUB_SHA здесь вершина main на момент запуска: коммит должен быть ею или ее предком
+          st=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${sha}...${GITHUB_SHA}" --jq .status)
+          case "$st" in
+            identical|ahead) ;;
+            *) echo "::error::коммит $sha не входит в main (сравнение с main: $st): выкат отклонен до любых действий на сервере"; exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # скрипт ожидания берется из вершины main (github.sha), а не из выкатываемого коммита
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/wait-checks.sh
+          sparse-checkout-cone-mode: false
+      - name: Обязательные проверки CI этого коммита прошли
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-checks.sh "$SHA"
+
   build:
     name: Сборка
-    # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md).
+    # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md); коммит выбран и проверен заданием verify.
+    needs: verify
     if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.rev.outputs.sha }}
+      mtime: ${{ steps.rev.outputs.mtime }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - id: rev
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          [ "$(git rev-parse HEAD)" = "${{ needs.verify.outputs.sha }}" ] || { echo "::error::получен не тот коммит"; exit 1; }
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "mtime=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -118,15 +172,19 @@ jobs:
   deploy:
     name: Выкат на сервер
     needs: build
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 40
     env:
       SHA: ${{ needs.build.outputs.sha }}
+      MTIME: ${{ needs.build.outputs.mtime }}
     steps:
+      # Скрипты задания (upload-chunks, check-health, check-api, deploy-recover) из вершины main, а не из выкатываемого
+      # коммита (Issue 617): выкатываемый коммит входит в main (задание verify), но может быть старше ее вершины.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -151,6 +209,21 @@ jobs:
           echo "$out"
           prev=$(printf '%s\n' "$out" | sed -n 's/^current=//p')
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
+      - name: Не старее текущего релиза (возврат только входом rollback или revert-коммитом)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Повтор того же sha разрешен (перезапуск). Релиз, который main не содержит (выкачен до Issue 617), не мешает выкату.
+          if [[ "$PREV" =~ ^[0-9a-f]{40}$ ]] && [ "$PREV" != "$SHA" ]; then
+            st=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${SHA}" --jq .status)
+            case "$st" in
+              ahead) ;;
+              behind) echo "::error::$SHA старше текущего релиза $PREV: выкат назад отклонен (откат: rollback или revert-коммит в main)"; exit 1 ;;
+              diverged) echo "::warning::текущий релиз $PREV не предок $SHA (выкачен не из main): продолжаю" ;;
+              *) echo "::error::сравнение $PREV и $SHA вернуло '$st'"; exit 1 ;;
+            esac
+          fi
       - name: Загрузить релиз (новый каталог, готовый релиз не меняется)
         run: |
           set -o pipefail
@@ -168,7 +241,7 @@ jobs:
                && ssh $SSH_OPTS echo "test -x /opt/echo/venvs/$vid/bin/python"; then
               if rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
                 && find slim/api/wheelhouse -type f -delete \
-                && tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cf - -C slim site web api content | gzip -n > release-slim.tgz \
+                && [[ "$MTIME" =~ ^[0-9]+$ ]] && tar --sort=name --mtime="@$MTIME" --owner=0 --group=0 --numeric-owner -cf - -C slim site web api content | gzip -n > release-slim.tgz \
                 && mv release-slim.tgz release.tgz; then
                 echo "wheelhouse не отправляем: окружение $vid уже на сервере"
               else

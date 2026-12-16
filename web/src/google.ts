@@ -126,8 +126,10 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   if (g.status !== "connected") return { ok: false, text: googleReasonText(g.reason, offers) };
   const part = googlePartialText(g, offers);
   if (part) return { ok: true, text: `Google подключен частично. ${part} Сайт и ресурс можно выбрать в мастере подключения.` };
-  const what = offers.gsc && offers.ga4 ? "сайт Search Console и ресурс GA4" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
-  return { ok: true, text: `Google подключен. Теперь выберите ${what} в мастере подключения.` };
+  // Просим выбрать только то, чего еще не выбрано: после переподключения прежний выбор остается (Issue #577).
+  const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
+  if (left.length === 0) return { ok: true, text: "Google подключен. Выбранные сайт и ресурс сохранены, выбирать их заново не нужно." };
+  return { ok: true, text: `Google подключен. Теперь выберите ${left.join(" и ")} в мастере подключения.` };
 }
 
 /** Возврат с подключения Google: ?connect_error=<код>&provider=google. Незнакомый код показываем как есть. */

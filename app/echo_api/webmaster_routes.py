@@ -3,12 +3,13 @@
 Ошибки одной формы {"error": код} (main.py). Токены и тела ответов Яндекса в ответы и журналы не попадают.
 """
 import logging
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from echo_api import connections, crypto
+from echo_api import connections, crypto, site_health
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, current, owner
@@ -18,6 +19,9 @@ from echo_api.models import Site
 from echo_api.yandex_api import VERIFY_METHODS, ApiError, YandexApi, get_api
 
 router = APIRouter(prefix="/api/site/webmaster")
+
+# отказ чтения сайта -> код сбоя источников, как RIGHTS_REFUSAL сборщика (webmaster_collect); остальные ошибки отказом не считаются
+_READ_REFUSED = {"forbidden": "forbidden", "host_not_found": "not_found"}
 
 # код ошибки Яндекса клиента -> (HTTP-статус, код ответа кабинета)
 _ERRORS = {
@@ -155,7 +159,41 @@ def check(
     except ApiError as e:
         _fail(e, db, conn, used, gateway)
     _alive(db, conn)
-    return _save(db, site, url, host_id, host_id, result)
+    view = _save(db, site, url, host_id, host_id, result)
+    # Подтверждение не значит, что данные читаются: сборщик читает сайт другим вызовом (решение 132). Кнопка делает тот же
+    # вызов и запоминает отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора.
+    view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
+    return view
+
+
+def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str) -> str:
+    """Тот же вызов, что в сборщике (`webmaster_collect.rights`): GET .../hosts/{id}/, право hostinfo, в аккаунте клиента
+    ничего не создает. ok: Яндекс отдал сайт, подтвержден; refused: отказ (403, сайт не найден или подтверждение отрицает),
+    он записан в источники Вебмастера, и кабинет покажет «нет доступа к данным»; unknown: Яндекс не ответил, формат не
+    тот, лимит или отвергнутый токен (токен решает ежедневная проверка): ничего не пишем, прежнее состояние остается."""
+    try:
+        verified = api.webmaster_host_verified(token, host_id)
+    except ApiError as e:
+        code = _READ_REFUSED.get(e.code)
+        if code is None:
+            return "unknown"
+        _remember_refusal(db, site, host_id, code)
+        return "refused"
+    if verified is None:
+        return "unknown"
+    if not verified:
+        _remember_refusal(db, site, host_id, "forbidden")
+        return "refused"
+    return "ok"
+
+
+def _remember_refusal(db: Session, site: Site, host_id: str, code: str) -> None:
+    """Отказ читать сайт запоминается кодом сбоя в трех источниках Вебмастера, как у сборщика (`_rights_refused`). Время
+    записи берем после сохранения проверки (`wm_checked_at`): свежее побеждает, и отказ остается главнее кнопки."""
+    started = datetime.now(UTC)
+    for source in ("indexing", "search", "diagnostics"):
+        site_health.record_error(db, site.client_id, source, host_id, code, started_at=started)
+    db.commit()
 
 
 class VerifyBody(BaseModel):

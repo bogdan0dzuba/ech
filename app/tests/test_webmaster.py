@@ -341,6 +341,7 @@ class FakeWebmaster:
         self.error = {}  # имя метода -> код ошибки ApiError
         self.already_added = False
         self.on_add = None
+        self.read_result = True  # ответ GET .../hosts/{id}/ (поле verified); ошибка: self.error["read"]
 
     def _go(self, name, token):
         self.calls.append(name)
@@ -360,6 +361,10 @@ class FakeWebmaster:
         self._go("get", token)
         self.host_seen = host_id
         return dict(self.state)
+
+    def webmaster_host_verified(self, token, host_id):
+        self._go("read", token)
+        return self.read_result
 
     def webmaster_start_verification(self, token, host_id, method):
         self._go("start:" + method, token)

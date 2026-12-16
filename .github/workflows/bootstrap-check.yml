@@ -115,12 +115,12 @@ jobs:
           ops/test-sysupdate-oidc.sh
       - name: Проверить Caddyfile (caddy validate)
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+          docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" mirror.gcr.io/library/caddy:2 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Журнал ошибок Caddy не содержит ключ отчета аудита и строку запроса (Issue #202)
         run: |
           # настоящий Caddy из того же образа: фильтр журнала из ops/Caddyfile проверяется на живых запросах
-          cid=$(docker create caddy:2)
+          cid=$(docker create mirror.gcr.io/library/caddy:2)
           docker cp "$cid:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
           docker rm "$cid" >/dev/null
           shellcheck -S warning ops/test-caddy-log.sh
@@ -151,7 +151,7 @@ jobs:
           }
           trap cleanup EXIT
           docker build -t echo-bootstrap-test - <<'DOCKER'
-          FROM ubuntu:26.04
+          FROM mirror.gcr.io/library/ubuntu:26.04
           ENV DEBIAN_FRONTEND=noninteractive
           ENV container=docker
           RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus sudo openssh-server ca-certificates && rm -rf /var/lib/apt/lists/*

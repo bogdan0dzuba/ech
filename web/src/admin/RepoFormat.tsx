@@ -53,7 +53,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
     setError(null);
     setDone(null);
     try {
-      setView(await api.setClientRepoFormat(clientId, parsed));
+      setView(await api.setClientRepoFormat(clientId, parsed, hint?.repo || v.repo));
       setDone("Формат подтвержден. Статьи клиента пойдут на сайт запросом на слияние при следующем запуске публикатора.");
     } catch (e) {
       setError(repoFormatErrorText(e));
@@ -91,8 +91,8 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
       )}
       {canSuggest && (
         <p className="small muted">
-          Сервер прочитает репозиторий ключом клиента (только чтение: каталог статей, имена ключей frontmatter, работы сборки) и проверит адрес одной
-          существующей статьи на сайте. Ничего не сохраняется, пока вы не нажмете «Подтвердить формат».
+          Сервер прочитает репозиторий ключом клиента, только чтением: список файлов, package.json, настройки коллекций, образцы статей (только имена
+          ключей frontmatter) и файлы сборки .github/workflows; проверит адрес одной существующей статьи и одного несуществующего адреса на сайте. Ничего не сохраняется, пока вы не нажмете «Подтвердить формат».
         </p>
       )}
       {canSuggest && (
@@ -104,6 +104,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
       )}
       {hint && (
         <div className="stack" data-testid="repo-format-hint">
+          <p className="small">Предложение по репозиторию {hint.repo}.</p>
           {hint.warnings.length > 0 ? (
             <ul className="small">
               {hint.warnings.map((w) => (

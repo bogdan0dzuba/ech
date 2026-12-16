@@ -45,6 +45,8 @@ DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 GLOB_BASE_RE = re.compile(r"""base\s*:\s*["'](?:\./)?([A-Za-z0-9_./-]{1,200})["']""")
 FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{0,39})\s*:(.*)$")
 DEPLOY_NAME = re.compile(r"deploy|build|pages|publish|release|ftp|beget|upload", re.I)
+PROBE_SLUG = "echo-probe-slug"
+MISSING_SLUG = "echo-missing-page-7f3a9c"  # заведомо несуществующий адрес для контроля мягкой 404
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
 ARTICLE_RE = re.compile(r"^(?P<dir>.+)/(?P<name>[^/]+)\.(?P<ext>md|mdx)$")
@@ -96,7 +98,7 @@ def _text(client: GitHubClient, path: str, ref: str) -> str | None:
     if len(raw) > MAX_TEXT:
         return None
     try:
-        return raw.decode("utf-8").replace("\r\n", "\n").lstrip("﻿")
+        return raw.decode("utf-8").replace("\r\n", "\n").lstrip("\ufeff")
     except UnicodeDecodeError:
         return None
 
@@ -205,7 +207,8 @@ def _first(keys, common) -> str | None:
 
 
 def map_fields(samples: list[dict[str, str]]) -> tuple[dict, str, dict, list[str], list[str]]:
-    """(fields, date_format, static, неучтенные общие ключи, предупреждения) по образцам frontmatter."""
+    """(fields, date_format, static, неучтенные ключи, предупреждения) по образцам frontmatter. Ключи со значением
+    true во всех образцах в static не идут и попадают в неучтенные с предупреждением true_flags."""
     warnings: list[str] = []
     common = set(samples[0])
     for s in samples[1:]:
@@ -236,64 +239,147 @@ def map_fields(samples: list[dict[str, str]]) -> tuple[dict, str, dict, list[str
     slug_key = _first(SLUG_KEYS, common)
     if slug_key:
         fields["slug"] = slug_key
-    static = {}
+    static, flags_true = {}, []
     used = set(fields.values())
     for k in sorted(common - used):
         values = {_unquote(s[k]).lower() for s in samples}
-        if values in ({"true"}, {"false"}) and KEY_RE.match(k):
-            static[k] = values == {"true"}
+        if values == {"false"} and KEY_RE.match(k):
+            static[k] = False  # draft: false и т.п.: безопасное постоянное значение
+        elif values == {"true"} and KEY_RE.match(k):
+            flags_true.append(k)  # draft: true или featured: true у каждой нашей статьи решает админ, не мы
+    if flags_true:
+        warnings.append("true_flags")
     seen = set().union(*samples)  # ключ хотя бы в одном образце: схема может требовать его у новой статьи
-    unfilled = sorted(k for k in seen - used - set(static) if KEY_RE.match(k))
+    unfilled = sorted(k for k in seen - used - set(static) if KEY_RE.match(k))  # true_flags тоже здесь
     if unfilled:
         warnings.append("unfilled_keys")
     return fields, date_format, static, unfilled, warnings
 
 
-def push_workflows(texts: dict[str, str], default_branch: str) -> tuple[list[str], list[str]]:
-    """(работы с запуском по push в ветку по умолчанию, работы с запуском по push в любую ветку). Разбор по строкам,
-    без YAML: достаточно для предупреждения, решение за админом."""
-    on_default, on_any = [], []
-    for name, text in sorted(texts.items()):
-        lines = text.split("\n")
-        push = False
-        branches_block = []
-        in_on = in_push = False
-        push_indent = 0
-        for line in lines:
-            stripped = line.split("#", 1)[0].rstrip()
-            if not stripped:
-                continue
-            indent = len(stripped) - len(stripped.lstrip())
-            s = stripped.strip()
-            if indent == 0:
-                in_on = s.startswith(("on:", "\"on\":", "'on':", "true:"))
-                in_push = False
-                if in_on and re.search(r"\bpush\b", s):
-                    push = True  # on: push или on: [push, ...]
-                continue
-            if in_on and re.match(r"^push\s*:?", s):
-                push, in_push = True, True
-                push_indent = indent
-                continue
-            if in_push:
-                if indent <= push_indent:
-                    in_push = False
-                else:
-                    branches_block.append(s)
-        if not push:
+OUR_BRANCH = "echo/" + PROBE_SLUG  # ветка вида github_repo.branch_for: на нее пушит адаптер до слияния
+FILTER_KEYS = ("branches", "branches-ignore", "tags", "tags-ignore", "paths", "paths-ignore")
+
+
+def glob_re(pattern: str) -> re.Pattern:
+    """Фильтр GitHub Actions: `*` без `/`, `**` любые знаки, `?` один знак, `+` повтор предыдущего, `[..]` набор."""
+    out, i = "", 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
             continue
-        filt = " ".join(branches_block)
-        named = re.search(r"(^|[\s\[,'\"-])%s($|[\s\],'\"])" % re.escape(default_branch), filt) is not None
-        if "branches-ignore" in filt:
-            if not named:
-                on_any.append(name)
-                on_default.append(name)
-        elif "branches" not in filt and "tags" not in filt:
-            on_any.append(name)
+        if ch == "*":
+            out += "[^/]*"
+        elif ch == "?":
+            out += "[^/]"
+        elif ch == "+":
+            out += "+"
+        elif ch == "[":
+            end = pattern.find("]", i)
+            if end < 0:
+                out += re.escape(ch)
+            else:
+                out, i = out + "[" + re.escape(pattern[i + 1:end]).replace("\\-", "-") + "]", end + 1
+                continue
+        else:
+            out += re.escape(ch)
+        i += 1
+    return re.compile("^" + out + "$")
+
+
+def _filter_hit(patterns: list[str], value: str) -> bool:
+    """Список с отрицаниями `!`: решает последнее совпадение (как в GitHub)."""
+    hit = False
+    for p in patterns:
+        neg = p.startswith("!")
+        if glob_re(p[1:] if neg else p).match(value):
+            hit = not neg
+    return hit
+
+
+def _items(rest: str) -> list[str]:
+    """Значения `[a, 'b']`, `a` или `- a` (кавычки снимаются)."""
+    rest = rest.strip()
+    if rest.startswith("[") and rest.endswith("]"):
+        parts = rest[1:-1].split(",")
+    elif rest.startswith("- "):
+        parts = [rest[2:]]
+    elif rest:
+        parts = [rest]
+    else:
+        parts = []
+    return [_unquote(x) for x in (x.strip() for x in parts) if x]
+
+
+def push_filters(text: str) -> dict[str, list[str]] | None:
+    """Фильтры запуска по push одной работы: None, если по push она не запускается. Разбор по строкам, без YAML:
+    `on: push`, `on: [push, ...]`, блок `on:` с `push:` и ключами FILTER_KEYS (список в строке или пунктами)."""
+    found, filters = False, {}
+    in_on = in_push = False
+    push_indent = key = None
+    for line in text.split("\n"):
+        stripped = line.split(" #", 1)[0].rstrip() if not line.lstrip().startswith("#") else ""
+        if not stripped:
+            continue
+        indent = len(stripped) - len(stripped.lstrip())
+        s = stripped.strip()
+        if indent == 0:
+            in_on, in_push, key = False, False, None
+            m = re.match(r"^[\"']?(on|true)[\"']?\s*:(.*)$", s)
+            if m:
+                in_on = True
+                if re.search(r"\bpush\b", m.group(2)):
+                    found = True
+            continue
+        if not in_on:
+            continue
+        if not in_push or indent <= push_indent:
+            in_push, key = False, None
+            m = re.match(r"^[\"']?push[\"']?\s*:(.*)$", s)
+            if m:
+                found, in_push, push_indent = True, True, indent
+            continue
+        m = re.match(r"^([a-z-]+)\s*:(.*)$", s)
+        if m and m.group(1) in FILTER_KEYS:
+            key = m.group(1)
+            filters.setdefault(key, []).extend(_items(m.group(2)))
+        elif key and s.startswith("- "):
+            filters[key].extend(_items(s))
+    return filters if found else None
+
+
+def runs_on(filters: dict[str, list[str]], branch: str, path: str | None) -> bool:
+    """Запустится ли работа по push в ветку branch, меняющему файл path (None: пути не учитываются)."""
+    if "branches" in filters:
+        if not _filter_hit(filters["branches"], branch):
+            return False
+    elif "branches-ignore" in filters:
+        if _filter_hit(filters["branches-ignore"], branch):
+            return False
+    elif "tags" in filters or "tags-ignore" in filters:
+        return False  # только теги: push в ветку работу не запускает
+    if path is not None:
+        if "paths" in filters and not _filter_hit(filters["paths"], path):
+            return False
+        if "paths-ignore" in filters and _filter_hit(filters["paths-ignore"], path):
+            return False
+    return True
+
+
+def push_workflows(texts: dict[str, str], default_branch: str, article_path: str | None = None) \
+        -> tuple[list[str], list[str]]:
+    """(работы, которые запустит слияние статьи в ветку по умолчанию; работы, которые запустит push нашей ветки
+    echo/<slug> до слияния: статья может выйти раньше, чем владелец сайта ее примет)."""
+    on_default, on_ours = [], []
+    for name, text in sorted(texts.items()):
+        filters = push_filters(text)
+        if filters is None:
+            continue
+        if runs_on(filters, default_branch, article_path):
             on_default.append(name)
-        elif named or "'**'" in filt or "\"**\"" in filt or "- '*'" in filt or "- \"*\"" in filt:
-            on_default.append(name)
-    return on_default, on_any
+        if runs_on(filters, OUR_BRANCH, article_path):
+            on_ours.append(name)
+    return on_default, on_ours
 
 
 def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) -> Suggestion:
@@ -338,11 +424,12 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     out.evidence["files"] = dict(kinds)
     if kinds["mdx"] > kinds["md"] + kinds["index.md"]:
         out.warnings.append("mdx_majority")
-        _deploy(client, paths, branch, out)
+        _deploy(client, paths, branch, out, "%s/%s.md" % (directory, PROBE_SLUG))
         return out
     if kinds["mdx"]:
         out.warnings.append("mdx_present")
     file = "{slug}/index.md" if kinds["index.md"] > kinds["md"] else "{slug}.md"
+    article_path = "%s/%s" % (directory, file.replace("{slug}", PROBE_SLUG))  # путь нашей статьи для фильтров paths
 
     names = sorted(p for p in paths if (file == "{slug}.md" and re.fullmatch(re.escape(directory) + r"/[^/]+\.md", p))
                    or (file != "{slug}.md" and re.fullmatch(re.escape(directory) + r"/[^/]+/index\.md", p)))
@@ -358,7 +445,7 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
         sample_slugs.append(own if SLUG_RE.match(own) else stem)
     if not samples:
         out.warnings.append("no_frontmatter")
-        _deploy(client, paths, branch, out)
+        _deploy(client, paths, branch, out, article_path)
         return out
     fields, date_format, static, unfilled, warns = map_fields(samples)
     out.warnings.extend(warns)
@@ -374,13 +461,17 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     if host and probe:
         for v in variants:
             if live_check(v.replace("{slug}", probe)) == live_page.OK:
-                url, confirmed = v, True
+                # сайт, отвечающий 200 на любой путь, подтвердил бы любой шаблон: контроль по несуществующему адресу
+                if live_check(v.replace("{slug}", MISSING_SLUG)) == live_page.NOT_FOUND:
+                    url, confirmed = v, True
+                else:
+                    out.warnings.append("soft_404")
                 break
     out.evidence["url_confirmed"] = confirmed
     if not confirmed:
         out.warnings.append("url_unconfirmed")
 
-    _deploy(client, paths, branch, out)
+    _deploy(client, paths, branch, out, article_path)
     if "title" not in fields:
         return out
     raw = {"generator": "astro", "dir": directory, "file": file, "url": url, "fields": fields,
@@ -392,7 +483,7 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     return out
 
 
-def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion) -> None:
+def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion, article_path: str | None = None) -> None:
     files = sorted((p for p in paths if re.fullmatch(r"\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml", p)),
                    key=lambda p: (not DEPLOY_NAME.search(p.rsplit("/", 1)[-1]), p))  # сначала похожие на сборку
     texts = {}
@@ -400,12 +491,14 @@ def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion
         text = _text(client, p, branch)
         if text is not None:
             texts[p.rsplit("/", 1)[-1]] = text
-    on_default, on_any = push_workflows(texts, branch)
+    on_default, on_ours = push_workflows(texts, branch, article_path)
     out.evidence["deploy_workflows"] = on_default
     out.evidence["workflows_read"] = len(texts)  # меньше workflows_total: часть файлов не прочитана (предел, размер)
     out.evidence["workflows_total"] = len(files)
+    if len(texts) < len(files):
+        out.warnings.append("workflows_skipped")  # непрочитанная работа может и собирать сайт, и запускаться на echo/*
     if not on_default:
         out.warnings.append("no_deploy_workflow")
-    if on_any:
+    if on_ours:
         out.warnings.append("deploy_on_any_branch")
-        out.evidence["any_branch_workflows"] = on_any
+        out.evidence["any_branch_workflows"] = on_ours

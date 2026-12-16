@@ -2116,8 +2116,8 @@ export interface Api {
   getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
   suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
-  /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). 422 {error: "format", code}. */
-  setClientRepoFormat(clientId: string, format: AdminRepoFormat): Promise<AdminRepoAccess>;
+  /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */

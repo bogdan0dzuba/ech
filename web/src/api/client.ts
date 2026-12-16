@@ -2121,8 +2121,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>
       normalizeRepoFormatSuggestion(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format/suggest`)),
-    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat) =>
-      normalizeAdminRepoAccess(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, { format })),
+    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null) =>
+      normalizeAdminRepoAccess(
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, repo ? { format, repo } : { format }),
+      ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

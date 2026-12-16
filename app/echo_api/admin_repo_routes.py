@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,7 @@ NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 class FormatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: dict
+    repo: str | None = Field(default=None, max_length=140)  # репозиторий, по которому составлен формат (этап 4а)
 
 
 def reply(body, status: int = 200) -> JSONResponse:
@@ -67,7 +68,7 @@ def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(re
         return reply({"error": "not_found"}, 404)
     access.audit(db, admin.user, "repo.format", object_id=cid)  # фиксируется одной транзакцией с форматом
     try:
-        repo_access.set_format(db, cid, body.format, admin.user.id)
+        repo_access.set_format(db, cid, body.format, admin.user.id, expected_repo=body.repo)
     except FormatError as exc:
         db.rollback()
         return reply({"error": "format", "code": exc.code}, 422)

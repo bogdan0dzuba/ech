@@ -2622,7 +2622,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         },
       };
     },
-    async setClientRepoFormat(_clientId: string, format: AdminRepoFormat): Promise<AdminRepoAccess> {
+    async setClientRepoFormat(_clientId: string, format: AdminRepoFormat, _repo?: string | null): Promise<AdminRepoAccess> {
       needAdmin();
       await delay(100);
       demoRepoAccess = { ...demoRepoAccess, status: "active", format: { ...format } };

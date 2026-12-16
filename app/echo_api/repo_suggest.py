@@ -7,7 +7,7 @@
 """
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, repo_access
+from echo_api import crypto, repo_access, service_hold
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing import live_page
 from echo_api.publishing.repo_detect import DetectError, Suggestion, suggest
@@ -37,9 +37,12 @@ def get_detector() -> Detector:
 
 
 def suggest_format(db: Session, detector: Detector, client_id) -> dict:
-    """Предложение для клиента. ConnectError: no_access 409, needs_action 409, no_site 422, rate_limited 429,
+    """Предложение для клиента. ConnectError: service_hold 409 (клиент закрыт или идет удаление: его репозиторий
+    не читаем, как в кабинете), no_access 409, needs_action 409, no_site 422, rate_limited 429,
     reconnect_needed 409, busy 503, коды проверки доступа 422, сбой GitHub 503 (network, unexpected,
     github_rate_limited: предел GitHub, повторять позже, а не через 10 секунд). KeyUnavailable идет наружу."""
+    if service_hold.is_held(db, client_id, service_hold.FULL):
+        raise repo_access.ConnectError("service_hold", 409)
     row = repo_access.get(db, client_id)
     if row is None or row.status == "revoked":
         raise repo_access.ConnectError("no_access", 409)
@@ -51,6 +54,9 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
     if not repo_access.allow_call(db, client_id):
         raise repo_access.ConnectError("rate_limited", 429)
     row = repo_access.get(db, client_id)
+    if row is None or row.status != "active" or not row.repo:  # отключили или сломали, пока шли к allow_call
+        db.rollback()
+        raise repo_access.ConnectError("no_access", 409)
     repo, site_url = row.repo, site.url
     try:
         token = repo_access._decrypt(row)  # noqa: SLF001 - тот же модуль доступа, токен не покидает процесс

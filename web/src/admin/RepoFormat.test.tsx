@@ -53,7 +53,8 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     fireEvent.change(box, { target: { value: JSON.stringify({ ...FORMAT, static: { draft: false, author: "Команда" } }) } });
     fireEvent.click(screen.getByText("Подтвердить формат"));
     expect(await screen.findByText(/Формат подтвержден\. Статьи клиента/)).toBeTruthy();
-    expect(api.setClientRepoFormat).toHaveBeenCalledWith("c1", { ...FORMAT, static: { draft: false, author: "Команда" } });
+    expect(api.setClientRepoFormat).toHaveBeenCalledWith("c1", { ...FORMAT, static: { draft: false, author: "Команда" } }, "acme-web/site");
+    expect(screen.getByText(/Предложение по репозиторию acme-web\/site/)).toBeTruthy();
   });
 
   it("неверный JSON не уходит на сервер, отказ сервера показывает код", async () => {
@@ -75,6 +76,21 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     show({ status: "no_format", repo: "acme-web/site" }, { suggestClientRepoFormat: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
     fireEvent.click(await screen.findByText("Предложить формат"));
     expect(await screen.findByText(/повторите через 10 секунд/)).toBeTruthy();
+  });
+
+  it("смена репозитория между предложением и подтверждением и закрытый клиент: понятный отказ", async () => {
+    const api = show(
+      { status: "no_format", repo: "acme-web/site" },
+      { setClientRepoFormat: vi.fn().mockRejectedValue(new ApiRequestError("repo_changed", 409)),
+        suggestClientRepoFormat: vi.fn().mockRejectedValue(new ApiRequestError("service_hold", 409)) },
+    );
+    const box = (await screen.findByLabelText(/Формат \(JSON\)/)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: JSON.stringify(FORMAT) } });
+    fireEvent.click(screen.getByText("Подтвердить формат"));
+    expect(await screen.findByText(/сменил репозиторий после предложения/)).toBeTruthy();
+    expect(api.setClientRepoFormat).toHaveBeenCalledWith("c1", FORMAT, "acme-web/site");
+    fireEvent.click(screen.getByText("Предложить формат"));
+    expect(await screen.findByText(/Клиент закрыт или идет удаление/)).toBeTruthy();
   });
 
   it("предел GitHub не выдается за наш предел в 10 секунд", async () => {

@@ -167,7 +167,14 @@ test('PR: нет базы в git это ошибка, а не тихий про�
 
 // Запуск как команда: неизвестные аргументы и не корень репозитория это код 2, а не «нарушений нет».
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-docs.mjs');
-const run = (...args) => spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8' });
+// Окружение без переменных CI (ECHO_PR_NUMBER, ECHO_DOCS_BASE): в CI на pull_request они заданы и включили бы сверку по git в каталоге без git.
+const cleanEnv = () => {
+  const env = { ...process.env };
+  delete env.ECHO_PR_NUMBER;
+  delete env.ECHO_DOCS_BASE;
+  return env;
+};
+const run = (...args) => spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8', env: cleanEnv() });
 
 test('запуск: чистый корень код 0, неизвестный аргумент и не корень код 2', () => {
   const root = repo({});
@@ -184,7 +191,7 @@ test('запуск: чистый корень код 0, неизвестный �
 
 test('запуск с ECHO_PR_NUMBER и ECHO_DOCS_BASE: чужой номер PR падает, свой проходит', () => {
   const g = gitRepo({}, file(745));
-  const env = { ...process.env, ECHO_PR_NUMBER: '746', ECHO_DOCS_BASE: g.base };
+  const env = { ...cleanEnv(), ECHO_PR_NUMBER: '746', ECHO_DOCS_BASE: g.base };
   const r = spawnSync('node', [SCRIPT, g.root], { encoding: 'utf8', env });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /номер решения 745, а номер этого PR 746/);

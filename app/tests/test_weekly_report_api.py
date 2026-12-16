@@ -48,7 +48,7 @@ from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
 GSC = "sc-domain:site1.example.ru"
-GOOGLE_PARTS = {"header_google", "summary_google", "start_google", "notes_google"}
+GOOGLE_PARTS = {"header_google", "summary_google", "start_google", "notes_google", "signals_google"}
 TODAY = date(2026, 12, 30)
 
 
@@ -152,7 +152,7 @@ def test_api_three_states_filled_new_and_source_failure(web, db):
     detail = web.get("/api/reports/weekly/2026-12-21").json()
     assert detail["week_start"] == "2026-12-21" and detail["week_end"] == "2026-12-27"
     assert detail["parts"]["summary_yandex"]["body"]["sources"][0]["week"]["values"]["clicks"] == 70
-    assert detail["signals"]["status"] == "not_available" and detail["project_id"] == client
+    assert detail["signals"]["status"] in ("ok", "partial") and detail["project_id"] == client
     # сбой источника: Яндекс не отвечает, неделя собрана с кодом «источник не собран», числа не потеряны
     assert sh.record_error(db, client, "search", HOST, "yandex_unavailable")
     assert build(client, W_1, late=True) == "built"

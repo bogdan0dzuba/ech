@@ -14,6 +14,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   in_review: { label: "Ждет вашего решения", tone: "warn" },
   approved: { label: "Утверждена", tone: "ok" },
   scheduled: { label: "В расписании", tone: "accent" },
+  awaiting_merge: { label: "Ждет слияния", tone: "accent" },
   published: { label: "Опубликована", tone: "ok" },
   revision_requested: { label: "Отправлена на правки", tone: "accent" },
   rejected: { label: "Отклонена" },
@@ -23,15 +24,25 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
 
 /** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */
 export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
-  (status === "approved" || status === "scheduled") && target?.ready === false;
+  (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending";
+
+/** Доступ к репозиторию есть, а формат статьи еще не подтвердила команда Echo AI: ждем мы, а не клиент (решение 131). */
+export const formatPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
+  (status === "approved" || status === "scheduled") && target?.reason === "format_pending";
 
 /** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
 export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {
+  if (formatPending(status, target)) return { label: "Ждет настройки формата", tone: "accent" };
   return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
 }
 
 /** Почему статья не выйдет и что сделать. Без обещаний сверх известного: пауза и другие условия публикатора здесь не видны. */
 export function publishBlockText(target: PublishTarget): string {
+  if (target.kind === "repo") {
+    return target.reason === "needs_attention"
+      ? "Статья утверждена, но не выйдет, пока не заработает доступ к репозиторию сайта: он перестал работать или выдан для другого адреса. Проверьте шаг «Доступ»: после этого статья встанет в очередь публикации."
+      : "Статья утверждена, но не выйдет, пока нет доступа к репозиторию сайта. Выдайте токен на шаге «Доступ», и статья встанет в очередь публикации.";
+  }
   if (target.reason === "needs_attention") return "Статья утверждена, но не выйдет, пока не заработает доступ к сайту: проверка доступа WordPress не прошла или он выдан для другого адреса. Обновите доступ, и статья встанет в очередь публикации.";
   if (target.reason === "engine_unknown") return "Статья утверждена, но не выйдет: у сайта не определен движок, а доступ WordPress подключен. Укажите на шаге «Сайт», что сайт на WordPress. Доступ отключать не нужно.";
   if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Проверьте движок на шаге «Сайт»; если сайт теперь не на WordPress, отключите прежний доступ и подключите блог на поддомене.";
@@ -48,6 +59,7 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
 export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null): string | null {
+  if (formatPending(status, target)) return "Выйдет после того, как команда Echo AI настроит формат статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;

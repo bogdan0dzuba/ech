@@ -90,3 +90,20 @@ describe("шапка «Обзора»", () => {
     expect(headline([st("access", "done"), st("metrika", "skipped", true)], ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
   });
 });
+
+describe("канал «репозиторий сайта» в «Обзоре» (решение 131)", () => {
+  const noRepo: PublishTarget = { ready: false, kind: "repo", reason: "no_access" };
+  const pendingFmt: PublishTarget = { ready: false, kind: "repo", reason: "format_pending" };
+  it("нет токена: ведет на шаг «Доступ» с текстом про репозиторий", () => {
+    const need = needFromYou(allDone, ready(art("approved", noRepo)), false);
+    expect(need).toMatchObject({ kind: "blocked", link: "/connect?step=access", linkText: "Подключить репозиторий сайта" });
+    expect((need as { note: string }).note).toMatch(/репозитор/);
+    const upd = needFromYou(allDone, ready(art("approved", { ...noRepo, reason: "needs_attention" })), false);
+    expect(upd).toMatchObject({ linkText: "Обновить токен репозитория" });
+  });
+  it("формат ждет нас: от клиента ничего не нужно, а в итоге статья названа ждущей нас", () => {
+    expect(blockedArticles(ready(art("approved", pendingFmt)))).toHaveLength(0);
+    expect(needFromYou(allDone, ready(art("approved", pendingFmt)), false)).toBeNull();
+    expect(headline(allDone, ready(art("approved", pendingFmt)), false)).toMatch(/настройки формата командой Echo AI/);
+  });
+});

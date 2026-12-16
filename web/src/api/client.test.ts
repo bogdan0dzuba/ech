@@ -496,3 +496,28 @@ describe("Google: клиент API", () => {
     expect(r.analytics.items.map((x) => x.in_other_project)).toEqual([{ name: "Лида" }, null, undefined]);
   });
 });
+
+describe("доступ к репозиторию сайта: боевой клиент (решение 131)", () => {
+  it("копирует только известные поля, токена в ответе нет; неизвестный статус это «не выдан»", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ status: "active", reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: "v1", token: "github_pat_SECRET", extra: 1 })).mockResolvedValueOnce(json({ status: "weird", repo: "o/r", token_mask: "…zz" }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const a = await api.getRepoAccess();
+    expect(JSON.stringify(a)).not.toContain("SECRET");
+    expect(a).toMatchObject({ status: "active", repo: "o/r", token_mask: "…abcd", consent_version: "v1" });
+    const b = await api.getRepoAccess();
+    expect(b.status).toBe("none");
+    expect(b.repo).toBeNull();
+    expect(b.token_mask).toBeNull();
+  });
+  it("сохранение: PUT с согласием строго true, отключение: DELETE", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ status: "active" })).mockResolvedValueOnce(json({ remote_revoked: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.saveRepoAccess({ repo: "o/r", token: "github_pat_x", consent: "yes" as unknown as boolean, consent_version: "v1" });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/repo-access");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toMatchObject({ repo: "o/r", consent: false, consent_version: "v1" });
+    expect(await api.disconnectRepoAccess()).toEqual({ remote_revoked: true });
+    expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
+  });
+});

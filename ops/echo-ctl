@@ -14,7 +14,8 @@
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
-#   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
+#   set-public NAME          несекретная настройка из stdin: ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST и выключатели из перечня PUBLIC_SWITCHES (значения проверяются)
+#   unset-public NAME        снять выключатель из перечня PUBLIC_SWITCHES (служба возьмет значение по умолчанию)
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google и результатов статей (Issue #454: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
@@ -59,6 +60,27 @@ PUBLIC_CLIENTS="echo-ai"
 # удаляет, поэтому возить надо все: правка старой статьи тоже доставляется). Такие же пределы в scripts/content_ext_pack.py.
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
+# Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
+# имя и допустимые значения (расширенное регулярное выражение на всю строку, точка только как [.], без повторов {n}: mawk
+# на раннере их во вложенных группах не разбирает). Новый выключатель
+# ECHO_* добавляется сюда в том же PR, что и сам флаг (решение 159). Тот же перечень буква в букву: ops/redact-status.sh
+# (фильтр журнала) и варианты public_name в .github/workflows/launch-api.yml; сверяет ops/test-echo-ctl-set-public.sh.
+# ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST (логины) и ECHO_SUPERADMIN_YANDEX_LOGIN сюда не входят: у них свои правила ниже.
+# ECHO_AI_PROBE_MODE только off: live тратит деньги и включается отдельным PR по решению владельца о бюджете.
+# BEGIN PUBLIC_SWITCHES
+PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
+ECHO_AI_PROBE_MODE off
+ECHO_BLOG_CNAME on|off
+ECHO_BLOG_IP (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])
+ECHO_CONSENT_VERSION 20[0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])
+ECHO_DNS_RESOLVERS (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?
+ECHO_EMAIL_LOGIN on|off
+ECHO_GOOGLE_SCOPES gsc|gsc,ga4
+ECHO_INDEXNOW 1|0
+ECHO_SITE_AUTO_PLAN on|off'
+# END PUBLIC_SWITCHES
+switch_rule() { awk -v n="$1" '$1 == n { print $2; f = 1 } END { exit !f }' <<< "$PUBLIC_SWITCHES"; }   # правило имени или код 1
+switch_value_ok() { local re; re=$(switch_rule "$1") || return 1; [[ "$2" =~ ^($re)$ ]]; }
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -518,11 +540,13 @@ case "$cmd" in
       echo "ECHO_SIGNUP: ${mode:-не задан}"
       al=$(sed -n 's/^ECHO_SIGNUP_ALLOWLIST=//p' "$ETC/api-public.env" | tail -1)
       if [[ -n "$al" ]]; then echo "ECHO_SIGNUP_ALLOWLIST: задан, записей: $(tr ',' '\n' <<< "$al" | grep -c .)"; else echo "ECHO_SIGNUP_ALLOWLIST: не задан"; fi
-      sc=$(sed -n 's/^ECHO_GOOGLE_SCOPES=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$sc" == gsc || "$sc" == gsc,ga4 ]]; then echo "ECHO_GOOGLE_SCOPES: $sc"; elif [[ -n "$sc" ]]; then echo "ECHO_GOOGLE_SCOPES: задан"; else echo "ECHO_GOOGLE_SCOPES: не задан"; fi
-      im=$(sed -n 's/^ECHO_ADMIN_INVITE_MAIL=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$im" == on || "$im" == off ]]; then echo "ECHO_ADMIN_INVITE_MAIL: $im"; elif [[ -n "$im" ]]; then echo "ECHO_ADMIN_INVITE_MAIL: задан"; else echo "ECHO_ADMIN_INVITE_MAIL: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL)=|^#|^$' "$ETC/api-public.env" || true)"
+      # выключатели из перечня: значение печатается, только если оно допустимо (иначе «задан»: файл могли править от root)
+      while read -r sw _; do
+        v=$(sed -n "s/^$sw=//p" "$ETC/api-public.env" | tail -1)
+        if [[ -z "$v" ]]; then echo "$sw: не задан"; elif switch_value_ok "$sw" "$v"; then echo "$sw: $v"; else echo "$sw: задан"; fi
+      done <<< "$PUBLIC_SWITCHES"
+      known="ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES" | paste -sd'|')"
+      echo "прочих строк: $(grep -Evc "^($known)=|^#|^\$" "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     echo "== копии"
     cur_rc=""   # отпечаток ТЕКУЩЕГО публичного ключа age: сравнивается с отметками, сам не печатается (Issue 180)
@@ -699,16 +723,27 @@ case "$cmd" in
     case "$name" in
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
       ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
-      ECHO_GOOGLE_SCOPES) [[ "$value" == gsc || "$value" == gsc,ga4 ]] || die "ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4" ;;
-      ECHO_ADMIN_INVITE_MAIL) [[ "$value" == on || "$value" == off ]] || die "ECHO_ADMIN_INVITE_MAIL: только on или off (письмо приглашения админа, Issue 469)" ;;
       ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
-      *) die "имя не из белого списка" ;;
+      *) rule=$(switch_rule "$name") || die "имя не из белого списка"
+         switch_value_ok "$name" "$value" || die "$name: допустимо только ^($rule)\$" ;;
     esac
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
     { [[ -f $ETC/api-public.env ]] && grep -v "^$name=" "$ETC/api-public.env" || true; printf '%s=%s\n' "$name" "$value"; } > "$tmp"
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
     # значение не печатаем: список допуска содержит логины (Issue 180)
-    if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi ;;
+    if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi
+    echo "служба API увидит значение после перезапуска (start-api), таймеры при следующем запуске" ;;
+  unset-public)
+    # Снять выключатель из перечня: строка уходит из api-public.env, служба берет значение по умолчанию из кода.
+    [[ $# -eq 2 ]] || die "нужно имя настройки"
+    name=$2
+    switch_rule "$name" >/dev/null || die "снимать можно только выключатели из перечня PUBLIC_SWITCHES"
+    [[ -f $ETC/api-public.env ]] || { log "unset-public: $name не задан"; exit 0; }
+    tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+    { grep -v "^$name=" "$ETC/api-public.env" || true; } > "$tmp"
+    install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
+    log "unset-public: $name снят"
+    echo "служба API увидит изменение после перезапуска (start-api), таймеры при следующем запуске" ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
   backup-protect) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" protect-check ;;

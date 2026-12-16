@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Фильтр журнала (stdin -> stdout) для workflow, которые печатают ответ сервера. Репозиторий публичный (Issue 180):
 # убирает то, что идентифицирует людей и сервер, даже если на сервере стоит старая версия echo-ctl.
-#  - раздел «несекретные настройки»: строки NAME=значение -> «NAME: задан» (для ECHO_SIGNUP остается режим allowlist/closed, для ECHO_GOOGLE_SCOPES значение gsc или gsc,ga4, для ECHO_ADMIN_INVITE_MAIL on или off: они не секретные);
+#  - раздел «несекретные настройки»: строки NAME=значение -> «NAME: задан» (для ECHO_SIGNUP остается режим allowlist/closed,
+#    для выключателей из перечня PUBLIC_SWITCHES ниже значение, если оно допустимо по правилу перечня: они не секретные);
 #    остальные непустые строки раздела (комментарии, продолжения через «\», нестандартный вид) -> «(строка скрыта)»:
 #    раздел закрыт по умолчанию, проходят только известные строки новой версии echo-ctl (счетчики и режим);
 #  - раздел «окружение (только имена)»: строка «владелец:группа режим файл.env: ИМЯ ИМЯ» проходит, но из имен остаются
@@ -11,7 +12,22 @@
 #  - «... may run the following commands on <хост>:» и «Matching Defaults entries for X on <хост>:» -> без имени хоста.
 # Это страховка, а не доказательство отсутствия утечек: новые виды данных нужно добавлять сюда и в echo-ctl.
 set -euo pipefail
-awk '
+# Тот же перечень, что в ops/echo-ctl, буква в букву (сверяет ops/test-echo-ctl-set-public.sh): имя и правило значения.
+# shellcheck disable=SC2016
+# BEGIN PUBLIC_SWITCHES
+PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
+ECHO_AI_PROBE_MODE off
+ECHO_BLOG_CNAME on|off
+ECHO_BLOG_IP (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])
+ECHO_CONSENT_VERSION 20[0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])
+ECHO_DNS_RESOLVERS (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?
+ECHO_EMAIL_LOGIN on|off
+ECHO_GOOGLE_SCOPES gsc|gsc,ga4
+ECHO_INDEXNOW 1|0
+ECHO_SITE_AUTO_PLAN on|off'
+# END PUBLIC_SWITCHES
+awk -v switches="$PUBLIC_SWITCHES" '
+  BEGIN { k = split(switches, L, "\n"); for (i = 1; i <= k; i++) { split(L[i], p, " "); rule[p[1]] = "^(" p[2] ")$" } }
   /^== / { sec = ($0 ~ /^== несекретные настройки/) ? 1 : 0; env = ($0 ~ /^== окружение/) ? 1 : 0 }
   env && !/^== / && /[^[:space:]]/ {
     if ($0 ~ /^нет (api|api-public|token|database|publisher|backup)\.env$/) { print; next }
@@ -32,18 +48,18 @@ awk '
     gsub(/[[:space:]]+/, "", n)
     gsub(/^[[:space:]"\x27]+|[[:space:]"\x27]+$/, "", v)
     if (n == "ECHO_SIGNUP" && (v == "allowlist" || v == "closed")) print n ": " v
-    else if (n == "ECHO_GOOGLE_SCOPES" && (v == "gsc" || v == "gsc,ga4")) print n ": " v
-    else if (n == "ECHO_ADMIN_INVITE_MAIL" && (v == "on" || v == "off")) print n ": " v
+    else if ((n in rule) && v ~ rule[n]) print n ": " v
     else print n ": задан"
     next
   }
   sec && !/^== / && /[^[:space:]]/ {
     if ($0 ~ /^ECHO_SIGNUP: (allowlist|closed|не задан)$/ || $0 ~ /^ECHO_SIGNUP_ALLOWLIST: (не задан|задан, записей: [0-9]+)$/ \
-        || $0 ~ /^ECHO_GOOGLE_SCOPES: (gsc|gsc,ga4|не задан)$/ || $0 ~ /^ECHO_ADMIN_INVITE_MAIL: (on|off|не задан)$/ \
         || $0 ~ /^прочих строк: [0-9]+$/ || $0 ~ /^нет$/) print
     else if ($0 ~ /^ECHO_SIGNUP: /) print "ECHO_SIGNUP: задан"
-    else if ($0 ~ /^ECHO_GOOGLE_SCOPES: /) print "ECHO_GOOGLE_SCOPES: задан"
-    else if ($0 ~ /^ECHO_ADMIN_INVITE_MAIL: /) print "ECHO_ADMIN_INVITE_MAIL: задан"
+    else if (match($0, /^ECHO_[A-Z0-9_]+: /) && (substr($0, 1, RLENGTH - 2) in rule)) {
+      n = substr($0, 1, RLENGTH - 2); v = substr($0, RLENGTH + 1)
+      if (v == "не задан" || v ~ rule[n]) print n ": " v; else print n ": задан"
+    }
     else print "(строка скрыта)"
     next
   }

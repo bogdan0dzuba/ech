@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -20,14 +20,18 @@ on:
         type: string
         required: false
       public_name:
-        description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES или ECHO_ADMIN_INVITE_MAIL (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
+        description: 'set-public, unset-public: ECHO_SIGNUP или выключатель из перечня PUBLIC_SWITCHES (ops/echo-ctl; логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL]
+        options: [ECHO_SIGNUP, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_BLOG_IP, ECHO_CONSENT_VERSION, ECHO_DNS_RESOLVERS, ECHO_EMAIL_LOGIN, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_SITE_AUTO_PLAN]
         required: false
       public_value:
-        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4; для ECHO_ADMIN_INVITE_MAIL on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW 1 или 0; ECHO_AI_PROBE_MODE только off; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
-        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off']
+        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', '1', '0']
+        required: false
+      public_text:
+        description: 'set-public только для ECHO_BLOG_IP (IPv4), ECHO_DNS_RESOLVERS (до 4 IPv4 через запятую) и ECHO_CONSENT_VERSION (ГГГГ-ММ-ДД): только цифры, точки, запятые и дефисы; значение видно в публичном журнале'
+        type: string
         required: false
 
 permissions:
@@ -50,6 +54,7 @@ jobs:
       PUBLIC_NAME: ${{ inputs.public_name }}
       RESTORED_DB: ${{ inputs.restored_db }}
       PUBLIC_VALUE: ${{ inputs.public_value }}
+      PUBLIC_TEXT: ${{ inputs.public_text }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,14 +114,21 @@ jobs:
             # разовый запуск проверки токенов и сбора чисел (Issue 511): ждет итог до 10 минут; в журнал идут Result, ExecMainStatus, строка «итог:» проверки токенов со счетчиками и по одной строке сборщиков чисел (Метрика, Вебмастер, Google, результаты статей): только закрытые коды и числа, решение 133; повторяет оповещения о сбоях и тратит суточные лимиты сборщиков: не по расписанию
             token-health-run) ssh $SSH_OPTS echo "$ctl token-health-run" ;;
             set-public)
-              # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root
+              # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root.
+              # Здесь только грубый отбор формы, точное правило значения проверяет echo-ctl по перечню PUBLIC_SWITCHES (Issue 636).
               case "$PUBLIC_NAME" in
                 ECHO_SIGNUP) [[ "$PUBLIC_VALUE" == allowlist || "$PUBLIC_VALUE" == closed ]] || { echo "::error::ECHO_SIGNUP: только allowlist или closed"; exit 1; } ;;
-                ECHO_GOOGLE_SCOPES) [[ "$PUBLIC_VALUE" == gsc || "$PUBLIC_VALUE" == gsc,ga4 ]] || { echo "::error::ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4"; exit 1; } ;;
-                ECHO_ADMIN_INVITE_MAIL) [[ "$PUBLIC_VALUE" == on || "$PUBLIC_VALUE" == off ]] || { echo "::error::ECHO_ADMIN_INVITE_MAIL: только on или off"; exit 1; } ;;
-                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES и ECHO_ADMIN_INVITE_MAIL; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
+                ECHO_BLOG_IP|ECHO_DNS_RESOLVERS|ECHO_CONSENT_VERSION)
+                  [[ "$PUBLIC_TEXT" =~ ^[0-9.,-]{1,80}$ ]] || { echo "::error::$PUBLIC_NAME: значение в public_text (цифры, точки, запятые, дефисы)"; exit 1; }
+                  PUBLIC_VALUE=$PUBLIC_TEXT ;;
+                ECHO_*) [[ -z "$PUBLIC_TEXT" ]] || { echo "::error::$PUBLIC_NAME: значение выбирается в public_value, public_text оставьте пустым"; exit 1; } ;;
+                *) echo "::error::через workflow задаются только ECHO_SIGNUP и выключатели из перечня; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
               esac
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
+            # снять выключатель из перечня (служба возьмет значение по умолчанию из кода); ECHO_SIGNUP не снимается
+            unset-public)
+              [[ "$PUBLIC_NAME" =~ ^ECHO_[A-Z0-9_]+$ && "$PUBLIC_NAME" != ECHO_SIGNUP ]] || { echo "::error::unset-public: только выключатели из перечня"; exit 1; }
+              ssh $SSH_OPTS echo "$ctl unset-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;
             start-api)     ssh $SSH_OPTS echo "$ctl api-start $REL" ;;
             api-stop)      ssh $SSH_OPTS echo "$ctl api-stop" ;;

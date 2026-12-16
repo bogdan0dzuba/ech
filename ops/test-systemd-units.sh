@@ -12,7 +12,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 command -v systemd-analyze >/dev/null || { echo "нет systemd-analyze"; exit 1; }
 fail=0
 shopt -s nullglob
-units=("$here"/*.service "$here"/*.timer "$here"/systemd/*.service "$here"/systemd/*.timer)
+units=("$here"/*.service "$here"/*.timer "$here"/systemd/*.service "$here"/systemd/*.timer "$here"/systemd/*.socket)
 shopt -u nullglob
 [[ ${#units[@]} -ge 11 && -e "$here/echo-api.service" && -e "$here/systemd/echo-notify.service" ]] || { echo "ОШИБКА: список unit-файлов неполон (${#units[@]})"; exit 1; }
 for u in "${units[@]}"; do
@@ -70,5 +70,24 @@ for u in "${units[@]}"; do
     echo "ОШИБКА: комментарий в конце строки параметра в $(basename "$u"):"; grep -nE '^[A-Za-z]+=.*[[:space:]]#' "$u" | sed 's/^/  /'; fail=1
   fi
 done
+# Адрес журнала роботов держит сокет systemd всегда (приемка PR 684 на 7844742): без держателя при остановленной службе
+# Caddy пишет записи журнала целиком в stderr (journald). Сокет на том же адресе, что вывод журнала в Caddyfile, с [Install];
+# служба требует сокет и не имеет условий запуска (при невыполненном условии сокет срабатывал бы до предела и закрылся).
+ab="$here/systemd/echo-ai-bots.service"; abs="$here/systemd/echo-ai-bots.socket"
+caddy_addr=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$here/Caddyfile" | head -n1)
+sock_addr=$(sed -n 's/^ListenDatagram=//p' "$abs" 2>/dev/null | head -n1)
+if [[ -z $caddy_addr || $caddy_addr != "$sock_addr" ]]; then
+  echo "ОШИБКА: адрес журнала роботов в Caddyfile (${caddy_addr:-нет}) не держит echo-ai-bots.socket (ListenDatagram=${sock_addr:-нет})"; fail=1
+fi
+if ! awk '/^[[:space:]]*\[/ { sec = $0 } sec ~ /^\[Install\]/ && /^WantedBy=sockets\.target/ { f = 1 } END { exit !f }' "$abs" 2>/dev/null; then
+  echo "ОШИБКА: у echo-ai-bots.socket нет [Install] WantedBy=sockets.target: после перезагрузки адрес не занят"; fail=1
+fi
+grep -q '^Requires=echo-ai-bots.socket' "$ab" || { echo "ОШИБКА: echo-ai-bots.service не требует echo-ai-bots.socket"; fail=1; }
+if grep -nE '^(Condition|Assert)[A-Za-z]*=' "$ab"; then
+  echo "ОШИБКА: у echo-ai-bots.service условия запуска: запущенная сокетом служба не читала бы его, сокет закрылся бы после предела срабатываний"; fail=1
+fi
+if grep -nE '^(WorkingDirectory|EnvironmentFile)=[^-]' "$ab"; then
+  echo "ОШИБКА: у echo-ai-bots.service обязательный каталог или файл окружения: до выката служба падала бы на старте"; fail=1
+fi
 (( fail == 0 )) && echo "unit-файлы разбираются без ошибок"
 exit $fail

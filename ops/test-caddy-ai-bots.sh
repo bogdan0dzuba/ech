@@ -10,7 +10,11 @@
 #    датаграммы (в том числе EMSGSIZE больше 65 507 байт) сбрасывает запись целиком в stderr; поэтому проверяются
 #    запросы роботов с заголовком 16 КБ из байтов 0x80, путем, именем, методом и строкой агента предельной длины, дважды
 #    за 10 секунд, при работающей и при остановленной службе (приемка PR 684, Б1);
-# 4) после возврата службы записи снова доходят.
+# 4) служба остановлена, адрес держит сокет systemd (echo-ai-bots.socket: занят, никто не читает): поток запросов роботов
+#    в 64 соединения не дает записей в общем журнале Caddy. Без держателя ядро отвечает отказом (ECONNREFUSED), и Caddy
+#    при параллельных запросах пишет записи целиком в stderr (приемка PR 684 на 7844742); тест проверяет и это: тот же
+#    поток без держателя обязан дать утечку, иначе поток слишком слаб и проверка 4 ничего не доказывает;
+# 5) после возврата службы записи снова доходят.
 # Запуск: CADDY=/путь/к/caddy ops/test-caddy-ai-bots.sh (без CADDY берется caddy из PATH). Права root не нужны.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -128,10 +132,49 @@ attack
 sleep 1
 kill "$lpid"; wait "$lpid" 2>/dev/null || true; lpid=''
 
-# Фаза 2: служба остановлена (датаграммы некому принять): поток обычных запросов и запросы предельного размера
+flood() {  # поток запросов робота в $1 соединений по $2 запроса
+  python3 -I - "$port" "$1" "$2" <<'PY'
+import socket, sys, threading
+port, conns, n = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+def worker(k):
+    for i in range(n):
+        try:
+            s = socket.create_connection(("127.0.0.1", port))
+            s.sendall(b"GET /flood-%d-%d HTTP/1.1\r\nHost: blog.example.ru\r\nUser-Agent: Mozilla/5.0 (compatible; GPTBot/1.2)\r\n"
+                      b"Connection: close\r\n\r\n" % (k, i))
+            s.recv(100)
+            s.close()
+        except OSError:
+            pass
+ts = [threading.Thread(target=worker, args=(k,)) for k in range(conns)]
+for t in ts:
+    t.start()
+for t in ts:
+    t.join()
+PY
+}
+holder() {  # держатель адреса как echo-ai-bots.socket: сокет занят, датаграммы никто не читает
+  python3 -I -c '
+import signal, socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", int(sys.argv[1]))); signal.pause()
+' "$uport" &
+  lpid=$!
+  sleep 0.5
+}
+
+# Фаза 2: служба остановлена, адрес держит сокет (так на сервере): поток обычных и параллельных запросов, предельные
+holder
 for i in $(seq 1 120); do curl -s -o /dev/null -A "Mozilla/5.0 (compatible; GPTBot/1.2)" -H 'Host: blog.example.ru' "$base/down-$i"; done
-seq 1 40 | xargs -P 20 -I{} curl -s -o /dev/null -A "Mozilla/5.0 (compatible; GPTBot/1.2)" -H 'Host: blog.example.ru' "$base/down-p{}"
+flood 64 20
 attack
+sleep 1
+kill "$lpid"; wait "$lpid" 2>/dev/null || true; lpid=''
+held_end=$(wc -c < "$work/caddy.txt")
+# Фаза 2б: без держателя (сокет systemd не поднят): тот же поток должен дать утечку, иначе проверка фазы 2 слаба.
+# Только обычные запросы робота к тестовому пути, записи после held_end в проверку чистоты не входят.
+flood 64 20
+sleep 1
+bare_end=$(wc -c < "$work/caddy.txt")
 # Фаза 3: служба снова работает: записи снова доходят
 listen "$work/got3.jsonl"
 curl -s -o /dev/null -A "Mozilla/5.0 (compatible; ClaudeBot/1.0)" -H 'Host: blog.example.ru' "$base/after-restart"
@@ -157,7 +200,18 @@ gotbig=$(grep -c . "$work/gotbig.jsonl" || true)
 maxlen=$(awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' "$work/gotbig.jsonl")
 (( maxlen <= 12000 )) || bad "запись предельного размера $maxlen знаков: граница записи не держится"
 grep -q 'xxxxxxxxxx' "$work/gotbig.jsonl" && bad "строка агента длиннее 512 знаков попала в журнал"
-grep -qi 'statya-\|down-\|after-restart\|human-\|HUMANSECRET\|bot/1\.\|remote_ip\|GPTBot' "$work/caddy.txt" && bad "запись журнала доступа попала в общий журнал Caddy (journald)"
+# Общий журнал Caddy без отрезка фазы 2б (без держателя адреса утечка там ожидается и проверяется отдельно)
+{ head -c "$held_end" "$work/caddy.txt"; tail -c +"$((bare_end + 1))" "$work/caddy.txt"; } > "$work/caddy-clean.txt"
+grep -qi 'statya-\|down-\|flood-\|after-restart\|human-\|HUMANSECRET\|bot/1\.\|remote_ip\|GPTBot' "$work/caddy-clean.txt" && bad "запись журнала доступа попала в общий журнал Caddy (journald)"
+leaked=$(tail -c +"$((held_end + 1))" "$work/caddy.txt" | head -c "$((bare_end - held_end))" | grep -c 'flood-' || true)
+# Гонка в Caddy требует параллельного исполнения: на одном процессоре утечки нет и без держателя (проверено), там
+# доказательная проверка невозможна и только сообщается.
+cpus=$(nproc 2>/dev/null || echo 1)
+if (( cpus < 2 )); then
+  echo "внимание: один процессор, утечка без держателя не воспроизводится ($leaked записей): проверка силы потока пропущена"
+else
+  (( leaked > 0 )) || bad "без держателя адреса поток в 64 соединения не дал утечки в stderr Caddy: поток слишком слаб, проверка с держателем ничего не доказывает"
+fi
 got3=$(grep -c . "$work/got3.jsonl" || true)
 (( got3 >= 1 )) || bad "после возврата службы записи не доходят ($got3)"
 PYTHONPATH="$PWD/../app" python3 - "$work/got1.jsonl" "$work/gotbig.jsonl" "${bots[@]}" <<'PY' || bad "код службы не разобрал записи настоящего Caddy"
@@ -186,5 +240,5 @@ for r in open(sys.argv[2], "rb").read().splitlines():
     if e.get("status") not in (200, 304):
         assert ai_bots.parse_entry(r) is None, "запись с ошибкой не отброшена: %r" % r[:200]
 PY
-if (( fails )); then echo "--- общий журнал Caddy ---"; tail -c 2000 "$work/caddy.txt"; exit 1; fi
-echo "ok: журнал роботов на настоящем Caddy: $got1 роботов разобрано, $gotbig записей предельного размера не больше $maxlen знаков, люди и наши сайты не пишутся, общий журнал чист"
+if (( fails )); then echo "--- общий журнал Caddy (без фазы 2б) ---"; tail -c 2000 "$work/caddy-clean.txt"; exit 1; fi
+echo "ok: журнал роботов на настоящем Caddy: $got1 роботов разобрано, $gotbig записей предельного размера не больше $maxlen знаков, люди и наши сайты не пишутся, общий журнал чист (с держателем адреса); без держателя утечка видна ($leaked записей)"

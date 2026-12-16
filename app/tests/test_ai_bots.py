@@ -1,6 +1,7 @@
 """Роботы нейросетей на блогах клиентов (Issue #611, docs/AI-BOTS.md): разбор журнала Caddy, проверка адреса, агрегаты,
 служба (запись в базу без адресов), срок хранения и вид в кабинете. Сеть и DNS не вызываются."""
 import json
+import os
 import pathlib
 import re
 import socket
@@ -101,6 +102,39 @@ def test_caddyfile_regex_matches_catalog():
     # длинная строка агента не пишется (иначе запись не влезет в датаграмму и уйдет в stderr Caddy)
     assert re.search(r"^\s*@long_ua header_regexp User-Agent \^\.\{513\}\s*$", caddyfile, re.M)
     assert re.search(r"^\s*log_skip @long_ua\s*$", caddyfile, re.M)
+
+
+def test_service_takes_socket_from_systemd(monkeypatch):
+    """Адрес держит echo-ai-bots.socket: служба берет готовый дескриптор (LISTEN_FDS), а не занимает адрес сама."""
+    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    held.bind(("127.0.0.1", 0))
+    addr = held.getsockname()
+    monkeypatch.setattr(ai_bots_service, "SD_LISTEN_FDS_START", held.detach())
+    monkeypatch.setenv("LISTEN_PID", str(os.getpid()))
+    monkeypatch.setenv("LISTEN_FDS", "1")
+    monkeypatch.setenv("ECHO_AI_BOTS_LISTEN", "127.0.0.1:1")  # не используется: дескриптор от systemd важнее
+    got = ai_bots_service.open_socket()
+    try:
+        assert got.getsockname() == addr and got.type == socket.SOCK_DGRAM
+        assert "LISTEN_FDS" not in os.environ  # дочерние процессы дескриптор не наследуют по ошибке
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sender.sendto(b"x", addr)
+        sender.close()
+        got.settimeout(2)
+        assert got.recvfrom(10)[0] == b"x"
+    finally:
+        got.close()
+
+
+def test_service_binds_itself_without_systemd(monkeypatch):
+    monkeypatch.delenv("LISTEN_PID", raising=False)
+    monkeypatch.delenv("LISTEN_FDS", raising=False)
+    monkeypatch.setenv("ECHO_AI_BOTS_LISTEN", "127.0.0.1:0")
+    got = ai_bots_service.open_socket()
+    try:
+        assert got.getsockname()[0] == "127.0.0.1"
+    finally:
+        got.close()
 
 
 def test_service_unit_is_installable():

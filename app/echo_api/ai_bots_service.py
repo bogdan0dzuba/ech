@@ -235,6 +235,31 @@ def _release(link: str) -> str | None:
         return None
 
 
+FAIL_PAUSE_SEC = 10
+SD_LISTEN_FDS_START = 3  # первый дескриптор, который передает systemd (sd_listen_fds)
+
+
+def open_socket() -> socket.socket:
+    """Сокет приема: готовый от systemd (echo-ai-bots.socket, LISTEN_FDS), иначе свой на ECHO_AI_BOTS_LISTEN.
+
+    На сервере адрес держит echo-ai-bots.socket всегда, даже когда служба остановлена: датаграммы Caddy тогда копятся
+    в буфере сокета или молча отбрасываются ядром. Без держателя ядро отвечает на датаграмму отказом (ECONNREFUSED), и
+    Caddy при параллельных запросах пишет запись журнала целиком в свой stderr, то есть в journald (приемка PR 684).
+    """
+    if os.getenv("LISTEN_PID") == str(os.getpid()) and os.getenv("LISTEN_FDS") == "1":
+        for k in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"):
+            os.environ.pop(k, None)
+        sock = socket.socket(fileno=SD_LISTEN_FDS_START)
+        if sock.type != socket.SOCK_DGRAM:
+            raise RuntimeError("сокет от systemd не UDP")
+        return sock
+    host, port = _listen_addr()
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    sock.bind((host, port))
+    return sock
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     from echo_api.database import session_factory
@@ -252,12 +277,9 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
-    host, port = _listen_addr()
-    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-    sock.bind((host, port))
+    sock = open_socket()
     sock.settimeout(1.0)
-    log.info("слушаю %s:%d (UDP), источников диапазонов %d", host, port, len(ai_bots.SOURCES))
+    log.info("слушаю %s (UDP), источников диапазонов %d", "%s:%d" % sock.getsockname()[:2], len(ai_bots.SOURCES))
     next_flush = time.monotonic() + FLUSH_SEC
     fresh = [t for t in store.ranges.loaded_at.values()]
     next_ranges = time.monotonic() + (60 if len(fresh) < len(ai_bots.SOURCES) or
@@ -292,5 +314,21 @@ def main() -> int:
     return code
 
 
+def run() -> int:
+    """Сбой не дает частых перезапусков.
+
+    Службу, запущенную сокетом, первая же датаграмма после выхода запускает снова (пауза RestartSec тогда не
+    действует); частые срабатывания закрыли бы сокет systemd и освободили адрес.
+    """
+    try:
+        code = main()
+    except Exception as exc:  # noqa: BLE001 - любой сбой: запись в журнал службы без данных и пауза
+        log.error("сбой службы: %s", type(exc).__name__)
+        code = 1
+    if code:
+        time.sleep(FAIL_PAUSE_SEC)
+    return code
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

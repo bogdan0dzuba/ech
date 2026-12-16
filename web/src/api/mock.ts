@@ -92,6 +92,7 @@ import {
   type PackageView,
   type ServicePlan,
   type GenerationInputPreview,
+  type TopicsInputPreview,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -2391,6 +2392,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(150);
       return new Blob(["демо: архив content/ventprom/ с plan.tsv, site-pages.tsv и brief-public.md"], { type: "application/zip" });
+    },
+    // Вход треда набора тем (Issue #516): в демо бриф одобрен, три страницы сайта.
+    async getClientTopicsInput(): Promise<TopicsInputPreview> {
+      needAdmin();
+      await delay(100);
+      return { slug: "ventprom", blocked: null, brief: { ready: true, approved: true, full_sha: demoAdminStrategy.brief_sha }, pages: 3 };
+    },
+    async exportClientTopicsInput(): Promise<Blob> {
+      needFresh();
+      await delay(150);
+      return new Blob(["демо: архив content/ventprom/ с brief-public.md и site-pages.tsv"], { type: "application/zip" });
     },
     // Решение человека по «нужна проверка» (Issue #624): в демо меняется только отметка решения.
     async reviewClientStrategyTopic(_id: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics> {

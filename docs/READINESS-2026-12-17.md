@@ -46,7 +46,7 @@
 
 ### 2.3 Числа Лиды на сервере (`echo-ctl numbers`, без значений)
 
-| Источник | Состояние на 16.12 23:35 UTC (`numbers` в `server-verify` [49929903558](https://github.com/bogdan0dzuba/ech/actions/runs/49929903558), после `token-health-run` 49928602652) |
+| Источник | Состояние на 16.12 23:17 UTC (`numbers` в `server-verify` [49929903558](https://github.com/bogdan0dzuba/ech/actions/runs/49929903558), после `token-health-run` 49928602652) |
 |---|---|
 | Яндекс, Метрика | собирается (`ok`, 2 из 3 чисел; цели-заявки не отмечены) |
 | Разрез Метрики по источникам | сбой `totals_mismatch` (сумма строк не равна итогу), после PR #765 тоже: #759 |

@@ -101,8 +101,8 @@ test('новое решение: файл docs/decisions/<номер PR>.md пр
 test('файл решения: имя, номер, первая строка', () => {
   assert.match(checkAll(repo({ 'docs/decisions/x.md': '1. a\n' }))[0], /имя файла решения/);
   assert.match(checkAll(repo({ 'docs/decisions/0745.md': '745. a\n' }))[0], /имя файла решения/);
-  assert.match(checkAll(repo(file(745, '746. не тот номер\n')))[0], /первая строка/);
-  assert.match(checkAll(repo(file(745, '\n\nТекст без номера\n')))[0], /первая строка/);
+  assert.match(checkAll(repo(file(745, '746. не тот номер\n')))[0], /файл начинается строкой/);
+  assert.match(checkAll(repo(file(745, '\n\nТекст без номера\n')))[0], /файл начинается строкой/);
   assert.match(checkAll(repo(file(LEGACY_MAX, `${LEGACY_MAX}. a\n`)))[0], /историческая нумерация/);
   assert.match(checkAll(repo(file(2)))[0], /историческая нумерация|уже занят/);
 });
@@ -140,7 +140,7 @@ test('PR: файл решения с номером PR проходит, с чу
 
 test('PR: два новых решения, удаление решения, правка влитого', () => {
   const two = gitRepo({}, { ...file(745), ...file(746) });
-  assert.match(checkPrChanges(two.root, { base: two.base, pr: 745 }).join('\n'), /добавляет 2 файлов решений/);
+  assert.match(checkPrChanges(two.root, { base: two.base, pr: 745 }).join('\n'), /вводит 2 решений/);
   const del = gitRepo(file(700), {}, ['docs/decisions/700.md']);
   assert.match(checkPrChanges(del.root, { base: del.base, pr: 745 })[0], /решение не удаляется/);
   const edit = gitRepo(file(700), file(700, '700. 16.12.2026. Решение, правка.\n'));
@@ -151,7 +151,12 @@ test('PR: DECISIONS.md, новый номер только из ожидающи
   const add = gitRepo({}, { 'docs/DECISIONS.md': OLD + '4. d\n' });
   assert.match(checkPrChanges(add.root, { base: add.base, pr: 745 })[0], /новая строка с номером 4/);
   const pending = gitRepo({}, { 'docs/DECISIONS.md': OLD + '160. d\n' });
-  assert.deepEqual(checkPrChanges(pending.root, { base: pending.base, pr: 745 }), []);
+  assert.deepEqual(checkPrChanges(pending.root, { base: pending.base, pr: 714 }), []);
+  // номер из списка годится только PR, которому он назначен
+  assert.match(checkPrChanges(pending.root, { base: pending.base, pr: 745 })[0], /номер 160 заявлен PR 714, а не этим PR 745/);
+  const high = gitRepo({}, { 'docs/DECISIONS.md': OLD + '164. d\n' });
+  assert.deepEqual(checkPrChanges(high.root, { base: high.base, pr: 727 }), []);
+  assert.match(checkPrChanges(high.root, { base: high.base, pr: 735 })[0], /заявлен PR 727/);
   const edit = gitRepo({}, { 'docs/DECISIONS.md': '1. a\n2. b правка\n3. c\n' });
   assert.deepEqual(checkPrChanges(edit.root, { base: edit.base, pr: 745 }), []);
   const del = gitRepo({}, { 'docs/DECISIONS.md': '1. a\n3. c\n' });
@@ -197,4 +202,46 @@ test('запуск с ECHO_PR_NUMBER и ECHO_DOCS_BASE: чужой номер PR
   assert.match(r.stderr, /номер решения 745, а номер этого PR 746/);
   const ok = spawnSync('node', [SCRIPT, g.root], { encoding: 'utf8', env: { ...env, ECHO_PR_NUMBER: '745' } });
   assert.equal(ok.status, 0);
+});
+
+test('PR: строка списка вместе с файлом решения и несколько строк списка: больше одного решения', () => {
+  const both = gitRepo({}, { 'docs/DECISIONS.md': OLD + '155. d\n', ...file(697) });
+  assert.match(checkPrChanges(both.root, { base: both.base, pr: 697 }).join('\n'), /вводит 2 решений/);
+  const three = gitRepo({}, { 'docs/DECISIONS.md': OLD + '155. d\n156. e\n158. f\n' });
+  const e = checkPrChanges(three.root, { base: three.base, pr: 697 }).join('\n');
+  assert.match(e, /номер 156 заявлен PR 698/);
+  assert.match(e, /номер 158 заявлен PR 700/);
+  assert.match(e, /вводит 3 решений/);
+});
+
+test('PR: удаление решений не скрывается атрибутом -diff и NUL в файле', () => {
+  const many = Array.from({ length: 30 }, (_, i) => `${i + 1}. решение ${i + 1}`).join('\n') + '\n';
+  const cut = '1. решение 1\n';
+  for (const extra of [{ '.gitattributes': 'docs/DECISIONS.md -diff\n' }, { '.gitattributes': 'docs/DECISIONS.md binary\n' }]) {
+    const g = gitRepo({ 'docs/DECISIONS.md': many }, { 'docs/DECISIONS.md': cut, ...extra });
+    const e = checkPrChanges(g.root, { base: g.base, pr: 745 });
+    assert.equal(e.length, 29);
+    assert.match(e[0], /решение 2 удалено/);
+  }
+  const nul = gitRepo({ 'docs/DECISIONS.md': many }, { 'docs/DECISIONS.md': cut + '\u0000' });
+  assert.equal(checkPrChanges(nul.root, { base: nul.base, pr: 745 }).length, 29);
+});
+
+test('PR: переименование файла решения это удаление и добавление, а не тихая замена', () => {
+  // Текст длинный, чтобы git опознал переименование (сходство выше половины), только первая строка отличается номером.
+  const text = '700. 16.12.2026. Решение.\n' + 'Почему: длинное объяснение причины решения, которое одинаково в обоих файлах.\n'.repeat(10);
+  const g = gitRepo(file(700, text), { 'docs/decisions/745.md': text.replace('700.', '745.') }, ['docs/decisions/700.md']);
+  assert.match(checkPrChanges(g.root, { base: g.base, pr: 745 }).join('\n'), /решение не удаляется/);
+});
+
+test('PR: каталог решений другого регистра не обходит проверку', () => {
+  const g = gitRepo({}, { 'docs/Decisions/745.md': '745. a\n' });
+  assert.match(checkAll(g.root).join('\n'), /каталог решений называется docs\/decisions/);
+  assert.match(checkPrChanges(g.root, { base: g.base, pr: 746 }).join('\n'), /номер решения 745, а номер этого PR 746/);
+});
+
+test('файл решения: пустые строки перед номером и вторая строка с номером падают, пустые строки в конце допустимы', () => {
+  assert.match(checkAll(repo(file(745, '\n745. a\n')))[0], /без пустых строк перед ней/);
+  assert.match(checkAll(repo(file(745, '745. a\n746. b\n')))[0], /строка начинается с номера и точки/);
+  assert.deepEqual(checkAll(repo(file(745, '745. a\n\nвторой абзац (1) и (2)\n\n'))), []);
 });

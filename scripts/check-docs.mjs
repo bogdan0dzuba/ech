@@ -76,11 +76,24 @@ export function checkAgentsSize(root) {
 // До LEGACY_MAX включительно решения идут по порядку в docs/DECISIONS.md (историческая нумерация, не меняется).
 // Новое решение лежит отдельным файлом docs/decisions/<номер PR>.md: номер PR уникален в GitHub, очереди номеров нет,
 // два PR не правят один файл, поэтому не конфликтуют и не перенумеровываются.
-export const LEGACY_MAX = 163;
-// Номера старой нумерации, которые на момент правила (16.12.2026) заняты открытыми PR: их можно добавить в DECISIONS.md.
-// Номер, влитый в main, из списка не убирают (дубль ловит проверка уникальности); не влитый и закрытый убрать.
-export const LEGACY_PENDING = new Set([155, 156, 158, 160, 161, 162, 163]);
+export const LEGACY_MAX = 165;
+// Номера старой нумерации, заявленные на 16.12.2026 открытыми PR: номер -> номера PR, которым он разрешен (до слияния).
+// Чужому PR номер из списка не годится. Влитый номер из списка не убирают (дубль ловит проверка уникальности);
+// закрытый без слияния PR убирают. Спор за номер (163 у трех PR) проигрывает сливаемый позже: он переносит строку в файл.
+export const LEGACY_PENDING = new Map([
+  [155, [697]], [156, [698]], [158, [700]], [160, [714]], [161, [717]], [162, [718]],
+  [163, [726, 732, 734]], [164, [727]], [165, [735]],
+]);
 const DECISION_DIR = join('docs', 'decisions');
+
+function numbersOf(text) {
+  const nums = [];
+  text.split('\n').forEach((l, i) => {
+    const m = /^(\d+)\.\s/.exec(l);
+    if (m) nums.push([Number(m[1]), i + 1]);
+  });
+  return nums;
+}
 
 function legacyNumbers(root) {
   const p = join(root, 'docs', 'DECISIONS.md');
@@ -118,8 +131,17 @@ export function checkDecisions(root) {
     const n = Number(m[1]);
     if (n <= LEGACY_MAX) errors.push(`${file}: номера до ${LEGACY_MAX} занимает историческая нумерация DECISIONS.md, номер файла это номер PR`);
     if (seen.has(n)) errors.push(`${file}: номер решения ${n} уже занят строкой ${seen.get(n)} в docs/DECISIONS.md`);
-    const first = readFileSync(join(root, DECISION_DIR, name), 'utf8').split('\n').find((l) => l.trim() !== '') ?? '';
-    if (!new RegExp(`^${n}\\.\\s`).test(first)) errors.push(`${file}:1: первая строка файла начинается с «${n}. » (дата, текст решения), как строка DECISIONS.md`);
+    const lines = readFileSync(join(root, DECISION_DIR, name), 'utf8').split('\n');
+    if (!new RegExp(`^${n}\\.\\s`).test(lines[0] ?? '')) errors.push(`${file}:1: файл начинается строкой «${n}. » (дата, текст решения), как строка DECISIONS.md, без пустых строк перед ней`);
+    lines.forEach((l, i) => {
+      if (i > 0 && /^\d+\.\s/.test(l)) errors.push(`${file}:${i + 1}: строка начинается с номера и точки: номера решений ищут по таким строкам, в тексте решения пишите (1), (2)`);
+    });
+  }
+  const docs = join(root, 'docs');
+  if (existsSync(docs)) {
+    for (const d of readdirSync(docs)) {
+      if (d.toLowerCase() === 'decisions' && d !== 'decisions') errors.push(`docs/${d}: каталог решений называется docs/decisions (регистр важен для проверок)`);
+    }
   }
   return errors;
 }
@@ -137,38 +159,46 @@ export function decisionGaps(root) {
 }
 
 // Проверка изменений PR по git (только в CI на pull_request; база это первый родитель слияния PR с main):
-// новое решение это ровно один новый файл docs/decisions/<номер этого PR>.md; в DECISIONS.md можно добавить только
-// номера из LEGACY_PENDING; влитые решения не удаляются и не переименовываются (правка текста допустима).
-export function checkPrChanges(root, { base, pr, git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }) }) {
+// новое решение это ровно один новый файл docs/decisions/<номер этого PR>.md (или, пока номер заявлен, одна строка
+// DECISIONS.md с номером из LEGACY_PENDING для этого PR); влитые решения не удаляются и не меняют номер (правка текста
+// допустима). Номера сравниваются по содержимому файла в базе и в HEAD (git show), а не по разбору патча: атрибуты
+// `-diff`, `binary` и NUL в файле патч скрывают.
+export function checkPrChanges(root, { base, pr, git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }) }) {
   const errors = [];
   let status;
-  let patch;
+  let before;
+  let after;
+  const show = (rev) => {
+    try { return git(['show', `${rev}:docs/DECISIONS.md`]); } catch { return ''; }
+  };
   try {
-    status = git(['diff', '--name-status', '--no-renames', base, 'HEAD', '--', DECISION_DIR]);
-    patch = git(['diff', '-U0', '--no-color', base, 'HEAD', '--', 'docs/DECISIONS.md']);
+    status = git(['diff', '--name-status', '--no-renames', base, 'HEAD', '--', 'docs']);
   } catch (e) {
     return [`не удалось сравнить с базой ${base}: ${String(e.message ?? e).split('\n')[0]} (в CI нужен fetch-depth: 2)`];
   }
+  before = new Set(numbersOf(show(base)).map(([n]) => n));
+  after = new Set(numbersOf(show('HEAD')).map(([n]) => n));
   const added = [];
   for (const l of status.split('\n').filter(Boolean)) {
     const [st, path] = l.split('\t');
+    if (!/^docs\/decisions\//i.test(path)) continue;
     if (st === 'D') errors.push(`${path}: решение не удаляется; отмена и замена это новое решение со ссылкой на старое`);
     if (st === 'A') added.push(path);
   }
   for (const path of added) {
-    const m = /^docs\/decisions\/(\d+)\.md$/.exec(path);
+    const m = /^docs\/decisions\/(\d+)\.md$/i.exec(path);
     if (m && Number(m[1]) !== Number(pr)) errors.push(`${path}: номер решения ${m[1]}, а номер этого PR ${pr}: файл называется по номеру PR`);
   }
-  if (added.length > 1) errors.push(`PR добавляет ${added.length} файлов решений (${added.join(', ')}): одно решение на PR, остальное пунктами того же решения`);
-  const plus = new Set();
-  const minus = new Set();
-  for (const l of patch.split('\n')) {
-    const m = /^([+-])(\d+)\.\s/.exec(l);
-    if (m) (m[1] === '+' ? plus : minus).add(Number(m[2]));
+  const fresh = [...after].filter((n) => !before.has(n)).sort((a, b) => a - b);
+  const lost = [...before].filter((n) => !after.has(n)).sort((a, b) => a - b);
+  for (const n of lost) errors.push(`docs/DECISIONS.md: решение ${n} удалено или перенумеровано: влитые решения не меняют номер`);
+  for (const n of fresh) {
+    const owners = LEGACY_PENDING.get(n);
+    if (!owners) errors.push(`docs/DECISIONS.md: новая строка с номером ${n}: новое решение это файл docs/decisions/${pr}.md`);
+    else if (!owners.includes(Number(pr))) errors.push(`docs/DECISIONS.md: номер ${n} заявлен PR ${owners.join(', ')}, а не этим PR ${pr}`);
   }
-  for (const n of minus) if (!plus.has(n)) errors.push(`docs/DECISIONS.md: решение ${n} удалено или перенумеровано: влитые решения не меняют номер`);
-  for (const n of plus) {
-    if (!minus.has(n) && !LEGACY_PENDING.has(n)) errors.push(`docs/DECISIONS.md: новая строка с номером ${n}: новое решение это файл docs/decisions/${pr}.md`);
+  if (added.length + fresh.length > 1) {
+    errors.push(`PR вводит ${added.length + fresh.length} решений (${[...added, ...fresh.map((n) => `строка ${n}`)].join(', ')}): одно решение на PR, остальное пунктами того же решения`);
   }
   return errors;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Connection, Me } from "./api/types";
+import type { Connection, Me, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { computeSteps, needsYandexHint } from "./setup";
+import { computeSteps, needsYandexHint, type WordPressLoad } from "./setup";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -56,7 +56,6 @@ describe("шаги запуска", () => {
     expect(get(me, "metrika").note).toContain("отозван");
   });
   it("шаги, о которых сервер не сообщает, не считаются ни сделанными, ни оставшимися", () => {
-    expect(get(base, "access").state).toBe("unknown");
     expect(get(base, "brief", null).state).toBe("unknown");
   });
   it("вход по почте: шаг входа готов, в заметке почта, а не логин Яндекса", () => {
@@ -176,7 +175,7 @@ describe("шаги запуска: пропущенное клиентом (Issu
     const m = steps(base).find((s) => s.id === "metrika")!;
     expect(m.state).toBe("skipped");
     expect(m.note).toMatch(/можно подключить позже/);
-    expect(steps(base).filter((s) => s.state === "todo").map((s) => s.id)).toEqual(["site", "brief"]);
+    expect(steps(base).filter((s) => s.state === "todo").map((s) => s.id)).toEqual(["site", "access", "brief"]);
   });
   it("порядок любой: бриф и сайт не зависят от подключений и не блокируются пропуском", () => {
     const all = steps(base, false);
@@ -216,12 +215,48 @@ describe("шаг «Доступ» у сайта не на WordPress: состо�
     expect(step(tilda, blog("not_configured")).state).toBe("todo");
     expect(step(tilda, blog("disabled")).state).toBe("todo");
     expect(step(tilda, blog("not_configured"), new Set(["blog"])).state).toBe("skipped");
-    expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("todo");
+    // Как строка «Блог» на «Подключениях» (withSkip, Issue #568): пропуск прячет «ждет подтверждения», а «блог не запускается» нет.
+    expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("skipped");
+    expect(step(tilda, blog("blocked"), new Set(["blog"])).state).toBe("attention");
+    expect(step(tilda, { status: "failed" }, new Set(["blog"])).state).toBe("skipped");
+    expect(step(tilda, { status: "loading" }, new Set(["blog"])).state).toBe("unknown");
     // пометка прежней версии («access») у сайта не на WordPress тоже пропуск блога
     expect(step(tilda, blog("not_configured"), new Set(["access"])).state).toBe("skipped");
   });
   it("WordPress и сайт без адреса: прежний шаг про доступ", () => {
     expect(step({ ...tilda, site: { ...tilda.site, engine: "wordpress" as const } }).title).toBe("Доступ к сайту для публикации");
     expect(step(base).title).toBe("Доступ к сайту для публикации");
+  });
+});
+
+describe("шаг «Доступ» у WordPress по ответу сервера (Issue #568)", () => {
+  const wpMe: Me = { ...base, site: { url: "https://lida.example", engine: "wordpress", metrika_counter_id: "1", webmaster_host_id: "h" } };
+  const ready = (status: WordPressAccess["status"]) => ({ status: "ready" as const, data: { status } as WordPressAccess });
+  const access = (wordpress?: WordPressLoad, skipped?: ReadonlySet<string>) => computeSteps(wpMe, { briefFilled: true, wordpress, skipped }).find((s) => s.id === "access")!;
+  it("пароль не выдан: «не сделано» и сказано, что статьи без него не выйдут, а не «нет данных»", () => {
+    const s = access(ready("not_connected"));
+    expect(s.state).toBe("todo");
+    expect(s.note).toMatch(/без него статьи на сайт не выйдут/);
+  });
+  it("выдан: сделано; перестал работать: нужно действие", () => {
+    expect(access(ready("connected")).state).toBe("done");
+    expect(access(ready("action_required")).state).toBe("attention");
+  });
+  it("ответа нет (не запрашивали, грузится, сбой): нет данных, а не «не выдан»", () => {
+    expect(access(undefined).state).toBe("unknown");
+    expect(access({ status: "loading" }).state).toBe("unknown");
+    expect(access({ status: "failed" }).note).toBe("Состояние доступа получить не удалось");
+  });
+  it("пропущен: «пропущено», но сказано, что статьи не выйдут; сломанный доступ пропуск не прячет", () => {
+    const skipped = new Set(["access"]);
+    expect(access(ready("not_connected"), skipped).state).toBe("skipped");
+    expect(access(ready("not_connected"), skipped).note).toMatch(/не выйдут/);
+    expect(access(ready("action_required"), skipped).state).toBe("attention");
+    // сбой ответа при пропуске: «пропущено», как строка «Подключений», а не «нет данных» рядом с меткой «Пропущено»
+    expect(access({ status: "failed" }, skipped).state).toBe("skipped");
+    expect(access({ status: "loading" }, skipped).state).toBe("unknown");
+  });
+  it("без сайта шаг «не сделано», как строка «Подключений»", () => {
+    expect(computeSteps(base, { briefFilled: true }).find((s) => s.id === "access")!.state).toBe("todo");
   });
 });

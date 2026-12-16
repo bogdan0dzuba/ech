@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { StrategyState, StrategyTopic } from "../api/types";
-import { useSessionOptional } from "../auth/session";
+import { isAdmin, useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
@@ -140,7 +140,7 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
   );
 }
 
-function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: Act }) {
+function Body({ data, owner, team, act }: { data: StrategyState; owner: boolean; team: boolean; act: Act }) {
   const api = useApi();
   const s = data.strategy;
   if (!s) return null;
@@ -185,7 +185,8 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         </ul>
         </div>
       </details>
-      <section className="card stack" data-testid="site-actions">
+      {/* «Что сделать на сайте» это работа команды (план оптимизации в «Работе по сайту»): клиенту во вкладке «План месяца» не показываем */}
+      {team && <section className="card stack" data-testid="site-actions">
         <h3>Что сделать на сайте до статей</h3>
         {r.site_actions.status !== "ok" ? (
           <p className="small muted">Нет данных: {noDataText(r.site_actions.reason)}.</p>
@@ -203,7 +204,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         <Link to="/plan" className="small">
           Открыть «План оптимизации»
         </Link>
-      </section>
+      </section>}
       <section className="stack" data-testid="month-plan">
         <h3>План месяца</h3>
         {r.month_plan.status !== "ok" ? (
@@ -265,6 +266,7 @@ export default function Strategy() {
   const api = useApi();
   const session = useSessionOptional();
   const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
+  const team = !!session && session.state.status === "ready" && (isAdmin(session.state.me.platform_role) || Boolean(session.state.me.support));
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: StrategyState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -336,7 +338,7 @@ export default function Strategy() {
           {data.site !== null && !data.strategy && (
             <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
           )}
-          <Body data={data} owner={owner} act={act} />
+          <Body data={data} owner={owner} team={team} act={act} />
         </div>
       )}
     </>

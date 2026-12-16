@@ -296,6 +296,16 @@ describe("меню клиента: подписи и пункты", () => {
     expect(bar.getByRole("button", { name: "Меню" })).toBeTruthy();
   });
 
+  for (const path of ["/strategy", "/published"]) {
+    it(`мобильная панель: на ${path} подсвечены «Статьи»`, async () => {
+      await show("client", undefined, undefined, path);
+      const bar = within(screen.getByRole("navigation", { name: "Быстрые разделы" }));
+      const link = bar.getByRole("link", { name: "Статьи" });
+      expect(link.className).toContain("active");
+      expect(link.getAttribute("aria-current")).toBe("page");
+    });
+  }
+
   it("«Меню» открывает лист с тем же содержимым и кнопкой аккаунта", async () => {
     const user = userEvent.setup();
     await show("admin");

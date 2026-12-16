@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
-import type { MetricDaySource, MetricPeriod, MetricPeriods, TrafficLine } from "../api/types";
+import { googleAvailable, googleVisible } from "../google";
+import type { MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, TrafficLine } from "../api/types";
+import { MIN_POSITION_IMPRESSIONS, positionComparable } from "../change";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
@@ -12,7 +14,7 @@ import { needsConnectLink } from "./siteHealth";
 import {
   CHART_METRIC_LABEL, blockedText, PERIOD_LABEL, SYSTEM_LABEL, WINDOW_NOTE, chartLines, chartSources, compareCaption, fmtChange, fmtValue, gapsText,
   hasNumbers, indexingLines, lineChangeText, periodNotes, periodRange, tilesFor, trafficBlocked, trafficNotes, windowValue,
-  type ChartMetric, type System, type TileSource,
+  type ChartMetric, type MetricKind, type System, type TileSource,
 } from "./analytics";
 
 type Tab = "overview" | "sources" | "pages" | "indexing";
@@ -53,6 +55,14 @@ function SourceTiles({ t, period }: { t: TileSource; period: MetricPeriod }) {
   return <TilesBody t={t} p={q.data} head={head} />;
 }
 
+/** Изменение в плитке: процент по порогу базы, позиция только при достаточных показах в обоих периодах (решение 163, п. 3). */
+function changeCell(p: MetricPeriods, key: string, kind: MetricKind, ch: MetricChange | undefined): string {
+  if (key === "avg_position" && !positionComparable(windowValue(p.current, "impressions"), windowValue(p.previous, "impressions"))) {
+    return `для сравнения позиции мало показов (нужно от ${MIN_POSITION_IMPRESSIONS} в обоих периодах)`;
+  }
+  return fmtChange(ch, kind, { key, prev: windowValue(p.previous, key), cur: windowValue(p.current, key) });
+}
+
 function TilesBody({ t, p, head }: { t: TileSource; p: MetricPeriods; head: React.ReactNode }) {
   const notes = periodNotes(p);
   const w = p.current;
@@ -83,7 +93,7 @@ function TilesBody({ t, p, head }: { t: TileSource; p: MetricPeriods; head: Reac
                   <div className="small muted">{m.label}</div>
                   <div className="an-val">{fmtValue(v, m.kind)}</div>
                   <div className="small muted" data-role="change">
-                    {p.changes ? `${fmtChange(ch, m.kind)}` : ""}
+                    {p.changes ? changeCell(p, m.key, m.kind, ch) : ""}
                   </div>
                 </div>
               );
@@ -102,14 +112,15 @@ function TilesBody({ t, p, head }: { t: TileSource; p: MetricPeriods; head: Reac
   );
 }
 
-function OverviewChart({ system }: { system: System }) {
+function OverviewChart({ system, google: googleOn }: { system: System; google: boolean }) {
   const api = useApi();
   const [metric, setMetric] = useState<ChartMetric>("clicks");
-  const search = useAsync(() => api.getMetricHistory("search", 13), [api]);
-  const google = useAsync(() => api.getMetricHistory("google_search", 13), [api]);
-  const goals = useAsync(() => api.getMetricHistory("goals", 13), [api]);
+  const search = useAsync<MetricSeries | null>(() => api.getMetricHistory("search", 13), [api]);
+  // Google сервер не предлагает: ряд не запрашиваем и линии нет (иначе тупик «подключите» без кнопки подключения).
+  const google = useAsync<MetricSeries | null>(() => (googleOn ? api.getMetricHistory("google_search", 13) : Promise.resolve(null)), [api, googleOn]);
+  const goals = useAsync<MetricSeries | null>(() => api.getMetricHistory("goals", 13), [api]);
   const states = { search, google_search: google, goals } as const;
-  const need = chartSources(metric, system);
+  const need = chartSources(metric, system).filter((k) => googleOn || k !== "google_search");
   const data = (a: typeof search) => (a.status === "ready" ? a.data : null);
   const lines = chartLines(metric, system, { search: data(search), google: data(google), goals: data(goals) });
   const loading = need.some((k) => states[k].status === "loading");
@@ -125,7 +136,11 @@ function OverviewChart({ system }: { system: System }) {
         <h2 className="an-h">{CHART_METRIC_LABEL[metric]} по датам сбора</h2>
         <Seg label="Показатель графика" value={metric} options={(["clicks", "impressions", "visits"] as ChartMetric[]).map((id) => ({ id, label: CHART_METRIC_LABEL[id] }))} onChange={setMetric} />
       </div>
-      {need.length === 0 && <p className="small">Посещения считает Метрика, у Google такого показателя в ряде нет. Выберите «Все системы» или «Яндекс».</p>}
+      {need.length === 0 && (
+        <p className="small">
+          {metric === "visits" ? "Посещения считает Метрика, у Google такого показателя в ряде нет." : "Ряда Google нет: Search Console сейчас не подключаем."} Выберите «Все системы» или «Яндекс».
+        </p>
+      )}
       {loading && <LoadingBlock rows={3} label="Загружаем график" />}
       {!loading && failed.length > 0 && (
         <ErrorState title="Не удалось загрузить часть ряда" hint={`Не загрузилось: ${failed.map((k) => (k === "search" ? "Яндекс" : k === "google_search" ? "Google" : "Метрика")).join(", ")}.`} onRetry={() => failed.forEach((k) => states[k].retry())} />
@@ -146,15 +161,15 @@ function OverviewChart({ system }: { system: System }) {
   );
 }
 
-function Overview({ period, system }: { period: MetricPeriod; system: System }) {
-  const tiles = tilesFor(system);
+function Overview({ period, system, google }: { period: MetricPeriod; system: System; google: GoogleShown }) {
+  const tiles = tilesFor(system).filter((t) => (t.source === "google_search" ? google.gsc : t.source === "google_traffic" ? google.ga4 : true));
   return (
     <div className="stack-lg">
       <div className="an-tilegrid">
         {tiles.map((t) => <SourceTiles key={t.source} t={t} period={period} />)}
       </div>
-      <OverviewChart system={system} />
-      <p className="small muted">Яндекс и Google показаны отдельно и в одно число не складываются: у них разные способы счета. Позиции и трафик не обещаем.</p>
+      <OverviewChart system={system} google={google.gsc} />
+      <p className="small muted">{google.gsc || google.ga4 ? "Яндекс и Google показаны отдельно и в одно число не складываются: у них разные способы счета. " : ""}Позиции и трафик не обещаем.</p>
     </div>
   );
 }
@@ -272,18 +287,32 @@ function SupportClosed() {
   return <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState>;
 }
 
+/** Что из Google показывать: экран Google есть (googleVisible) и сервис предлагается или уже выдан (googleAvailable). */
+interface GoogleShown {
+  gsc: boolean;
+  ga4: boolean;
+}
+
 export default function Analytics() {
   const session = useSessionOptional();
-  const support = session?.state.status === "ready" && Boolean(session.state.me.support);
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const support = Boolean(me?.support);
+  // без сеанса (отдельный показ экрана) ничего не скрываем
+  const av = me ? googleAvailable(me) : { gsc: true, ga4: true };
+  // режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе
+  const shown: GoogleShown = me && (!googleVisible(me) || support) ? { gsc: false, ga4: false } : av;
+  const anyGoogle = shown.gsc || shown.ga4;
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
   const tab: Tab = isTab(raw) ? raw : "overview";
   const [period, setPeriod] = useState<MetricPeriod>("28");
-  const [system, setSystem] = useState<System>("all");
+  const [picked, setSystem] = useState<System>("all");
+  // без Google переключатель систем не показываем, «Все системы» тогда только Яндекс
+  const system: System = anyGoogle ? picked : "all";
   const go = (id: Tab) => setParams(id === "overview" ? {} : { tab: id }, { replace: true });
   return (
     <>
-      <PageHead title="Аналитика" sub="Числа Яндекса и Google отдельно, у каждого числа источник и дата. Позиции и трафик не обещаем." />
+      <PageHead title="Аналитика" sub={`${anyGoogle ? "Числа Яндекса и Google отдельно" : "Числа Яндекса"}, у каждого числа источник и дата. Позиции и трафик не обещаем.`} />
       <div className="stack-lg">
         <div className="tabs" role="tablist" aria-label="Разделы аналитики">
           {TABS.map((t) => (
@@ -295,11 +324,11 @@ export default function Analytics() {
         {(tab === "overview" || tab === "sources") && (
           <div className="row an-filters">
             <Seg label="Период" value={period} options={PERIOD_OPTIONS} onChange={setPeriod} />
-            {tab === "overview" && <Seg label="Система" value={system} options={SYSTEM_OPTIONS} onChange={setSystem} />}
+            {tab === "overview" && anyGoogle && <Seg label="Система" value={system} options={SYSTEM_OPTIONS} onChange={setSystem} />}
           </div>
         )}
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
-          {tab === "overview" && <Overview period={period} system={system} />}
+          {tab === "overview" && <Overview period={period} system={system} google={shown} />}
           {/* режим поддержки: /api/site/traffic-sources и /api/published/results вне ALLOWED_GET (app/echo_api/support.py),
               сервер ответил бы 403; не запрашиваем и говорим прямо */}
           {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} />)}

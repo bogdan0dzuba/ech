@@ -23,6 +23,8 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
  */
 const GOOGLE_REASON: Record<string, string> = {
   not_collected_yet: "Сбор данных Google идет раз в сутки: первые числа появятся после ближайшего сбора.",
+  // metric_days._baseline: у Google в исходном срезе своего источника нет
+  no_baseline: "Для Google исходного среза нет: в срез до начала работы входят только Яндекс и Метрика, поэтому сравнения нет.",
   unavailable: "Google не ответил при последнем сборе. Прежние числа, если они есть, показаны с датой.",
   scope_missing: "Google не дал доступ к этому сервису при последнем сборе. Если вы сняли доступ, подключите Google заново.",
   app_unavailable: "Сбой на нашей стороне при обращении к Google: мы это видим и исправляем. Ваше подключение не менялось.",

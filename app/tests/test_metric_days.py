@@ -247,6 +247,37 @@ def test_support_mode_sees_no_google_periods(web, db, gw, monkeypatch):
     assert str(3331 * 28) not in json.dumps(seen)
 
 
+def test_support_mode_sees_no_google_previous_when_current_incomplete(web, db, gw, monkeypatch):
+    """Нынешнее окно неполное (сервер отвечает no_data), прошлое полное: числа прошлого периода поддержке не уходят."""
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    pid = petr.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=pid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                gsc_site_url="sc-domain:example.ru"))
+    db.add(Connection(client_id=pid, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+    db.commit()
+    end = today() - timedelta(days=3)
+    put(db, pid, "google_search", end - timedelta(days=55), end,
+        lambda i: {"impressions": 3331, "clicks": 7, "ctr": 0.21, "avg_position": 4.0}, subject="sc-domain:example.ru",
+        skip=(end - timedelta(days=5),))
+    own = periods(petr, "google_search")
+    assert own["status"] != "ok" and own["previous"]["values"]["impressions"] == 3331 * 28
+    assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка периодов"},
+                    headers=H).status_code == 200
+    seen = periods(web, "google_search")
+    assert (seen["current"], seen["previous"], seen["changes"]) == (None, None, None)
+    assert str(3331 * 28) not in json.dumps(seen)
+    hist = web.get("/api/site/health/history", params={"source": "google_search", "weeks": 13})
+    assert hist.status_code == 200 and "3331" not in hist.text
+
+
 # ---- разбор ответов с разрезом по дням ----------------------------------------------------------------------------
 
 def test_metrika_daily_parses_days_and_refuses_garbage():

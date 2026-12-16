@@ -352,10 +352,13 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
 
 
 def hide_google(body: dict) -> dict:
-    """Режим «поддержка»: числа Google за период скрыты (решение 110), остаются статус и причина."""
-    if body.get("source") not in sh.GOOGLE_KEYS or body.get("status") != "ok":
+    """Режим «поддержка»: числа Google за период скрыты (решение 110), остаются статус и причина. Числа убираются при
+    любом статусе: у неполного нынешнего окна (no_data, incomplete_period) в теле остается полный прошлый период."""
+    if body.get("source") not in sh.GOOGLE_KEYS:
         return body
-    return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None)
+    if body.get("status") == "ok":
+        return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None)
+    return dict(body, current=None, previous=None, changes=None)
 
 
 def safe_periods(db: Session, client_id, key: str, period: str) -> dict:

@@ -25,8 +25,16 @@ describe("fmtValue", () => {
 
 describe("fmtChange", () => {
   it("процент со знаком и разница", () => {
-    expect(nbsp(fmtChange({ delta: 345, pct: 12.3 }))).toBe("+12,3 % (+345)");
-    expect(nbsp(fmtChange({ delta: -20, pct: -4 }))).toBe("-4,0 % (-20)");
+    expect(nbsp(fmtChange({ delta: 345, pct: 12.3 }))).toBe("+12,3% (+345)");
+    expect(nbsp(fmtChange({ delta: -20, pct: -4 }))).toBe("−4% (−20)");
+  });
+  it("процент только при базе не меньше MIN_BASE (решение 163, п. 3), как на Главной", () => {
+    expect(nbsp(fmtChange({ delta: 3, pct: 300 }, "int", { key: "clicks", prev: 1, cur: 4 }))).toBe("было 1, стало 4; для процента мало данных");
+    expect(nbsp(fmtChange({ delta: 19, pct: 100 }, "int", { key: "clicks", prev: 19, cur: 38 }))).toMatch(/^было 19,/);
+    expect(nbsp(fmtChange({ delta: 20, pct: 100 }, "int", { key: "clicks", prev: 20, cur: 40 }))).toBe("+100% (+20)");
+    expect(nbsp(fmtChange({ delta: 4, pct: 100 }, "int", { key: "leads", prev: 4, cur: 8 }))).toMatch(/^было 4,/);
+    expect(nbsp(fmtChange({ delta: 5, pct: 100 }, "int", { key: "leads", prev: 5, cur: 10 }))).toBe("+100% (+5)");
+    expect(nbsp(fmtChange({ delta: 10, pct: 50 }, "int", { key: "visits", prev: null, cur: 30 }))).toBe("+10 (без процента)");
   });
   it("нет сравнения: «нет данных», не 0", () => {
     expect(fmtChange(undefined)).toBe("нет данных");
@@ -37,7 +45,7 @@ describe("fmtChange", () => {
     expect(fmtChange({ delta: 3, pct: null })).toBe("+3 (без процента)");
   });
   it("позиция: только разница", () => {
-    expect(fmtChange({ delta: -1.2, pct: null }, "dec")).toBe("-1,20");
+    expect(fmtChange({ delta: -1.2, pct: null }, "dec")).toBe("−1,2");
   });
 });
 
@@ -69,7 +77,7 @@ describe("причины", () => {
     const p = { source: "google_search", status: "ok", reason: null, period: "start", current: { from: "", to: "", days: 30, values: {} }, previous: null, changes: null, compare_reason: "no_baseline" } as unknown as MetricPeriods;
     const n = periodNotes(p);
     expect(n.blocked).toBeNull();
-    expect(n.compare).toMatch(/Исходного среза/);
+    expect(n.compare).toMatch(/[Ии]сходного среза/);
   });
   it("periodNotes: источник закрыт", () => {
     const p = { source: "search", status: "no_data", reason: "too_early", current: null, changes: null } as unknown as MetricPeriods;

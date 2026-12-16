@@ -24,11 +24,17 @@ const PAD = { l: 44, r: 12, t: 10, b: 26 };
 const fmt = (n: number) => n.toLocaleString("ru-RU");
 const dayLabel = (x: string) => (/^\d{4}-\d{2}-\d{2}$/.test(x) ? `${x.slice(8, 10)}.${x.slice(5, 7)}` : x);
 
-/** «Круглый» верх оси: 1, 2, 5 × 10^n, не меньше максимума. */
+/**
+ * «Круглый» верх оси: 2, 4, 5, 10 × 10^n, не меньше максимума и четный, чтобы средняя линия сетки была целым числом
+ * (счетные показатели: при максимуме 1 подписи «0, 1, 2», а не «0, 1, 1»; при максимуме 3 верх 4, а не 5 с серединой 2,5).
+ */
 export function niceMax(max: number): number {
-  if (!(max > 0)) return 1;
+  if (!(max > 2)) return 2;
   const p = 10 ** Math.floor(Math.log10(max));
-  for (const m of [1, 2, 5, 10]) if (m * p >= max) return m * p;
+  for (const m of [1, 2, 4, 5, 10]) {
+    const c = m * p;
+    if (c >= max && c % 2 === 0) return c;
+  }
   return 10 * p;
 }
 

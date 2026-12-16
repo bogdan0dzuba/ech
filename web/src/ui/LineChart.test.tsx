@@ -12,7 +12,13 @@ describe("LineChart", () => {
     expect(container.querySelector("table")?.textContent).toContain("нет данных");
   });
   it("верх оси круглый", () => {
-    expect(niceMax(0)).toBe(1);
+    expect(niceMax(0)).toBe(2);
+    expect(niceMax(1)).toBe(2);
+    expect(niceMax(3)).toBe(4);
+    expect(niceMax(5)).toBe(10);
+    expect(niceMax(40)).toBe(40);
+    // середина оси всегда целая: подписи «0, N/2, N» без повторов и без округления 2,5 до 3
+    for (const m of [1, 2, 3, 5, 7, 9, 11, 33, 130, 999]) expect(Number.isInteger(niceMax(m) / 2)).toBe(true);
     expect(niceMax(7)).toBe(10);
     expect(niceMax(130)).toBe(200);
     expect(niceMax(450)).toBe(500);

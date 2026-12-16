@@ -63,10 +63,18 @@ export function AiBlock({ support }: { support: boolean }) {
       ) : !s ? (
         <BlockLoading rows={1} label="Загружаем замеры нейросетей" />
       ) : s.kind === "ok" ? (
-        <p className="small" data-ai="ok">
-          Упомянули сайт в {s.mentioned} из {s.total} ответов (замер {fmtDate(s.date)}).
-          <span className="muted"> Ответы на общие вопросы о вашей нише; системы с малой выборкой не считаются.</span>
-        </p>
+        <div className="stack" style={{ gap: 4 }} data-ai="ok">
+          <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+            {s.rows.map((r) => (
+              <li key={r.system} data-ai-system={r.system}>
+                {r.title}: упомянули сайт в {r.mentioned} из {r.total} ответов (замер {fmtDate(r.date)})
+              </li>
+            ))}
+          </ul>
+          <p className="small muted" style={{ margin: 0 }}>
+            Ответы с поиском на общие вопросы о вашей нише, по каждой системе отдельно; системы с малой выборкой не считаются.
+          </p>
+        </div>
       ) : s.kind === "no_conclusion" ? (
         <p className="small muted" data-ai="no_conclusion">
           Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало. Результаты появятся после следующего замера.

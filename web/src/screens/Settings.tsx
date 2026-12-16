@@ -272,9 +272,9 @@ export default function Settings() {
       {me.site?.engine === "wordpress" && (
         <section className="card stack" aria-labelledby="edit-h">
           <div className="panel-title">
-            <h2 id="edit-h">Правки сайта</h2>
+            <h2 id="edit-h">Правки наших записей на сайте</h2>
           </div>
-          <p className="small muted">Разрешение нам вносить небольшие правки на сайт: каждую правку вы согласуете, ее можно откатить.</p>
+          <p className="small muted">Разрешение нам исправлять заголовок и краткое описание записей, которые опубликовал Echo AI на вашем сайте WordPress. Каждую правку вы согласуете, ее можно откатить; страницы, меню, тема и плагины не затрагиваются.</p>
           <div>
             <Link className="btn sm" to="/edit">
               Открыть разрешение и правки

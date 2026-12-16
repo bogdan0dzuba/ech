@@ -27,7 +27,7 @@ const win = (values: Record<string, number | null>) => ({ from: "2026-11-18", to
 function ok(source: MetricDaySource, period: MetricPeriod, values: Record<string, number | null>, over: Partial<MetricPeriods> = {}): MetricPeriods {
   return {
     source, title: "", origin: source === "goals" ? "Яндекс Метрика" : source === "search" ? "Яндекс Вебмастер" : "Google Search Console", period, status: "ok", reason: null, metrics: [],
-    current: win(values), previous: win({}), changes: Object.fromEntries(Object.keys(values).map((k) => [k, { delta: 10, pct: 12.5 }])), compare_reason: null, no_control: period === "start" ? true : null,
+    current: win(values), previous: win(Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v === null ? null : Math.round(v / 1.125)]))), changes: Object.fromEntries(Object.keys(values).map((k) => [k, { delta: 10, pct: 12.5 }])), compare_reason: null, no_control: period === "start" ? true : null,
     ...over,
   };
 }
@@ -116,10 +116,10 @@ describe("Главная: результаты продвижения", () => {
     expect(btn.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(btn);
     expect(btn.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("start-note").textContent).toMatch(/в среднем за месяц, к месяцу до начала работы, без контрольного сравнения/);
-    await waitFor(() => expect(tile("ya_clicks")!.textContent).toContain("к месяцу до начала работы"));
+    expect(screen.getByTestId("start-note").textContent).toMatch(/в среднем за месяц, к исходному срезу до начала работы, без контрольного сравнения/);
+    await waitFor(() => expect(tile("ya_clicks")!.textContent).toContain("к исходному срезу до начала работы"));
     expect(tile("ya_clicks")!.textContent).toContain("в среднем за месяц");
-    await waitFor(() => expect(tile("g_clicks")!.textContent).toContain("сравнения нет: точка до начала работы не снята"));
+    await waitFor(() => expect(tile("g_clicks")!.textContent).toContain("сравнения нет: для Google исходного среза нет, в него входят только Яндекс и Метрика"));
     expect(document.body.textContent).not.toMatch(/наш рост|благодаря нам/i);
   });
 
@@ -224,7 +224,7 @@ describe("Главная: пакет, статьи, план, нейросети
     const items = [item("a", 3), item("b", 40), item("c", null, "too_early"), item("d", 0), item("e", 12), item("f", 9), item("g", 5)];
     const titles = items.map((i) => ({ id: i.article_id, slug: i.article_id, title: `Статья ${i.article_id} с очень длинным названием про вентиляцию склада и выбор оборудования`, status: "published", publish_at: null, updated_at: "2026-10-01T00:00:00Z", publish_target: null }));
     await show(base, { listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items }), listArticles: vi.fn().mockResolvedValue(titles) });
-    const list = await screen.findByRole("list", { name: "Статьи по кликам из Google" });
+    const list = await screen.findByRole("list", { name: "Статьи по переходам из Google" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(5);
     expect(rows[0].textContent).toContain("Статья b");
@@ -232,6 +232,16 @@ describe("Главная: пакет, статьи, план, нейросети
     expect(list.textContent).not.toContain("Статья c");
     expect(screen.getByRole("link", { name: "Все вышедшие" }).getAttribute("href")).toBe("/published");
     expect(screen.getByText(/по данным Search Console/)).toBeTruthy();
+  });
+
+  it("лучшие статьи: сервер Google не предлагает, ссылки на подключение Google нет", async () => {
+    const item = { publication_id: "a", article_id: "a", url: "https://ventprom.example/a/", published_on: "2026-10-01", age_days: 70, too_early: false, indexing: { source: "", state: null, checked_at: null }, windows: {} };
+    const api = await show(base, { listPublishedResults: vi.fn().mockResolvedValue({ google: "not_connected", min_age_days: 14, items: [item] }) });
+    const sec = (await screen.findByText("Нет данных: переходы по каждой статье пока не считаются.")).closest("section")!;
+    expect(sec.querySelector('a[href*="step=google"]')).toBeNull();
+    expect(sec.textContent).not.toMatch(/Google/);
+    expect(tile("g_clicks")).toBeFalsy();
+    expect(api.getMetricPeriods).not.toHaveBeenCalledWith("google_search", "28");
   });
 
   it("план: сколько тем и ждет ли согласования; кнопка на /strategy", async () => {
@@ -261,7 +271,13 @@ describe("Главная: пакет, статьи, план, нейросети
       ],
     };
     await show(base, { getAiResults: vi.fn().mockResolvedValue(ai) });
-    expect((await screen.findByText(/Упомянули сайт в/)).textContent).toMatch(/Упомянули сайт в 1 из 2 ответов \(замер 14\.12\.2026\)/);
+    const line = await waitFor(() => {
+      const el = document.querySelector('[data-ai-system="alice"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(line.textContent).toBe("Алиса AI: упомянули сайт в 1 из 2 ответов (замер 14.12.2026)");
+    expect(document.querySelector('[data-ai-system="perplexity"]')).toBeNull();
   });
 
   it("режим поддержки: замеры нейросетей и результаты статей не запрашиваются (сервер ответил бы 403)", async () => {
@@ -271,6 +287,10 @@ describe("Главная: пакет, статьи, план, нейросети
     expect(api.getAiResults).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
     expect(api.getPackage).toHaveBeenCalled();
+    // числа Google поддержке не видны (решение 110): адреса google_* не запрашиваются вовсе
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalled());
+    expect(api.getMetricPeriods.mock.calls.map((c: unknown[]) => c[0])).not.toContain("google_search");
+    expect(api.getMetricHistory.mock.calls.map((c: unknown[]) => c[0])).not.toContain("google_search");
   });
 
   it("участник без прав владельца: план «ждет согласования владельцем проекта»", async () => {

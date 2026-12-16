@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
-import { ApiRequestError, type Api, type Connection, type MetricPeriods, type Site } from "../api/types";
+import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
@@ -79,7 +79,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(tile("search")?.querySelector(".an-val")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     await waitFor(() => expect(tile("search")?.querySelector(".an-val")).toBeTruthy());
-    expect(within(tile("search")).getByText(/в среднем за месяц, к месяцу до начала работы, без контрольного сравнения/)).toBeTruthy();
+    expect(within(tile("search")).getByText(/в среднем за месяц, к исходному срезу до начала работы, без контрольного сравнения/)).toBeTruthy();
   });
 
   it("ответ старого периода не затирает новый", async () => {
@@ -101,6 +101,35 @@ describe("Аналитика", () => {
     show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => { if (s === "search") throw new ApiRequestError("boom", 500); return demoPeriods(state, s, p); }) } });
     await waitFor(() => expect(screen.getByText("Не удалось загрузить числа")).toBeTruthy());
     await waitFor(() => expect(tile("goals")?.querySelector(".an-val")).toBeTruthy());
+  });
+
+  it("позиция сравнивается только при 50 показах в обоих периодах; процент на малой базе не показывается", async () => {
+    const state = st();
+    const small = (s: string, p: MetricPeriod): MetricPeriods => {
+      const d = demoPeriods(state, s as never, p);
+      if (s !== "search") return d;
+      return {
+        ...d,
+        current: { ...d.current!, values: { impressions: 40, clicks: 4, avg_position: 7.5 } },
+        previous: { ...d.previous!, values: { impressions: 60, clicks: 1, avg_position: 9 } },
+        changes: { impressions: { delta: -20, pct: -33.3 }, clicks: { delta: 3, pct: 300 }, avg_position: { delta: -1.5, pct: null } },
+      };
+    };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => small(s, p)) } });
+    await waitFor(() => expect(tile("search")?.querySelector(".an-val")).toBeTruthy());
+    const cell = (k: string) => tile("search").querySelector(`[data-metric="${k}"] [data-role="change"]`)!.textContent;
+    expect(cell("avg_position")).toMatch(/мало показов/);
+    expect(cell("clicks")).toBe("было 1, стало 4; для процента мало данных");
+    expect(cell("impressions")).toMatch(/^было 60,/);
+    expect(tile("search").textContent).not.toMatch(/300/);
+  });
+
+  it("источники: период 90 дней запрашивает 90 дней", async () => {
+    const api = show({ path: "/analytics?tab=sources" });
+    await screen.findByText("Все источники");
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90));
+    expect(api.getTrafficSources).toHaveBeenCalledWith(28);
   });
 
   it("вкладка из ?tab= открывается", async () => {
@@ -167,6 +196,7 @@ describe("Аналитика в режиме поддержки", () => {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
       client: { id: "c", name: "ВентПром", slug: "v" },
       platform_role: "admin",
+      connections: [],
       support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
     } as unknown as Me;
     const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn() };
@@ -186,5 +216,70 @@ describe("Аналитика в режиме поддержки", () => {
     expect(api.getTrafficSources).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
     expect(api.listPublished).not.toHaveBeenCalled();
+  });
+
+  it("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден", async () => {
+    const who = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" },
+      platform_role: "admin",
+      google_available: true,
+      connections: [{ provider: "google", status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], updated_at: null }],
+      support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+    } as unknown as Me;
+    const state = st();
+    const api = {
+      me: vi.fn().mockResolvedValue(who),
+      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+    };
+    render(
+      <MemoryRouter initialEntries={["/analytics"]}>
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <WhenReady />
+          </SessionProvider>
+        </ApiProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(tile("search")?.querySelector(".an-val")).toBeTruthy());
+    expect(api.getMetricPeriods.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
+    expect(api.getMetricHistory.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
+  });
+});
+
+describe("Аналитика: сервер Google не предлагает", () => {
+  it("плиток и ряда Google нет, переключателя систем нет, ряд Google не запрашивается", async () => {
+    const who = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" },
+      platform_role: null,
+      google_available: false,
+      connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
+    } as unknown as Me;
+    const state = st();
+    const api = {
+      me: vi.fn().mockResolvedValue(who),
+      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
+    };
+    render(
+      <MemoryRouter initialEntries={["/analytics"]}>
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <WhenReady />
+          </SessionProvider>
+        </ApiProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(tile("search")?.querySelector(".an-val")).toBeTruthy());
+    expect(tile("google_search")).toBeNull();
+    expect(tile("google_traffic")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Система" })).toBeNull();
+    expect(screen.queryByText(/Google не подключен/)).toBeNull();
+    expect(document.querySelector('a[href*="step=google"]')).toBeNull();
+    expect(api.getMetricPeriods.mock.calls.map((c) => c[0])).not.toContain("google_search");
+    expect(api.getMetricHistory.mock.calls.map((c) => c[0])).not.toContain("google_search");
   });
 });

@@ -1,6 +1,7 @@
 import type { ChartSeries } from "../ui/LineChart";
 import type { HealthStatus, MetricChange, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
 import { reasonByCode, reasonText } from "./siteHealth";
+import { pctAllowed, smallBase, smallBaseText } from "../change";
 
 /** Чистые функции экрана «Аналитика» (B14.13): форматы, причины, сборка рядов графика. Нет данных = «нет данных», не ноль. */
 
@@ -34,7 +35,7 @@ export const TILE_SOURCES: TileSource[] = [
     source: "search", system: "yandex", title: "Поиск Яндекса", origin: "Яндекс Вебмастер",
     metrics: [
       { key: "impressions", label: "Показы", kind: "int" },
-      { key: "clicks", label: "Клики", kind: "int" },
+      { key: "clicks", label: "Переходы", kind: "int" },
       { key: "avg_position", label: "Средняя позиция", kind: "dec", lowerIsBetter: true },
     ],
   },
@@ -50,7 +51,7 @@ export const TILE_SOURCES: TileSource[] = [
     source: "google_search", system: "google", title: "Поиск Google", origin: "Google Search Console",
     metrics: [
       { key: "impressions", label: "Показы", kind: "int" },
-      { key: "clicks", label: "Клики", kind: "int" },
+      { key: "clicks", label: "Переходы", kind: "int" },
       { key: "ctr", label: "CTR", kind: "pct" },
       { key: "avg_position", label: "Средняя позиция", kind: "dec", lowerIsBetter: true },
     ],
@@ -73,15 +74,25 @@ export function fmtValue(v: number | null | undefined, kind: MetricKind = "int")
   return nf(Math.round(v));
 }
 
-const signed = (n: number, digits: number) => `${n > 0 ? "+" : n < 0 ? "-" : ""}${nf(Math.abs(n), digits)}`;
+// знак и процент как на Главной: «−» (минус, не дефис), «%» без пробела, не больше одного знака после запятой
+const signed = (n: number, digits: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString("ru-RU", { maximumFractionDigits: digits })}`;
 
-/** Изменение к прошлому периоду: «+12,3 % (+345)», у позиции и CTR только разница. Нет сравнения = «нет данных». */
-export function fmtChange(c: MetricChange | null | undefined, kind: MetricKind = "int"): string {
+/** База для процента (решение 163, п. 3): показатель, прошлое и нынешнее значение. Без базы процент не показываем. */
+export interface ChangeBase {
+  key: string;
+  prev: number | null | undefined;
+  cur: number | null | undefined;
+}
+
+/** Изменение к прошлому периоду. Нет данных: «нет данных», не ноль. Процент только при базе не меньше MIN_BASE. */
+export function fmtChange(c: MetricChange | null | undefined, kind: MetricKind = "int", base?: ChangeBase): string {
   if (!c || (c.delta === null && c.pct === null)) return NO_DATA;
   if (kind !== "int") return c.delta === null ? NO_DATA : `${signed(c.delta, 2)}${kind === "pct" ? " п. п." : ""}`;
-  if (c.pct !== null && c.delta !== null) return `${signed(c.pct, 1)} % (${signed(c.delta, 0)})`;
-  if (c.pct !== null) return `${signed(c.pct, 1)} %`;
-  // прошлое число было нулем: процент не определен, показываем только разницу (без процента)
+  if (base && smallBase(base.key, base.prev)) return smallBaseText(base.prev, base.cur, (n) => nf(Math.round(n)));
+  const pctOk = c.pct !== null && (!base || pctAllowed(base.key, base.prev));
+  if (pctOk && c.delta !== null) return `${signed(c.pct!, 1)}% (${signed(c.delta, 0)})`;
+  if (pctOk) return `${signed(c.pct!, 1)}%`;
+  // прошлое число было нулем или базы нет: процент не определен, показываем только разницу
   return c.delta === null ? NO_DATA : `${signed(c.delta, 0)} (без процента)`;
 }
 
@@ -99,9 +110,9 @@ export function gapsText(w: MetricWindow | null | undefined): string | null {
   return parts.length ? `Дни без данных: ${parts.join(", ")}. Числа с такими днями показаны как «${NO_DATA}», а не нулем.` : null;
 }
 
-/** Подпись сравнения: для «с начала» это средний месяц к месяцу до начала работы, без контрольной группы. */
+/** Подпись сравнения: для «с начала» это средний месяц к исходному срезу до начала работы, без контрольной группы. */
 export function compareCaption(p: Pick<MetricPeriods, "period" | "no_control" | "previous">): string {
-  if (p.period === "start") return "в среднем за месяц, к месяцу до начала работы, без контрольного сравнения";
+  if (p.period === "start") return "в среднем за месяц, к исходному срезу до начала работы, без контрольного сравнения";
   return p.no_control ? "к прошлому периоду, без контрольного сравнения" : "к прошлому периоду той же длины";
 }
 
@@ -204,7 +215,10 @@ export function trafficBlocked(t: TrafficSources): string | null {
 
 /** Изменение строки источников: визиты и заявки двумя строками. */
 export function lineChangeText(l: TrafficLine): { visits: string; leads: string } {
-  return { visits: fmtChange(l.change?.visits), leads: fmtChange(l.change?.leads) };
+  return {
+    visits: fmtChange(l.change?.visits, "int", { key: "visits", prev: l.previous?.visits, cur: l.visits }),
+    leads: fmtChange(l.change?.leads, "int", { key: "leads", prev: l.previous?.leads, cur: l.leads }),
+  };
 }
 
 export const isClosed = (status: HealthStatus): boolean => status !== "ok";

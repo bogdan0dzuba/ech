@@ -64,19 +64,19 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
   ...over,
 });
 
-const me = (role: "owner" | "member"): Me => ({
+const me = (role: "owner" | "member", platform: Me["platform_role"] = "client"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "Магазин", slug: "m" },
-  platform_role: "client",
+  platform_role: platform,
   membership_role: role,
   admin_sections: [],
   connections: [],
   site: null,
 });
 
-function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "owner") {
+function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "owner", platform: Me["platform_role"] = "client") {
   const api = {
-    me: vi.fn().mockResolvedValue(me(role)),
+    me: vi.fn().mockResolvedValue(me(role, platform)),
     getStrategy: vi.fn().mockResolvedValue(state()),
     buildStrategy: vi.fn().mockResolvedValue(state()),
     rejectStrategyTopic: vi.fn().mockResolvedValue(state()),
@@ -110,7 +110,14 @@ describe("Стратегия продвижения", () => {
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
     expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
-    expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
+    // «Что сделать на сайте» клиенту не показываем: это работа команды
+    expect(screen.queryByTestId("site-actions")).toBeNull();
+  });
+
+  it("команда видит «Что сделать на сайте до статей»", async () => {
+    show({}, "owner", "admin");
+    await screen.findByRole("table", { name: "План месяца" });
+    expect((await screen.findByTestId("site-actions")).textContent).toContain("план оптимизации еще не составлялся");
   });
 
   it("короткий план: страница не по https названа текстом, без ссылки", async () => {

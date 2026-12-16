@@ -5,6 +5,8 @@ import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, MetricPeri
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealth";
+import { systemTitle } from "./screens/aiVisibility";
+import { pctAllowed, smallBase, smallBaseText } from "./change";
 
 // ---------- запуск ----------
 
@@ -58,7 +60,9 @@ export function signed(v: number): string {
 }
 
 export const PERIOD_LABEL: Record<MetricPeriod, string> = { "28": "28 дней", "90": "90 дней", start: "С начала работы" };
-const AGAINST: Record<MetricPeriod, string> = { "28": "к прошлым 28 дням", "90": "к прошлым 90 дням", start: "к месяцу до начала работы" };
+const AGAINST: Record<MetricPeriod, string> = { "28": "к прошлым 28 дням", "90": "к прошлым 90 дням", start: "к исходному срезу до начала работы" };
+
+const BEFORE: Record<MetricPeriod, string> = { "28": "за прошлые 28 дней", "90": "за прошлые 90 дней", start: "в исходном срезе" };
 
 const COMPARE_REASON: Record<string, string> = {
   no_previous_period: "сравнения нет: за прошлый такой же период данных нет",
@@ -66,10 +70,17 @@ const COMPARE_REASON: Record<string, string> = {
 };
 
 /** Изменение к прошлому периоду: проценты со знаком, иначе разница. Сравнения нет: причина словами, не ноль. */
-export function changeText(p: Pick<MetricPeriods, "period" | "changes" | "compare_reason">, key: string): string {
+export function changeText(
+  p: Pick<MetricPeriods, "period" | "changes" | "compare_reason"> & Partial<Pick<MetricPeriods, "current" | "previous">> & { source?: string },
+  key: string,
+): string {
   const c: MetricChange | undefined = p.changes?.[key];
-  if (c && c.pct !== null) return `${signed(c.pct)}% ${AGAINST[p.period]}`;
+  const prev = p.previous?.values?.[key];
+  // решение 163, п. 3: процент только при базе не меньше MIN_BASE, иначе «было, стало»
+  if (c && smallBase(key, prev)) return smallBaseText(prev, p.current?.values?.[key], nf, BEFORE[p.period]);
+  if (c && c.pct !== null && pctAllowed(key, prev)) return `${signed(c.pct)}% ${AGAINST[p.period]}`;
   if (c && c.delta !== null) return `${signed(c.delta)} ${AGAINST[p.period]}`;
+  if (p.compare_reason === "no_baseline" && p.source?.startsWith("google")) return "сравнения нет: для Google исходного среза нет, в него входят только Яндекс и Метрика";
   if (p.compare_reason && COMPARE_REASON[p.compare_reason]) return COMPARE_REASON[p.compare_reason];
   return "сравнения нет: нет данных за прошлый период";
 }
@@ -244,33 +255,43 @@ export function planSummary(s: StrategyState): PlanSummary {
 
 // ---------- нейросети ----------
 
+export interface AiSystemLine {
+  system: string;
+  title: string;
+  mentioned: number;
+  total: number;
+  date: string;
+}
 export type AiSummary =
   | { kind: "none" }
   | { kind: "no_conclusion"; date: string }
-  | { kind: "ok"; mentioned: number; total: number; date: string };
+  | { kind: "ok"; rows: AiSystemLine[] };
 
 /**
- * «Упомянули сайт в X из Y ответов»: только по системам, у последнего замера которых есть вывод (не по одному ответу),
- * только общие вопросы о нише (в вопросах о компании название звучит само) и только полные ответы.
+ * «Упомянули сайт»: по каждой системе отдельно, со своей датой замера. Только ответы с поиском (kind search): знания
+ * модели без поиска с ответами с поиском не складываем, у них другой смысл и свое расписание. Только системы, у
+ * последнего замера которых есть вывод, только общие вопросы о нише (в вопросах о компании название звучит само)
+ * и только полные ответы.
  */
 export function aiSummary(r: AiResults): AiSummary {
-  if (r.panel_version === null || r.systems.length === 0) return { kind: "none" };
-  const last = r.systems.map((s) => ({ s, run: s.history[0] })).filter((x) => x.run);
+  if (r.panel_version === null) return { kind: "none" };
+  const last = r.systems.filter((s) => s.kind === "search").map((s) => ({ s, run: s.history[0] })).filter((x) => x.run);
   if (last.length === 0) return { kind: "none" };
-  const date = last.map((x) => x.run.measured_on).sort().at(-1) ?? "";
-  const concluded = new Set(last.filter((x) => x.run.conclusion).map((x) => `${x.s.system}:${x.s.kind}`));
-  if (concluded.size === 0) return { kind: "no_conclusion", date };
-  let mentioned = 0;
-  let total = 0;
-  for (const q of r.questions) {
-    if (q.kind !== "general") continue;
-    for (const a of q.answers) {
-      if (!concluded.has(`${a.system}:${a.kind}`) || a.mentioned === null) continue;
-      total += 1;
-      if (a.mentioned) mentioned += 1;
+  const rows: AiSystemLine[] = [];
+  for (const { s, run } of last) {
+    if (!run.conclusion) continue;
+    let mentioned = 0;
+    let total = 0;
+    for (const q of r.questions) {
+      if (q.kind !== "general") continue;
+      for (const a of q.answers) {
+        if (a.system !== s.system || a.kind !== "search" || a.mentioned === null) continue;
+        total += 1;
+        if (a.mentioned) mentioned += 1;
+      }
     }
+    if (total > 0) rows.push({ system: s.system, title: systemTitle(s), mentioned, total, date: run.measured_on });
   }
-  if (total === 0) return { kind: "no_conclusion", date };
-  const dates = last.filter((x) => concluded.has(`${x.s.system}:${x.s.kind}`)).map((x) => x.run.measured_on).sort();
-  return { kind: "ok", mentioned, total, date: dates.at(-1) ?? date };
+  if (rows.length === 0) return { kind: "no_conclusion", date: last.map((x) => x.run.measured_on).sort().at(-1) ?? "" };
+  return { kind: "ok", rows };
 }

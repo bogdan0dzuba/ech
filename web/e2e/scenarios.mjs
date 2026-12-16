@@ -1,6 +1,22 @@
 // Сценарии e2e. Демо-сценарий сервера выбирается параметром ?mock=...
 // Главная (B14.11): карточка запуска или строка подключений появляются после ответов о брифе, доступе и блоге.
-const homeReady = (page) => page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor();
+const homeReady = async (page) => {
+  await page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor();
+  // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
+  await page.locator('[data-launch][data-pending="false"]').first().waitFor();
+};
+/** Кто вошел, видно в кнопке аккаунта: на компьютере в боковом меню, на телефоне в листе «Меню». */
+const accountShows = async (page, text) => {
+  const mobile = await page.locator(".burger").isVisible();
+  if (!mobile) return page.locator(".side .acct").getByText(text).isVisible();
+  await page.getByRole("button", { name: "Открыть меню" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  const seen = await dialog.getByText(text).first().isVisible();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  return seen;
+};
 
 export const scenarios = {
   async login({ page, check, go, noOverflow, noYo, shot }) {
@@ -19,7 +35,7 @@ export const scenarios = {
     await noOverflow("обзор");
     await noYo("обзор");
     // готовый шаг входа на Главной не повторяется (решение 134): кто вошел, видно в кнопке аккаунта
-    check(await page.locator(".side .acct").getByText("ivan.petrov").isVisible() || (await page.locator(".burger").isVisible()), "вход виден в кнопке аккаунта");
+    check(await accountShows(page, "ivan.petrov"), "вход виден в кнопке аккаунта");
     // пока ответ о брифе в пути, шаг не мелькает «Нет данных» (B14.11); после ответа на месте с понятным действием
     await page.locator('[data-step="brief"]').waitFor();
     check(await page.locator('[data-step="brief"]').getByText(/Расскажите о компании/).isVisible(), "бриф: шаг с действием, а не пусто");
@@ -54,7 +70,7 @@ export const scenarios = {
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.locator(".side .acct").getByText("ivan@example.ru").isVisible() || (await page.locator(".burger").isVisible()), "вход по почте виден в кнопке аккаунта");
+    check(await accountShows(page, "ivan@example.ru"), "вход по почте виден в кнопке аккаунта");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
@@ -511,7 +527,6 @@ export const scenarios = {
     await go("/");
     await homeReady(page);
     // заполненный бриф: шаг выполнен, в карточке запуска его больше нет
-    await page.locator('[data-step="brief"]').waitFor({ state: "detached" });
     check((await page.locator('[data-step="brief"]').count()) === 0, "бриф заполнен: шага нет среди оставшихся");
   },
 

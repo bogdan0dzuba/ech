@@ -8,7 +8,7 @@ import { connectionsSummary, serviceViews, STATE_LABEL as CONN_LABEL, useSkipped
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText } from "../errors";
-import { googleConnectErrorText, googleOffers, googleVisible } from "../google";
+import { googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { googleReturnText, pathWithReturn, returnProvider, takeReturn, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
@@ -92,7 +92,9 @@ export default function Home() {
   const head = headline(steps, articles, pending);
   const host = siteHost(me.site?.url);
   const support = Boolean(me.support);
-  const googleOn = googleVisible(me);
+  // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
+  // Режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе.
+  const googleOn = googleVisible(me) && googleAvailable(me).gsc && !support;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
       Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
@@ -142,7 +144,7 @@ export default function Home() {
         )}
         {mode === "card" ? (
           <>
-            <section className="card stack" aria-labelledby="steps-h" data-launch="card">
+            <section className="card stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
               <div className="panel-title" style={{ marginBottom: 0 }}>
                 <h2 id="steps-h">Запуск</h2>
                 <span className="small muted" data-testid="launch-progress">
@@ -193,7 +195,7 @@ export default function Home() {
           </>
         ) : (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка; шаги по желанию ее не держат.
-          <div className="row-between home-conn" data-launch={mode}>
+          <div className="row-between home-conn" data-launch={mode} data-pending={String(pending)}>
             {mode === "loading" ? <Skeleton h={14} w="40%" /> : summaryLine}
             <Link className="small" to="/connect">
               Все подключения
@@ -202,7 +204,7 @@ export default function Home() {
         )}
         <PackageBlock articles={articles} />
         <Results google={googleOn} site={Boolean(me.site)} />
-        <TopArticles articles={articles} support={support} />
+        <TopArticles articles={articles} support={support} google={googleOn} />
         <div className="home-pair">
           <PlanBlock owner={isOwner(me)} />
           <AiBlock support={support} />

@@ -391,12 +391,25 @@ export default function Layout() {
         </div>
       </div>
       <nav className="mobile-nav" aria-label="Быстрые разделы">
-        {mobile.map((it) => (
-          <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive ? "active" : "")}>
-            {it.icon}
-            {it.short ?? it.label}
-          </NavLink>
-        ))}
+        {mobile.map((it) => {
+          // как в боковом меню: «Статьи» подсвечены и на «Плане месяца», и на «Вышли» (also)
+          const onTab = it.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ?? false;
+          // NavLink сам ставит aria-current только на своем адресе: на вкладке раздела пункт обычная ссылка
+          if (onTab) {
+            return (
+              <Link key={it.to} to={it.to} aria-current="page" className="active">
+                {it.icon}
+                {it.short ?? it.label}
+              </Link>
+            );
+          }
+          return (
+            <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive ? "active" : "")}>
+              {it.icon}
+              {it.short ?? it.label}
+            </NavLink>
+          );
+        })}
         <button type="button" onClick={() => setMenu(true)} aria-haspopup="dialog">
           {ICONS.more}Меню
         </button>

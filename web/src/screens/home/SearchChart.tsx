@@ -57,7 +57,7 @@ export default function SearchChart({ google }: { google: boolean }) {
               series={series}
               width={width}
               height={width < 480 ? 220 : 200}
-              ariaLabel={`Переходы из поиска за ${WEEKS} недель: сумма кликов за 28 дней на каждую дату сбора`}
+              ariaLabel={`Переходы из поиска за ${WEEKS} недель: сумма переходов за 28 дней на каждую дату сбора`}
               yLabel="сумма за 28 дней на каждую дату сбора"
             />
           )}
@@ -78,7 +78,7 @@ export default function SearchChart({ google }: { google: boolean }) {
         </>
       )}
       <p className="small faint">
-        За {WEEKS} недель. Точка: сумма кликов за 28 дней, закончившиеся в этот день.{google ? " Яндекс и Google не складываются." : ""} День без сбора рвет линию.
+        За {WEEKS} недель. Точка: сумма переходов за 28 дней, закончившиеся в этот день.{google ? " Яндекс и Google не складываются." : ""} День без сбора рвет линию.
       </p>
     </div>
   );

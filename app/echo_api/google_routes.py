@@ -350,4 +350,4 @@ def put_site_google(
         site.ga4_property_id = ga4_value
     site.updated_at = now()
     db.commit()
-    return _site_view(site)
+    return _site_view(site, db)

@@ -151,7 +151,7 @@ export function WebmasterVerify({ onVerified }: { onVerified: () => void }) {
           )}
           <div className="row">
             <button className="btn" disabled={busy !== null} onClick={() => void run("check", () => api.webmasterCheck())}>
-              {busy === "check" ? "Спрашиваем Яндекс…" : "Обновить состояние"}
+              {busy === "check" ? "Спрашиваем Яндекс…" : "Проверить права"}
             </button>
           </div>
         </>

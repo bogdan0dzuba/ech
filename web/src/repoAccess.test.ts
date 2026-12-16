@@ -5,7 +5,7 @@ import { repoErrorText, repoReasonText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
-const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v" };
+const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "am" };
 
 describe("срок токена", () => {
   it("нет срока: «нет данных», а не «бессрочный»", () => {

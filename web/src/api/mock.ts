@@ -14,7 +14,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
-import { CONSENT_VERSION } from "../repoAccess";
+import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
@@ -176,7 +176,7 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
-const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION };
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION };
 /** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action задает готовое состояние. */
 let repoAccess: RepoAccess = REPO_EMPTY;
 const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/blog/{slug}/" };
@@ -2244,6 +2244,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(200);
       repoAccess = { ...REPO_EMPTY, reason: "client" };
       return { remote_revoked: true };
+    },
+    async reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      if (consentVersion !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      repoAccess = { ...repoAccess, consent_current: true };
+      return repoAccess;
+    },
+    async setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      if (enabled && consentVersion !== AUTO_MERGE_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      await delay(150);
+      repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
+      return repoAccess;
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

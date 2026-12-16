@@ -37,6 +37,16 @@ class FakeGitHub:
         self.calls = []
         self.expiration = None
         self.tree_truncated = False  # ответ дерева с truncated (очень большой репозиторий)
+        # автослияние (Issue #755): mergeable в ответе PR (None: GitHub еще считает), способы слияния репозитория,
+        # код отказа PUT .../merge (405 правила ветки, 403 нет права), принятые слияния (номер, способ, тело)
+        self.mergeable = True
+        self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
+        self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
+        self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
+        self.repo_flags = {}
+        self.merge_refuse = None
+        self.merges = []
+        self.on_request = None
 
     # ---------- служебное ----------
     def _sha(self):
@@ -46,8 +56,12 @@ class FakeGitHub:
         return httpx.MockTransport(self.handle)
 
     def pr_payload(self, pr):
+        br = self.branches.get(pr["head"])
         return {"number": pr["number"], "state": pr["state"], "merged_at": pr["merged_at"],
-                "head": {"ref": pr["head"], "repo": {"full_name": self.full_name}}, "base": {"ref": pr["base"]}}
+                "head": {"ref": pr["head"], "repo": {"full_name": self.full_name},
+                         "sha": br["head"] if br else None},
+                "base": {"ref": pr["base"]}, "mergeable": self.mergeable if pr["state"] == "open" else None,
+                "mergeable_state": self.mergeable_state if pr["state"] == "open" else "unknown"}
 
     def commit_payload(self, c):
         return {"sha": c["sha"], "commit": {"message": c["message"]}}
@@ -111,6 +125,8 @@ class FakeGitHub:
         method = request.method
         path = request.url.raw_path.decode().split("?")[0]
         self.calls.append((method, path))
+        if self.on_request is not None:  # тест вмешивается между запросами адаптера (гонка с кабинетом или импортом)
+            self.on_request(method, unquote(path))
         for m, rx, code in self.fail:
             if m == method and re.search(rx, unquote(path)):
                 return httpx.Response(code, json={"message": "fail"})
@@ -125,7 +141,17 @@ class FakeGitHub:
             headers["github-authentication-token-expiration"] = self.expiration
         if rest == "" and method == "GET":
             return httpx.Response(200, json={"full_name": self.full_name, "default_branch": self.default,
-                                             "archived": self.archived}, headers=headers)
+                                             "archived": self.archived, **self.repo_flags}, headers=headers)
+        m = re.fullmatch(r"/branches/(.+)", rest)
+        if m and method == "GET":
+            name = unquote(m.group(1))
+            if name not in self.branches:
+                return httpx.Response(404, json={})
+            protected = self.protected if name == self.default else False
+            return httpx.Response(200, json={"name": name, "protected": protected})
+        m = re.fullmatch(r"/rules/branches/(.+)", rest)
+        if m and method == "GET":
+            return httpx.Response(200, json=self.rules if unquote(m.group(1)) == self.default else [])
         m = re.fullmatch(r"/git/ref/heads/(.+)", rest)
         if m and method == "GET":
             name = unquote(m.group(1))
@@ -150,7 +176,8 @@ class FakeGitHub:
         if m:
             target = unquote(m.group(1))
             if method == "GET":
-                br = self.branches.get(params.get("ref", self.default))
+                ref = params.get("ref", self.default)
+                br = self.branches.get(ref) or next((b for b in self.branches.values() if b["head"] == ref), None)
                 if br is None:
                     return httpx.Response(404, json={})
                 if target in br["files"]:
@@ -206,6 +233,20 @@ class FakeGitHub:
                 files = sorted({p for c in commits for p in c["files"]})
                 return httpx.Response(200, json=[{"filename": p} for p in files])
             return httpx.Response(200, json=self.pr_payload(pr))
+        m = re.fullmatch(r"/pulls/(\d+)/merge", rest)
+        if m and method == "PUT":
+            pr = self.prs.get(int(m.group(1)))
+            if pr is None:
+                return httpx.Response(404, json={})
+            if self.merge_refuse:
+                return httpx.Response(self.merge_refuse, json={"message": "refused"})
+            if pr["state"] != "open":
+                return httpx.Response(405, json={"message": "Pull Request is not mergeable"})
+            if body.get("sha") != self.branches[pr["head"]]["head"]:
+                return httpx.Response(409, json={"message": "Head branch was modified"})
+            self.merges.append((pr["number"], body.get("merge_method"), body))
+            self.merge(pr["number"])
+            return httpx.Response(200, json={"merged": True, "sha": self.branches[self.default]["head"]})
         if rest == "/commits" and method == "GET":
             return httpx.Response(200, json=[self.commit_payload(c) for c in self.history.get(params.get("path"), [])])
         m = re.fullmatch(r"/commits/([0-9a-f]{40})(/pulls)?", rest)

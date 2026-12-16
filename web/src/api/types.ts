@@ -1478,7 +1478,9 @@ export interface StrategyResult {
 }
 export interface StrategyState {
   site: string | null;
-  strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult } | null;
+  strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
+    /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
+    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null } | null;
   versions: { version: number; built_at: string | null; approved_at: string | null }[];
   topic_set: { source: string; count: number; imported_at: string | null } | null;
   vetoes: { key: string; query: string; reason: string | null; rejected_at: string | null }[];

@@ -689,3 +689,25 @@ def test_skipped_count_in_platform_journal(web, db, gw, monkeypatch):
     assert export(boss, cid).status_code == 200
     d = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "strategy.generation_export"))
     assert d["topics"] == 2 and d["skipped"] == 1
+
+
+def test_client_sees_plan_waiting_then_handed_to_generation(web, db, gw, monkeypatch):
+    """Issue #548: клиент видит «ждет передачи» до выгрузки архива и «передан» после; журнал платформы не раскрывается."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    g = web.get("/api/strategy").json()["strategy"]["generation"]
+    assert g == {"state": "waiting", "handed_at": None}
+    assert files_of(export(boss, cid))
+    g = web.get("/api/strategy").json()["strategy"]["generation"]
+    assert g["state"] == "handed" and g["handed_at"]
+    # новая версия плана без согласования: состояния нет; выгрузка прежнего плана к новому не относится
+    web.post("/api/strategy", headers=H)
+    assert web.get("/api/strategy").json()["strategy"]["generation"] is None
+
+
+def test_unapproved_plan_has_no_generation_state(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = setup_site(web, db)
+    boss = sign_boss(gw, monkeypatch)
+    assert admin_import(boss, cid, topics_body(db, cid, t("кухонный уголок", demand=3000))).status_code == 201
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert s["generation"] is None

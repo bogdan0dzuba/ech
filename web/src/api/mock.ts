@@ -668,6 +668,7 @@ function demoStrategy(site: string | null): StrategyState {
       plan_sha: `demo-${d.version}`,
       approved: d.approvedVersion === d.version,
       approved_at: d.approvedVersion === d.version ? NOW : null,
+      generation: d.approvedVersion === d.version ? { state: "waiting", handed_at: null } : null,
       result: {
         built_at: NOW,
         site_url: site,

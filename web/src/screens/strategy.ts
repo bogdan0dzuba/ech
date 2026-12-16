@@ -58,3 +58,9 @@ export function strategyErrorText(e: unknown): string {
 }
 
 export const fmtNumber = (n: number): string => n.toLocaleString("ru-RU");
+
+/** Что с согласованным планом дальше (Issue #548): статьи пишутся не сразу после согласования, сначала план передают в подготовку. */
+export const generationText = (g: { state: string; handed_at: string | null } | null | undefined, date: string): string =>
+  g?.state === "handed"
+    ? `План передан в подготовку статей ${date}. Статьи появятся в разделе «Статьи» после проверки, и вы согласуете каждую перед выходом.`
+    : "План согласован и ждет передачи в подготовку статей. Пока статьи по нему не пишутся: мы передадим план сами, от вас ничего не нужно.";

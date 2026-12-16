@@ -20,6 +20,7 @@ from echo_api.models import (
     AuditLog,
     Brief,
     Client,
+    PlatformAuditLog,
     Publication,
     Site,
     SitePlan,
@@ -235,6 +236,22 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     return out
 
 
+def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
+    """Видимое клиенту состояние согласованного плана (Issue #548): `waiting` (план согласован, архив для генерации
+    еще не выгружен) или `handed` (админ выгрузил архив именно этого плана, `handed_at`). Выгрузка пишется в журнал
+    платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту не показывается, наружу идет
+    только состояние и дата. Не согласован план или он другой версии: None."""
+    if row.approved_sha is None or row.approved_sha != row.plan_sha:
+        return None
+    rows = db.scalars(select(PlatformAuditLog).where(
+        PlatformAuditLog.action == "strategy.generation_export",
+        PlatformAuditLog.object_id == str(client_id)).order_by(PlatformAuditLog.created_at.desc()).limit(50)).all()
+    for r in rows:
+        if (r.detail or {}).get("plan_sha") == row.plan_sha:
+            return {"state": "handed", "handed_at": _iso(r.created_at)}
+    return {"state": "waiting", "handed_at": None}
+
+
 def view(db: Session, client_id) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
@@ -260,6 +277,7 @@ def view(db: Session, client_id) -> dict:
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
                            "result": result, "plan_sha": row.plan_sha, "approved_at": _iso(row.approved_at),
                            "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}
+        out["strategy"]["generation"] = _generation_state(db, client_id, row)
         out["stale"] = _stale(db, row, site, ts, vetoes)
     return out
 

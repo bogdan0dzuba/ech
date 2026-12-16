@@ -244,9 +244,13 @@ class Scenarios(unittest.TestCase):
         sc = res["milestones"]["first"]["scenarios"]
         wp = {"B7.4", "B7.6", "B13.6", "B12.7"}
         self.assertFalse(wp & set(sc["manual"]["critical"]))
-        self.assertIn("B12.6", sc["manual"]["critical"])
-        self.assertIn("B12.7", sc["auto"]["critical"])
         by = {i["id"]: i for i in R.all_items(d)}
+        # С решения 134 (кабинет услуги, блок B14) самый длинный путь ручного сценария может идти
+        # через экраны кабинета, а не через ручной выпуск. Ветки ручного выпуска B12.6 при этом
+        # и автоматического B12.7 остаются в своих сценариях и в рубеже «первый клиент»;
+        # путь ручного сценария без WordPress проверен выше.
+        self.assertEqual((by["B12.6"]["gate"], by["B12.6"].get("scenario")), ("first", "manual"))
+        self.assertEqual((by["B12.7"]["gate"], by["B12.7"].get("scenario")), ("first", "auto"))
         self.assertIn("B7.5", by["B12.6"]["depends"])
         self.assertNotIn("B7.4", by["B12.3"]["depends"])
         self.assertIn("B12.4", by["B12.5"]["depends"])

@@ -525,6 +525,29 @@ def eligible(db: Session, only_slug: str | None = None):
     return out
 
 
+def skipped(db: Session, only_slug: str | None = None) -> Counter:
+    """Сколько клиентов с сайтом не попали в отбор и почему: только закрытые коды и числа, без клиентов и адресов
+    (строка «итог» идет в журнал службы, а `echo-ctl token-health-run` печатает ее в публичный журнал Actions).
+    skip_no_connection: у клиента нет активного подключения Яндекса; skip_no_host: сайт Вебмастера не выбран;
+    skip_host_mismatch: выбранный сайт Вебмастера не тот, что адрес сайта клиента."""
+    query = (
+        select(Client.id, Site.webmaster_host_id, Site, Connection.status)
+        .join(Site, Site.client_id == Client.id)
+        .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == conns.PROVIDER))
+    )
+    if only_slug:
+        query = query.where(Client.slug == only_slug)
+    out = Counter()
+    for _, host_id, site, status in db.execute(query):
+        if status != "active":
+            out["skip_no_connection"] += 1
+        elif host_id is None:
+            out["skip_no_host"] += 1
+        elif not (wm.origin_of(host_id) and wm.host_matches(site)):
+            out["skip_host_mismatch"] += 1
+    return out
+
+
 def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=False,
         deadline: float | None = None, hard_stop: float | None = None) -> Counter:
     """Один прогон по клиентам. factory: sessionmaker. Возвращает счетчики итогов (без данных клиентов).
@@ -537,6 +560,7 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
     counts = Counter()
     with factory() as db:
         todo = eligible(db, only_slug)
+        counts.update(skipped(db, only_slug))
     started = time.monotonic()
     stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     for n, (client_id, host_id, url) in enumerate(todo):

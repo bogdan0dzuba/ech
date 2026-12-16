@@ -36,10 +36,29 @@ def moscow_day(at: datetime | None = None) -> date:
     return ((at or now()) + MSK_SHIFT).date()
 
 
+LABEL_MAX = 100  # длина model, model_version и region_applied в таблице замеров (String(100))
+NAME_MAX = 32  # длина system и route в таблице замеров (String(32))
+
+
+def _plain(value: str) -> str:
+    """Нулевой знак и одиночные суррогаты PostgreSQL не хранит (DataError откатил бы всю транзакцию замера)."""
+    return value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
 def clean_text(text) -> str:
     """Ответ внешней системы это недоверенные данные: не строка = пусто, нулевой знак убирается (PostgreSQL не хранит
     его в text и JSONB, иначе откатилась бы вся транзакция замера)."""
-    return text.replace("\x00", "") if isinstance(text, str) else ""
+    return _plain(text) if isinstance(text, str) else ""
+
+
+def clean_label(value, limit: int = LABEL_MAX) -> str | None:
+    """Служебное поле внешней системы (название и версия модели, примененный регион): не строка, пусто или одни
+    управляющие знаки = None («нет данных»); нулевой знак и прочие управляющие знаки убираются, длина по колонке.
+    Хвост приемки PR 668: иначе DataError откатывает транзакцию замера, как было с текстом ответа."""
+    if not isinstance(value, str):
+        return None
+    value = "".join(ch for ch in _plain(value) if ch >= " " and ch != "\x7f").strip()
+    return value[:limit].strip() or None
 
 
 def clean_citations(citations) -> list[str]:
@@ -49,7 +68,7 @@ def clean_citations(citations) -> list[str]:
     for c in list(citations or [])[:aa.MAX_CITATIONS] if isinstance(citations, (list, tuple)) else []:
         url = c.get("url") if isinstance(c, dict) else c
         if isinstance(url, str):
-            url = url.replace("\x00", "").strip()
+            url = _plain(url).strip()
             if url and len(url) <= aa.MAX_URL:
                 out.append(url)
     return out
@@ -70,8 +89,11 @@ def create_run(db: Session, client_id, *, system: str, kind: str, route: str, pl
     panel = svc.approved(db, client_id)
     if panel is None:
         raise PanelError("no_panel", 409)
-    if mode not in ("fake", "live") or kind not in ("search", "model") or not system or not route:
+    if mode not in ("fake", "live") or kind not in ("search", "model") or not isinstance(system, str) \
+            or not isinstance(route, str) or not system or not route or len(system) > NAME_MAX \
+            or len(route) > NAME_MAX:
         raise PanelError("bad_run", 422)
+    model, model_version = clean_label(model), clean_label(model_version)
     exists = db.scalar(select(AiProbeRun.id).where(
         AiProbeRun.client_id == client_id, AiProbeRun.panel_id == panel.id, AiProbeRun.system == system,
         AiProbeRun.kind == kind, AiProbeRun.planned_for == planned_for))
@@ -94,9 +116,31 @@ def finish_run(db: Session, run: AiProbeRun, status: str, region_applied: str | 
     run.status, run.finished_at = status, now()
     if run.started_at is None:
         run.started_at = run.finished_at
+    region_applied = clean_label(region_applied)
     if region_applied is not None:
         run.region_applied = region_applied
     recompute_cost(db, run)
+
+
+def start_run(db: Session, run: AiProbeRun) -> None:
+    """Взять замер в работу: planned -> running одним условным UPDATE, чтобы две копии службы не вели один замер.
+    Не planned: PanelError already_started (409)."""
+    result = db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id, AiProbeRun.status == "planned")
+                        .values(status="running", started_at=now()))
+    if result.rowcount != 1:
+        raise PanelError("already_started", 409)
+    db.refresh(run)
+
+
+def fail_stale_runs(db: Session, older_than: timedelta = timedelta(hours=3), at: datetime | None = None) -> int:
+    """Замеры, оставшиеся в работе после сбоя службы (SIGTERM, падение), закрыть как `failed`. Резерв без исхода у
+    таких замеров остается и считается потраченным по оценке (docs/AI-VISIBILITY.md, 3.3). Возвращает число замеров."""
+    current = at or now()
+    runs = db.scalars(select(AiProbeRun).where(AiProbeRun.status == "running",
+                                               AiProbeRun.started_at < current - older_than)).all()
+    for run in runs:
+        finish_run(db, run, "failed")
+    return len(runs)
 
 
 # --- ответы -------------------------------------------------------------------------------------------------------
@@ -216,12 +260,13 @@ def spent_expr():
 
 
 def spent_kop(db: Session, *, client_id=None, system=None, since: date | None = None, until: date | None = None,
-              run_id=None) -> int:
-    """Потрачено копеек по выбранным признакам (день по Москве включительно). Только live: расходы fake-замеров
-    это проверки без денег и в учет лимитов не входят."""
+              run_id=None, mode: str = "live") -> int:
+    """Потрачено копеек по выбранным признакам (день по Москве включительно) в замерах одного режима. По умолчанию
+    live: расходы fake-замеров это проверки без денег и в учет настоящих лимитов не входят; лимиты fake-замеров
+    считаются отдельно от live (тесты лимитов с поддельным адаптером, #661)."""
     q = (select(func.coalesce(func.sum(spent_expr()), 0)).select_from(AiProbeSpend)
          .join(AiProbeRun, AiProbeRun.id == AiProbeSpend.run_id))
-    conds = [AiProbeRun.mode == "live"]
+    conds = [AiProbeRun.mode == mode]
     if client_id is not None:
         conds.append(AiProbeSpend.client_id == client_id)
     if system is not None:
@@ -268,7 +313,9 @@ def summary(db: Session, run: AiProbeRun) -> dict:
     out["general_partial"] = sum(1 for a in answers if kinds.get(a.question_key) == GENERAL and a.status == "partial")
     out["general_no_data"] = general_total - len(ok_general) - out["general_partial"]
     need = -(-general_total * 3 // 4)  # не меньше 75%, округление вверх: 15 вопросов это 12 ответов
-    cut = any(a.status == "limit" for a in answers)  # оборван лимитом на любом вопросе: вывода нет (решение 141)
+    # оборван лимитом на любом вопросе или замер закрыт как «не выполнен: лимит» (в том числе до первого вопроса):
+    # вывода нет (решение 141)
+    cut = run.status == "limit" or any(a.status == "limit" for a in answers)
     sample_ok = general_total > 0 and len(ok_general) >= need and run.status == "done" and not cut
     out["conclusion"] = sample_ok
     if sample_ok:
@@ -278,7 +325,8 @@ def summary(db: Session, run: AiProbeRun) -> dict:
         out["link_share"] = round(links / len(ok_general), 2)
     else:
         out["mention_share"] = out["link_share"] = None
-        out["note"] = "not_done" if run.status != "done" else "limit" if cut else "small_sample"
+        out["note"] = ("limit" if run.status == "limit" or cut else "not_done" if run.status != "done"
+                       else "small_sample")
     branded = [a for a in answers if kinds.get(a.question_key) == BRANDED]
     out["branded"] = {"total": sum(1 for k in kinds.values() if k == BRANDED),
                       "answered": sum(1 for a in branded if a.status == "ok"),

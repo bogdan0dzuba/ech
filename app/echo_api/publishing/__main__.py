@@ -29,7 +29,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 
 from echo_api.database import session_factory
-from echo_api.models import Publication
+from echo_api.models import IndexnowSubmission, Publication
 
 from . import restore_guard
 from .live import LiveSource
@@ -56,6 +56,13 @@ def status() -> int:
                                                                 if st.window_from else "нет данных") if st.held else ""))
     print("restore_check %d" % sum(cnt["restore_check"].values()))
     print("alerts_pending %d oldest_age_s %s max_tries %d" % alerts)
+    with session_factory()() as db:
+        for name, n in sorted(db.execute(select(IndexnowSubmission.status, func.count()).group_by(IndexnowSubmission.status)).all()):
+            print("indexnow_%s %d" % (name, n))
+        # резерв без итога старше часа: процесс оборвался между резервом и записью итога; автоповтора нет, смотрит человек
+        stuck = db.scalar(select(func.count()).select_from(IndexnowSubmission).where(
+            IndexnowSubmission.status == "reserved", IndexnowSubmission.reserved_at < utcnow() - timedelta(hours=1)))
+        print("indexnow_reserved_over_1h %d" % stuck)
     return 0
 
 
@@ -89,6 +96,12 @@ def run() -> int:
     report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
+    # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);
+    # любой сбой здесь не меняет результат публикации и не меняет код выхода
+    from echo_api import indexnow_service
+
+    for name, n in sorted(indexnow_service.run_once(session_factory()).items()):
+        print("indexnow_%s %d" % (name, n))
     return 0
 
 

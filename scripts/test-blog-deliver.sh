@@ -55,7 +55,7 @@ reset_blogs() { rm -rf "$B"; mkdir -p "$B"; chmod 2755 "$B"; : > "$T/log"; }
 mkexport() {
   local f=$1; shift
   python3 -I - "$f" "$@" <<'PY'
-import json, sys
+import json, os, sys
 path, specs = sys.argv[1], sys.argv[2:]
 items = []
 for spec in specs:
@@ -63,7 +63,7 @@ for spec in specs:
     it = {"client_id": slug, "host": host, "state": state}
     if state == "ready":
         it.update({"name": "Кухни Тест", "site_url": "https://kuhni.ru", "description": "Статьи о кухнях", "metrika_id": "12345678",
-                   "indexable": True, "approved": json.loads(rest[0]) if rest else {}, "ip": "159.194.252.11"})
+                   "indexable": True, "indexnow_key": os.environ.get("IX_KEY", ""), "approved": json.loads(rest[0]) if rest else {}, "ip": "159.194.252.11"})
     if state == "not_ready":
         it["reason"] = "not_verified"
     items.append(it)
@@ -102,8 +102,12 @@ grep -q 'Итого: выложено 1,' "$T/out" || fail "нет итога"
 grep -q 'cat > ' "$T/log" && fail "повтор загрузил архив еще раз"
 no_leaks
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
-[[ $rc -eq 0 ]] && grep -q 'вышедших и согласованных статей нет' "$T/out" || fail "пустая карта должна пропускать выкладку"
-[[ -s "$B/sites/kuhni/primer-stati/index.html" ]] || fail "пустая карта удалила страницы (удаляет только снятие блога)"
+# статей не осталось у уже выложенного блога: старые страницы не остаются (Issue #39 хвост, решение 128), имя и каталог на месте
+[[ $rc -eq 0 ]] && grep -q 'статей не осталось, выложена пустая страница' "$T/out" || { cat "$T/out"; fail "пустая карта: пустая страница не выложена"; }
+[[ ! -e "$B/sites/kuhni/primer-stati" && -s "$B/sites/kuhni/index.html" && -L "$B/hosts/blog.kuhni.ru" && -f "$B/.delivered/kuhni" ]] || fail "пустая карта: старые страницы остались или блог снят"
+grep -q 'primer-stati' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml после пустой карты"
+no_leaks
+deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений, статей 0' "$T/out" || { cat "$T/out"; fail "повтор с пустой картой должен быть без изменений"; }
 cp "$(art)/01-primer-stati.md" "$(art)/02-vtoraya.md"
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$sha\"}")"; deliver
 [[ $rc -eq 0 && -s "$B/sites/kuhni/vtoraya/index.html" ]] || fail "вторая статья не выложена"
@@ -113,6 +117,42 @@ mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"
 no_leaks
 grep -q 'vtoraya' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml"
 rm "$(art)/02-vtoraya.md"
+
+# 2а0. Карта не пуста, а статей генератор не нашел: страницы НЕ затираются (хеш на сервере расходится или файла нет в снимке)
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой несхода карты"
+other_sha2=$(printf y | sha256sum | cut -d' ' -f1)
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$other_sha2\"}")"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && -L "$B/hosts/blog.kuhni.ru" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" && ! grep -q 'выложена пустая страница' "$T/out" || { cat "$T/out"; fail "расхождение хеша затерло живой блог"; }
+no_leaks
+mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
+mv "$T/hold.md" "$(art)/01-primer-stati.md"
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" || { cat "$T/out"; fail "пропавший файл статьи затер живой блог"; }
+no_leaks
+# 2а1. Новый блог с непустой картой без статей на сервере: как раньше, не выкладывается
+reset_blogs; mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
+mv "$T/hold.md" "$(art)/01-primer-stati.md"
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'не выкладываю' "$T/out" || { cat "$T/out"; fail "новый блог без статей на сервере выложен"; }
+
+# 2а. Блог, который доставка еще не выкладывала, с пустой картой не выкладывается совсем
+reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -e "$B/hosts/blog.kuhni.ru" ]] && grep -q 'вышедших и согласованных статей нет' "$T/out" || { cat "$T/out"; fail "новый блог без статей выложен"; }
+# 2б. Статья вернулась после пустой страницы: блог выкладывается как обычно
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
+[[ -s "$B/sites/kuhni/index.html" && ! -e "$B/sites/kuhni/primer-stati" ]] || fail "перед возвратом статьи не встала пустая страница"
+mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'клиент 1: выложено, статей 1' "$T/out" || { cat "$T/out"; fail "статья после пустой страницы не вернулась"; }
+# 2г. Ключ IndexNow: файл в корне блога, повтор без изменений, смена ключа убирает старый файл; ключ с мусором: выгрузка не принята
+IX=0123456789abcdef0123456789abcdef
+reset_blogs; mkexport "$EXPORT" "$(ready)"; IX_KEY=$IX mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 0 && "$(cat "$B/sites/kuhni/$IX.txt")" == "$IX" ]] || { cat "$T/out"; fail "файл ключа IndexNow не выложен"; }
+grep -q "$IX" "$T/out" && fail "ключ IndexNow попал в журнал"
+no_leaks
+deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений' "$T/out" || fail "повтор с ключом должен быть без изменений"
+IX2=fedcba9876543210fedcba9876543210
+IX_KEY=$IX2 mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 0 && -f "$B/sites/kuhni/$IX2.txt" && ! -e "$B/sites/kuhni/$IX.txt" ]] || { cat "$T/out"; fail "смена ключа IndexNow не заменила файл"; }
+reset_blogs; IX_KEY='bad key;touch x' mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -ne 0 && ! -s "$T/log" ]] || { cat "$T/out"; fail "ключ IndexNow с метасимволами принят"; }
 
 # 3. Имя занято чужим каталогом: код 1, чужое не тронуто, slug чужого в журнале нет
 reset_blogs; mkdir -p "$B/sites/chuzhoj" "$B/hosts"; echo cho > "$B/sites/chuzhoj/index.html"; ln -s ../sites/chuzhoj "$B/hosts/blog.kuhni.ru"
@@ -233,6 +273,17 @@ BLOG_RECONCILE_FORCE=1 deliver
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)"; deliver   # один из двух снимается сам (меньше трех блогов в метках не считается)
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)"; deliver
 [[ $rc -eq 0 && ! -e "$B/hosts/blog.stroi.kuhni.ru" ]] || fail "снятие одного блога из двух не прошло"
+
+# 14б2. Предохранитель пустых страниц: у большинства блогов сразу не осталось статей (сбой базы или импорта), страницы остаются
+reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"; deliver
+[[ $rc -eq 0 ]] || fail "три блога не выложены (предохранитель пустых)"
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru '{}')" "$(ready tri blog.tri.kuhni.ru)"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && -s "$B/sites/stroi/primer-stati/index.html" ]] && grep -q 'отложено пустых 2' "$T/out" || { cat "$T/out"; fail "предохранитель пустых страниц не сработал"; }
+no_leaks
+BLOG_RECONCILE_FORCE=1 deliver
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni/primer-stati" && ! -e "$B/sites/stroi/primer-stati" && -s "$B/sites/tri/primer-stati/index.html" ]] || { cat "$T/out"; fail "ручной запуск не выложил пустые страницы"; }
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"; deliver   # один из трех пустеет сам
+[[ $rc -eq 0 && -s "$B/sites/stroi/primer-stati/index.html" ]] || fail "один пустой блог из трех задержан зря"
 
 # 14в. Сервер еще не готов (нет каталога блогов), готовых блогов нет: не ошибка
 rm -rf "$B"; : > "$T/log"; mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver

@@ -50,7 +50,8 @@ slug_re = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 host_re = re.compile(label + r"(\." + label + r"){2,}")
 ip_re = re.compile(r"(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}")
-keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "approved")
+keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "indexnow_key", "approved")
+key_re = re.compile(r"[A-Za-z0-9-]{8,128}")
 slugs, hosts, rows = set(), set(), []
 counts = {"ready": 0, "disabled": 0, "not_ready": 0}
 for n, it in enumerate(data["items"], 1):
@@ -69,11 +70,14 @@ for n, it in enumerate(data["items"], 1):
     if not isinstance(ip, str) or not ip_re.fullmatch(ip) or not isinstance(it.get("approved"), dict):
         sys.exit(1)
     hosts.add(host)
+    ixk = it.get("indexnow_key", "")   # ключ IndexNow (Issue #39): пусто или по шаблону, иначе выгрузка не принимается
+    if not isinstance(ixk, str) or (ixk and not key_re.fullmatch(ixk)):
+        sys.exit(1)
     json.dump({k: it[k] for k in keys if k in it}, open("%s/cfg-%d.json" % (work, n), "w", encoding="utf-8"), ensure_ascii=False)
-    rows.append((n, slug, host, ip))
+    rows.append((n, slug, host, ip, len(it["approved"])))
 with open(work + "/ready.tsv", "w", encoding="utf-8") as f:
     for r in rows:
-        f.write("%d\t%s\t%s\t%s\n" % r)
+        f.write("%d\t%s\t%s\t%s\t%d\n" % r)
 print(len(data["items"]), counts["ready"], counts["disabled"], counts["not_ready"])
 PY
 read -r N_TOTAL N_READY N_DISABLED N_NOT_READY < "$WORK/parse.out"
@@ -103,6 +107,11 @@ case "$action" in
     if [[ -f ".delivered/$client" && ! -L ".delivered/$client" && "$(cat ".delivered/$client")" == "$sha" \
           && -d "sites/$client" && ! -L "sites/$client" && -L "hosts/$host" && "$(readlink "hosts/$host")" == "../sites/$client" ]]; then
       echo "то-же"; else echo "изменилось"; fi ;;
+  was)  # slug: блог этого клиента уже выкладывала доставка (метка и каталог на месте); нужен для случая «статей не осталось»
+    client=$1
+    [[ "$client" =~ $slug_re ]] || { echo "неверные-аргументы"; exit 1; }
+    if [[ -f ".delivered/$client" && ! -L ".delivered/$client" && -d "sites/$client" && ! -L "sites/$client" ]]; then
+      echo "было"; else echo "не-было"; fi ;;
   install)  # slug host sha256 архива
     client=$1; host=$2; sha=$3
     [[ "$client" =~ $slug_re && "$host" =~ $host_re && "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "неверные-аргументы"; exit 1; }
@@ -180,8 +189,37 @@ REMOTE_EOF
 run_remote() { local rc=0; remote bash -s -- "$BLOGS" "$@" <<<"$REMOTE" >"$WORK/remote.out" 2>/dev/null || rc=$?; return "$rc"; }
 remote_word() { tail -n 1 "$WORK/remote.out" 2>/dev/null || true; }
 
+EMPTIES=() A_EMPTY_HELD=0 A_MISMATCH=0
 A_DELIVERED=0 A_SAME=0 A_NOTHING=0 A_DNS_BAD=0 A_DNS_NODATA=0 A_NO_CONTENT=0 A_TAKEN=0 A_ERRORS=0
 fin() { echo "клиент $1: $2"; }
+
+# Шаги 4 и 5 для одного клиента: архив, сравнение с сервером, загрузка, смена каталога, проверка снаружи.
+# install_one индекс slug host каталог-сборки число-статей слово-успеха. Печатает строку клиента и считает итоги.
+install_one() {
+  local idx=$1 slug=$2 host=$3 DIR=$4 articles=$5 done_word=$6 sum rc ok body
+  # 4. Архив (детерминированный: те же страницы дают ту же сумму) и сравнение с тем, что уже на сервере.
+  tar --owner=0 --group=0 --numeric-owner --sort=name --mtime='UTC 2000-01-01' -C "$DIR" -cf "$WORK/blog.tar" .
+  sum=$(sha256sum "$WORK/blog.tar" | cut -d' ' -f1)
+  if run_remote status "$slug" "$host" "$sum" && [[ "$(remote_word)" == "то-же" ]]; then
+    A_SAME=$((A_SAME+1)); fin "$idx" "без изменений, статей $articles"; return 0
+  fi
+  # shellcheck disable=SC2029  # корень и slug проверены выше, раскрытие на стороне раннера нужно
+  if ! remote "umask 077; cat > '$BLOGS/.incoming-$slug.tar'" < "$WORK/blog.tar" >/dev/null 2>&1; then
+    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: загрузка архива не удалась"; return 0
+  fi
+  rc=0; run_remote install "$slug" "$host" "$sum" || rc=$?
+  if [[ $rc -eq 3 ]]; then A_TAKEN=$((A_TAKEN+1)); fin "$idx" "имя занято другим каталогом (код 3), ничего не изменено"; return 0; fi
+  if [[ $rc -ne 0 ]]; then A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка на сервере (код $rc: $(remote_word))"; return 0; fi
+
+  # 5. Проверка снаружи. Первый запрос запускает выпуск сертификата (Caddy on_demand): ждем до минуты.
+  ok=0
+  for _ in 1 2 3 4 5 6; do
+    if body=$(curl -fsS --max-time 30 "https://$host/sitemap.xml" 2>/dev/null) && [[ "$body" == *"https://$host/"* ]]; then ok=1; break; fi
+    sleep "${BLOG_VERIFY_SLEEP:-10}"
+  done
+  if [[ $ok -eq 1 ]]; then A_DELIVERED=$((A_DELIVERED+1)); fin "$idx" "$done_word, статей $articles, адрес отвечает"
+  else A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: страницы выложены, но адрес не отвечает (DNS или сертификат еще не готовы): запуск повторится"; fi
+}
 
 # Снятие лишнего (до установки, чтобы имя, освобожденное одним клиентом, сразу заняло другой): привязки и каталоги, которые
 # создала доставка и которых нет среди готовых блогов. Больше половины блогов автоматически не снимается (BLOG_RECONCILE_FORCE=1 при ручном запуске).
@@ -191,8 +229,8 @@ rc=0; run_remote reconcile "${BLOG_RECONCILE_FORCE:-0}" "${pairs[@]}" || rc=$?
 if [[ $rc -eq 0 ]]; then echo "Сервер: $(remote_word)"
 else A_ERRORS=$((A_ERRORS+1)); echo "Сервер: снятие лишнего не выполнено (код $rc)"; fi
 
-while IFS=$'\t' read -r idx slug host ip; do
-  [[ "$idx" =~ ^[0-9]+$ && "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ && "$ip" =~ ^[0-9.]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
+while IFS=$'\t' read -r idx slug host ip n_approved; do
+  [[ "$idx" =~ ^[0-9]+$ && "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ && "$ip" =~ ^[0-9.]+$ && "$n_approved" =~ ^[0-9]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
   # 1. DNS: имя ведет на наш адрес, без AAAA, CNAME и запрещающего CAA. Нет данных = не привязываем (прежняя привязка остается).
   dns_rc=0
   # shellcheck disable=SC2086  # команда проверки может быть из нескольких слов
@@ -227,37 +265,44 @@ while IFS=$'\t' read -r idx slug host ip; do
   articles=0
   if [[ "$(<"$WORK/gen.out")" =~ статей\ ([0-9]+) ]]; then articles=${BASH_REMATCH[1]}; fi
   skipped=$(grep -c '^пропущена ' "$WORK/gen.out" || true)
-  if [[ "$articles" == 0 ]]; then A_NOTHING=$((A_NOTHING+1)); fin "$idx" "вышедших и согласованных статей нет (пропущено статей: $skipped), не выкладываю"; continue; fi
+  # Статей не осталось. Блог, который доставка еще не выкладывала, не выкладывается: нечего показывать. У уже выложенного
+  # пустая страница вместо старых встает ТОЛЬКО когда карта согласованных статей в выгрузке пуста (все сняты или не
+  # согласованы, решение 128). Карта не пуста, а генератор статей не нашел (хеш на сервере расходится, файла нет в снимке):
+  # это несход базы и сервера, страницы остаются как были (ничего не затираем), в итог идет счетчик. Выкладка пустых отложена
+  # до конца прохода: предохранитель, как у снятия лишнего.
+  if [[ "$articles" == 0 ]]; then
+    was_rc=0; run_remote was "$slug" || was_rc=$?
+    if [[ $was_rc -ne 0 || "$(remote_word)" != "было" ]]; then
+      A_NOTHING=$((A_NOTHING+1)); fin "$idx" "вышедших и согласованных статей нет (пропущено статей: $skipped), не выкладываю"; continue
+    fi
+    if [[ "$n_approved" != 0 ]]; then
+      A_MISMATCH=$((A_MISMATCH+1)); fin "$idx" "статей не нашлось, а согласованные есть (пропущено статей: $skipped): страницы не трогаю, нужна проверка"; continue
+    fi
+  fi
   DIR="$out/sites/$slug"
   [[ -s "$DIR/index.html" ]] || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: генератор не создал index.html"; continue; }
   [[ -z "$(find "$DIR" ! -type f ! -type d -print -quit)" ]] || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: в сборке есть ссылки или не обычные файлы"; continue; }
   files=$(find "$DIR" -type f | wc -l)
   size=$(du -sb "$DIR" | cut -f1)
   (( files <= 5000 && size <= 52428800 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: сборка слишком большая"; continue; }
+  if [[ "$articles" == 0 ]]; then EMPTIES+=("$idx"$'\t'"$slug"$'\t'"$host"); continue; fi
 
-  # 4. Архив (детерминированный: те же страницы дают ту же сумму) и сравнение с тем, что уже на сервере.
-  tar --owner=0 --group=0 --numeric-owner --sort=name --mtime='UTC 2000-01-01' -C "$DIR" -cf "$WORK/blog.tar" .
-  sum=$(sha256sum "$WORK/blog.tar" | cut -d' ' -f1)
-  if run_remote status "$slug" "$host" "$sum" && [[ "$(remote_word)" == "то-же" ]]; then
-    A_SAME=$((A_SAME+1)); fin "$idx" "без изменений, статей $articles"; continue
-  fi
-  # shellcheck disable=SC2029  # корень и slug проверены выше, раскрытие на стороне раннера нужно
-  if ! remote "umask 077; cat > '$BLOGS/.incoming-$slug.tar'" < "$WORK/blog.tar" >/dev/null 2>&1; then
-    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: загрузка архива не удалась"; continue
-  fi
-  rc=0; run_remote install "$slug" "$host" "$sum" || rc=$?
-  if [[ $rc -eq 3 ]]; then A_TAKEN=$((A_TAKEN+1)); fin "$idx" "имя занято другим каталогом (код 3), ничего не изменено"; continue; fi
-  if [[ $rc -ne 0 ]]; then A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка на сервере (код $rc: $(remote_word))"; continue; fi
-
-  # 5. Проверка снаружи. Первый запрос запускает выпуск сертификата (Caddy on_demand): ждем до минуты.
-  ok=0
-  for _ in 1 2 3 4 5 6; do
-    if body=$(curl -fsS --max-time 30 "https://$host/sitemap.xml" 2>/dev/null) && [[ "$body" == *"https://$host/"* ]]; then ok=1; break; fi
-    sleep "${BLOG_VERIFY_SLEEP:-10}"
-  done
-  if [[ $ok -eq 1 ]]; then A_DELIVERED=$((A_DELIVERED+1)); fin "$idx" "выложено, статей $articles, адрес отвечает"
-  else A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: страницы выложены, но адрес не отвечает (DNS или сертификат еще не готовы): запуск повторится"; fi
+  install_one "$idx" "$slug" "$host" "$DIR" "$articles" "выложено"
 done < "$WORK/ready.tsv"
 
-echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, имя занято $A_TAKEN, ошибок $A_ERRORS"
+# Блоги, у которых не осталось статей, но которые уже выкладывались: пустая страница вместо старых. Больше половины готовых
+# блогов разом (пустая карта из-за сбоя базы или импорта) автоматически не пустеют: нужен ручной запуск (BLOG_RECONCILE_FORCE=1).
+if (( ${#EMPTIES[@]} > 0 )); then
+  if (( N_READY >= 3 && ${#EMPTIES[@]} * 2 > N_READY )) && [[ "${BLOG_RECONCILE_FORCE:-0}" != 1 ]]; then
+    A_EMPTY_HELD=${#EMPTIES[@]}
+    for e in "${EMPTIES[@]}"; do IFS=$'\t' read -r idx _ _ <<<"$e"; fin "$idx" "статей не осталось, пустую страницу не выкладываю: таких слишком много разом, нужен ручной запуск"; done
+  else
+    for e in "${EMPTIES[@]}"; do
+      IFS=$'\t' read -r idx slug host <<<"$e"
+      install_one "$idx" "$slug" "$host" "$WORK/out-$idx/sites/$slug" 0 "статей не осталось, выложена пустая страница"
+    done
+  fi
+fi
+
+echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, имя занято $A_TAKEN, ошибок $A_ERRORS"
 [[ $((A_TAKEN + A_ERRORS)) -eq 0 ]] || exit 1

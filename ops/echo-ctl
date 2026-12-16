@@ -15,7 +15,7 @@
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
-#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus и строку «итог:» со счетчиками (Issue #511); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
+#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google и результатов статей (Issue #454: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -409,7 +409,7 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
 TH_UNIT=echo-token-health.service
 TH_WAIT=600   # меньше ожидания чужих команд на блокировке echo-ctl (900 с)
 token_health_run() {  # token_health_run: разовый запуск службы проверки токенов и ожидание итога; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
-  local rc=0 cond res st inv sum inv_before
+  local rc=0 cond res st inv sum inv_before jr spec label none line rest l
   # Условия службы (ConditionPathExists) systemd проверяет молча: без них запуск «успешен» и ничего не делает, поэтому сначала свои проверки с понятным отказом.
   [[ -f $FLAG && ! -L $FLAG ]] || { log "token-health-run: службе API не разрешен запуск (нет $FLAG): проверка не запущена"; return 3; }
   [[ -d $ROOT/current/api ]] || { log "token-health-run: нет текущего релиза ($ROOT/current/api): проверка не запущена"; return 3; }
@@ -434,8 +434,20 @@ token_health_run() {  # token_health_run: разовый запуск служб
   # В публичный журнал Actions идет только строка со счетчиками из журнала службы этого запуска (имена клиентов и тексты ошибок не передаются).
   inv=$(systemctl show -p InvocationID --value "$TH_UNIT" 2>/dev/null || true)
   if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
-    sum=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null | grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' | tail -n 1 || true)
+    jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
+    sum=$(grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' <<< "$jr" | tail -n 1 || true)
     if [[ -n "$sum" ]]; then log "token-health-run: $sum"; else log "token-health-run: строки «итог:» в журнале службы нет"; fi
+    # Строки сборщиков чисел (Метрика, Вебмастер, Google, результаты статей): тот же белый список, только закрытые коды счетчиков и числа
+    # (rights_*, skip_*, clients и т. п.), без значений, имен, адресов и текстов ошибок. Нет строки: сборщик не запускался или упал.
+    for spec in 'итог metrika (числа)|клиентов нет' 'итог webmaster (числа)|клиентов нет' 'итог Google (числа)|подключений нет' 'итог результатов статей|нет работы'; do
+      label=${spec%%|*}; none=${spec##*|}; line=
+      while IFS= read -r l; do   # точное начало строки и белый список остатка: строка с меткой в середине или с лишним текстом не проходит
+        [[ "$l" == "$label: "* ]] || continue
+        rest=${l#"$label: "}
+        if [[ "$rest" == "$none" || "$rest" =~ ^[a-z_]+=[0-9]+(,\ [a-z_]+=[0-9]+)*$ ]]; then line=$l; fi
+      done <<< "$jr"
+      if [[ -n "$line" ]]; then log "token-health-run: $line"; else log "token-health-run: строки «$label» в журнале службы нет (сборщик не запускался или упал)"; fi
+    done
   fi
   [[ "$res" == success && "$st" == 0 ]] || return 1
   return 0

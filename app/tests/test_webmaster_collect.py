@@ -474,6 +474,29 @@ def test_unrecorded_rights_are_read_from_yandex_and_collected(web, db, gw, old):
     assert health["webmaster"]["status"] == "ok" and health["search"]["status"] == "ok"
 
 
+def test_run_counts_why_a_client_with_a_site_is_not_collected(web, db, gw):
+    """Issue #454: строка «итог webmaster (числа)» в журнале службы показывает причину, почему клиент не собран:
+    только закрытые коды и число, без клиентов и адресов."""
+    cid, _ = setup_client(web, db, gw)
+    assert not any(k.startswith("skip_") for k in collect(gw, FakeWm()))  # собран: ни одного пропуска
+    api = FakeWm()
+    db.execute(text("UPDATE site SET webmaster_host_id = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_host"] == 1 and counts["clients"] == 0 and api.calls == []
+    db.execute(text("UPDATE site SET webmaster_host_id = 'https:other.ru:443' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_host_mismatch"] == 1 and counts["skip_no_host"] == 0 and counts["clients"] == 0
+    db.execute(text("UPDATE site SET webmaster_host_id = :h WHERE client_id = :c"), {"c": cid, "h": HOST})
+    db.execute(text("UPDATE connection SET status = 'needs_action' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_connection"] == 1 and counts["clients"] == 0 and not wc.failed(counts)
+    assert collect(gw, api, only_slug="no-such-client") == {}  # чужой фильтр пропусков не добавляет
+    assert all(isinstance(k, str) and k.replace("_", "").isalpha() and k == k.lower() for k in counts)
+
+
 def test_already_verified_rights_cost_no_extra_call(web, db, gw):
     setup_client(web, db, gw)
     api = FakeWm()

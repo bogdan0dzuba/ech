@@ -57,6 +57,27 @@ done
 JOURNAL=$'итог: ok=1\nитог: ok=2'; run >/dev/null; grep -qxF 'token-health-run: итог: ok=2' "$T/log" || fail "берется не последняя строка итога"
 JOURNAL=''
 
+# 2a. строки сборщиков чисел (Issue #454): печатаются закрытые счетчики; мусор, чужой текст и метка в середине строки не проходят
+JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, ok=2\nитог webmaster (числа): clients=1, rights_not_verified=1, skip_no_host=2\nитог Google (числа): подключений нет\nитог результатов статей: нет работы'
+[[ "$(run)" == 0 ]] || fail "строки сборщиков: код не 0"
+for want in 'token-health-run: итог metrika (числа): clients=2, ok=2' 'token-health-run: итог webmaster (числа): clients=1, rights_not_verified=1, skip_no_host=2' \
+            'token-health-run: итог Google (числа): подключений нет' 'token-health-run: итог результатов статей: нет работы'; do
+  grep -qxF "$want" "$T/log" || fail "нет строки сборщика «$want»: $(cat "$T/log")"
+done
+JOURNAL=$'итог: ok=1\nитог webmaster (числа): клиентов нет'; run >/dev/null
+grep -qxF 'token-health-run: итог webmaster (числа): клиентов нет' "$T/log" || fail "нет «клиентов нет» у Вебмастера"
+grep -qF 'строки «итог metrika (числа)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Метрики"
+for bad in 'итог webmaster (числа): rights_verified=1; rm -rf /' 'итог webmaster (числа): client-secret=1' 'итог webmaster (числа): rights_verified=x' \
+           'итог webmaster (числа): rights_verified=1,skip_no_host=1' 'итог webmaster (числа): clients=1 evil' 'ERROR итог webmaster (числа): clients=1' \
+           ' итог webmaster (числа): clients=1' 'итог webmaster (числа): https://secret.example=1' 'итог webmaster (числа): клиентов нет!'; do
+  JOURNAL=$bad; run >/dev/null
+  grep -q 'token-health-run: .*итог webmaster' "$T/log" && ! grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" && fail "мусорная строка Вебмастера прошла в журнал: $bad"
+  grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Вебмастера: $bad"
+done
+JOURNAL=$'итог webmaster (числа): clients=1\nитог webmaster (числа): clients=2'; run >/dev/null
+grep -qxF 'token-health-run: итог webmaster (числа): clients=2' "$T/log" || fail "берется не последняя строка Вебмастера"
+JOURNAL=''
+
 # 3. служба упала: код 1, значения Result и статус показаны
 SC_RESULT=exit-code SC_STATUS=1 SC_START_RC=1 SC_NEWINV=fedcba9876543210fedcba9876543210
 [[ "$(run)" == 1 ]] || fail "сбой службы: код не 1"

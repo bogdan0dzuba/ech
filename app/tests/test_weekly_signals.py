@@ -677,3 +677,31 @@ def test_build_during_yandex_disconnect_is_busy_and_retried_without_queries(db, 
         other.rollback()
         other.close()
     assert rows_of(db, full) == []
+
+
+# ---- что видит клиент (правки приемки) --------------------------------------------------------------------------
+
+def test_client_response_has_no_team_rule_status_and_no_signal_parts(web, db, gw, monkeypatch):
+    admin, petr, client = setup_two(web, gw, monkeypatch)
+    db.add(Site(client_id=client, url="https://site1.example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST))
+    db.commit()
+    seed_clicks(db, client, 140, 35)
+    put_diagnostics(db, client, date(2026, 12, 26), problems_fatal=1)
+    build(client)
+    body = petr.get("/api/reports/weekly/2026-12-21").json()
+    assert "signals" not in body["parts"] and "signals_google" not in body["parts"]
+    assert all(r["rule"] != "site_problems" for r in body["signals"]["rules"])
+    assert "site_problems" not in json.dumps(body)
+    assert admin.post("/api/support/start", json=support_go(client), headers=H).status_code == 200
+    seen = admin.get("/api/reports/weekly/2026-12-21").json()
+    assert "signals" not in seen["parts"] and "signals_google" not in seen["parts"]
+    assert any(r["rule"] == "site_problems" for r in seen["signals"]["rules"])  # команде статус виден
+
+
+def test_source_stale_is_not_counted_for_a_system_with_every_source_closed(db, full):
+    build(full)  # Google клиенту не подключен: все его источники закрыты
+    rec = record(db, full, "source_stale", "google", google=True)
+    assert rec["status"] == "not_counted" and rec["reason"] == "google_not_connected"
+    assert wsig.reason_text("google_no_rows") != wsig.reason_text("google_refresh_rejected")
+    assert "обновить" not in wsig.reason_text("google_something_new")

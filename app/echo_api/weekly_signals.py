@@ -15,8 +15,8 @@
 - текст запроса не хранится нигде: у находки по запросу subject это HMAC ключа запроса (query_norm.key) с ключом
   платформы и client_id; текст при показе берется соединением ключа с нынешним снимком wm_query, выпал из снимка:
   «запрос больше не в снимке». Находки по запросам Яндекса стирает webmaster_queries.erase;
-- «новый»: пары правило-система-предмет не было в предыдущем отчете проекта, где это правило для этой системы
-  считалось; в первом отчете и после «не считалось» новых нет (счетчик в Telegram не раздувается).
+- «новый»: пары правило-система-предмет не было в непосредственно предыдущем отчете проекта с частью signals; если
+  правило для этой системы там не считалось (или отчета нет), новых нет (счетчик в Telegram не раздувается).
 
 Сборка вызывается из weekly_report.build_parts в той же транзакции, что части; сбой модуля не отменяет части (сигналы
 получают «не считалось: internal», код К5 шапки 1). Читает отчет weekly_report.week_view (view).
@@ -79,6 +79,7 @@ SYSTEMS = {
     "low_ctr": ("yandex", "google"),
     "no_impressions": ("yandex", "google"),
 }
+VIEW_PARTS = ("signals", "signals_google")  # части с правилами: в ответе API их показывает signals
 TEAM_ONLY_RULES = ("site_problems",)  # правило только для команды: клиенту его статус не показывается
 QUERY_KEY_LABEL = "weekly-signal-query-v1"
 
@@ -113,6 +114,9 @@ REASONS = {
     "counter_not_selected": "счетчик Яндекс Метрики не выбран",
     "google_not_connected": "Google не подключен",
     "google_scope_not_granted": "Google не дал нужного права",
+    "google_no_rows": "Google не вернул строк за период",
+    **{"google_" + r: "Google: доступ нужно обновить"
+       for r in ("scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected")},
     "gsc_not_selected": "сайт в Search Console не выбран",
     "ga4_not_selected": "ресурс GA4 не выбран",
     "disabled": "сбор запросов Яндекса выключен",
@@ -128,7 +132,7 @@ def reason_text(code: str | None) -> str | None:
     общий текст, а не пустое место."""
     if code is None:
         return None
-    return REASONS.get(code) or ("Google: доступ нужно обновить" if code.startswith("google_") else UNKNOWN_REASON)
+    return REASONS.get(code) or UNKNOWN_REASON
 
 
 # ---------- вспомогательное ----------
@@ -287,7 +291,20 @@ def rule_source_stale(ctx, out: dict) -> None:
     """Источник устарел, в сбое или нужен доступ: по статусу «Здоровья сайта» на дату сборки. action_required это
     «Нужно от вас» (client), остальное команде (team); у Google всегда client."""
     for system in SYSTEMS["source_stale"]:
-        out[("source_stale", system)].evaluated = 1
+        reasons = []
+        for key in ctx.health:
+            if _system_of(key) != system:
+                continue
+            closed = ctx.gate(key) if key in sh.SOURCES else ctx.health[key] if (
+                ctx.health[key].get("status") == "not_connected") else None  # «connection» не источник чисел
+            if closed is None or closed.get("status") not in ("no_data", "not_connected"):
+                reasons = None  # есть источник, который можно прочесть, или он ждет действия клиента
+                break
+            reasons.append((key, _closed_reason(closed)))
+        if reasons:  # все источники системы закрыты (не подключена): «сигналов нет» было бы ложью
+            out[("source_stale", system)].skip(reasons[0][0], reasons[0][1])
+        else:
+            out[("source_stale", system)].evaluated = 1
     for key, src in ctx.health.items():
         status = src.get("status")
         if status not in STALE_STATUSES:
@@ -602,7 +619,7 @@ def _previous(ctx) -> dict | None:
     counted = set()
     for part in ctx.db.scalars(select(WeeklyReportPart).where(
             WeeklyReportPart.client_id == ctx.client_id, WeeklyReportPart.week_start == week,
-            WeeklyReportPart.part.in_(("signals", "signals_google")))):
+            WeeklyReportPart.part.in_(VIEW_PARTS))):
         for rec in (part.body or {}).get("rules", []):
             if rec.get("status") == "counted":
                 counted.add((rec["rule"], rec["system"]))
@@ -737,7 +754,7 @@ def view(db: Session, client_id, week: date, team: bool = False, hide_google: bo
     «поддержка»: находки Google заменены числом по правилу (решение 110). Отчета с сигналами нет: not_available."""
     parts = {r.part: r for r in db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
-        WeeklyReportPart.part.in_(("signals", "signals_google"))))}
+        WeeklyReportPart.part.in_(VIEW_PARTS)))}
     if "signals" not in parts:
         return {"status": "not_available", "reason": "signals_not_built_yet", "items": [], "rules": [],
                 "google_counts": []}

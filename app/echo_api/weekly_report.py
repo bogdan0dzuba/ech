@@ -986,6 +986,8 @@ def week_view(db: Session, client_id, week: date, hide_google: bool = False, tea
         return None
     parts = {}
     for r in sorted(rows, key=lambda r: r.part):
+        if r.part in wsig.VIEW_PARTS:  # статусы правил отдает signals (командные правила клиенту не показываются)
+            continue
         if r.google and hide_google:
             parts[r.part] = {"status": "no_data", "reason": "support_hidden", "body": None}
         else:

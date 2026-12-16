@@ -102,7 +102,7 @@ def test_google_disconnect_erases_google_parts_and_keeps_the_rest(db, both):
         assert left == before - GOOGLE_PARTS  # части Яндекса и общие остаются, Google стерт со всех недель
     assert "google_vs_metrika" not in json.dumps([r.body for r in parts_of(db, both).values()])
     # повторное чтение недели после отключения не возвращает Google, пока клиент не подключил его снова
-    assert wr.week_view(db, both, W0)["parts"].keys() == left
+    assert wr.week_view(db, both, W0)["parts"].keys() == left - {"signals"}  # статусы правил: в ответе signals
 
 
 def test_support_mode_hides_google_parts_without_numbers(web, db, gw, monkeypatch):
@@ -120,8 +120,9 @@ def test_support_mode_hides_google_parts_without_numbers(web, db, gw, monkeypatc
     seen = admin.get("/api/reports/weekly/2026-12-21")
     assert seen.status_code == 200
     parts = seen.json()["parts"]
-    for name in GOOGLE_PARTS:
+    for name in GOOGLE_PARTS - {"signals_google"}:  # signals_google в parts не отдается: правила в ответе signals
         assert parts[name] == {"status": "no_data", "reason": "support_hidden", "body": None}
+    assert "signals_google" not in parts
     assert "google_search" not in json.dumps(parts["header"]) and parts["summary_yandex"]["body"] is not None
     assert admin.get("/api/reports/weekly").status_code == 200
 

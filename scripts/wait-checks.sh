@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ждет обязательные проверки CI коммита main перед выкатом (Issue 617, решение 137, docs/DEPLOY-SECURITY.md).
+# Ждет обязательные проверки CI коммита main перед выкатом (Issue 617, решение 139, docs/DEPLOY-SECURITY.md).
 # Запуск: scripts/wait-checks.sh <полный sha>. Нужны gh и GH_TOKEN с правом checks: read, GITHUB_REPOSITORY.
 # Код 0: все проверки из REQUIRED завершились успехом; 1: проверка упала, отменена, не дождались или сбой API.
 # Учитываются только проверки GitHub Actions (app github-actions): чужое приложение не может подставить «зеленую» проверку.

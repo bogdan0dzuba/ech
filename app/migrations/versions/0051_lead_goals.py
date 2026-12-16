@@ -11,7 +11,7 @@ lead_goals_counter это счетчик, для которого выбор с�
 Откат: колонки удаляются (выбор целей придется сделать заново).
 
 Revision ID: 0051
-Revises: 0048
+Revises: 0049
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union

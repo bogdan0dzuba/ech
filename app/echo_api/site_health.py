@@ -697,9 +697,12 @@ def public_metrics(key: str) -> list:
 def history_values(key: str, site: Site | None, values: dict) -> dict:
     """Числа точки истории для ответа: без служебных; заявки только если точка посчитана по нынешнему набору целей
     (иначе ряд склеил бы заявки по разным наборам: null = «нет данных», не ноль)."""
-    if key == "goals" and site is not None:
+    if key == "goals":
         had = "leads" in values
-        values, _ = _lead_numbers(site, values)
+        if site is None:
+            values = dict(values, leads=None)  # набор целей неизвестен: заявки не показываем
+        else:
+            values, _ = _lead_numbers(site, values)
         if not had:
             values.pop("leads", None)
     return {k: v for k, v in values.items() if k not in INTERNAL_METRICS.get(key, ())}

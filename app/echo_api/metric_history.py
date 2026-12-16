@@ -40,11 +40,13 @@ class HistoryError(ValueError):
     """Неверный запрос ряда (источник или число недель): маршрут отвечает 422."""
 
 
-def _point(row: SiteMetricHistory | None, spec: dict, site: Site | None = None) -> dict | None:
+def _point(row: SiteMetricHistory | None, spec: dict, site: Site | None) -> dict | None:
     """Точка из строки или None, если строку читать нельзя: глубокая защита, как site_health._check_row."""
     if row is None:
         return None
     try:
+        if row.data is not None and not isinstance(row.data, dict):
+            raise sh.MetricError("unknown_key")  # не словарь (ручная правка): пропуск точки, а не потеря всего ряда
         stored = {k: v for k, v in (row.data or {}).items() if k not in sh.LEGACY_METRICS.get(row.source, ())}
         values = sh.history_values(row.source, site, sh._clean(row.source, stored))
     except sh.MetricError:

@@ -597,3 +597,29 @@ def test_history_reads_point_with_legacy_goal_reaches_key(web, db, client):
     db.commit()
     point = by_day(history(web))[end.isoformat()]
     assert point["values"] == {"visits": 300}
+
+
+@pytest.mark.parametrize("source,junk", [("goals", [1, 2]), ("goals", "строка"), ("goals", 5), ("goals", True),
+                                         ("indexing", [1, 2])])
+def test_history_row_with_non_dict_data_is_a_gap_not_a_lost_series(web, db, client, source, junk):
+    end = today() - timedelta(days=3)
+    assert goals(db, client, end) is True
+    site = db.scalar(select(Site))
+    p_from, p_to = window(end - timedelta(days=1))
+    db.add(SiteMetricHistory(client_id=client, source=source, subject=sh.subject_of(source, site),
+                             grain=sh.history_grain(source), day=end - timedelta(days=1), origin="observed",
+                             data=junk, period_from=p_from if source == "goals" else None,
+                             period_to=p_to if source == "goals" else None,
+                             fetched_at=min(datetime.combine(end, time(6), sh.MSK), now())))
+    db.commit()
+    body = history(web, "goals")
+    assert body["status"] == "ok"
+    assert by_day(body)[end.isoformat()]["values"] == GOALS
+    assert by_day(body)[(end - timedelta(days=1)).isoformat()]["values"] is None
+    assert history(web, source)["status"] in ("ok", "no_data")  # ряд читается, не error/internal
+
+
+def test_history_values_without_site_never_show_leads():
+    got = sh.history_values("goals", None, {"visits": 5, "leads": 3, "leads_set": 7})
+    assert got == {"visits": 5, "leads": None}
+    assert sh.history_values("goals", None, {"visits": 5}) == {"visits": 5}

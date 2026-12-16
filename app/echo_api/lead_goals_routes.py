@@ -99,4 +99,4 @@ def choose(body: ChooseBody, cur: Current = Depends(owner), db: Session = Depend
     lead_goals.save(site, ids)
     site.updated_at = now()
     db.commit()
-    return _site_view(site)
+    return _site_view(site, db)

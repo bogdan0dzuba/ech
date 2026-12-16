@@ -77,9 +77,22 @@ class PeriodError(ValueError):
 
 # ---------- адреса и периоды ----------
 
+# Параметры запроса, которые меняют источник визита, а не страницу: метки кампаний и отметки переходов из поиска и
+# рекламы. Остальные параметры (например, ?p=123 у WordPress без ЧПУ) значимы и входят в ключ.
+TRACKING_PARAMS = frozenset({"yclid", "ysclid", "gclid", "fbclid", "msclkid", "dclid", "_openstat", "from", "etext",
+                             "ybaip", "_ga", "_gl", "openstat"})
+
+
+def _tracking(name: str) -> bool:
+    name = name.lower()
+    return name.startswith("utm_") or name.startswith("_ym") or name in TRACKING_PARAMS
+
+
 def url_key(url: str | None) -> str | None:
     """Ключ страницы для сравнения адреса статьи со страницей входа Метрики: имя сайта без www строчными (кириллица в
-    punycode), путь без %-кодов и косой черты на конце строчными; схема, порт, запрос (метки utm) и якорь не важны."""
+    punycode), путь без %-кодов и косой черты на конце (регистр пути сохраняется: пути различают регистр), значимые
+    параметры запроса по алфавиту; схема, порт, метки (utm_*, yclid, gclid и другие из TRACKING_PARAMS) и якорь не
+    важны. Так /?p=123 у WordPress без ЧПУ не совпадает с главной и с /?p=456."""
     if not isinstance(url, str) or not url.strip():
         return None
     try:
@@ -90,8 +103,10 @@ def url_key(url: str | None) -> str | None:
     if not host:
         return None
     host = host[4:] if host.startswith("www.") else host
-    path = urllib.parse.unquote(parts.path or "/").rstrip("/").lower()
-    return host + (path or "")
+    path = urllib.parse.unquote(parts.path or "/").rstrip("/")
+    query = sorted((k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                   if k and not _tracking(k))
+    return host + path + ("?" + urllib.parse.urlencode(query) if query else "")
 
 
 def pages_in(pages: list, last: date) -> list:

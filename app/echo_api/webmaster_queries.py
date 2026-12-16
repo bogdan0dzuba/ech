@@ -256,6 +256,8 @@ def erase(db: Session, client_id) -> None:
     # после отключения Яндекса не остается
     db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.system == "yandex",
                                           WeeklySignal.subject_kind == "query"))
+    from echo_api import weekly_signals as wsig  # здесь, а не наверху: weekly_signals читает этот модуль
+    wsig.forget_queries(db, client_id)
     for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
         cleaned = _scrub(row.result) if isinstance(row.result, dict) else None
         if cleaned is not None:

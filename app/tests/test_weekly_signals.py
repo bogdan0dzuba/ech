@@ -567,10 +567,10 @@ def test_one_failing_rule_does_not_cancel_the_report_or_the_other_rules(db, full
     rows = parts_of(db, full)
     assert wsig.RULES_VERSION == 1 and rows["summary_yandex"].status in ("ok", "partial")
     assert record(db, full, "yandex_not_in_search", "yandex")["reason"] == "internal"
-    assert record(db, full, "near_top", "google", google=True)["reason"] == "internal"
+    assert record(db, full, "near_top", "google", google=True)["reason"] == "google_window_not_collected"  # свой проход
     assert [r.subject for r in rows_of(db, full, rule="site_problems")] == ["fatal"]  # остальные правила считаются
     assert "signals" in rows["header"].body["failed_parts"] and rows["header"].body["code"] == 1
-    assert "signals_google" in rows["header_google"].body["failed_parts"]
+    assert "signals_google" not in rows["header_google"].body["failed_parts"]  # сбой Яндекса Google не задевает
     assert "secret-value" not in json.dumps([p.body for p in rows.values()])
 
 
@@ -705,3 +705,52 @@ def test_source_stale_is_not_counted_for_a_system_with_every_source_closed(db, f
     assert rec["status"] == "not_counted" and rec["reason"] == "google_not_connected"
     assert wsig.reason_text("google_no_rows") != wsig.reason_text("google_refresh_rejected")
     assert "обновить" not in wsig.reason_text("google_something_new")
+
+
+def test_google_failure_does_not_break_yandex_rules_or_the_general_header(db, cid, monkeypatch):
+    seed_clicks(db, cid, 140, 35)
+    google_drop(db, cid)
+    real = wr._source_numbers
+
+    def numbers(ctx, key):
+        if key == "google_search":
+            raise RuntimeError("google-secret")
+        return real(ctx, key)
+
+    monkeypatch.setattr(wr, "_source_numbers", numbers)
+    assert build(cid) == "built"
+    rows = parts_of(db, cid)
+    assert record(db, cid, "site_drop", "yandex")["status"] == "counted"  # правило Яндекса считалось
+    assert [r.system for r in rows_of(db, cid, rule="site_drop")] == ["yandex"]
+    assert record(db, cid, "site_drop", "google", google=True)["reason"] == "internal"
+    assert rows["header"].body["failed_parts"] == []  # общая шапка след сбоя Google не несет
+    assert "signals_google" in rows["header_google"].body["failed_parts"]
+    assert "google-secret" not in json.dumps([p.body for p in rows.values()])
+    conns.revoke(db, cid, conns.GOOGLE)  # после отключения Google в общих частях следа сбоя нет
+    rows = parts_of(db, cid)
+    assert "signals_google" not in json.dumps([p.body for p in rows.values()]) and "signals_google" not in rows
+
+
+def test_after_yandex_disconnect_past_weeks_do_not_say_counted_without_findings(db, full):
+    put_queries(db, full)
+    build(full)
+    before = record(db, full, "near_top", "yandex")
+    assert before["status"] == "counted" and before["kinds"] == ["query"]
+    assert [r.subject_kind for r in rows_of(db, full, rule="near_top")] == ["query"]
+    assert conns.revoke(db, full) is True
+    after = record(db, full, "near_top", "yandex")
+    assert after["status"] == "not_counted" and after["reason"] == "queries_erased"
+    assert {"subject": "queries", "reason": "queries_erased"} in after["skipped"]
+    view = wr.week_view(db, full, W0)["signals"]
+    rec = next(r for r in view["rules"] if r["rule"] == "near_top" and r["system"] == "yandex")
+    assert rec["status"] == "not_counted" and rec["reason_text"]
+
+
+def test_reconnected_yandex_does_not_make_every_query_new(db, full):
+    put_queries(db, full, period_to=date(2026, 12, 20))
+    build(full, W_1, late=True)
+    assert [r.is_new for r in rows_of(db, full, W_1, rule="near_top")] == [False]
+    assert conns.revoke(db, full) is True  # находки W-1 стерты, а правило в W-1 считалось по запросам
+    put_queries(db, full)
+    build(full)
+    assert [r.is_new for r in rows_of(db, full, rule="near_top")] == [False]  # вида «query» в прошлом отчете нет

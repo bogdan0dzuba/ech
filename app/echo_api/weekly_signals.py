@@ -114,6 +114,7 @@ REASONS = {
     "counter_not_selected": "счетчик Яндекс Метрики не выбран",
     "google_not_connected": "Google не подключен",
     "google_scope_not_granted": "Google не дал нужного права",
+    "queries_erased": "запросы Яндекса стерты при отключении Яндекса",
     "google_no_rows": "Google не вернул строк за период",
     **{"google_" + r: "Google: доступ нужно обновить"
        for r in ("scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected")},
@@ -158,6 +159,7 @@ class Result:
     def __init__(self):
         self.found = []
         self.evaluated = 0
+        self.kinds = set()  # виды предметов, источник которых посчитался (article, query, source, site)
         self.skipped = []  # [{"subject": ..., "reason": код, "count": n}]
         self.why = None  # причина «не считалось», когда проверенных источников нет
 
@@ -168,6 +170,10 @@ class Result:
         self.skipped.append(item)
         if self.why is None:
             self.why = reason
+
+    def mark(self, kind: str) -> None:
+        self.evaluated += 1
+        self.kinds.add(kind)
 
     def counted(self) -> bool:
         return self.evaluated > 0
@@ -184,6 +190,12 @@ def _system_of(key: str) -> str:
     if key in sh.GOOGLE_KEYS:
         return "google"
     return "site" if key in SITE_SOURCES else "yandex"
+
+
+def _in_scope(ctx, system: str) -> bool:
+    """Правила идут двумя проходами: общие системы (Яндекс, сайт) и Google. Сбой в данных Google не должен задевать
+    правила Яндекса и общую шапку отчета (решение 110, правило частей Google)."""
+    return (system == "google") == (ctx.scope == "google")
 
 
 def _published_known(ctx) -> tuple[list, int]:
@@ -207,6 +219,8 @@ def _closed_reason(closed: dict) -> str:
 def rule_yandex_not_in_search(ctx, out: dict) -> None:
     """Статья старше 14 дней не найдена в поиске Яндекса по выборке Вебмастера (article_result yandex_index, состояние
     на дату проверки). Формулировка «не найдена по выборке», а не «исключена»: статусов исключения в данных нет."""
+    if ctx.scope == "google":
+        return
     res = out[("yandex_not_in_search", "yandex")]
     closed = ctx.gate("indexing")
     if closed is not None:
@@ -222,7 +236,7 @@ def rule_yandex_not_in_search(ctx, out: dict) -> None:
     if not states:
         res.skip("article_result", "index_not_checked")
         return
-    res.evaluated = 1
+    res.mark("article")
     without = 0
     for pid, day in known:
         age = (ctx.end - day).days
@@ -248,6 +262,8 @@ def rule_yandex_not_in_search(ctx, out: dict) -> None:
 def rule_site_problems(ctx, out: dict) -> None:
     """Счетчик диагностики Вебмастера по важности больше нуля. Предмет находки это важность: отдельных проблем в данных
     нет. Точка не раньше чем за 3 дня до воскресенья, прошлая такая же для сравнения."""
+    if ctx.scope == "google":
+        return
     res = out[("site_problems", "yandex")]
     closed = ctx.gate("diagnostics")
     if closed is not None:
@@ -282,7 +298,7 @@ def rule_site_problems(ctx, out: dict) -> None:
                   "day": cur.day.isoformat()}],
                 weight * count))
     if seen:
-        res.evaluated = 1
+        res.mark("site")
     else:
         res.skip("diagnostics", "no_numbers")
 
@@ -291,6 +307,8 @@ def rule_source_stale(ctx, out: dict) -> None:
     """Источник устарел, в сбое или нужен доступ: по статусу «Здоровья сайта» на дату сборки. action_required это
     «Нужно от вас» (client), остальное команде (team); у Google всегда client."""
     for system in SYSTEMS["source_stale"]:
+        if not _in_scope(ctx, system):
+            continue
         reasons = []
         for key in ctx.health:
             if _system_of(key) != system:
@@ -304,10 +322,10 @@ def rule_source_stale(ctx, out: dict) -> None:
         if reasons:  # все источники системы закрыты (не подключена): «сигналов нет» было бы ложью
             out[("source_stale", system)].skip(reasons[0][0], reasons[0][1])
         else:
-            out[("source_stale", system)].evaluated = 1
+            out[("source_stale", system)].mark("source")
     for key, src in ctx.health.items():
         status = src.get("status")
-        if status not in STALE_STATUSES:
+        if status not in STALE_STATUSES or not _in_scope(ctx, _system_of(key)):
             continue
         system = _system_of(key)
         observed = src.get("observed_at")
@@ -344,7 +362,7 @@ def rule_empty_days(ctx, out: dict) -> None:
     """2 и больше дня подряд без чисел при живом источнике (собран свежо, без сбоя) и прошлой неделе не ниже порога
     малой выборки: у малого сайта дни без показов и визитов обычны, без этого условия сигнал был бы ложным."""
     wr = _wr()
-    for key in EMPTY_KEYS:
+    for key in (k for k in EMPTY_KEYS if _in_scope(ctx, _system_of(k))):
         res = out[("empty_days", _system_of(key))]
         closed = ctx.gate(key)
         if closed is not None:
@@ -360,7 +378,7 @@ def rule_empty_days(ctx, out: dict) -> None:
         if value is None:
             res.skip(key, "previous_week_incomplete")
             continue
-        res.evaluated += 1
+        res.mark("source")
         if value < wr.MIN_BASE[metric]:
             res.skip(key, "small_base")
             continue
@@ -385,7 +403,7 @@ def rule_site_drop(ctx, out: dict) -> None:
     """Клики или визиты недели ниже прошлой на 30% и больше при прошлой неделе не меньше порога малой выборки. Числа
     недели берутся из тех же сумм, что в разделе «Весь сайт»; причину падения правило не называет."""
     wr = _wr()
-    for key in DROP_KEYS:
+    for key in (k for k in DROP_KEYS if _in_scope(ctx, _system_of(k))):
         res = out[("site_drop", _system_of(key))]
         closed = ctx.gate(key)
         if closed is not None:
@@ -399,7 +417,7 @@ def rule_site_drop(ctx, out: dict) -> None:
         if now_v is None or was is None:
             res.skip(key, "days_incomplete")
             continue
-        res.evaluated += 1
+        res.mark("source")
         if was < wr.MIN_BASE[metric]:
             res.skip(key, "small_base")
             continue
@@ -500,8 +518,10 @@ def rules_window(ctx, out: dict) -> None:
     """near_top, low_ctr и no_impressions: страницы наших статей (article_search_day, Яндекс) и запросы сайта (wm_query,
     Яндекс). Google: страницы и запросы Search Console и снимки вклада статей этот модуль не читает (задачи #717, #613):
     «не считалось»."""
-    for rule in ("near_top", "low_ctr", "no_impressions"):
-        out[(rule, "google")].skip("google", "google_window_not_collected")
+    if ctx.scope == "google":
+        for rule in ("near_top", "low_ctr", "no_impressions"):
+            out[(rule, "google")].skip("google", "google_window_not_collected")
+        return
     articles = _article_window(ctx)
     if "reason" in articles:
         for rule in ("near_top", "low_ctr", "no_impressions"):
@@ -524,7 +544,7 @@ def rules_window(ctx, out: dict) -> None:
 def _article_rules(ctx, win: dict, out: dict) -> None:
     near, low, none = (out[("near_top", "yandex")], out[("low_ctr", "yandex")], out[("no_impressions", "yandex")])
     for res in (near, low, none):
-        res.evaluated += 1
+        res.mark("article")
     young = unknown_pos = 0
 
     def refs(pid) -> list:
@@ -569,8 +589,8 @@ def _article_rules(ctx, win: dict, out: dict) -> None:
 
 def _query_rules(ctx, groups: dict, out: dict) -> None:
     near, low = out[("near_top", "yandex")], out[("low_ctr", "yandex")]
-    near.evaluated += 1
-    low.evaluated += 1
+    near.mark("query")
+    low.mark("query")
     no_clicks = 0
     window = {"from": groups["from"].isoformat() if groups["from"] else None, "to": groups["to"].isoformat()}
     refs = [{"table": "wm_query", "fetched_at": groups["fetched_at"].isoformat() if groups["fetched_at"] else None}]
@@ -616,13 +636,13 @@ def _previous(ctx) -> dict | None:
         WeeklyReportPart.week_start < ctx.week))
     if week is None:
         return None
-    counted = set()
+    counted = {}
     for part in ctx.db.scalars(select(WeeklyReportPart).where(
             WeeklyReportPart.client_id == ctx.client_id, WeeklyReportPart.week_start == week,
             WeeklyReportPart.part.in_(VIEW_PARTS))):
         for rec in (part.body or {}).get("rules", []):
             if rec.get("status") == "counted":
-                counted.add((rec["rule"], rec["system"]))
+                counted[(rec["rule"], rec["system"])] = set(rec.get("kinds") or [])
     seen = {}
     for row in ctx.db.scalars(select(WeeklySignal).where(WeeklySignal.client_id == ctx.client_id,
                                                          WeeklySignal.week_start == week)):
@@ -632,7 +652,7 @@ def _previous(ctx) -> dict | None:
 
 def _record(rule: str, system: str, res: Result, capped: bool) -> dict:
     return {"rule": rule, "system": system, "status": "counted" if res.counted() else "not_counted",
-            "reason": None if res.counted() else (res.why or "no_sources"), "skipped": res.skipped, "capped": capped}
+            "reason": None if res.counted() else (res.why or "no_sources"), "kinds": sorted(res.kinds), "skipped": res.skipped, "capped": capped}
 
 
 def _part(records: list, ctx) -> dict:
@@ -650,31 +670,39 @@ def compute(ctx) -> tuple[dict, list]:
     out = {(rule, system): Result() for rule, systems in SYSTEMS.items() for system in systems}
     failed = []
     for func_ in RULE_FUNCTIONS:
-        savepoint = ctx.db.begin_nested()
-        try:
-            func_(ctx, out)
-            savepoint.commit()
-        except Exception as e:  # noqa: BLE001 - одно правило не отменяет остальные; значения в журнал не пишем
-            savepoint.rollback()
-            log.error("сигналы недели: правило %s (%s)", func_.__name__, type(e).__name__)
-            failed.append(func_)
-            for rule in RULES_OF_FUNCTION[func_]:
-                for system in SYSTEMS[rule]:
-                    out[(rule, system)] = Result()
-                    out[(rule, system)].skip("rule", "internal")
+        for scope in ("general", "google"):
+            if scope == "google" and not any("google" in SYSTEMS[r] for r in RULES_OF_FUNCTION[func_]):
+                continue
+            ctx.scope = scope
+            savepoint = ctx.db.begin_nested()
+            try:
+                func_(ctx, out)
+                savepoint.commit()
+            except Exception as e:  # noqa: BLE001 - одно правило не отменяет остальные; значения в журнал не пишем
+                savepoint.rollback()
+                log.error("сигналы недели: правило %s, %s (%s)", func_.__name__, scope, type(e).__name__)
+                failed.append((func_, scope))
+                for rule in RULES_OF_FUNCTION[func_]:
+                    for system in SYSTEMS[rule]:
+                        if _in_scope(ctx, system):
+                            out[(rule, system)] = Result()
+                            out[(rule, system)].skip("rule", "internal")
+    ctx.scope = "general"
     ctx.signal_failed = failed
     prev = _previous(ctx)
     rows, records = [], {False: [], True: []}
     for (rule, system), res in sorted(out.items(), key=lambda kv: (list(SYSTEMS).index(kv[0][0]), kv[0][1])):
         ordered = sorted(res.found, key=lambda f: (-f["score"], f["subject"]))
         shown = ordered[:MAX_PER_RULE]
-        was = None if prev is None or (rule, system) not in prev["counted"] else prev["seen"].get((rule, system), set())
+        was = None if prev is None else prev["counted"].get((rule, system))  # виды предметов, посчитанные в прошлый раз
+        before = prev["seen"].get((rule, system), set()) if prev is not None else set()
         for place, f in enumerate(shown, 1):
             rows.append({"client_id": ctx.client_id, "week_start": ctx.week, "rule": rule, "system": system,
                          "place": place, "google": system == "google", "audience": f["audience"],
                          "subject_kind": f["subject_kind"], "subject": f["subject"], "numbers": f["numbers"],
                          "refs": f["refs"], "score": f["score"],
-                         "is_new": was is not None and (f["subject_kind"], f["subject"]) not in was,
+                         "is_new": was is not None and f["subject_kind"] in was
+                                   and (f["subject_kind"], f["subject"]) not in before,
                          "rules_version": RULES_VERSION, "built_at": ctx.built_at})
         records[system == "google"].append(_record(rule, system, res, len(ordered) > MAX_PER_RULE))
     return {"signals": _part(records[False], ctx), "signals_google": _part(records[True], ctx)}, rows
@@ -688,11 +716,10 @@ def build(ctx) -> dict:
         parts, rows = compute(ctx)
         savepoint.commit()
         ctx.signal_rows = rows
-        for func_ in ctx.signal_failed:  # часть правил не посчиталась: код К5 шапки 1, как у части отчета
-            if "signals" not in ctx.errors:
-                ctx.errors.append("signals")
-            if any("google" in SYSTEMS[r] for r in RULES_OF_FUNCTION[func_]) and "signals_google" not in ctx.g_errors:
-                ctx.g_errors.append("signals_google")
+        for _func, scope in ctx.signal_failed:  # часть правил не посчиталась: код К5 шапки 1, как у части отчета
+            errors, name = (ctx.g_errors, "signals_google") if scope == "google" else (ctx.errors, "signals")
+            if name not in errors:  # сбой данных Google не попадает в общую шапку (решение 110)
+                errors.append(name)
         return parts
     except Exception as e:  # noqa: BLE001 - сигналы не должны отменять отчет; значения в журнал не пишем
         savepoint.rollback()
@@ -702,10 +729,35 @@ def build(ctx) -> dict:
         parts = {}
         for name, google in (("signals", False), ("signals_google", True)):
             records = [{"rule": r, "system": s, "status": "not_counted", "reason": "internal", "skipped": [],
-                        "capped": False} for r, systems in SYSTEMS.items() for s in systems
+                        "kinds": [], "capped": False} for r, systems in SYSTEMS.items() for s in systems
                        if (s == "google") == google]
             parts[name] = _part(records, ctx)
         return parts
+
+
+def forget_queries(db: Session, client_id) -> None:
+    """Отключение Яндекса стерло находки по запросам: в прежних отчетах правила не должны говорить «считалось, сигналов
+    нет». У записей near_top и low_ctr вид «query» убирается из посчитанных и появляется пропуск «queries_erased»;
+    правило, посчитанное только по запросам, становится «не считалось». Вызывается из webmaster_queries.erase в
+    транзакции стирания."""
+    for part in db.scalars(select(WeeklyReportPart).where(WeeklyReportPart.client_id == client_id,
+                                                          WeeklyReportPart.part == "signals")):
+        body, touched = dict(part.body or {}), False
+        rules = []
+        for rec in body.get("rules", []):
+            if rec.get("rule") in ("near_top", "low_ctr") and rec.get("system") == "yandex" \
+                    and "query" in (rec.get("kinds") or []):
+                kinds = [k for k in rec["kinds"] if k != "query"]
+                rec = dict(rec, kinds=kinds, skipped=list(rec.get("skipped", [])) + [
+                    {"subject": "queries", "reason": "queries_erased"}])
+                if not kinds:
+                    rec.update(status="not_counted", reason="queries_erased")
+                touched = True
+            rules.append(rec)
+        if touched:
+            counted = [r for r in rules if r.get("status") == "counted"]
+            part.status = "no_data" if not counted else "ok" if len(counted) == len(rules) else "partial"
+            part.body = dict(body, rules=rules)
 
 
 # ---------- чтение для API ----------

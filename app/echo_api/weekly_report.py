@@ -307,6 +307,7 @@ class Ctx:
         self._summaries = {}
         self.signal_rows = []  # строки weekly_signal этой недели (echo_api.weekly_signals.build)
         self.signal_failed = []
+        self.scope = "general"  # проход правил сигналов: general (Яндекс, сайт) или google
 
     def summary(self, key: str) -> dict:
         """Числа источника за неделю и прошлую неделю (общие для частей summary, notes и сигналов)."""

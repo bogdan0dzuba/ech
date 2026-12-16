@@ -6,11 +6,11 @@
 по запросам subject это HMAC ключа запроса. Прежний код (откат релиза) таблицы не знает и не трогает. Откат
 (downgrade) удаляет таблицу: сигналы пересоберутся командой rebuild только по данным, которые еще хранятся.
 
-Номер 0071: 0068 на main (PR #744), 0069 заявлен PR #768, 0070 заявлен PR #784. Перед слиянием родитель = голова main на
+Номер 0071: 0068 (PR #744), 0069 (PR #768) и 0070 (PR #784) на main. Перед слиянием родитель = голова main на
 момент слияния; голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0071
-Revises: 0069
+Revises: 0070
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -20,7 +20,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0071'
-down_revision: Union[str, Sequence[str], None] = '0069'
+down_revision: Union[str, Sequence[str], None] = '0070'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

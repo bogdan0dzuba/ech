@@ -189,7 +189,9 @@ jobs:
         # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
         # !cancelled(), а не success(): при коде 3 и 1 запуск красный, а каталоги все равно чистятся (оба кода держатся, пока файл не исправлен);
         # нужен только каталог вершины: импорт читает только его, коммит старше отметки отвергается
-        if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.upload.outcome == 'success') }}
+        # files == '0' проверяется только вместе с outcome шага pack: у пропущенного или упавшего шага output пуст, а пустое == '0' в выражениях Actions истинно
+        # (без ключа CONTENT_REPO_KEY очистка шла без ssh-алиаса echo и краснела каждый час; при «без изменений» KEEP=none стирал каталог уже импортированной вершины)
+        if: ${{ !cancelled() && ((steps.pack.outcome == 'success' && steps.pack.outputs.files == '0') || steps.upload.outcome == 'success') }}
         env:
           KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
         run: |

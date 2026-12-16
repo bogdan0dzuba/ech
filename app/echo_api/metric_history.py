@@ -40,12 +40,13 @@ class HistoryError(ValueError):
     """Неверный запрос ряда (источник или число недель): маршрут отвечает 422."""
 
 
-def _point(row: SiteMetricHistory | None, spec: dict) -> dict | None:
+def _point(row: SiteMetricHistory | None, spec: dict, site: Site | None = None) -> dict | None:
     """Точка из строки или None, если строку читать нельзя: глубокая защита, как site_health._check_row."""
     if row is None:
         return None
     try:
-        values = sh._clean(row.source, row.data or {})
+        stored = {k: v for k, v in (row.data or {}).items() if k not in sh.LEGACY_METRICS.get(row.source, ())}
+        values = sh.history_values(row.source, site, sh._clean(row.source, stored))
     except sh.MetricError:
         return None
     if all(v is None for v in values.values()):
@@ -59,11 +60,11 @@ def _point(row: SiteMetricHistory | None, spec: dict) -> dict | None:
             "origin": row.origin, "_row": row}
 
 
-def _changes(spec: dict, cur: dict, prev: dict) -> dict:
+def _changes(source: str, cur: dict, prev: dict) -> dict:
     """Изменение по каждому числу: разница, и у счетных чисел доля к прежнему в процентах (прежний больше нуля).
     Нет числа в одном из окон: null, а не ноль."""
     out = {}
-    for key, _label, _unit, integer, _lo, _hi in spec["metrics"]:
+    for key, _label, _unit, integer, _lo, _hi in sh.public_metrics(source):
         a, b = cur["values"].get(key), prev["values"].get(key)
         if a is None or b is None:
             out[key] = {"delta": None, "pct": None}
@@ -78,7 +79,8 @@ def _local(value) -> date:
     return value.astimezone(sh.MSK).date()
 
 
-def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current: dict | None) -> dict | None:
+def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current: dict | None,
+             site: Site | None = None) -> dict | None:
     if current is None:
         return None
     row = current["_row"]
@@ -90,18 +92,18 @@ def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current
         start = _local(row.period_from)
         # окно целиком раньше нынешнего: последний день прежнего окна до первого дня нынешнего
         candidates = db.scalars(q.where(SiteMetricHistory.day < start).limit(30))
-        prev = next((p for p in (_point(r, spec) for r in candidates)
+        prev = next((p for p in (_point(r, spec, site) for r in candidates)
                      if p is not None and _local(p["_row"].period_to) < start), None)
     else:
         candidates = db.scalars(q.where(SiteMetricHistory.day <= row.day - timedelta(days=COMPARE_DAYS)).limit(30))
-        prev = next((p for p in (_point(r, spec) for r in candidates) if p is not None), None)
+        prev = next((p for p in (_point(r, spec, site) for r in candidates) if p is not None), None)
     out = {"current": _public(current), "previous": None, "reason": None, "changes": None, "gap_days": None,
            "same_length": None}
     if prev is None:
         out["reason"] = "no_previous_window"
         return out
     p = prev["_row"]
-    out.update(previous=_public(prev), changes=_changes(spec, current, prev))
+    out.update(previous=_public(prev), changes=_changes(key, current, prev))
     if spec.get("period"):
         cur_len = (_local(row.period_to) - _local(row.period_from)).days + 1
         prev_len = (_local(p.period_to) - _local(p.period_from)).days + 1
@@ -111,7 +113,7 @@ def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current
             # суммы за окна разной длины не сравниваются (7 дней против 28 дали бы «рост» на 300%): разницы и доли
             # нет, оба окна отдаются как есть, причина явно
             out["reason"] = "unequal_windows"
-            out["changes"] = {m[0]: {"delta": None, "pct": None} for m in spec["metrics"]}
+            out["changes"] = {m[0]: {"delta": None, "pct": None} for m in sh.public_metrics(key)}
     else:
         out["gap_days"] = (row.day - p.day).days - COMPARE_DAYS
     return out
@@ -140,7 +142,7 @@ def series(db: Session, client_id, key: str, weeks: int = WEEKS_DEFAULT) -> dict
     body = {"source": key, "title": spec["title"], "origin": spec["origin"], "status": "no_data", "reason": None,
             "kind": "window" if spec.get("period") else "snapshot", "weeks": weeks, "from": first.isoformat(),
             "to": last.isoformat(),
-            "metrics": [{"key": m[0], "label": m[1], "unit": m[2]} for m in spec["metrics"]],
+            "metrics": [{"key": m[0], "label": m[1], "unit": m[2]} for m in sh.public_metrics(key)],
             "points": [_empty(d) for d in days],
             "compare": None}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -159,7 +161,7 @@ def series(db: Session, client_id, key: str, weeks: int = WEEKS_DEFAULT) -> dict
         SiteMetricHistory.day >= first, SiteMetricHistory.day <= last))
     by_day = {}
     for r in rows:
-        point = _point(r, spec)
+        point = _point(r, spec, site)
         if point is not None:
             by_day[r.day] = point
     if not by_day:
@@ -167,7 +169,7 @@ def series(db: Session, client_id, key: str, weeks: int = WEEKS_DEFAULT) -> dict
         return body
     body["points"] = [_public(by_day[d]) if d in by_day else _empty(d) for d in days]
     body["status"] = "ok"
-    body["compare"] = _compare(db, client_id, key, subject, spec, by_day[max(by_day)])
+    body["compare"] = _compare(db, client_id, key, subject, spec, by_day[max(by_day)], site)
     return body
 
 

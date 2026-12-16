@@ -642,6 +642,22 @@ def goals_for_capture(site: Site, data: dict) -> dict:
     return {k: v for k, v in shown.items() if v is not None or k == "leads"}
 
 
+def public_metrics(key: str) -> list:
+    """Числа источника, которые уходят в ответ кабинета: без служебных (отпечаток набора целей)."""
+    return [m for m in SOURCES[key]["metrics"] if m[0] not in INTERNAL_METRICS.get(key, ())]
+
+
+def history_values(key: str, site: Site | None, values: dict) -> dict:
+    """Числа точки истории для ответа: без служебных; заявки только если точка посчитана по нынешнему набору целей
+    (иначе ряд склеил бы заявки по разным наборам: null = «нет данных», не ноль)."""
+    if key == "goals" and site is not None:
+        had = "leads" in values
+        values, _ = _lead_numbers(site, values)
+        if not had:
+            values.pop("leads", None)
+    return {k: v for k, v in values.items() if k not in INTERNAL_METRICS.get(key, ())}
+
+
 def _lead_numbers(site: Site, data: dict) -> tuple[dict, dict]:
     """Заявки источника goals для показа (Issue #603). Число заявок показывается, только если выбраны цели и число
     посчитано по тому же набору (отпечаток leads_set совпал с текущим выбором): после смены выбора число прежнего набора

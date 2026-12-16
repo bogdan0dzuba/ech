@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug
+from echo_api import access, client_slug, index_gate
 from echo_api import brief as brief_svc
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
@@ -49,6 +49,7 @@ def clients_list(
         .offset(offset)
     ).all()
     blocked = client_slug.blocked_ids(db, [r[0] for r in rows])
+    gate_closed = index_gate.closed_ids(db, [r[0] for r in rows])  # калитка индексации закрыта (Issue #609)
     summary = db.execute(
         select(
             func.count(Site.id),
@@ -76,6 +77,8 @@ def clients_list(
                 "yandex": YANDEX.get(status) if status else None,  # null: подключения нет
                 "publishing_paused": None if paused_at is None else {
                     "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
+                # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
+                "index_gate_closed": cid in gate_closed,
             }
             for cid, name, created, url, status, slug, paused_at, paused_reason, paused_role, login in rows
         ],

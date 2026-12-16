@@ -20,7 +20,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, yandex } fro
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { googleReturnText, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
@@ -541,7 +541,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Banner kind="info">По коду сайта движок определить не удалось. Выберите сами, на остальные шаги это не влияет.</Banner>
             )}
             {!probeBusy && probeForUrl && probeForUrl.status !== "ok" && (
-              <Banner kind="info">Сайт проверить не удалось: {probeForUrl.reason ?? "нет данных"}. Выберите, на чем он сделан, сами.</Banner>
+              <Banner kind="info">Сайт проверить не удалось. {probeForUrl.reason ? `${sentence(probeForUrl.reason)} ` : ""}Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
             {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
@@ -846,10 +846,10 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
       );
     default:
       // Сайт прочитан, но счетчика в коде не видно: это не «сайт проверить не удалось» (Issue #578).
-      return probe?.status === "ok" ? (
-        <Banner kind="info">{verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+      return probe && probe.status !== "ok" ? (
+        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}Ниже счетчики, подходящие к адресу сайта.</Banner>
       ) : (
-        <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+        <Banner kind="info">{sentence(verdict.reason)} Ниже счетчики, подходящие к адресу сайта.</Banner>
       );
   }
 }

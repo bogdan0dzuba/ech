@@ -1,0 +1,130 @@
+// «Обзор» (Issue #568): что сказать в шапке и какое одно действие просить у клиента. Чистые функции, каждый случай проверяется тестом.
+// Правило честности: «все в порядке» только когда это известно; нет данных = «нет данных»; утвержденная статья, которой некуда выйти,
+// важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
+import type { ArticleSummary } from "./api/types";
+import type { SetupStep } from "./setup";
+import { publishBlocked, publishBlockLink } from "./ui/status";
+
+/** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
+export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
+
+export const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
+  site: "/connect?step=site",
+  metrika: "/connect?step=metrika",
+  webmaster: "/connect?step=webmaster",
+  search_console: "/connect?step=google",
+  ga4: "/connect?step=google",
+  access: "/connect?step=access",
+  brief: "/brief",
+};
+
+/** Утвержденные и запланированные статьи, которым выйти некуда (площадки нет или доступ не работает, Issue #574). */
+export function blockedArticles(articles: ArticlesLoad): ArticleSummary[] {
+  return articles.status === "ready" ? articles.data.filter((a) => publishBlocked(a.status, a.publish_target)) : [];
+}
+
+const plural = (n: number, one: string, few: string, many: string) => {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+};
+
+/** Одно действие для блока «Нужно от вас». */
+export interface Need {
+  /** Откуда действие: статьи не выходят, шаг запуска, статьи ждут решения. */
+  kind: "blocked" | "step" | "review";
+  title: string;
+  note: string;
+  link: string;
+  linkText: string;
+  /** Шаг запуска, если действие это шаг. */
+  stepId?: SetupStep["id"];
+  /** Шаг обязательный (не «по желанию»). */
+  required?: boolean;
+}
+
+/** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
+function blockedNote(a: ArticleSummary): string {
+  const t = a.publish_target;
+  if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
+  if (t?.reason === "needs_attention") return "Доступ к сайту не работает: проверка не прошла или он выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
+  if (t?.kind === "blog") return "Не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статьи встанут в очередь публикации.";
+  return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
+}
+
+function blockedLinkText(t: ArticleSummary["publish_target"]): string {
+  if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
+  if (t?.reason === "needs_attention") return "Обновить доступ к сайту";
+  return t?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту";
+}
+
+/** Шаг публикации (доступ WordPress или блог на поддомене) отмечен «пропущено»: без него статьи не выйдут (Issue #568). */
+const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "skipped";
+
+/**
+ * Одно главное действие по порядку важности:
+ * 1) утвержденные статьи не выходят (клиент уже сказал «да», а статьи стоят);
+ * 2) нужно действие: доступ отозван или сломан (обязательные раньше);
+ * 3) обязательный шаг не сделан;
+ * 4) статьи ждут решения клиента;
+ * 5) пропущен шаг публикации (доступ к сайту или блог): статьи не будут выходить, хотя клиент мог об этом забыть;
+ * 6) обязательный шаг без данных (ответ не получен): просим открыть и проверить, не утверждаем «не сделано»;
+ * 7) шаг по желанию не сделан.
+ * null: от клиента ничего не нужно. Пока идут ответы (статьи, бриф, доступ или блог: pending), после известных «нужно действие»
+ * и «не сделано» решения не принимаем (loading): шапка в это время пишет «Загружаем…», блок не должен ее опережать.
+ */
+export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean): Need | null | "loading" {
+  const blocked = blockedArticles(articles);
+  if (blocked.length > 0) {
+    const first = blocked[0];
+    const n = blocked.length;
+    return {
+      kind: "blocked",
+      title: `${n} ${plural(n, "утвержденная статья не выйдет", "утвержденные статьи не выйдут", "утвержденных статей не выйдут")}`,
+      note: blockedNote(first),
+      link: first.publish_target ? publishBlockLink(first.publish_target) : "/connect?step=access",
+      linkText: blockedLinkText(first.publish_target),
+    };
+  }
+  const step = (s: SetupStep | undefined): Need | null =>
+    s ? { kind: "step", title: s.title, note: s.note, link: STEP_LINKS[s.id] ?? "/connect", linkText: "Открыть", stepId: s.id, required: !s.optional } : null;
+  const pick = (f: (x: SetupStep) => boolean) => steps.find(f);
+  const attention = step(pick((x) => !x.optional && x.state === "attention") ?? pick((x) => x.state === "attention"));
+  if (attention) return attention;
+  const todo = step(pick((x) => !x.optional && x.state === "todo"));
+  if (todo) return todo;
+  if (articles.status === "loading" || pending) return "loading";
+  const review = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  if (review > 0) {
+    return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
+  }
+  const skippedPublishing = step(pick(isSkippedPublishing));
+  if (skippedPublishing) return skippedPublishing;
+  const unknown = step(pick((x) => !x.optional && x.state === "unknown" && Boolean(STEP_LINKS[x.id])));
+  if (unknown) return unknown;
+  return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
+}
+
+/**
+ * Шапка «Обзора». «Все обязательные шаги запуска пройдены» только когда это известно: ни одного обязательного шага без данных,
+ * шаг публикации не пропущен, статьи загружены и ни одна утвержденная не стоит без площадки. Шаги без данных называются по имени, не числом.
+ * pending: еще идут ответы (бриф, доступ, блог); пока известного «не сделано» нет, пишем «Загружаем…», а не «нет данных».
+ */
+export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: boolean): string {
+  const blocked = blockedArticles(articles).length;
+  const required = steps.filter((s) => !s.optional);
+  const left = required.filter((s) => s.state === "todo" || s.state === "attention");
+  const unknown = required.filter((s) => s.state === "unknown");
+  const parts: string[] = [];
+  if (blocked > 0) parts.push(`Утвержденные статьи не выходят: ${blocked}.`);
+  if (left.length > 0) parts.push(`Осталось шагов до запуска: ${left.length} (${left.map((s) => s.title).join(", ")}).`);
+  // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
+  const skippedPub = steps.find(isSkippedPublishing);
+  if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
+  if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";
+  if (unknown.length > 0 && !pending) parts.push(`Нет данных: ${unknown.map((s) => s.title).join(", ")}.`);
+  if (articles.status === "failed") parts.push("Нет данных о статьях.");
+  return parts.length > 0 ? parts.join(" ") : "Все обязательные шаги запуска пройдены.";
+}

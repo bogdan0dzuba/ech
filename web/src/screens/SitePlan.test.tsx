@@ -17,7 +17,7 @@ const item = (over: Partial<PlanItem> = {}): PlanItem => ({
   priority: "high",
   title: "Внутренние ссылки ведут на несуществующие страницы",
   what: "Внутренние ссылки ведут на несуществующие страницы: 1 из 23 адресов",
-  where: ["/old (код 404) ← /, /a"],
+  where: ["/old (страницы нет, код 404), ссылки с /, /a"],
   count: 1,
   of: 23,
   why: "Ссылки на несуществующие страницы ведут посетителей в тупик.",
@@ -88,7 +88,7 @@ describe("План оптимизации", () => {
     const table = await screen.findByRole("table", { name: "План оптимизации" });
     const row = table.querySelector('[data-item="broken_links"]') as HTMLElement;
     expect(within(row).getByText("Срочно")).toBeTruthy();
-    expect(within(row).getByText("/old (код 404) ← /, /a")).toBeTruthy();
+    expect(within(row).getByText("/old (страницы нет, код 404), ссылки с /, /a")).toBeTruthy();
     expect(within(row).getByText("Исправить ссылку или вернуть страницу.")).toBeTruthy();
     expect(within(row).getByText("Вы вручную в админке сайта")).toBeTruthy();
     expect(within(row).getByText("Обход сайта Echo AI")).toBeTruthy();
@@ -125,8 +125,8 @@ describe("План оптимизации", () => {
   it("сайт недоступен: баннер «данных нет», таблицы нет", async () => {
     const bad = state({ plan: plan({ status: "no_data", reason: "Сайт закрыт проверкой от ботов", items: [], totals: { items: 0, high: 0, medium: 0, low: 0, checks: 0, ok: 0, no_data: 0 } }) });
     show({ getSitePlan: vi.fn().mockResolvedValue(bad) });
-    expect(await screen.findByText(/Сайт проверить не удалось: Сайт закрыт проверкой от ботов/)).toBeTruthy();
-    expect(screen.getByText(/данных нет/)).toBeTruthy();
+    expect(await screen.findByText(/Сайт проверить не удалось\. Сайт закрыт проверкой от ботов/)).toBeTruthy();
+    expect(screen.getByText(/Данных нет/)).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("Замечаний не найдено.")).toBeNull();
   });

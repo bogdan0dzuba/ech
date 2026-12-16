@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from echo_api import blog as blog_mod
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
+from echo_api.publishing.live import place_conflict
 
 router = APIRouter(prefix="/api/blog")
 _slots = threading.BoundedSemaphore(4)  # одновременных проверок DNS на процесс: каждая ждет ответа резолверов
@@ -36,9 +37,17 @@ def get_blog(cur: Current = Depends(current), db: Session = Depends(get_db)):
     return blog_mod.view(blog_mod.get(db, cur.client.id), _site(db, cur.client.id))
 
 
+def _refuse_on_path(site) -> None:
+    """Клиент ответил «В разделе моего сайта» (решение 768): блог на поддомене при таком ответе не подключаем, иначе
+    статьи ушли бы в блог, а клиент ставил бы их и в раздел. Сначала поменять ответ (старая вкладка, прямой вызов)."""
+    if site is not None and place_conflict(site.blog_place, "blog"):
+        raise HTTPException(409, "place_path")
+
+
 @router.put("")
 def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     site = _site(db, cur.client.id)
+    _refuse_on_path(site)
     try:
         blog = blog_mod.save(db, cur.client, site, cur.user.id, host=body.host, description=body.description,
                              metrika_id=body.metrika_id, indexable=body.indexable)
@@ -70,6 +79,7 @@ def check_blog(
     blog = blog_mod.get(db, cur.client.id)
     if blog is None or not blog.enabled:
         raise HTTPException(409, "no_blog")
+    _refuse_on_path(_site(db, cur.client.id))
     if not _slots.acquire(blocking=False):
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
     try:

@@ -17,7 +17,7 @@ const base: Me = {
   membership_role: "owner",
   admin_sections: [],
   connections: [],
-  site: { url: "https://ventprom.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null },
 };
 
 function Where() {

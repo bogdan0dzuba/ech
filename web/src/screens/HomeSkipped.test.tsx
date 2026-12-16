@@ -13,7 +13,7 @@ const me: Me = {
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null },
 };
 function Ready() {
   const { state } = useSession();

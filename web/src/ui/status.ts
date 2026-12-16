@@ -24,7 +24,11 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
 
 /** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */
 export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
-  (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending";
+  (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending" && target.reason !== "manual_section";
+
+/** Статьи выходят в разделе сайта, куда их ставит сам клиент (решение 768, решение 94): не блок доступа, а ручная публикация. */
+export const manualSection = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
+  (status === "approved" || status === "scheduled") && target?.reason === "manual_section";
 
 /** Доступ к репозиторию есть, а формат статьи еще не подтвердила команда Echo AI: ждем мы, а не клиент (решение 131). */
 export const formatPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
@@ -33,19 +37,22 @@ export const formatPending = (status: ArticleStatus, target: PublishTarget | nul
 /** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
 export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {
   if (formatPending(status, target)) return { label: "Ждет настройки формата", tone: "accent" };
+  if (manualSection(status, target)) return { label: "Поставьте на сайт", tone: "accent" };
   return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
 }
 
 /** Почему статья не выйдет и что сделать. Без обещаний сверх известного: пауза и другие условия публикатора здесь не видны. */
 export function publishBlockText(target: PublishTarget): string {
+  if (target.reason === "place_conflict") return "Статья утверждена, но не выйдет: " + (target.kind === "repo" ? "вы ответили, что статьи выходят на поддомене, а доступ к репозиторию сайта еще подключен. Мы ждем: отключите доступ к репозиторию на шаге «Как будут выходить статьи» или поменяйте ответ на «В разделе моего сайта»." : "вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще включен. Чтобы не было двух одинаковых статей, мы ждем: выключите блог в его карточке на шаге «Как будут выходить статьи» или поменяйте ответ.");
   if (target.kind === "repo") {
     return target.reason === "needs_attention"
       ? "Статья утверждена, но не выйдет, пока не заработает доступ к репозиторию сайта: он перестал работать или выдан для другого адреса. Проверьте шаг «Доступ»: после этого статья встанет в очередь публикации."
       : "Статья утверждена, но не выйдет, пока нет доступа к репозиторию сайта. Выдайте токен на шаге «Доступ», и статья встанет в очередь публикации.";
   }
+  if (target.reason === "place_unknown") return "Статья утверждена, но не выйдет, пока вы не ответили, где выходят статьи: в разделе сайта, на поддомене или блога пока нет. Ответьте на шаге «Как будут выходить статьи».";
   if (target.reason === "needs_attention") return "Статья утверждена, но не выйдет, пока не заработает доступ к сайту: проверка доступа WordPress не прошла или он выдан для другого адреса. Обновите доступ, и статья встанет в очередь публикации.";
   if (target.reason === "engine_unknown") return "Статья утверждена, но не выйдет: у сайта не определен движок, а доступ WordPress подключен. Укажите на шаге «Сайт», что сайт на WordPress. Доступ отключать не нужно.";
-  if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Проверьте движок на шаге «Сайт»; если сайт теперь не на WordPress, отключите прежний доступ и подключите блог на поддомене.";
+  if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Проверьте движок на шаге «Сайт»; если сайт теперь не на WordPress, отключите прежний доступ и ответьте на шаге «Как будут выходить статьи», где они выходят.";
   if (target.kind === "blog") return "Статья утверждена, но не выйдет, пока не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статья встанет в очередь публикации.";
   return "Статья утверждена, но не выйдет, пока нет доступа к сайту. Выдайте доступ WordPress, и статья встанет в очередь публикации.";
 }

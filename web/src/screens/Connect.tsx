@@ -14,6 +14,9 @@ import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerd
 import { isOwner } from "../roles";
 import { publishingLine, publishKind, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
 import { BlogCard } from "./BlogCard";
+import { BlogPlaceQuestion } from "./BlogPlace";
+import { placeExamples, placeFlow, sectionAiTask } from "../blogPlace";
+import { CopyForAi } from "./CopyForAi";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
@@ -318,7 +321,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
   // Сайт не на WordPress и не из репозитория: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
-  const otherEngine = Boolean(me.site) && publishKind(me.site?.engine) === "blog";
+  const otherEngine = Boolean(me.site) && publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog";
   const steps = stepsFor(showGoogle, otherEngine);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
@@ -341,7 +344,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   };
   const leave = () => nav("/connect");
   // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
-  const kind = publishKind(me.site?.engine);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const [extras, setExtras] = useState<Extras>({});
   useEffect(() => {
     if (step !== "done" || !me.site) return;
@@ -788,7 +791,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             engine={me.site.engine}
             guided={guided}
             onNext={() => advance("done", "Готово")}
-            onSkip={() => skip(publishKind(me.site?.engine) === "blog" ? "blog" : "access", "done")}
+            onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog" ? "blog" : "access", "done")}
             onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
           />
         )}
@@ -933,8 +936,7 @@ const FOR_ENGINE: Partial<Record<Engine, { gen: string; prep: string }>> = {
 
 function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   const guide = engine ? accessGuideFor(engine) : null;
-  if (engine === "static") return <RepoStep guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
-  if (engine !== "wordpress") return <BlogStep engine={engine} guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
+  if (engine !== "wordpress") return <PublishStep engine={engine} guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
   return (
     <section className="card stack" aria-labelledby="s4">
       <h2 id="s4" style={{ fontSize: 18 }}>
@@ -971,74 +973,34 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
 }
 
 /**
- * Шаг «Доступ» у сайта из репозитория GitHub (Astro, Hugo, Next.js и др., решение 131): статьи приходят в репозиторий запросом на
- * слияние, сливает его клиент. Запасной путь для того, кто не хочет давать токен, блог на поддомене: он остается под спойлером.
+ * Шаг «Доступ» у сайта не на WordPress («Как будут выходить статьи», Issue #567, решение 768). Сначала вопрос «Где будут
+ * выходить статьи?», шаги только по ответу: раздел сайта из репозитория GitHub (запрос на слияние, решение 131), раздел
+ * сайта, куда сами мы класть статьи пока не умеем (публикует клиент, решение 94), или блог на поддомене, который ведем мы
+ * (записи домена). Поддомен и записи домена не показываются, пока клиент не выбрал поддомен или «блога пока нет».
  */
-function RepoStep({ guided, onNext, onSkip, onBack }: { guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
-  return (
-    <>
-      <section className="card stack" aria-labelledby="s4">
-        <h2 id="s4" style={{ fontSize: 18 }}>
-          Как будут выходить статьи
-        </h2>
-        <p className="muted">
-          Ваш сайт собирается из репозитория на GitHub. Мы не заходим в сайт и пароль хостинга не просим: статья приходит в ваш репозиторий запросом на слияние (pull request), сливаете его вы, сайт выкладывается вашей сборкой, а мы проверяем, что страница появилась. Для этого нужен токен GitHub на один репозиторий, он хранится у нас в зашифрованном виде.
-        </p>
-        <p className="small">
-          Движок вашего сайта: <b>{ENGINE_LABEL.static}</b>. Если это не так, исправьте на первом шаге.
-        </p>
-      </section>
-      <RepoAccess />
-      <details className="card stack">
-        <summary>Не хотите давать доступ к репозиторию?</summary>
-        <p className="small muted">Статьи можно выпускать в отдельном блоге на поддомене вашего домена, например blog.ваш-сайт.ru: вид и вес страниц отличаются от основного сайта.</p>
-        <BlogCard />
-      </details>
-      <section className="card stack" aria-label="Дальше">
-        <div className="row">
-          <button className="btn primary" onClick={onNext}>
-            {guided ? "Дальше" : "Готово"}
-          </button>
-          <button className="btn ghost" onClick={onSkip}>
-            Пропустить, подключу позже
-          </button>
-          <button className="btn ghost" onClick={onBack}>
-            {guided ? "Назад" : "К подключениям"}
-          </button>
-        </div>
-        <p className="small muted">Пока доступ не выдан, статьи на сайт не выйдут. Выдать его можно позже, на экране «Подключения».</p>
-      </section>
-    </>
-  );
-}
-
-/**
- * Шаг «Доступ» у сайта не на WordPress (Тильда, Битрикс, другое, «не знаю»), Issue #567: доступа в сайт нет, пароли не нужны.
- * Статьи выходят в блоге на поддомене клиента, поэтому шаг объясняет это простыми словами и сразу ведет к блогу (карточка та же, что в «Настройках»).
- */
-function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
-  // Для «не знаю» отдельной инструкции нет, но блог подходит любому сайту: ведем в общую инструкцию про поддомен.
-  const guide = (engine ? accessGuideFor(engine) : null) ?? GUIDE.blogSubdomain;
+function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
+  const me = useMe();
+  const site = me.site;
+  const flow = placeFlow(engine, site?.blog_place, site?.repo_kept);
   const name = engine ? FOR_ENGINE[engine] : undefined;
+  const label = engine ? ENGINE_LABEL[engine] : null;
+  // Инструкция про блог на поддомене нужна только тем, кто его выбрал; для «не знаю» отдельной нет, ведем в общую.
+  const guide = flow === "blog" ? ((engine ? accessGuideFor(engine) : null) ?? GUIDE.blogSubdomain) : null;
+  const blogUrl = site?.blog_place === "path" ? site.blog_url : null;
   return (
     <>
       <section className="card stack" aria-labelledby="s4">
         <h2 id="s4" style={{ fontSize: 18 }}>
           Как будут выходить статьи
         </h2>
-        <p className="muted">
-          {name ? `Для сайта на ${name.prep}` : "Для вашего сайта"} мы не заходим в сайт, и пароли у вас не просим. Статьи выходят в блоге на отдельном адресе вашего домена, например <b>blog.ваш-сайт.ru</b>, и только после вашего согласования.
-        </p>
-        {engine === "unknown" && (
+        <p className="muted">Мы не заходим в сайт и пароли у вас не просим. Статьи выходят только после вашего согласования.</p>
+        <BlogPlaceQuestion />
+        {engine && engine !== "unknown" && (
           <p className="small">
-            Вы не знаете, на чем сделан сайт: это не мешает, блог на своем адресе подходит любому сайту. Если узнаете, поправьте движок на первом шаге.
+            Движок вашего сайта: <b>{ENGINE_LABEL[engine]}</b>. Если это не так, исправьте на первом шаге.
           </p>
         )}
-        {name && (
-          <p className="small">
-            Движок вашего сайта: <b>{ENGINE_LABEL[engine as Engine]}</b>. Если это не так, исправьте на первом шаге.
-          </p>
-        )}
+        {engine === "unknown" && <p className="small">Вы не знаете, на чем сделан сайт: это не мешает. Если узнаете, поправьте движок на первом шаге.</p>}
         {guide && (
           <p>
             <Link className="btn" to={guideUrl(guide)}>
@@ -1047,8 +1009,33 @@ function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine |
           </p>
         )}
       </section>
-      <RepoAccess hideWhenNone />
-      <BlogCard />
+      {flow === "repo" && (
+        <>
+          <section className="card stack" aria-label="Статьи через репозиторий">
+            <p className="muted" style={{ margin: 0 }}>
+              Ваш сайт собирается из репозитория на GitHub: статья приходит в ваш репозиторий запросом на слияние (pull request){blogUrl ? <> в раздел <b>{blogUrl}</b></> : null}, сливаете его вы, сайт выкладывается вашей сборкой, а мы проверяем, что страница появилась. Для этого нужен токен GitHub на один репозиторий, он хранится у нас в зашифрованном виде.
+            </p>
+          </section>
+          <RepoAccess />
+        </>
+      )}
+      {flow === "manual" && blogUrl && <ManualSection blogUrl={blogUrl} engineLabel={label} />}
+      {/* ответ «раздел сайта» при включенном блоге на поддомене: блог виден и выключаем, публикатор ждет (решение 768) */}
+      {site?.blog_place === "path" && <BlogCard onlyIfEnabled />}
+      {flow === "blog" && (
+        <>
+          {site?.blog_place === "none" && (
+            <section className="card stack" aria-label="Блога нет">
+              <p className="muted" style={{ margin: 0 }}>
+                Блога нет, это не мешает: мы ведем блог для вас на поддомене вашего домена, например <b>{placeExamples(site?.url).subdomain}</b>. От вас одна запись домена, ниже готовое задание. Если позже появится раздел на сайте, поменяйте ответ.
+              </p>
+            </section>
+          )}
+          <BlogCard />
+        </>
+      )}
+      {/* остаток доступа к репозиторию после смены движка или ответа виден и отключаем (решение 736) */}
+      {flow !== "repo" && <RepoAccess hideWhenNone />}
       <section className="card stack" aria-label="Дальше">
         <div className="row">
           <button className="btn primary" onClick={onNext}>
@@ -1061,8 +1048,70 @@ function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine |
             {guided ? "Назад" : "К подключениям"}
           </button>
         </div>
-        <p className="small muted">Пока блог не подключен, статьи в вашем блоге не выйдут. Подключить его можно позже, на экране «Подключения».</p>
+        <p className="small muted">
+          {flow === "ask"
+            ? "Пока вы не ответили, где выходят статьи, мы ничего не настраиваем. Ответить можно позже, на экране «Подключения»."
+            : flow === "manual"
+              ? "Статьи готовятся и согласуются в кабинете, на сайт их ставите вы."
+              : flow === "repo"
+                ? "Пока доступ не выдан, статьи на сайт не выйдут. Выдать его можно позже, на экране «Подключения»."
+                : "Пока блог не подключен, статьи в вашем блоге не выйдут. Подключить его можно позже, на экране «Подключения»."}
+        </p>
       </section>
     </>
+  );
+}
+
+/**
+ * Раздел основного сайта, куда сами класть статьи мы пока не умеем (Тильда, Битрикс, другое, «не знаю»): честно говорим,
+ * что публикует клиент (решение 94), даем задание для ИИ про размещение в разделе и путь для сайта из GitHub. Записей домена нет.
+ */
+function ManualSection({ blogUrl, engineLabel }: { blogUrl: string; engineLabel: string | null }) {
+  const api = useApi();
+  const me = useMe();
+  const { refresh } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const owner = isOwner(me);
+  async function toStatic() {
+    const site = me.site;
+    if (!site) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.saveSite({ url: site.url, engine: "static", metrika_counter_id: site.metrika_counter_id, webmaster_host_id: site.webmaster_host_id });
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card stack" aria-label="Статьи в разделе сайта">
+      <p className="muted" style={{ margin: 0 }}>
+        Статьи будут выходить в разделе <b>{blogUrl}</b>. Сами класть их в раздел сайта{engineLabel ? ` (${engineLabel})` : ""} мы пока не умеем: статья готовится и согласуется в кабинете, на сайт ее ставите вы или ваш помощник (в карточке статьи, блок «Публикация статьи») и указываете там адрес страницы: мы сверяем, что он на вашем сайте, и отмечаем статью вышедшей. Записи домена не нужны.
+      </p>
+      <CopyForAi text={sectionAiTask(blogUrl, engineLabel)}>
+        Объяснит, как поставить утвержденную статью в раздел {blogUrl} и вернуть адрес в кабинет. Паролей в задании нет.
+      </CopyForAi>
+      {owner && (
+        <div className="stack" style={{ gap: 6 }}>
+          <p className="small" style={{ margin: 0 }}>
+            Сайт собирается генератором Astro из репозитория на GitHub? Тогда статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется. Другие генераторы (Hugo, Next.js и прочие) мы пока не поддерживаем: для них статьи ставите вы.
+          </p>
+          <p style={{ margin: 0 }}>
+            <button type="button" className="btn sm" onClick={() => void toStatic()} disabled={busy}>
+              {busy ? "Сохраняем…" : "Да, сайт из репозитория GitHub"}
+            </button>
+          </p>
+          {error && (
+            <p className="error-text" role="alert" style={{ margin: 0 }}>
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

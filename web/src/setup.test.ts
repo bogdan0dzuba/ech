@@ -21,7 +21,7 @@ describe("шаги запуска", () => {
     expect(get(base, "metrika").state).toBe("todo");
   });
   it("сайт и счетчик выбраны: шаги готовы", () => {
-    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "site").state).toBe("done");
     expect(get(me, "metrika").state).toBe("done");
     expect(get(me, "webmaster").state).toBe("done");
@@ -34,17 +34,17 @@ describe("шаги запуска", () => {
     ["ok", "done"],
     [null, "done"],
   ] as const)("шаг Вебмастера при правах %s: %s, «Обзор» не говорит «сделано» вопреки отказу (Issue #454)", (rights, state) => {
-    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443", webmaster_rights: rights } };
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443", webmaster_rights: rights } };
     expect(get(me, "webmaster").state).toBe(state);
     if (rights && rights !== "ok") expect(get(me, "webmaster").note).toMatch(/Вебмастер|права|Яндекс/);
   });
   it("шаг Вебмастера называет выбранный сайт (Issue #507)", () => {
-    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443" } };
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443" } };
     expect(get(me, "webmaster").note).toBe("a.ru");
     expect(get({ ...me, site: { ...me.site, webmaster_host_id: "h" } }, "webmaster").note).toBe("Сайт выбран");
   });
   it("ошибка подключения требует действия и не выдает шаг за готовый", () => {
-    const me = { ...base, connections: [{ provider: "yandex" as const, status: "error" as const, scopes: [], updated_at: null }], site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
+    const me = { ...base, connections: [{ provider: "yandex" as const, status: "error" as const, scopes: [], updated_at: null }], site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "metrika").state).toBe("attention");
   });
   it("бриф: нет данных, пока неизвестно (не «пусто»)", () => {
@@ -79,7 +79,7 @@ describe("шаги запуска", () => {
 });
 
 describe("шаги запуска: Google и «по желанию»", () => {
-  const site = { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: null, ga4_property_id: null };
+  const site = { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: null, ga4_property_id: null };
   const g = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, ...c });
   const ids = (me: Me) => computeSteps(me, { briefFilled: false }).map((s) => s.id);
 
@@ -185,7 +185,7 @@ describe("шаги запуска: пропущенное клиентом (Issu
     expect(all.find((s) => s.id === "site")!.state).toBe("todo");
   });
   it("подключенное остается подключенным, проблемное не прячется за пропуском", () => {
-    const connected = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: null } };
+    const connected = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: null } };
     expect(steps(connected).find((s) => s.id === "metrika")!.state).toBe("done");
     const bad = { ...base, connections: [{ provider: "yandex" as const, status: "action_required" as const, scopes: [], updated_at: null }] };
     expect(steps(bad).find((s) => s.id === "metrika")!.state).toBe("attention");
@@ -196,7 +196,7 @@ describe("шаги запуска: пропущенное клиентом (Issu
 });
 
 describe("шаг «Доступ» у сайта не на WordPress: состояние берется из блога (Issue #567)", () => {
-  const tilda = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: null, webmaster_host_id: null } };
+  const tilda = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: null, webmaster_host_id: null } };
   const blog = (state: "not_configured" | "disabled" | "unverified" | "blocked" | "ready", host: string | null = null) => ({ status: "ready" as const, data: { state, host } as import("./api/types").BlogView });
   const step = (me: Me, blogLoad?: Parameters<typeof computeSteps>[1]["blog"], skipped?: ReadonlySet<string>) => computeSteps(me, { briefFilled: false, blog: blogLoad, skipped }).find((s) => s.id === "access")!;
   it("название про блог, а не про доступ", () => {

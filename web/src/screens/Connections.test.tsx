@@ -139,7 +139,7 @@ describe("экран «Подключения»", () => {
 
   it("все подключено: ничего не раскрыто и ни одной синей кнопки; пропущенное не мешает сводке, но не выдается за подключенное", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
-    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: null }) });
+    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: null }) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     // у Тильды доступа в сайт нет: строки «Доступ» нет, способ публикации это блог (Issue #567); отложенный блог не выдается за подключенный
     expect(card("access")).toBeNull();
@@ -275,7 +275,7 @@ describe("экран «Подключения»", () => {
   });
 
   it("сбой ответа о блоге это «нет данных» только у блога, остальное работает", async () => {
-    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog: vi.fn().mockRejectedValue(new Error("500")) });
+    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog: vi.fn().mockRejectedValue(new Error("500")) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await waitFor(() => expect(within(card("blog")).getByText("Нет данных")).toBeTruthy());
     expect(within(card("metrika")).getByText("В процессе")).toBeTruthy();
@@ -388,7 +388,7 @@ describe("экран «Подключения»", () => {
 
   it("сбой ответа о блоге: тоже есть «Повторить»", async () => {
     const getBlog = vi.fn().mockRejectedValueOnce(new Error("500")).mockResolvedValue({ configured: false, state: "not_configured", host: null });
-    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog });
+    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await userEvent.click(await within(card("blog")).findByRole("button", { name: "Повторить" }));
     await waitFor(() => expect(within(card("blog")).getByText("Не подключено")).toBeTruthy());
@@ -409,7 +409,7 @@ describe("экран «Подключения»", () => {
   });
 
   it("Тильда: блог подтвержден, строки «Доступ» нет, сводка «Все подключено»", async () => {
-    await show({ ...baseMe, site: { ...site, engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" } }, "/connect", {
+    await show({ ...baseMe, site: { ...site, engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" } }, "/connect", {
       getBlog: vi.fn().mockResolvedValue({ configured: true, state: "ready", host: "blog.ventprom.example" }),
     });
     expect(await screen.findByRole("heading", { name: /^Все подключено/, level: 2 })).toBeTruthy();
@@ -419,13 +419,13 @@ describe("экран «Подключения»", () => {
   });
 
   it("Тильда: синяя кнопка раскрытой строки блога ведет в помощник на шаге «Доступ», а не на step=blog", async () => {
-    await show({ ...baseMe, site: { ...site, engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
+    await show({ ...baseMe, site: { ...site, engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
     await waitFor(() => expect(card("blog").classList.contains("is-open")).toBe(true));
     expect(within(card("blog")).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=access&guided=1");
   });
 
   it("Тильда: кнопка строки блога ведет на шаг «Доступ» (там блог), а не в настройки", async () => {
-    await show({ ...baseMe, site: { ...site, engine: "tilda" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
+    await show({ ...baseMe, site: { ...site, engine: "tilda", blog_place: "subdomain" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await waitFor(() => expect(within(card("blog")).getByText("Не подключено")).toBeTruthy());
     expect(card("blog").querySelector("a[href^='/connect?step=access']")).toBeTruthy();

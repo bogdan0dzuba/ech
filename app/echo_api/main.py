@@ -12,6 +12,7 @@ from echo_api import (
     admin_audit_routes,
     admin_baseline_routes,
     admin_leads_routes,
+    admin_publication_routes,
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
@@ -157,6 +158,7 @@ app.include_router(admin_ai_panel_routes.router)  # панель контрол�
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
+app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
 # (решение 102, Issue #438): список блогов берется из базы

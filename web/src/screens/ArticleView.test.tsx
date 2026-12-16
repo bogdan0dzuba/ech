@@ -160,8 +160,8 @@ describe("статья на утверждение", () => {
 });
 
 describe("утвержденная статья без площадки (Issue #574)", () => {
-  function open(path: string, element: React.ReactNode, route: string) {
-    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+  function open(path: string, element: React.ReactNode, route: string, scenario = "connected") {
+    const api = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
     render(
       <ApiProvider api={api}>
         <SessionProvider>
@@ -185,6 +185,13 @@ describe("утвержденная статья без площадки (Issue #
     expect(screen.getByText("Не выйдет, пока нет доступа к сайту")).toBeTruthy();
     expect(screen.queryByText(/Выйдет:/)).toBeNull();
     expect(screen.getByRole("link", { name: "Подключить доступ к сайту" }).getAttribute("href")).toBe("/connect?step=access");
+  });
+
+  it("не владелец видит причину, но кнопки подключения нет: подключить может владелец", async () => {
+    open("/articles/a6", <ArticleView />, "/articles/:id", "member");
+    await screen.findByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/);
+    expect(screen.queryByRole("link", { name: "Подключить доступ к сайту" })).toBeNull();
+    expect(screen.getByText("Подключить доступ может владелец проекта.")).toBeTruthy();
   });
 
   it("карточка запланированной статьи с рабочей площадкой: дата «Выйдет», предупреждения нет", async () => {

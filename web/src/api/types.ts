@@ -503,14 +503,14 @@ export interface ArticleSummary {
   /**
    * Есть ли куда выйти (Issue #574): только у утвержденной и запланированной статьи, у остальных null. Нет поля (старый ответ)
    * = нет данных, «выйдет» тогда не отменяем. kind: чем должен быть доступ у этого сайта; reason: no_access (доступа и блога нет),
-   * needs_attention (проверка доступа WordPress не прошла), engine_changed (доступ WordPress есть, а движок сайта другой).
+   * needs_attention (проверка доступа WordPress не прошла или он относится к другому адресу), engine_unknown (доступ WordPress есть, а движок сайта не определен), engine_changed (доступ WordPress есть, а движок сайта другой известный). У статьи на ручной публикации null.
    */
   publish_target?: PublishTarget | null;
 }
 export interface PublishTarget {
   ready: boolean;
   kind: "wordpress" | "blog";
-  reason: "no_access" | "needs_attention" | "engine_changed" | null;
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {

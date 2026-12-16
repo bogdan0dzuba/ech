@@ -2,7 +2,7 @@
 кабинет получает `publish_target` у утвержденной и запланированной статьи и не обещает «выйдет» без площадки.
 
 База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет."""
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_articles_api import URL, add_article, decide, owner  # noqa: F401
 from test_publisher import SECRET, make_client
 from test_publishing_blog import blog_client
@@ -116,4 +116,40 @@ def test_api_other_statuses_have_no_target(owner, db):  # noqa: F811
     own_site(db, client)
     aid = add_article(db, client)
     decide(web, aid, "reject", comment="не подходит")
+    assert web.get(URL).json()[0]["publish_target"] is None
+
+
+def test_unknown_or_missing_engine_asks_to_set_engine_not_to_drop_access(db):
+    """Движок «не знаю» при доступе WordPress: не «смените площадку», а «укажите движок» (приемка PR 586)."""
+    cid = make_client(db, slug="u", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    db.query(Site).filter(Site.client_id == cid).update({"engine": "unknown"})
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "engine_unknown"} and not has
+    db.query(Site).filter(Site.client_id == cid).update({"engine": "bitrix"})
+    db.commit()
+    assert site_target(db, cid)["reason"] == "engine_changed"
+
+
+def test_active_access_for_other_host_is_not_ready_like_publisher(db):
+    """Доступ к другому хосту, чем сайт (запись мимо put_site): публикатор адаптера не даст, готов быть не может."""
+    cid = make_client(db, slug="m", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    db.execute(text("UPDATE site SET url='https://other.example' WHERE client_id=:c"), {"c": cid})
+    db.commit()
+    got, has = parity(db, cid)
+    assert got["ready"] is False and not has and got["reason"] == "needs_attention"
+
+
+def test_api_manual_row_has_no_target(owner, db):  # noqa: F811
+    """Строка сайта на ручной публикации: автоматика ее не берет, «выдайте доступ» было бы ложью."""
+    web, client = owner
+    own_site(db, client)
+    aid = add_article(db, client)
+    decide(web, aid, "approve")
+    assert web.get(f"{URL}/{aid}").json()["publish_target"]["ready"] is False
+    db.execute(text("UPDATE publication SET mode='manual' WHERE article_id=:a AND channel='site'"), {"a": aid})
+    db.commit()
+    assert web.get(f"{URL}/{aid}").json()["publish_target"] is None
     assert web.get(URL).json()[0]["publish_target"] is None

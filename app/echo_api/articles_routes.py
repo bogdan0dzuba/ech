@@ -191,6 +191,7 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None)
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
+    manual = site is not None and site.mode == "manual"
     return {
         "id": str(art.id),
         "slug": art.slug,
@@ -199,7 +200,8 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None)
         "publish_at": when.isoformat() if when else None,
         "updated_at": art.updated_at.isoformat(),
         # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
-        "publish_target": target if status in ("approved", "scheduled") else None,
+        # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
+        "publish_target": None if manual or status not in ("approved", "scheduled") else target,
     }
 
 

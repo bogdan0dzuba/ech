@@ -2,11 +2,12 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { isOwner } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
-import { articleBadge, articleDateCaption, publishBlocked, publishBlockText } from "../ui/status";
+import { articleBadge, articleDateCaption, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
@@ -160,9 +161,9 @@ export default function ArticleView() {
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
-            {me.membership_role === "owner" ? (
-              <Link className="btn sm" to="/connect?step=access">
-                Подключить доступ к сайту
+            {isOwner(me) ? (
+              <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : "Подключить доступ к сайту"}
               </Link>
             ) : (
               "Подключить доступ может владелец проекта."

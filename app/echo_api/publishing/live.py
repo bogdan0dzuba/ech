@@ -64,17 +64,21 @@ class LiveSource:
 
 
 def site_target(db, client_id) -> dict:
-    """Есть ли у клиента площадка для канала `site`, как ее выбирает `LiveSource.get`, но без обращения к сайту и без ключей.
+    """Есть ли у клиента площадка для канала `site`, как ее выбирает `LiveSource.get`, но без обращения к сайту и ключей.
 
     Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress или
     blog: чем должен быть доступ у этого сайта); reason (None, no_access: доступа и блога нет, needs_attention: проверка доступа
-    WordPress не прошла, engine_changed: подключение WordPress есть, а движок сайта теперь другой, публикатор ждет)."""
-    engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
+    WordPress не прошла или он относится к другому адресу, engine_unknown: подключение WordPress есть, а движок сайта не
+    определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет)."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
     if row is not None and row.status != "revoked":
         if engine != "wordpress":
-            return {"ready": False, "kind": "blog", "reason": "engine_changed"}
-        if row.status == "active":
+            reason = "engine_unknown" if engine in (None, "unknown") else "engine_changed"
+            return {"ready": False, "kind": "blog", "reason": reason}
+        # то же условие, что у wp_credentials.load: действующий доступ к текущему сайту клиента
+        if row.status == "active" and wp_credentials.same_site(row.site_url, site.url):
             return {"ready": True, "kind": "wordpress", "reason": None}
         return {"ready": False, "kind": "wordpress", "reason": "needs_attention"}
     if blog_channel_for(db, client_id) is not None:

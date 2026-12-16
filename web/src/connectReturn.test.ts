@@ -38,10 +38,15 @@ describe("шаг, на который возвращаемся (Issue #577)", ()
   });
 
   it("только путь мастера: чужой адрес, внешний адрес и лишние параметры не запоминаются", () => {
-    for (const bad of ["https://evil.example/", "//evil.example", "/connect?step=metrika&next=https://evil.example", "/settings", "/connect?step=unknown", "/connect?step=metrika&guided=1&x=1", "javascript:alert(1)", "", null, undefined]) {
+    for (const bad of ["https://x.example/connect?step=site", "x/connect?step=site", " /connect?step=site", "https://evil.example/", "//evil.example", "/connect?step=metrika&next=https://evil.example", "/settings", "/connect?step=unknown", "/connect?step=metrika&guided=1&x=1", "javascript:alert(1)", "", null, undefined]) {
       rememberReturn("yandex", bad as string);
       expect(takeReturn("yandex")).toBeNull();
     }
+  });
+
+  it("подделанная запись с чужим началом пути не проходит и при чтении", () => {
+    window.sessionStorage.setItem("echo.connect.return.v1", JSON.stringify({ provider: "yandex", path: "https://x.example/connect?step=site", at: Date.now() }));
+    expect(takeReturn("yandex")).toBeNull();
   });
 
   it("подделанная запись в хранилище тоже не проходит", () => {

@@ -238,6 +238,10 @@ def set_status(client_id: str, body: StatusIn, admin: Admin = Depends(require_fi
         db.rollback()
         raise HTTPException(409, "status_unchanged")
     before = client.status
+    if before == "closed" and admin.user.platform_role != "super_admin":
+        # выход из closed снимает полную остановку клиента (service_hold, #627, 4.2): только super_admin
+        db.rollback()
+        raise HTTPException(403, "super_admin_only")
     client.status, client.status_changed_at = body.status, now()
     access.audit(db, admin.user, "client.status", client.id, before=before, after=body.status)
     db.commit()

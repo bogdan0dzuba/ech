@@ -10,7 +10,7 @@
 момент слияния; голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0071
-Revises: 0068
+Revises: 0069
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -20,7 +20,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0071'
-down_revision: Union[str, Sequence[str], None] = '0068'
+down_revision: Union[str, Sequence[str], None] = '0069'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

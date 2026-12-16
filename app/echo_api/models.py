@@ -66,7 +66,7 @@ class Client(Base):
     channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
     # статус аккаунта (docs/ADMIN.md, раздел 4а; Issue #93): меняет админ с разделом «finance». NULL: не задан,
     # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
-    # deleted (миграция 0057, Issue #627): строка стала обезличенной заглушкой после исполнения удаления
+    # deleted (миграция 0063, Issue #627): строка стала обезличенной заглушкой после исполнения удаления
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -1195,7 +1195,7 @@ class DeletionRequest(Base):
         Index("ux_deletion_request_active", "client_id", unique=True,
               postgresql_where=text("status IN ('new', 'approved')")),
         Index("ix_deletion_request_status", "status", "created_at"),
-        # done ставит только исполнение удаления вместе с датой (миграция 0057, echo_api.client_delete)
+        # done ставит только исполнение удаления вместе с датой (миграция 0063, echo_api.client_delete)
         CheckConstraint("(status = 'done') = (executed_at IS NOT NULL)", name="ck_deletion_request_done"),
     )
     id: Mapped[uuid.UUID] = _id()
@@ -1210,7 +1210,7 @@ class DeletionRequest(Base):
     decided_at: Mapped[datetime | None] = _ts(nullable=True)
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
-    # исполнение (миграция 0057, docs/DATA-DELETION.md, раздел 5): дата исполнения; когда отозваны внешние доступы
+    # исполнение (миграция 0063, docs/DATA-DELETION.md, раздел 5): дата исполнения; когда отозваны внешние доступы
     # и итог отзыва по видам доступа (только коды, без токенов, адресов и имен; echo_api.deletion_revoke)
     executed_at: Mapped[datetime | None] = _ts(nullable=True)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)

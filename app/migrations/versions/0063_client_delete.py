@@ -11,12 +11,12 @@ executed_at (дата исполнения, ее пишет только `python
 Откат (downgrade) отказывает, если удаление уже исполнялось хотя бы раз (есть клиент deleted или заявка с датой
 исполнения): прежняя проверка статуса не пропустит заглушку, а стирание даты исполнения потеряло бы учет удалений.
 
-Номер 0057 по очереди координатора 16.12.2026: 0055 у PR #678, 0056 у PR #683, этот PR вливается после них.
-Родитель 0055 (#678 влит); после влития #683 родитель 0056. Перед слиянием номер и down_revision
+Номер по очереди координатора 16.12.2026: голова main 0061 (#699), #683 вливается раньше (0062), этот PR
+берет 0063 с родителем 0062; до влития #683 родитель 0061. Перед слиянием номер и down_revision
 сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0057
-Revises: 0055
+Revision ID: 0063
+Revises: 0061
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0057'
-down_revision: Union[str, Sequence[str], None] = '0055'
+revision: str = '0063'
+down_revision: Union[str, Sequence[str], None] = '0061'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -54,7 +54,7 @@ def downgrade() -> None:
         "+ (SELECT count(*) FROM deletion_request WHERE executed_at IS NOT NULL OR revoked_at IS NOT NULL "
         "OR revoke_state IS NOT NULL)")).scalar()
     if used:
-        raise RuntimeError('0057: удаление данных уже исполнялось или доступы отозваны (хотя бы частично): '
+        raise RuntimeError('0063: удаление данных уже исполнялось или доступы отозваны (хотя бы частично): '
                            'откат стер бы учет исполнения и не пропустил бы заглушку клиента. '
                            'Откатывайте только код, не миграцию.')
     op.drop_constraint('ck_deletion_request_done', 'deletion_request', type_='check')

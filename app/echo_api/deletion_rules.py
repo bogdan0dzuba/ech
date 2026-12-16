@@ -56,6 +56,7 @@ DELETION_RULES: dict[str, Rule] = {
     "site_index": Rule(DELETE, "Б", "индекс страниц по карте сайта"),
     "site_index_page": Rule(DELETE, "Б", "страницы индекса"),
     "wm_sync": Rule(DELETE, "Б", "отправка карты сайта в Вебмастер"),
+    "wm_query": Rule(DELETE, "Д", "запросы Яндекс Вебмастера клиента (#679)"),
     "indexnow_submission": Rule(DELETE, "Б", "уведомления IndexNow"),
     "strategy": Rule(DELETE, "Б", "стратегия и план тем"),
     "strategy_topic_set": Rule(DELETE, "Б", "наборы тем"),
@@ -125,7 +126,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
     "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe", "strategy",
-    "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_sync", "wp_credential",
+    "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_query", "wm_sync", "wp_credential",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
     "ai_panel", "publication", "article_variant", "site", "article",
 )

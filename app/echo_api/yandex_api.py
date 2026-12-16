@@ -99,8 +99,12 @@ def _sitemap_address(value):
 
 class ApiError(RuntimeError):
     """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов.
-    retry_after: секунд до повтора, только у rate_limited. detail: закрытая подробность для диагностики
-    (http_bad_request, http_other, shape: Issue #759), без тела ответа и значений; None, если подробности нет."""
+    retry_after: секунд до повтора, только у rate_limited.
+    detail: закрытая подробность для диагностики, без тел ответов и значений; None, если подробности нет. Два вида:
+    у Метрики http_bad_request, http_other, shape (Issue #759); у отказа 403 вызова Вебмастера (forbidden) метка кода
+    ошибки Яндекса из белого списка, строчными буквами и «_» до 24 знаков (access_forbidden, nocode без кода, у вызова
+    номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
+    в итог (ClientRun._detail)."""
 
     def __init__(self, code, retry_after=None, detail=None):
         super().__init__(code)
@@ -242,6 +246,14 @@ def _write_error(status, code):
     if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
         return "bad_url"
     return None
+
+
+def _forbidden_detail(status, code, prefix=""):
+    """Метка отказа для диагностики (ApiError.detail): только у 403, код Яндекса уже прошел белый список _error_code."""
+    if status != 403:
+        return None
+    label = (prefix + (code or "NOCODE").lower())[:24]
+    return label if re.fullmatch(r"[a-z_]{1,24}", label) else prefix + "other"
 
 
 def host_of(url):
@@ -628,7 +640,9 @@ class YandexApi:
         if token not in self._uids:
             status, data = self._write_call("GET", WEBMASTER_USER, token)
             if not 200 <= status < 300:
-                raise ApiError(_write_error(status, _error_code(data)) or "unavailable")
+                code = _error_code(data)
+                raise ApiError(_write_error(status, code) or "unavailable",
+                               detail=_forbidden_detail(status, code, "u_"))
             try:
                 self._uids[token] = int(data["user_id"])
             except (KeyError, TypeError, ValueError):
@@ -648,7 +662,7 @@ class YandexApi:
         code = _error_code(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
-        raise ApiError(_write_error(status, code) or "unavailable")
+        raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code))
 
     def _wm_get(self, token, host_id, tail, query=None):
         url = self._wm_url(token, host_id, tail)
@@ -679,14 +693,27 @@ class YandexApi:
         return self._wm_data(status, data)  # всегда ApiError: 2xx выше
 
     def webmaster_host_verified(self, token, host_id):
-        """GET .../hosts/{host-id}/ (чтение, право webmaster:hostinfo): подтверждены ли права на сайт. True или False;
-        None, если поля нет или оно не логическое («нет данных»). Формат по справочнику Яндекса, живьем не проверен.
-        Ничего не создает в аккаунте клиента (в отличие от GET .../verification, который выдает код)."""
-        data = self._wm_get(token, host_id, "")
-        if not isinstance(data, dict) or data.get("host_id", host_id) != host_id:
-            return None  # ответ не словарь или про другой сайт: за сайт клиента не принимаем
-        flag = data.get("verified")
-        return flag if isinstance(flag, bool) else None
+        """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
+        verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
+        нет в списке,
+        а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
+        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
+        кабинету
+        «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
+        Яндекса, живьем не проверен."""
+        if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
+            raise ApiError("bad_host_id")
+        data = self._wm_data(*self._write_call("GET", WEBMASTER_HOSTS % self._wm_user_id(token), token))
+        hosts = data.get("hosts") if isinstance(data, dict) else None
+        if not isinstance(hosts, list):
+            raise ApiError("bad_response")
+        for h in hosts:
+            if isinstance(h, dict) and h.get("host_id") == host_id:
+                flag = h.get("verified")
+                return flag if isinstance(flag, bool) else None
+        if len(hosts) >= MAX_ITEMS:
+            return None  # список мог быть обрезан: отсутствие в нем ничего не доказывает
+        raise ApiError("host_not_found")
 
     def webmaster_summary(self, token, host_id):
         """GET .../summary/: число страниц в поиске и исключенных; нет поля = None («нет данных»), не 0."""

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
-import { connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
+import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
@@ -140,7 +140,7 @@ export function Connections() {
   const yaRow: RowModel = yaInfo.skippedWithServices
     ? { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: "skipped", note: yaInfo.note, badge: STATE_LABEL.skipped }
     : { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: yaInfo.state, note: yaInfo.note, badge: yaStatus };
-  const rows: RowModel[] = views.map((v) => ({ id: v.id, title: v.title, about: v.about, state: v.state, note: v.note, badge: STATE_LABEL[v.state], v }));
+  const rows: RowModel[] = views.map((v) => ({ id: v.id, title: v.title, about: v.about, state: v.state, note: v.note, badge: badgeOf(v), v }));
   rows.splice(1, 0, yaRow); // порядок шагов: сайт, доступ к Яндексу, Метрика, Вебмастер, ...
 
   const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
@@ -312,8 +312,9 @@ function ServiceRow({
     fn();
   };
 
+  // Частично подключенное (у Google: Search Console есть, GA4 нет) без зеленой галочки: она значила бы «все готово».
   const icon =
-    state === "connected" ? (
+    state === "connected" && !v?.partial ? (
       <span className="cx-ico ok" aria-hidden="true">
         {CHECK}
       </span>
@@ -380,17 +381,17 @@ function ServiceRow({
   }
 
   return (
-    <li className={`cx-row${open ? " is-open" : ""}`} data-service={row.id} data-state={state}>
+    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : ""}`} data-service={row.id} data-state={state}>
       {icon}
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
       </h3>
       {!open && row.note && (
-        <p className="cx-note" title={row.note}>
+        <p className={`cx-note${v?.partial ? " wrap" : ""}`} title={row.note}>
           {row.note}
         </p>
       )}
-      <span className={`badge ${row.badge.tone ?? ""} st-${state}`}>{row.badge.label}</span>
+      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state}`}>{row.badge.label}</span>
       <span className="cx-act">
         {action}
         {onRetry && (

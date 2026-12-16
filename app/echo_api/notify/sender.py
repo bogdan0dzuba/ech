@@ -367,15 +367,24 @@ class Runner:
 
 
 def main() -> int:
+    from echo_api import weekly_report
     from echo_api.database import session_factory
 
+    # Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): сборка первым шагом, до проверки бота и вне замка
+    # сводок. Ненастроенный бот останавливает только отправку, сбой сборки (safe_run) сводки не останавливает.
     try:
-        counts = Runner(session_factory()).run_once()
+        factory = session_factory()
+        report = weekly_report.safe_run(factory)
+    except Exception:  # noqa: BLE001 - база недоступна: сводки скажут об этом сами
+        factory, report = None, Counter({"error": 1})
+    try:
+        counts = Runner(factory or session_factory()).run_once()
     except crypto.KeyUnavailable:
         print("ошибка: ключ шифрования недоступен", file=sys.stderr)
         return 1
     except Exception as e:  # база недоступна и т. п.: только тип, без текста ошибки
         print("ошибка: %s" % type(e).__name__, file=sys.stderr)
         return 1
+    counts.update({"report_" + k: v for k, v in report.items()})
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))
     return 0

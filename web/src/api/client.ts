@@ -545,6 +545,7 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
     fail_reason: strOrNull(r.fail_reason),
     fail_text: strOrNull(r.fail_text),
     checked_at: strOrNull(r.checked_at),
+    read: r.read === "ok" || r.read === "refused" || r.read === "unknown" ? r.read : null,
     instructions: ins
       ? ({
           META_TAG: pick(ins.META_TAG, ["where", "code"]),

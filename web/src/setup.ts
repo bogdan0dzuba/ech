@@ -49,7 +49,7 @@ export function webmasterReadRefused(): { title: string; why: string; steps: str
     steps: [
       "Нажмите «Подключить Яндекс заново» ниже и разрешите все запрошенные права.",
       "В окне Яндекса выберите тот Яндекс ID, который указан владельцем сайта: в Вебмастере откройте сайт и раздел «Управление доступом». Если выберете другой Яндекс ID, выбор сайта в Вебмастере сбросится, выберите сайт на этом шаге заново; Метрика тоже будет читаться этим Яндекс ID, у него должен быть доступ к вашему счетчику.",
-      "Вернитесь сюда: ближайший ежедневный сбор покажет, читаются ли данные. Кнопка «Проверить права» показывает, подтвержден ли сайт.",
+      "Вернитесь сюда и нажмите «Проверить права»: кнопка проверит подтверждение сайта и прочитает сводку сайта у Яндекса, как начало ежедневного сбора. Остальные числа соберет ближайший сбор.",
     ],
   };
 }
@@ -137,6 +137,9 @@ function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<strin
   return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
 }
 
+/** GA4 выдан, но не выбран: честно «не подключен», что это такое и что делать. Тот же смысл в шаге Google («Подключения»). */
+export const GA4_TODO_NOTE = "Не подключен, по желанию. GA4 это счетчик посещаемости Google, как Яндекс Метрика: нужен не всем, можно пропустить";
+
 /** Ответ сервера о доступе к репозиторию сайта (GET /api/repo-access): loading и failed дают «нет данных», не «не выдан». */
 export type RepoLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: RepoAccess };
 
@@ -174,7 +177,9 @@ function googleSteps(me: Me): SetupStep[] {
     if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers)}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
-    return chosen ? { ...base, state: "done", note: chosenNote } : { ...base, state: "todo", note: "Выберите в мастере подключения" };
+    if (chosen) return { ...base, state: "done", note: chosenNote };
+    // GA4 по желанию: называем прямо, что это и что можно пропустить (клиент не обязан знать, что такое GA4).
+    return { ...base, state: "todo", note: id === "ga4" ? GA4_TODO_NOTE : "Выберите в мастере подключения" };
   };
   return [
     make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),

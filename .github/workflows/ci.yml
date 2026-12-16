@@ -14,7 +14,9 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 25 минут: 4000+ тестов шли подряд 570 с и вместе с установкой не укладывались в 10 минут (отмена по таймауту,
+    # PR 584 и 555 не сливались). С параллельным запуском шаг тестов около 2.5 минут, запас остается на рост набора.
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18
@@ -76,7 +78,10 @@ jobs:
           alembic upgrade head
           alembic check
       - name: Запустить тесты
-        run: pytest -q
+        # -n 4: четыре процесса (pytest-xdist), у каждого своя база echo_gwN из шаблона echo (app/tests/conftest.py).
+        # loadfile: файл тестов целиком в одном процессе, порядок внутри файла как при обычном запуске.
+        # Один процесс: pytest -q без -n (тогда все тесты идут подряд в базе echo).
+        run: pytest -q -n 4 --dist loadfile
   docs:
     name: Проверка документов
     runs-on: ubuntu-latest

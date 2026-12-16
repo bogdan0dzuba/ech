@@ -618,3 +618,158 @@ def test_marker_name_is_neutral(wp):
     make(wp).publish(art())
     sent = json.loads(wp.requests[0].content)["content"]
     assert sent.startswith("<!-- ref:") and "echo" not in sent.lower().split("-->")[0]
+
+
+# --- предел ответа до того, как он занимает память (A2-01, Issue #615) ---------------------------------------------------
+
+class _Chunks(httpx.SyncByteStream):
+    """Ответ кусками, как из сети (httpx.Response(content=...) разбирает тело сразу и память не показывает)."""
+
+    def __init__(self, data, size=65536, endless=None):
+        self.data, self.size, self.endless, self.sent = data, size, endless, 0
+
+    def __iter__(self):
+        pos = 0
+        while pos < len(self.data):
+            self.sent += 1
+            yield self.data[pos:pos + self.size]
+            pos += self.size
+        while self.endless:
+            self.sent += 1
+            yield self.endless
+
+
+def streamed(wp_handler_status=200, stream=None, headers=None):
+    return lambda request: httpx.Response(wp_handler_status, headers=headers or {}, stream=stream)
+
+
+def adapter(handler):
+    creds = WordPressCredentials(SITE, "echo-ai", PASSWORD)
+    return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(handler), resolver=resolve_public)
+
+
+def test_client_asks_for_identity_encoding(wp):
+    make(wp).check_access()
+    assert wp.requests[0].headers["accept-encoding"] == "identity"
+
+
+def test_gzip_bomb_is_rejected_without_memory_growth():
+    import gzip
+    import tracemalloc
+    bomb = gzip.compress(b"[" + b" " * (120 * 1024 * 1024) + b"]", 9)  # 120 МиБ после распаковки, около 120 КиБ сжатого
+    assert len(bomb) < 512 * 1024
+    a = adapter(streamed(stream=_Chunks(bomb), headers={"content-encoding": "gzip"}))
+    tracemalloc.start()
+    try:
+        report = a.check_access()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert report.ok is False and report.problem == "network"
+    assert peak < 8 * 1024 * 1024, peak  # до исправления около 140 МиБ
+
+
+@pytest.mark.parametrize("levels", [2, 3])
+def test_stacked_content_encoding_is_not_unpacked_at_all(levels):
+    """Аудит A2-01: `Content-Encoding: gzip, gzip` httpx раскрывает за один вызов; сотни байт давали сотни МиБ."""
+    import gzip
+    import tracemalloc
+    bomb = gzip.compress(b"[" + b" " * (200 * 1024 * 1024) + b"]", 9)
+    for _ in range(levels - 1):
+        bomb = gzip.compress(bomb, 9)
+    assert len(bomb) < 2048
+    a = adapter(streamed(stream=_Chunks(bomb), headers={"content-encoding": ", ".join(["gzip"] * levels)}))
+    tracemalloc.start()
+    try:
+        report = a.check_access()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert report.problem == "network" and peak < 4 * 1024 * 1024, peak  # до исправления около 600 МиБ
+
+
+def test_bomb_in_publish_answer_is_unknown_not_a_crash():
+    import gzip
+    bomb = gzip.compress(b"x" * (50 * 1024 * 1024), 9)
+    a = adapter(streamed(201, stream=_Chunks(bomb), headers={"content-encoding": "gzip"}))
+    with pytest.raises(Unknown):
+        a.publish(art())
+
+
+class _NoRead(httpx.SyncByteStream):
+    """Поток, который нельзя читать: любое чтение тела роняет тест (в отличие от присваивания __iter__ экземпляру,
+    которое на dunder-метод класса не влияет)."""
+
+    def __iter__(self):
+        raise AssertionError("тело читать нельзя")
+
+
+def test_declared_length_over_limit_is_refused_before_reading():
+    a = adapter(lambda request: httpx.Response(200, headers={"content-length": str(5 * 1024 * 1024)},
+                                               stream=_NoRead()))
+    with pytest.raises(Unknown) as info:
+        a.publish(art())
+    assert "AssertionError" not in str(info.value)  # отказ по заявленной длине, чтение не начиналось
+
+
+def test_declared_length_check_is_not_vacuous():
+    """Страховка к тесту выше: поток с допустимой длиной читается, и ошибка чтения видна в тексте отказа."""
+    a = adapter(lambda request: httpx.Response(200, headers={"content-length": "10"}, stream=_NoRead()))
+    with pytest.raises(Unknown) as info:
+        a.publish(art())
+    assert "AssertionError" in str(info.value)
+
+
+def test_endless_answer_stops_at_the_limit():
+    stream = _Chunks(b"", endless=b"y" * 65536)
+    a = adapter(streamed(201, stream=stream))
+    with pytest.raises(Unknown):
+        a.publish(art())
+    assert stream.sent <= 4 * 1024 * 1024 // 65536 + 2  # прочитано не больше предела и одного куска
+
+
+def test_users_me_has_a_smaller_limit_than_post_lists(wp):
+    big = {"id": 2, "capabilities": {"edit_posts": True}, "pad": "x" * (2 * 1024 * 1024)}
+    a = adapter(lambda request: httpx.Response(200, json=big))
+    assert a.check_access().problem == "network"  # 2 МиБ: для списков записей допустимо, для «кто я» нет
+    ok = {"id": 2, "capabilities": {"edit_posts": True, "publish_posts": True}, "pad": "x" * 1000}
+    assert adapter(lambda request: httpx.Response(200, json=ok)).check_access().ok is True
+
+
+@pytest.mark.parametrize("kind", ["gzip", "deflate", "deflate-raw"])
+def test_small_compressed_answer_from_a_stubborn_site_is_still_read(kind):
+    import gzip
+    import zlib
+    payload = json.dumps({"id": 2, "capabilities": EDITOR_CAPS}).encode()
+    packed = {"gzip": gzip.compress(payload), "deflate": zlib.compress(payload),
+              "deflate-raw": zlib.compress(payload)[2:-4]}[kind]
+    enc = "gzip" if kind == "gzip" else "deflate"
+    a = adapter(streamed(stream=_Chunks(packed, size=7), headers={"content-encoding": enc}))
+    assert a.check_access().ok is True
+
+
+def test_unsupported_content_encoding_is_not_decoded_blindly():
+    a = adapter(streamed(stream=_Chunks(b"\x00" * 10), headers={"content-encoding": "br"}))
+    assert a.check_access().problem == "network"
+
+
+def test_corrupt_gzip_is_a_failed_read_not_a_crash():
+    a = adapter(streamed(stream=_Chunks(b"not gzip at all"), headers={"content-encoding": "gzip"}))
+    assert a.check_access().problem == "network"
+
+
+def test_deeply_nested_json_is_not_json_not_a_recursion_crash(wp):
+    deep = b"[" * 200000
+    a = adapter(lambda request: httpx.Response(200, content=deep))
+    assert a.check_access().problem == "unexpected"
+    with pytest.raises(ReconcileError):
+        a.reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+    assert adapter(lambda request: httpx.Response(201, content=deep)).introspect()[0] == "unknown"
+
+
+def test_answer_exactly_at_the_limit_passes():
+    from echo_api.publishing import wordpress as w
+    body = b'{"id": 1, "link": "https://client.example/x/", "pad": "%s"}' % (b"a" * 100)
+    a = adapter(lambda request: httpx.Response(201, content=body))
+    assert a.publish(art()).url == "https://client.example/x/"
+    assert w.MAX_BODY == 4 * 1024 * 1024

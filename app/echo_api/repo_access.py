@@ -28,6 +28,9 @@ from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
 PROVIDER = "github"
+# версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
+# вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
+CONSENT_VERSION = "2026-12-16.4"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -164,11 +167,13 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
-            limit: bool = True) -> RepoAccess:
+            limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
     Формат статьи сохраняется, только если репозиторий тот же (иначе его заново подтверждает админ)."""
     if not consent:
         raise ConnectError("consent_required")
+    if consent_version is not None and consent_version != CONSENT_VERSION:
+        raise ConnectError("consent_outdated", 409)  # клиент согласился с другим текстом: кабинет перезагрузить
     try:
         repo, token = normalize_repo(repo_raw), normalize_token(token_raw)
     except InputError as e:
@@ -208,18 +213,76 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
+           consent_version=consent_version or CONSENT_VERSION,
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
     return row
 
 
-def set_format(db: Session, client_id, raw, admin_user_id) -> RepoAccess:
-    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет."""
+def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAccess, str | None]:
+    """Повторная проверка сохраненного доступа чтением (кнопка «Проверить»). Возвращает (строка, временный сбой):
+    сбой сети или GitHub (`network`, `unexpected`) статус не меняет и возвращается отдельно, чтобы кабинет не молчал.
+    Негодный доступ (токен отозван, репозиторий перенесен или закрыт) переводит строку в needs_action с причиной,
+    годный возвращает active. Итог пишется условным UPDATE только если в строке все тот же токен: за время проверки
+    клиент мог заменить или отключить доступ. ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409
+    (токен не читается), busy 503; KeyUnavailable идет наружу."""
+    row = get(db, client_id)
+    if row is None or row.status == "revoked":
+        raise ConnectError("not_connected", 409)
+    if not allow_call(db, client_id):
+        raise ConnectError("rate_limited", 429)
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    used, repo, directory = row.token_enc, row.repo, _directory(row, row.repo)
+    prior = (row.status, row.reason)
+    try:
+        token = _decrypt(row)
+    except crypto.KeyUnavailable:
+        db.rollback()
+        raise
+    except crypto.CryptoError:
+        db.rollback()
+        raise ConnectError("reconnect_needed", 409) from None
+    db.rollback()  # блокировку строки не держим на время обращения к GitHub
+    try:
+        report = checker.check(token, repo, directory)
+    except Busy:
+        raise ConnectError("busy", 503) from None
+    values = {"checked_at": now()}
+    transient = None
+    if report.problem is None and prior == ("needs_action", "forbidden"):
+        # публикатор получил отказ на запись, а проверка читает: «читается» не доказывает, что запись разрешена,
+        # поэтому прежняя причина остается, пока клиент не сохранит токен заново (с правами на запись)
+        pass
+    elif report.problem is None:
+        values.update(status="active", reason=None, token_expires_at=report.expires_at, base_branch=report.base_branch,
+                      updated_at=now())
+    elif report.problem in PERMANENT:
+        values.update(status="needs_action", reason=report.problem, updated_at=now())
+    else:
+        transient = report.problem
+    db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked",
+                                        RepoAccess.token_enc == used).values(**values))
+    _audit(db, client_id, user_id, "repo.check", problem=report.problem)
+    db.commit()
+    db.refresh(row)
+    return row, transient
+
+
+def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None) -> RepoAccess:
+    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет.
+    expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
+    между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется."""
     site = site_of(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("no_access", 409)
+    if expected_repo is not None and (row.repo or "").lower() != expected_repo.lower():
+        db.rollback()
+        raise ConnectError("repo_changed", 409)
     fmt = RepoFormat.parse(raw, site.url if site else "")
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()
@@ -244,10 +307,15 @@ def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
 
 def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | None:
     """Стереть доступ у нас. Возвращает токен до стирания (для отзыва в GitHub) или None. Нечитаемый токен стирается."""
+    return _revoke(db, client_id, user_id, reason)[1]
+
+
+def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None]:
+    """(был ли доступ, токен). «Был ли» решается под блокировкой строки: два отключения подряд дают одно «был»."""
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
-        return None
+        return False, None
     try:
         token = _decrypt(row)
     except crypto.KeyUnavailable:
@@ -258,19 +326,21 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
     _erase(db, row, reason)
     _audit(db, client_id, user_id, "repo.disconnect", reason=reason)
     db.commit()
-    return token
+    return True, token
 
 
 def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     """Отключение клиентом: стереть у нас, затем отозвать токен в GitHub (необратимо, GitHub уведомит
     владельца токена)."""
-    token = revoke(db, client_id, user_id)
-    if token is None:
+    had, token = _revoke(db, client_id, user_id, "client")
+    if not had:
         return {"disconnected": False, "remote_revoked": False}
-    try:
-        remote = bool(checker.revoke(token))
-    except Exception:  # noqa: BLE001 - у нас уже стерто; клиент удалит токен в GitHub сам
-        remote = False
+    remote = False
+    if token is not None:  # нечитаемый токен стерт у нас, отзывать в GitHub нечего: клиент удалит его там сам
+        try:
+            remote = bool(checker.revoke(token))
+        except Exception:  # noqa: BLE001 - у нас уже стерто; клиент удалит токен в GitHub сам
+            remote = False
     _audit(db, client_id, user_id, "repo.remote_revoke", remote_revoked=remote)
     db.commit()
     return {"disconnected": True, "remote_revoked": remote}
@@ -359,7 +429,7 @@ def _iso(value):
 def view(row: RepoAccess | None, client_state: str) -> dict:
     """Для кабинета: без токена, только маска."""
     if row is None or row.status == "revoked":
-        return {"status": "none", "reason": row.reason if row is not None else None}
+        return {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION}
     return {"status": client_state, "reason": row.reason, "repo": row.repo, "token_mask": "…" + (row.token_last4 or ""),
             "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
-            "format": row.format if row.format_confirmed_at else None}
+            "format": row.format if row.format_confirmed_at else None, "consent_version": CONSENT_VERSION}

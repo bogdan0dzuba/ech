@@ -27,7 +27,8 @@ export interface Connection {
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
 
-export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown";
+/** static: сайт собран генератором из git-репозитория (Astro, Hugo, Next.js и др.), статьи выходят запросом на слияние (решение 131). */
+export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown" | "static";
 
 export interface Site {
   url: string;
@@ -409,6 +410,7 @@ export type ArticleStatus =
   | "in_review"
   | "approved"
   | "scheduled"
+  | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
   | "published"
   | "revision_requested"
   | "rejected"
@@ -531,11 +533,22 @@ export interface ArticleSummary {
    * needs_attention (проверка доступа WordPress не прошла или он относится к другому адресу), engine_unknown (доступ WordPress есть, а движок сайта не определен), engine_changed (доступ WordPress есть, а движок сайта другой известный). У статьи на ручной публикации null.
    */
   publish_target?: PublishTarget | null;
+  /**
+   * Состояние строки сайта канала «репозиторий сайта» (решение 131). awaiting: PR открыт (merged false), слит (merged true) или состояние неизвестно (merged null: причина строки о PR не говорит), ждем выкладку
+   * сайта (merged true); pr_url null, если доступ отключен (нет данных). published_note: статья вышла не согласованной версией
+   * (owner_edited: владелец сайта поправил текст в PR, version_unchecked: версию нечем сравнить). Нет поля или null: ничего
+   * особенного.
+   */
+  site_state?: ArticleSiteState | null;
 }
+export type ArticleSiteState =
+  | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
+  | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
-  kind: "wordpress" | "blog";
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | null;
+  kind: "wordpress" | "blog" | "repo";
+  /** format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего). */
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
@@ -1612,6 +1625,72 @@ export interface AiQuestionAnswers {
 }
 
 /**
+ * GET /api/ai-bots (Issue #611, docs/AI-BOTS.md): заходы роботов ИИ на статьи блога на нашем поддомене. Визит робота не
+ * цитирование и не рекомендация. Состояния без чисел (no_blog, blog_not_live, no_collector, unknown) это «нет данных», не ноль.
+ * Адресов и строк агента в ответе нет. В режиме поддержки 403.
+ */
+export type AiBotsState = "ok" | "no_blog" | "blog_not_live" | "no_collector" | "unknown";
+export interface AiBotClass {
+  class: string;
+  label: string;
+  hits: number;
+  confirmed: number;
+}
+export interface AiBotFamily {
+  family: string;
+  publisher: string;
+  class: string;
+  hits: number;
+}
+export interface AiBots {
+  state: AiBotsState;
+  days: number;
+  since: string | null;
+  until: string | null;
+  host: string | null;
+  /** Служба подсчета писала не позже 30 минут назад. null: состояние службы не пришло. */
+  fresh: boolean | null;
+  flushed_at: string | null;
+  classes: AiBotClass[];
+  families: AiBotFamily[];
+  /** Заходы, не прошедшие проверку адреса: в числа не входят. */
+  fake_hits: number;
+  top_paths: { path: string; hits: number }[];
+}
+
+/**
+ * GET /api/site/traffic-sources (Issue #613, решение 149): переходы людей из нейросетей по ссылке из ответа (Метрика, без
+ * роботов). Из ответа берем только нужное блоку «Люди из нейросетей». Нет данных = null, не ноль.
+ * В режиме поддержки 403 (маршрута нет в списке разрешенных).
+ */
+export type TrafficLeads = "ok" | "not_chosen" | "no_data";
+export interface TrafficAiRow {
+  key: string;
+  label: string;
+  visits: number;
+  /** null: заявки не посчитаны (цели не выбраны или нет данных). */
+  leads: number | null;
+  /** Визиты и заявки прежнего окна; null: прежнего окна нет. */
+  previous: { visits: number; leads: number | null } | null;
+}
+export interface TrafficAi {
+  status: HealthStatus;
+  reason: string | null;
+  days: number;
+  period: { from: string; to: string } | null;
+  previous_period: { from: string; to: string } | null;
+  data_from: string | null;
+  fetched_at: string | null;
+  leads: TrafficLeads | null;
+  leads_text: string | null;
+  /** Группа «нейросети» целиком; null: окно без чисел. */
+  total: TrafficAiRow | null;
+  /** По системам, только с переходами в одном из двух окон. */
+  systems: TrafficAiRow[];
+  notes: string[];
+}
+
+/**
  * План оптимизации сайта (GET и POST /api/site/plan, Issue #364): что исправить, где, почему, насколько срочно и кто может.
  * Сайт только читается. Нет данных = status no_data у проверки с причиной, не «в порядке» и не ноль.
  */
@@ -1847,7 +1926,47 @@ export interface WordPressInput {
   path?: string;
 }
 
+/**
+ * Доступ к репозиторию сайта (GET /api/repo-access, решение 131). Токен обратно не возвращается никогда, только маска.
+ * none: доступа нет (reason: site_changed или client, если его стерли); no_format: доступ сохранен, а формат статьи еще не
+ * подтвердила команда Echo AI (публикация ждет); active: можно публиковать; needs_action: доступ перестал работать (reason).
+ */
+export type RepoAccessStatus = "none" | "no_format" | "active" | "needs_action";
+export interface RepoFormatView {
+  dir: string | null;
+  url: string | null;
+}
+export interface RepoAccess {
+  status: RepoAccessStatus;
+  reason: string | null;
+  repo: string | null;
+  /** «…» и последние 4 знака токена. */
+  token_mask: string | null;
+  /** Срок токена из ответа GitHub; null: GitHub срок не сообщил (бессрочный, нет данных). */
+  expires_at: string | null;
+  checked_at: string | null;
+  format: RepoFormatView | null;
+  /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
+  consent_version: string;
+}
+export interface RepoAccessInput {
+  repo: string;
+  token: string;
+  consent: boolean;
+  consent_version: string;
+}
+/** Итог проверки: problem: временный сбой GitHub (network, unexpected), статус тогда не менялся. */
+export type RepoAccessCheck = RepoAccess & { problem: string | null };
+
 export interface Api {
+  /** GET /api/repo-access: доступ к репозиторию сайта (читают все участники клиента). */
+  getRepoAccess(): Promise<RepoAccess>;
+  /** PUT /api/repo-access (только владелец): проверить доступ чтением и сохранить токен зашифрованным; нужно согласие. */
+  saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess>;
+  /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
+  checkRepoAccess(): Promise<RepoAccessCheck>;
+  /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
+  disconnectRepoAccess(): Promise<{ remote_revoked: boolean }>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
   /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */
@@ -1961,6 +2080,10 @@ export interface Api {
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
   getAiAnswers(key: string): Promise<AiQuestionAnswers>;
+  /** GET /api/ai-bots: заходы роботов ИИ на статьи блога на нашем поддомене за 30 дней. В режиме поддержки 403. */
+  getAiBots(): Promise<AiBots>;
+  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). В режиме поддержки 403. */
+  getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
@@ -2112,6 +2235,12 @@ export interface Api {
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
+  /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
+  getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
+  /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
+  suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
+  /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
@@ -2223,6 +2352,8 @@ export interface ApiErrorData {
   /** Номер темы и поле при отказе загрузки набора тем стратегии (Issue #452). */
   index?: number;
   field?: string;
+  /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
+  detail?: string;
 }
 
 /** Тариф справочника (Issue #601): статей в месяц и срок; цен нет. */
@@ -2307,6 +2438,49 @@ export interface WebmasterQueryRow {
   shows: number;
   clicks: number | null;
   position: number | null;
+}
+
+/** Формат файла статьи в репозитории сайта (docs/SITE-REPO.md, раздел 3). Проверяет сервер. */
+export interface AdminRepoFormat {
+  generator: string;
+  dir: string;
+  file: string;
+  url: string;
+  fields: Record<string, string>;
+  date_format: string;
+  static: Record<string, string | number | boolean>;
+  body: string;
+}
+
+export interface AdminRepoAccess {
+  /** none: доступа нет; no_format: доступ есть, формат не подтвержден; active: статьи выходят; needs_action: доступ сломан */
+  status: "none" | "no_format" | "active" | "needs_action";
+  reason: string | null;
+  repo: string | null;
+  checked_at: string | null;
+  format: AdminRepoFormat | null;
+}
+
+export interface AdminRepoFormatSuggestion {
+  repo: string;
+  format: AdminRepoFormat | null;
+  /** коды предупреждений (тексты в admin/repoFormat.ts) */
+  warnings: string[];
+  evidence: {
+    branch: string | null;
+    dir: string | null;
+    dirs: { dir: string; count: number }[];
+    files: Record<string, number>;
+    samples: number | null;
+    unfilled_keys: string[];
+    /** null: адрес не проверялся (формат не предложен раньше) */
+    url_confirmed: boolean | null;
+    deploy_workflows: string[];
+    /** прочитано файлов workflow и всего их в репозитории (читаем не больше 10) */
+    workflows_read: number | null;
+    workflows_total: number | null;
+    any_branch_workflows: string[];
+  };
 }
 
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */

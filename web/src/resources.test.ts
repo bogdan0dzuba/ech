@@ -54,6 +54,18 @@ describe("splitResources", () => {
     expect(r.sole?.id).toBe("a");
     expect(splitResources([foreign, fit], (x) => x.id === "b").stale.map((x) => x.id)).toEqual(["b"]);
   });
+  it("checkUncheckedOnSave: непроверенный не выбранный раньше уходит в tryable, не в hidden; чужой и занятый как прежде (Issue #704)", () => {
+    const r = splitResources([fit, foreign, unchecked, taken, { id: "u2", fits: null, in_other_project: { name: "Лида" } }], () => false, () => true, { checkUncheckedOnSave: true });
+    expect(r.tryable.map((x) => x.id)).toEqual(["c"]);
+    expect(r.hidden.map((x) => x.id)).toEqual(["b"]);
+    expect(r.list.map((x) => x.id)).toEqual(["a", "d", "u2"]); // занятый другим проектом, даже непроверенный, не пробуется
+    expect(r.pickable.map((x) => x.id)).toEqual(["a"]);
+    expect(r.sole?.id).toBe("a"); // tryable предвыбор не ломает и сам не предвыбирается
+    expect(splitResources([unchecked], () => false, () => true, { checkUncheckedOnSave: true }).sole).toBeNull();
+  });
+  it("без опции tryable пуст, как раньше", () => {
+    expect(splitResources([unchecked]).tryable).toEqual([]);
+  });
   it("сохраненный и непроверяемый остается в списке, но не выбирается", () => {
     const r = splitResources([{ id: "c", fits: null, selected: true }]);
     expect(r.list.map((x) => x.id)).toEqual(["c"]);
@@ -61,6 +73,6 @@ describe("splitResources", () => {
     expect(r.hidden).toEqual([]);
   });
   it("пустой ответ", () => {
-    expect(splitResources([])).toEqual({ list: [], pickable: [], hidden: [], stale: [], sole: null });
+    expect(splitResources([])).toEqual({ list: [], pickable: [], hidden: [], stale: [], tryable: [], sole: null });
   });
 });

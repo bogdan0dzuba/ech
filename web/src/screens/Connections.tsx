@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
-import { badgeOf, connectionsSummary, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
+import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
@@ -109,9 +109,10 @@ export function Connections() {
   const me = useMe();
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
-  const isWp = me.site?.engine === "wordpress";
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
+  const kind = publishKind(me.site?.engine);
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   const [confirming, setConfirming] = useState<ServiceId | null>(null);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +127,11 @@ export function Connections() {
     setFocusReq(null);
   }, [focusReq]);
 
-  const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blog : undefined });
+  const views = serviceViews(me, skipped, {
+    wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
+    repo: me.site && kind === "repo" ? repo : undefined,
+    blog: me.site && kind === "blog" ? blog : undefined,
+  });
 
   const ya = yandex(me);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
@@ -198,7 +203,7 @@ export function Connections() {
                 reconnect={Boolean(ya && ya.status !== "not_connected")}
                 confirming={r.v ? confirming === r.v.id : false}
                 busy={r.v ? busy === r.v.id : false}
-                onRetry={r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
+                onRetry={r.id === "access" && kind === "repo" && repo.status === "failed" ? repo.retry : r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
                 onYandex={yaConnect}
                 onSiteSaved={() => setFocusReq({ id: "site", act: "heading" })}
                 onSkip={(on) => r.v && mark(r.v, on)}

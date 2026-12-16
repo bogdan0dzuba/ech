@@ -1,4 +1,5 @@
-import type { AiAnswerFlags, AiRunRow, AiSystemRow } from "../api/types";
+import type { AiAnswerFlags, AiBots, AiBotsState, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
+import { reasonText } from "./siteHealth";
 
 /**
  * Раздел «Нейросети» (Issue #610, решение 159). Клиенту имена систем без технических слов; что ответ сервиса для
@@ -67,4 +68,45 @@ export function safeHref(url: string): string | null {
 export function otherQuestions(history: Pick<AiRunRow, "panel_version">[]): boolean[] {
   const top = history[0]?.panel_version;
   return history.map((h) => h.panel_version !== top);
+}
+
+/**
+ * Роботы на статьях (Issue #611, docs/AI-BOTS.md). Визит робота не цитирование и не рекомендация: так подписан блок.
+ * Состояния без чисел говорят «нет данных», а не ноль.
+ */
+export const BOTS_STATE_TEXT: Record<Exclude<AiBotsState, "ok">, string> = {
+  no_blog: "Нет данных. Заходы роботов мы считаем только у блога на нашем поддомене, а у вашего сайта такого блога нет.",
+  blog_not_live: "Нет данных. Блог на нашем поддомене еще не запущен, заходы пока не считаются.",
+  no_collector: "Нет данных. Подсчет заходов еще не запускался, числа появятся после его первого запуска.",
+  unknown: "Нет данных. Ответ сервера не удалось прочитать.",
+};
+
+/** Заходы роботов нейросетей отдельно от поисковых роботов: Googlebot и подобные не нейросеть. */
+export function botsTotals(b: Pick<AiBots, "classes">): { ai: number; search: number } {
+  let ai = 0;
+  let search = 0;
+  for (const c of b.classes) {
+    if (c.class === "search") search += c.hits;
+    else ai += c.hits;
+  }
+  return { ai, search };
+}
+
+/** Число заходов, склоненное: «1 заход, 2 захода, 5 заходов». */
+export function hitsText(n: number): string {
+  const a = n % 100;
+  const b = n % 10;
+  const w = a > 10 && a < 20 ? "заходов" : b === 1 ? "заход" : b > 1 && b < 5 ? "захода" : "заходов";
+  return `${n} ${w}`;
+}
+
+/**
+ * Люди из нейросетей (Issue #613, решение 149): объяснение к статусу ответа простыми словами. Коды этого экрана
+ * (нет визитов, неполное окно) заданы здесь, остальные общие с «Здоровьем сайта».
+ */
+export function trafficReasonText(t: Pick<TrafficAi, "status" | "reason">): string | null {
+  if (t.reason === "no_visits_yet") return "У счетчика Метрики пока не было ни одного визита, поэтому чисел нет. Это не ноль.";
+  if (t.reason === "incomplete_window") return "За часть периода данные еще не собраны, поэтому числа не показываем: неполная сумма была бы неверной.";
+  if (t.reason === "no_visits_in_window") return "За период Метрика не насчитала ни одного визита на сайт. Проверьте, что счетчик стоит на сайте.";
+  return reasonText({ status: t.status, reason: t.reason, key: "goals" });
 }

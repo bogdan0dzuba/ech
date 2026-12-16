@@ -14,6 +14,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
@@ -87,13 +88,18 @@ import {
   type LeadGoalsList,
   type SiteHealth,
   type AiQuestionAnswers,
+  type AiBots,
   type AiResults,
+  type TrafficAi,
   type OptimizationPlan,
   type SiteEditItem,
   type SiteEditProposal,
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type AdminRepoAccess,
+  type AdminRepoFormat,
+  type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
@@ -110,6 +116,9 @@ import {
   type SignupMode,
   type SignupSettings,
   type WebmasterMethod,
+  type RepoAccess,
+  type RepoAccessCheck,
+  type RepoAccessInput,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -134,6 +143,11 @@ const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "ad
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+const DEMO_REPO_FORMAT: AdminRepoFormat = {
+  generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+};
+let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null };
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
@@ -160,6 +174,11 @@ const publishingView = (): PublishingState => ({
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
+const REPO_VERSION = CONSENT_VERSION;
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION };
+/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action задает готовое состояние. */
+let repoAccess: RepoAccess = REPO_EMPTY;
+const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/blog/{slug}/" };
 
 /** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
 const DEMO_POSTS = [
@@ -1054,6 +1073,61 @@ function aiDemoResults(scenario: MockScenario): AiResults {
     })),
   };
 }
+/** Демо-заходы роботов ИИ (Issue #611): числа выдуманы, как весь демо-кабинет. Нет блога у нас: «нет данных», не ноль. */
+function aiBotsDemo(scenario: MockScenario): AiBots {
+  const base: AiBots = { state: "unknown", days: 30, since: "2026-11-17", until: "2026-12-16", host: null, fresh: null, flushed_at: null, classes: [], families: [], fake_hits: 0, top_paths: [] };
+  if (scenario === "fresh" || scenario === "empty") return { ...base, state: "no_blog" };
+  if (scenario === "expired") return { ...base, state: "blog_not_live", host: "ventprom.b.echo-ai.tech" };
+  if (scenario === "failing") return { ...base, state: "no_collector", host: "ventprom.b.echo-ai.tech" };
+  return {
+    ...base,
+    state: "ok",
+    host: "ventprom.b.echo-ai.tech",
+    fresh: true,
+    flushed_at: "2026-12-16T20:00:00+00:00",
+    classes: [
+      { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
+    ],
+    families: [
+      { family: "Googlebot", publisher: "Google", class: "search", hits: 120 },
+      { family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 41 },
+      { family: "OAI-SearchBot", publisher: "OpenAI", class: "ai_search", hits: 18 },
+      { family: "ChatGPT-User", publisher: "OpenAI", class: "ai_user", hits: 3 },
+    ],
+    fake_hits: 2,
+    top_paths: [
+      { path: "/montazh-ventilyacii-ofisa/", hits: 14 },
+      { path: "/raschet-vozduhoobmena/", hits: 9 },
+    ],
+  };
+}
+
+/** Демо-переходы людей из нейросетей (Issue #613). Нет данных = null и причина, не ноль. */
+function trafficAiDemo(scenario: MockScenario): TrafficAi {
+  const none: TrafficAi = { status: "no_data", reason: null, days: 28, period: null, previous_period: null, data_from: null, fetched_at: null, leads: null, leads_text: null, total: null, systems: [], notes: [] };
+  if (scenario === "fresh") return { ...none, status: "not_connected" };
+  if (scenario === "empty") return { ...none, reason: "counter_not_selected" };
+  if (scenario === "failing") return { ...none, status: "error", reason: "yandex_unavailable" };
+  if (scenario === "expired") return { ...none, status: "action_required", reason: "refresh_rejected" };
+  return {
+    ...none,
+    status: "ok",
+    period: { from: "2026-11-19", to: "2026-12-16" },
+    previous_period: { from: "2026-10-22", to: "2026-11-18" },
+    fetched_at: "2026-12-16T06:00:00+00:00",
+    leads: "ok",
+    total: { key: "ai", label: "Нейросети (переход по ссылке из ответа)", visits: 37, leads: 3, previous: { visits: 22, leads: 1 } },
+    systems: [
+      { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
+      { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
+    ],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек."],
+  };
+}
+
 function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
   const q = aiDemoResults(scenario).questions.find((x) => x.key === key);
   if (!q) throw new ApiRequestError("question_not_found", 404);
@@ -1073,6 +1147,29 @@ function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
       };
     }),
   };
+}
+
+/** ?mock_repo=...: сайт из репозитория (движок static) и готовое состояние доступа; статья a4 тогда ждет слияния запроса. */
+function applyMockRepo(state: State, mode: string | null) {
+  if (!mode || !["none", "no_format", "active", "needs_action"].includes(mode)) return;
+  if (state.site) state.site = { ...state.site, engine: "static" };
+  const status = mode as RepoAccess["status"];
+  repoAccess =
+    status === "none"
+      ? REPO_EMPTY
+      : {
+          ...REPO_EMPTY,
+          status,
+          reason: status === "needs_action" ? "token_invalid" : null,
+          repo: "echo-demo/site",
+          token_mask: "…a1b2",
+          checked_at: "2026-12-16T09:00:00Z",
+          expires_at: "2027-06-01T00:00:00Z",
+          format: status === "active" ? REPO_DEMO_FORMAT : null,
+        };
+  state.articles = state.articles.map((a) =>
+    a.id === "a4" && status === "active" ? { ...a, status: "awaiting_merge", publish_target: null, site_state: { kind: "awaiting", merged: false, pr_url: "https://github.com/echo-demo/site/pull/7" } } : a,
+  );
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
@@ -1107,6 +1204,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.google ??= null;
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
+  applyMockRepo(state, params.get("mock_repo"));
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -1805,6 +1903,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if ("ga4_property_id" in input) {
         const v = input.ga4_property_id || null;
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
+        // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
+        if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
         site.ga4_property_id = v;
       }
       state.site = site;
@@ -1892,6 +1992,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return aiDemoAnswers(state.scenario, key);
+    },
+    async getAiBots(): Promise<AiBots> {
+      need();
+      await delay(120);
+      return aiBotsDemo(state.scenario);
+    },
+    async getTrafficAi(): Promise<TrafficAi> {
+      need();
+      await delay(120);
+      return trafficAiDemo(state.scenario);
     },
     getSitePlan: readSitePlan,
     runSitePlan: startSitePlan,
@@ -2064,6 +2174,42 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return setEdit(id, { can_check: false });
+    },
+    async getRepoAccess(): Promise<RepoAccess> {
+      need();
+      await delay(100);
+      return repoAccess;
+    },
+    async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 422);
+      await delay(250);
+      if (!input.consent) throw new ApiRequestError("consent_required", 422);
+      if (input.consent_version !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      const token = input.token.trim();
+      if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(token)) throw new ApiRequestError("not_fine_grained", 422);
+      const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
+      if (!m) throw new ApiRequestError("repo", 422);
+      // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString() };
+      return repoAccess;
+    },
+    async checkRepoAccess(): Promise<RepoAccessCheck> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      await delay(250);
+      repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
+      return { ...repoAccess, problem: null };
+    },
+    async disconnectRepoAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      await delay(200);
+      repoAccess = { ...REPO_EMPTY, reason: "client" };
+      return { remote_revoked: true };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
@@ -2595,6 +2741,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
     },
     // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    // Формат статьи канала «репозиторий сайта» (этап 4а, Issue #754): в демо доступ есть, формат не подтвержден.
+    async getClientRepoAccess(): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(80);
+      return { ...demoRepoAccess };
+    },
+    async suggestClientRepoFormat(): Promise<AdminRepoFormatSuggestion> {
+      needAdmin();
+      await delay(150);
+      return {
+        repo: demoRepoAccess.repo ?? "",
+        format: { ...DEMO_REPO_FORMAT },
+        warnings: ["unfilled_keys"],
+        evidence: {
+          branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
+          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [],
+        },
+      };
+    },
+    async setClientRepoFormat(_clientId: string, format: AdminRepoFormat, _repo?: string | null): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(100);
+      demoRepoAccess = { ...demoRepoAccess, status: "active", format: { ...format } };
+      return { ...demoRepoAccess };
+    },
     async getClientWebmasterQueries(): Promise<AdminWebmasterQueries> {
       needAdmin();
       await delay(100);

@@ -33,6 +33,7 @@ from echo_api.admin_routes import (
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, UserTotp, now
+from echo_api.source_limit import sessions as known_sessions
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 
@@ -226,6 +227,7 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled,
                  totp_removed=totp_removed)
     db.commit()
+    known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     return None
 
 
@@ -252,6 +254,8 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount if off else 0
     access.audit(db, admin.user, "admin.disable" if off else "admin.enable", uid, sessions_ended=ended)
     db.commit()
+    if off:
+        known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     if not off:
         stale = fresh_until(admin.session, FRESH_LOGIN) is None
         tasks.add_task(alerts.send, alerts.ADMIN_ENABLED_TEXT % (len(extra), _yes_no(stale)))
@@ -295,6 +299,7 @@ def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.totp_reset", uid, sessions_ended=ended)
     db.commit()
+    known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     return _admin_view(db, user, admin.user)
 
 

@@ -32,11 +32,16 @@ import {
   type AdminSection,
   type HealthSource,
   type HealthStatus,
+  type TrafficAi,
+  type TrafficAiRow,
+  type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
   type AiAnswerFlags,
   type AiRunRow,
   type AiQuestionAnswers,
+  type AiBots,
+  type AiBotsState,
   type AiResults,
   type SiteEditField,
   type SiteEditItem,
@@ -46,6 +51,9 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type AdminRepoAccess,
+  type AdminRepoFormat,
+  type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
@@ -70,6 +78,9 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type RepoAccess,
+  type RepoAccessCheck,
+  type RepoAccessInput,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -893,6 +904,25 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
   };
 }
 
+const REPO_STATUSES = ["none", "no_format", "active", "needs_action"] as const;
+
+/** Ответ доступа к репозиторию сайта: копируем только известные поля, токен до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = none. */
+export function normalizeRepoAccess(raw: unknown): RepoAccess {
+  const r = asObj(raw);
+  const status = (REPO_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as RepoAccess["status"]) : "none";
+  const f = r.format && typeof r.format === "object" ? (r.format as Record<string, unknown>) : null;
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    repo: status === "none" ? null : strOrNull(r.repo),
+    token_mask: status === "none" ? null : strOrNull(r.token_mask),
+    expires_at: strOrNull(r.expires_at),
+    checked_at: strOrNull(r.checked_at),
+    format: f ? { dir: strOrNull(f.dir), url: strOrNull(f.url) } : null,
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+  };
+}
+
 export function normalizePublishing(raw: unknown): PublishingState {
   const r = asObj(raw);
   const lim = asObj(r.limits);
@@ -1211,6 +1241,87 @@ export function normalizeAiResults(raw: unknown): AiResults {
   };
 }
 
+const AI_BOTS_STATES: AiBotsState[] = ["ok", "no_blog", "blog_not_live", "no_collector"];
+const AI_BOTS_UNKNOWN: AiBots = { state: "unknown", days: 30, since: null, until: null, host: null, fresh: null, flushed_at: null, classes: [], families: [], fake_hits: 0, top_paths: [] };
+
+/**
+ * Заходы роботов ИИ (Issue #611). Неизвестное состояние, класс без целого числа заходов или пустой список классов при
+ * состоянии ok = «нет данных» (state unknown, чисел нет): неверное число не превращаем в ноль.
+ */
+export function normalizeAiBots(raw: unknown): AiBots {
+  const r = asObj(raw);
+  const state = AI_BOTS_STATES.find((x) => x === r.state);
+  const days = nonNegOrNull(r.days) ?? 30;
+  const base = { ...AI_BOTS_UNKNOWN, days, since: strOrNull(r.since), until: strOrNull(r.until), host: strOrNull(r.host) };
+  if (!state) return base;
+  if (state !== "ok") return { ...base, state };
+  const col = r.collector && typeof r.collector === "object" && !Array.isArray(r.collector) ? (r.collector as Record<string, unknown>) : {};
+  const classes = aiObjs(r.classes);
+  const hits = classes.map((c) => nonNegOrNull(c.hits));
+  if (classes.length === 0 || hits.some((h) => h === null) || classes.some((c) => typeof c.class !== "string" || c.class === "")) return base;
+  return {
+    ...base,
+    state: "ok",
+    fresh: typeof col.fresh === "boolean" ? col.fresh : null,
+    flushed_at: strOrNull(col.flushed_at),
+    classes: classes.map((c, i) => ({ class: str(c.class), label: str(c.label, str(c.class)), hits: hits[i] ?? 0, confirmed: Math.min(nonNegOrNull(c.confirmed) ?? 0, hits[i] ?? 0) })),
+    families: aiObjs(r.families)
+      .filter((f) => typeof f.family === "string" && f.family !== "" && nonNegOrNull(f.hits) !== null)
+      .map((f) => ({ family: str(f.family), publisher: str(f.publisher), class: str(f.class), hits: intOr0(f.hits) })),
+    fake_hits: intOr0(r.fake_hits),
+    top_paths: aiObjs(r.top_paths)
+      .filter((p) => typeof p.path === "string" && p.path !== "" && nonNegOrNull(p.hits) !== null)
+      .map((p) => ({ path: str(p.path), hits: intOr0(p.hits) })),
+  };
+}
+
+const TRAFFIC_LEADS: TrafficLeads[] = ["ok", "not_chosen", "no_data"];
+function trafficPeriod(v: unknown): { from: string; to: string } | null {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  return o && typeof o.from === "string" && typeof o.to === "string" ? { from: o.from, to: o.to } : null;
+}
+function trafficRow(raw: Record<string, unknown> | undefined): TrafficAiRow | null {
+  if (!raw || typeof raw.key !== "string") return null;
+  const visits = nonNegOrNull(raw.visits);
+  if (visits === null) return null;
+  const prev = raw.previous && typeof raw.previous === "object" && !Array.isArray(raw.previous) ? (raw.previous as Record<string, unknown>) : null;
+  const pv = prev ? nonNegOrNull(prev.visits) : null;
+  return {
+    key: raw.key,
+    label: str(raw.label, raw.key),
+    visits,
+    leads: nonNegOrNull(raw.leads),
+    previous: prev && pv !== null ? { visits: pv, leads: nonNegOrNull(prev.leads) } : null,
+  };
+}
+
+/**
+ * Переходы людей из нейросетей (Issue #613): группа «нейросети» из ответа вкладки «Источники и заявки». Неизвестный статус
+ * = no_data; число не целое = строки нет (не ноль); при статусах без чисел строк нет.
+ */
+export function normalizeTrafficAi(raw: unknown): TrafficAi {
+  const r = asObj(raw);
+  const status = HEALTH_STATUSES.includes(r.status as HealthStatus) ? (r.status as HealthStatus) : "no_data";
+  const withNumbers = status === "ok" || status === "stale" || status === "error" || status === "action_required";
+  const rows = aiObjs(r.rows);
+  const total = withNumbers ? trafficRow(rows.find((x) => x.key === "ai")) : null;
+  const systems = withNumbers && total ? aiObjs(r.ai).map(trafficRow).filter((x): x is TrafficAiRow => x !== null && (x.visits > 0 || (x.previous?.visits ?? 0) > 0)) : [];
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    days: nonNegOrNull(r.days) ?? 28,
+    period: total ? trafficPeriod(r.period) : null,
+    previous_period: total && total.previous ? trafficPeriod(r.previous_period) : null,
+    data_from: total ? strOrNull(r.data_from) : null,
+    fetched_at: strOrNull(r.fetched_at),
+    leads: total ? (TRAFFIC_LEADS.find((x) => x === r.leads) ?? null) : null,
+    leads_text: total ? strOrNull(r.leads_text) : null,
+    total,
+    systems,
+    notes: stringList(r.notes),
+  };
+}
+
 export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
   const r = asObj(raw);
   return {
@@ -1498,6 +1609,64 @@ export function normalizePackageHistory(raw: unknown): { items: PackageHistoryIt
   return { items, total: intOr0(r.total) };
 }
 
+function normalizeRepoFormat(raw: unknown): AdminRepoFormat | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.dir !== "string" || typeof r.file !== "string" || typeof r.url !== "string") return null;
+  const strMap = (v: unknown): Record<string, string> =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string")) as Record<string, string> : {};
+  const staticMap = (v: unknown): Record<string, string | number | boolean> =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? (Object.fromEntries(Object.entries(v).filter(([, x]) => ["string", "number", "boolean"].includes(typeof x))) as Record<string, string | number | boolean>)
+      : {};
+  return {
+    generator: typeof r.generator === "string" ? r.generator : "astro",
+    dir: r.dir,
+    file: r.file,
+    url: r.url,
+    fields: strMap(r.fields),
+    date_format: typeof r.date_format === "string" ? r.date_format : "date",
+    static: staticMap(r.static),
+    body: typeof r.body === "string" ? r.body : "html",
+  };
+}
+
+export function normalizeAdminRepoAccess(raw: unknown): AdminRepoAccess {
+  const r = asObj(raw);
+  const status = r.status === "active" || r.status === "no_format" || r.status === "needs_action" ? r.status : "none";
+  return { status, reason: strOrNull(r.reason), repo: strOrNull(r.repo), checked_at: strOrNull(r.checked_at), format: normalizeRepoFormat(r.format) };
+}
+
+export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSuggestion {
+  const r = asObj(raw);
+  const e = asObj(r.evidence);
+  const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const files = e.files && typeof e.files === "object" && !Array.isArray(e.files)
+    ? (Object.fromEntries(Object.entries(e.files).filter(([, x]) => typeof x === "number")) as Record<string, number>)
+    : {};
+  const dirs = (Array.isArray(e.dirs) ? e.dirs : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof (x as Record<string, unknown>).dir === "string")
+    .map((x) => ({ dir: x.dir as string, count: typeof x.count === "number" ? x.count : 0 }));
+  return {
+    repo: typeof r.repo === "string" ? r.repo : "",
+    format: normalizeRepoFormat(r.format),
+    warnings: strs(r.warnings),
+    evidence: {
+      branch: strOrNull(e.branch),
+      dir: strOrNull(e.dir),
+      dirs,
+      files,
+      samples: typeof e.samples === "number" ? e.samples : null,
+      unfilled_keys: strs(e.unfilled_keys),
+      url_confirmed: typeof e.url_confirmed === "boolean" ? e.url_confirmed : null,
+      deploy_workflows: strs(e.deploy_workflows),
+      workflows_read: typeof e.workflows_read === "number" ? e.workflows_read : null,
+      workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
+      any_branch_workflows: strs(e.any_branch_workflows),
+    },
+  };
+}
+
 export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQueries {
   const r = asObj(raw);
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -1708,8 +1877,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown };
         if (typeof j.error === "string") code = j.error;
+        if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
@@ -1873,6 +2043,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
+    getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
+    getTrafficAi: async () => normalizeTrafficAi(await must<unknown>("GET", "/api/site/traffic-sources?days=28")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
@@ -1907,6 +2079,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getRepoAccess: async () => normalizeRepoAccess(await must<unknown>("GET", "/api/repo-access")),
+    saveRepoAccess: async (input: RepoAccessInput) =>
+      normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access", { repo: input.repo, token: input.token, consent: input.consent === true, consent_version: input.consent_version })),
+    checkRepoAccess: async (): Promise<RepoAccessCheck> => {
+      const raw = await must<unknown>("POST", "/api/repo-access/check");
+      return { ...normalizeRepoAccess(raw), problem: strOrNull(asObj(raw).problem) };
+    },
+    disconnectRepoAccess: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
+      return { remote_revoked: r.remote_revoked === true };
+    },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -2055,6 +2238,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     getClientWebmasterQueries: async (clientId: string) =>
       normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
+    getClientRepoAccess: async (clientId: string) =>
+      normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
+    suggestClientRepoFormat: async (clientId: string) =>
+      normalizeRepoFormatSuggestion(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format/suggest`)),
+    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null) =>
+      normalizeAdminRepoAccess(
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, repo ? { format, repo } : { format }),
+      ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

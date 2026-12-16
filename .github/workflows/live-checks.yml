@@ -4,6 +4,8 @@ name: Живые проверки без входа владельца
 # Результат: таблица в сводке запуска. Пункты с входом владельца (Яндекс ID, Postbox, Telegram) здесь не проверяются.
 on:
   workflow_dispatch:
+  # вызывается из deploy.yml после успешного выката (Issue 728)
+  workflow_call:
 
 permissions:
   contents: read

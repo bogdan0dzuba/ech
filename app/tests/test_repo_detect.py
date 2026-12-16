@@ -1,0 +1,418 @@
+"""Предложение формата статьи по репозиторию сайта (этап 4а, Issue #754; решение 131, docs/SITE-REPO.md, раздел 3).
+
+Поддельный GitHub (httpx.MockTransport) и поддельная живая проверка. Имен репозиториев клиентов здесь нет (решение 83).
+"""
+import json
+
+import pytest
+from fake_github import REPO, TOKEN, FakeGitHub
+from test_admin_ai_keys import admin  # noqa: F401 - фикстура
+
+from echo_api.publishing import live_page
+from echo_api.publishing.github_repo import GitHubClient
+from echo_api.publishing.repo_detect import DetectError, push_workflows, suggest
+from echo_api.publishing.repo_format import RepoFormat
+
+SITE = "https://acme.example"
+PKG = json.dumps({"name": "site", "dependencies": {"astro": "^5.0.0"}}).encode()
+DEPLOY = b"""name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"""
+
+
+def article(title="Kak vybrat", date="2026-11-01", extra=""):
+    return ("---\ntitle: \"%s\"\ndescription: \"Opisanie\"\npubDate: %s\ndraft: false\n%s---\n\nText\n"
+            % (title, date, extra)).encode()
+
+
+def site(files=None, **over):
+    gh = FakeGitHub()
+    base = {"package.json": PKG, ".github/workflows/deploy.yml": DEPLOY,
+            "src/content/blog/alpha.md": article("Alpha"), "src/content/blog/beta.md": article("Beta"),
+            "src/content/blog/gamma.md": article("Gamma"), "src/content/docs/intro.md": article("Intro")}
+    base.update(files or {})
+    for path, data in base.items():
+        if data is not None:
+            gh.foreign_file(path, data)
+    for k, v in over.items():
+        setattr(gh, k, v)
+    return gh
+
+
+class Live:
+    def __init__(self, ok=()):
+        self.ok, self.calls = set(ok), []
+
+    def __call__(self, url, title="", fragment=""):
+        self.calls.append(url)
+        return live_page.OK if url in self.ok else live_page.NOT_FOUND
+
+
+def run(gh, live=None, site_url=SITE):
+    client = GitHubClient(TOKEN, REPO, transport=gh.transport())
+    try:
+        return suggest(client, site_url, live_check=live or Live({SITE + "/blog/gamma/"}))
+    finally:
+        client.close()
+
+
+def test_astro_blog_format_confirmed_by_live_page():
+    gh = site()
+    s = run(gh)
+    assert s.format == {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
+                        "url": SITE + "/blog/{slug}/",
+                        "fields": {"title": "title", "description": "description", "date": "pubDate"},
+                        "date_format": "date", "static": {"draft": False}, "body": "html"}
+    assert s.warnings == []
+    assert s.evidence["url_confirmed"] is True and s.evidence["deploy_workflows"] == ["deploy.yml"]
+    assert s.evidence["dir"] == "src/content/blog" and s.evidence["files"] == {"md": 3}
+    RepoFormat.parse(s.format, SITE)  # те же правила, что ручной ввод
+    assert gh.writes() == []  # только чтение
+
+
+def test_nothing_from_articles_leaks_into_answer():
+    gh = site({"src/content/blog/gamma.md": article("Secret Title 123", extra="author: \"Ivan\"\n")})
+    s = run(gh)
+    text = json.dumps(s.to_json())
+    assert "Secret Title" not in text and "Ivan" not in text and TOKEN not in text
+    assert "author" in s.evidence["unfilled_keys"] and "unfilled_keys" in s.warnings
+
+
+def test_index_md_layout_and_url_without_slash():
+    gh = FakeGitHub()
+    for p, d in {"package.json": PKG, "src/content/posts/one/index.md": article("One"),
+                 "src/content/posts/two/index.md": article("Two", "2026-11-02T10:00:00Z"),
+                 }.items():
+        gh.foreign_file(p, d)
+    s = run(gh, Live({SITE + "/posts/two"}))
+    assert s.format["file"] == "{slug}/index.md" and s.format["url"] == SITE + "/posts/{slug}"
+    assert "date_format_unclear" in s.warnings  # дата и дата-время вперемешку: решает админ
+    assert "no_deploy_workflow" in s.warnings
+
+
+def test_datetime_dates():
+    gh = site({"src/content/blog/alpha.md": article("A", "2026-11-01T10:00:00Z"),
+               "src/content/blog/beta.md": article("B", "\"2026-11-02T10:00:00.000Z\""),
+               "src/content/blog/gamma.md": article("C", "2026-11-03 10:00")})
+    assert run(gh).format["date_format"] == "datetime"
+
+
+def test_not_astro_gives_no_format():
+    gh = site({"package.json": json.dumps({"dependencies": {"next": "15"}}).encode()})
+    s = run(gh)
+    assert s.format is None and "not_astro" in s.warnings and s.evidence["generator"] is None
+    assert s.evidence["url_confirmed"] is None  # адрес не проверялся: «нет данных», а не «не подтвержден»
+
+
+def test_branch_name_filtered_and_workflow_counts():
+    gh = site({".github/workflows/a%02d.yml" % i: b"on: workflow_dispatch\n" for i in range(12)})
+    s = run(gh)
+    assert s.evidence["branch"] == "main"
+    assert s.evidence["workflows_total"] == 13 and s.evidence["workflows_read"] == 10
+    assert s.evidence["deploy_workflows"] == ["deploy.yml"]  # похожие на сборку читаются первыми
+    odd = FakeGitHub(default="main<script>")
+    for p, d in {"package.json": PKG, "src/content/blog/a.md": article("A")}.items():
+        odd.foreign_file(p, d)
+    assert run(odd).evidence["branch"] is None
+
+
+def test_mdx_majority_gives_no_format():
+    gh = FakeGitHub()
+    for p, d in {"package.json": PKG, "src/content/blog/a.mdx": article(), "src/content/blog/b.mdx": article(),
+                 "src/content/blog/c.md": article()}.items():
+        gh.foreign_file(p, d)
+    s = run(gh)
+    assert s.format is None and "mdx_majority" in s.warnings
+
+
+def test_glob_base_outside_src_content():
+    gh = FakeGitHub()
+    config = b'const blog = defineCollection({ loader: glob({ pattern: "**/*.md", base: "./src/data/blog" }) });'
+    for p, d in {"package.json": PKG, "src/content.config.ts": config, "src/data/blog/x.md": article("X"),
+                 "src/data/blog/y.md": article("Y")}.items():
+        gh.foreign_file(p, d)
+    s = run(gh, Live({SITE + "/blog/y/"}))
+    assert s.format["dir"] == "src/data/blog" and s.evidence["url_confirmed"] is True
+
+
+def test_url_unconfirmed_still_suggests_and_warns():
+    s = run(site(), Live())
+    assert s.format["url"] == SITE + "/blog/{slug}/" and "url_unconfirmed" in s.warnings
+
+
+def test_blog_preferred_over_bigger_collection():
+    many = {"src/content/docs/d%d.md" % i: article("D%d" % i) for i in range(10)}
+    assert run(site(many)).format["dir"] == "src/content/blog"
+
+
+def test_no_title_key_gives_no_format():
+    gh = FakeGitHub()
+    for p, d in {"package.json": PKG, "src/content/blog/a.md": b"---\nname: A\n---\nx\n"}.items():
+        gh.foreign_file(p, d)
+    s = run(gh)
+    assert s.format is None and "no_title_key" in s.warnings
+
+
+def test_slug_key_in_frontmatter_used_for_probe_and_field():
+    gh = site({"src/content/blog/gamma.md": article("G", extra="slug: \"g-slug\"\n"),
+               "src/content/blog/alpha.md": article("A", extra="slug: a-slug\n"),
+               "src/content/blog/beta.md": article("B", extra="slug: b-slug\n")})
+    live = Live({SITE + "/blog/g-slug/"})
+    s = run(gh, live)
+    assert s.format["fields"]["slug"] == "slug" and s.evidence["url_confirmed"] is True
+
+
+def test_deploy_on_any_branch_warns():
+    gh = site({".github/workflows/deploy.yml": b"on: push\njobs: {}\n"})
+    s = run(gh)
+    assert "deploy_on_any_branch" in s.warnings and s.evidence["any_branch_workflows"] == ["deploy.yml"]
+
+
+def test_truncated_tree_warns():
+    s = run(site(tree_truncated=True))
+    assert "tree_truncated" in s.warnings and s.format is not None
+
+
+@pytest.mark.parametrize("code,expected", [(401, "token_invalid"), (404, "repo_not_found"), (301, "repo_moved"),
+                                           (500, "unexpected")])
+def test_access_problems(code, expected):
+    gh = site()
+    gh.fail.append(("GET", r"^/repos/%s$" % REPO, code))
+    with pytest.raises(DetectError) as e:
+        run(gh)
+    assert e.value.code == expected
+
+
+def test_rate_limit_is_detect_error():
+    gh = site()
+    gh.fail.append(("GET", r"/git/trees/", 429))
+    with pytest.raises(DetectError) as e:
+        run(gh)
+    assert e.value.code == "github_rate_limited"  # предел GitHub отличается от нашего предела (429 rate_limited)
+
+
+@pytest.mark.parametrize("text,default,ours", [
+    (b"on:\n  push:\n    branches: [main]\n", ["w.yml"], []),
+    (b"on:\n  push:\n    branches:\n      - 'main'\n", ["w.yml"], []),
+    (b"on:\n  push:\n    branches: [dev]\n", [], []),
+    (b"on: [push, pull_request]\n", ["w.yml"], ["w.yml"]),
+    (b"on:\n  push:\n    tags: ['v*']\n", [], []),
+    (b"on:\n  push:\n    branches-ignore: [main]\n", [], ["w.yml"]),  # наша ветка echo/* запускает сборку
+    (b"on:\n  push:\n    branches-ignore: [dev]\n", ["w.yml"], ["w.yml"]),
+    (b"on:\n  push:\n    branches-ignore: ['echo/**']\n", ["w.yml"], []),
+    (b"on:\n  workflow_dispatch:\n  pull_request:\n    branches: [main]\n", [], []),
+    (b"on:\n  push:\n    paths: ['src/**']\n", ["w.yml"], ["w.yml"]),
+    (b"\"on\":\n  push:\n    branches: [ main ]\njobs:\n  push:\n    runs-on: x\n", ["w.yml"], []),
+    (b"on:\n  push:\n    branches: ['**']\n", ["w.yml"], ["w.yml"]),
+    (b"on:\n  push:\n    branches:\n      - \"**\"\n", ["w.yml"], ["w.yml"]),
+    (b"on:\n  push:\n    branches: [main, 'echo/**']\n", ["w.yml"], ["w.yml"]),
+    (b"on:\n  push:\n    branches: ['*']\n", ["w.yml"], []),  # * не проходит через /
+    (b"on:\n  push:\n    branches: ['**', '!echo/**']\n", ["w.yml"], []),
+    (b"on:\n  push: # build\n    branches: [main] # main only\n", ["w.yml"], []),
+])
+def test_push_workflows(text, default, ours):
+    assert push_workflows({"w.yml": text.decode()}, "main") == (default, ours)
+
+
+def test_paths_filters_use_article_path():
+    ignore = {"w.yml": "on:\n  push:\n    paths-ignore: ['src/content/**']\n"}
+    assert push_workflows(ignore, "main", "src/content/blog/echo-probe-slug.md") == ([], [])
+    only = {"w.yml": "on:\n  push:\n    branches: [main]\n    paths: ['src/**']\n"}
+    assert push_workflows(only, "main", "src/content/blog/echo-probe-slug.md") == (["w.yml"], [])
+    assert push_workflows(only, "main", "data/blog/echo-probe-slug.md") == ([], [])
+
+
+def test_soft_404_does_not_confirm_url():
+    class Any200(Live):
+        def __call__(self, url, title="", fragment=""):
+            self.calls.append(url)
+            return live_page.OK
+    live = Any200()
+    s = run(site(), live)
+    assert s.evidence["url_confirmed"] is False and "soft_404" in s.warnings
+    assert any("echo-missing-page" in u for u in live.calls)
+
+
+def test_mismatch_is_not_confirmation():
+    class Mis(Live):
+        def __call__(self, url, title="", fragment=""):
+            return live_page.MISMATCH
+    s = run(site(), Mis())
+    assert s.evidence["url_confirmed"] is False and "url_unconfirmed" in s.warnings
+
+
+def test_true_flags_not_static_and_values_never_copied():
+    files = {"src/content/blog/%s.md" % n: article(n, extra="featured: true\nauthor: \"Ivan\"\ncategory: kitchens\n")
+             for n in ("alpha", "beta", "gamma")}
+    s = run(site(files))
+    assert s.format["static"] == {"draft": False}  # одинаковые true и строки в постоянные поля не идут
+    assert "true_flags" in s.warnings and {"featured", "author", "category"} <= set(s.evidence["unfilled_keys"])
+    text = json.dumps(s.to_json())
+    assert "Ivan" not in text and "kitchens" not in text
+
+
+def test_workflows_skipped_warns():
+    many = {".github/workflows/a%02d.yml" % i: b"on: workflow_dispatch\n" for i in range(11)}
+    s = run(site(many))
+    assert "workflows_skipped" in s.warnings and s.evidence["workflows_read"] == 10
+
+
+def test_full_name_mismatch_is_repo_moved():
+    gh = site()
+    gh.full_name = "other/site"
+    with pytest.raises(DetectError) as e:
+        run(gh)
+    assert e.value.code == "repo_moved"
+
+
+def test_tree_unreadable():
+    gh = site()
+    gh.fail.append(("GET", r"/git/trees/", 404))
+    with pytest.raises(DetectError) as e:
+        run(gh)
+    assert e.value.code == "contents_unreadable"
+
+
+def test_big_file_not_read(monkeypatch):
+    from echo_api.publishing import repo_detect
+    monkeypatch.setattr(repo_detect, "MAX_TEXT", 20)  # package.json длиннее: не читается, Astro не найден
+    assert "not_astro" in run(site()).warnings
+
+
+def test_reads_are_bounded():
+    gh = site({"src/content/blog/x%02d.md" % i: article("X%d" % i) for i in range(30)})
+    run(gh)
+    contents = [c for c in gh.calls if "/contents/" in c[1]]
+    # package.json, 3 образца, 1 workflow; конфиг коллекций в этом репозитории нет
+    assert len(contents) == 5 and all(m == "GET" for m, _ in gh.calls)
+
+
+# ---------- админка: POST /api/admin/clients/{id}/repo-access/format/suggest ----------
+
+@pytest.fixture
+def detector():
+    from echo_api import repo_suggest
+    from echo_api.main import app
+    box = {}
+
+    def make():
+        return repo_suggest.Detector(transport=box["gh"].transport(), live_check=box.get("live") or Live())
+    app.dependency_overrides[repo_suggest.get_detector] = make
+    yield box
+    app.dependency_overrides.pop(repo_suggest.get_detector, None)
+
+
+def _client(db, gh, confirm=False):
+    from test_site_repo_publisher import setup_client
+    cid, _ = setup_client(db, gh, confirm=confirm)
+    return cid
+
+
+def test_admin_suggest_returns_format_without_saving(admin, db, detector):  # noqa: F811
+    from helpers import ORIGIN
+    from sqlalchemy import select
+
+    from echo_api import repo_access
+    from echo_api.models import PlatformAuditLog
+    gh = site({"src/content/blog/kak-vybrat.md": None})
+    detector.update(gh=gh, live=Live({SITE + "/blog/gamma/"}))
+    cid = _client(db, gh)
+    before = len(gh.writes())
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers={"Origin": ORIGIN})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["format"]["dir"] == "src/content/blog" and body["repo"] == REPO and body["warnings"] == []
+    assert TOKEN not in r.text and "Gamma" not in r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert len(gh.writes()) == before  # ничего не записано в репозиторий
+    db.expire_all()
+    assert repo_access.state(db, cid) == "no_format"  # формат не сохранен: сохраняет админ через PUT
+    audit = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "repo.format_suggest")).all()
+    assert len(audit) == 1 and audit[0].detail == {"ok": True, "warnings": []}
+    assert body["format"]["static"] == {"draft": False}
+    # сразу второй запрос: предел обращений к GitHub на клиента
+    again = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers={"Origin": ORIGIN})
+    assert again.status_code == 429 and again.json() == {"error": "rate_limited"}
+    ok = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers={"Origin": ORIGIN},
+                   json={"format": body["format"]})
+    assert ok.status_code == 200 and ok.json()["status"] == "active"
+
+
+def test_admin_suggest_errors(admin, db, detector):  # noqa: F811
+    from helpers import ORIGIN
+    from sqlalchemy import text
+    from test_publisher import make_client
+    h = {"Origin": ORIGIN}
+    gh = site()
+    detector.update(gh=gh)
+    assert admin.post("/api/admin/clients/not-a-uuid/repo-access/format/suggest", headers=h).status_code == 404
+    bare = make_client(db, slug="bare", site=SITE)
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % bare, headers=h)
+    assert r.status_code == 409 and r.json() == {"error": "no_access"}
+    cid = _client(db, gh)
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'forbidden' WHERE client_id = :c"),
+               {"c": cid})
+    db.commit()
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 409 and r.json() == {"error": "needs_action"}
+    db.execute(text("UPDATE repo_access SET status = 'active', reason = NULL, last_check_at = NULL "
+                    "WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    gh.fail.append(("GET", r"^/repos/%s$" % REPO, 401))
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 422 and r.json() == {"error": "token_invalid"}
+    db.execute(text("UPDATE repo_access SET last_check_at = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    gh.fail[:] = [("GET", r"/git/trees/", 429)]
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 503 and r.json() == {"error": "github_rate_limited"}
+    from sqlalchemy import select
+
+    from echo_api.models import PlatformAuditLog
+    errors = [a.detail.get("error") for a in db.scalars(select(PlatformAuditLog)
+                                                         .where(PlatformAuditLog.action == "repo.format_suggest"))]
+    assert sorted(errors) == ["github_rate_limited", "needs_action", "no_access", "token_invalid"]
+
+
+def test_admin_suggest_held_client_and_no_site(admin, db, detector):  # noqa: F811
+    from helpers import ORIGIN
+    from sqlalchemy import text
+    h = {"Origin": ORIGIN}
+    gh = site()
+    detector.update(gh=gh)
+    cid = _client(db, gh)
+    db.execute(text("UPDATE client SET status = 'closed' WHERE id = :c"), {"c": cid})
+    db.commit()
+    before = len(gh.calls)
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 409 and r.json() == {"error": "service_hold"}
+    assert len(gh.calls) == before  # закрытого клиента не читаем
+    db.execute(text("UPDATE client SET status = 'active' WHERE id = :c"), {"c": cid})
+    db.execute(text("UPDATE site SET url = '' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 422 and r.json() == {"error": "no_site"}
+
+
+def test_admin_confirm_refuses_changed_repo(admin, db, detector):  # noqa: F811
+    from helpers import ORIGIN
+    from sqlalchemy import text
+
+    from echo_api import repo_access
+    h = {"Origin": ORIGIN}
+    gh = site()
+    detector.update(gh=gh)
+    cid = _client(db, gh)
+    body = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h).json()
+    db.execute(text("UPDATE repo_access SET repo = 'other-web/site' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    r = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h,
+                  json={"format": body["format"], "repo": body["repo"]})
+    assert r.status_code == 409 and r.json() == {"error": "repo_changed"}
+    db.expire_all()
+    assert repo_access.get(db, cid).format_confirmed_at is None

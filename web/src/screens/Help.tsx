@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { CONTACT_URL } from "../config";
-import { badgeOf, firstOpenService, serviceViews, useSkipped } from "../connections";
+import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from "../connections";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
@@ -40,10 +40,11 @@ export default function Help() {
   const { topic, from } = resolveTopic(params, me.site?.engine);
   const skipped = useSkipped(me.client.id);
   // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
-  const isWp = me.site?.engine === "wordpress";
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
-  const extras = { wordpress, blog };
+  const kind = publishKind(me.site?.engine);
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
+  const extras = { wordpress, repo, blog };
   const views = serviceViews(me, skipped, extras);
   const [openedAt] = useState(() => new Date());
   const attention = attentionFor(topic, views);

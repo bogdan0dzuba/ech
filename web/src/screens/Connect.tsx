@@ -8,10 +8,11 @@ import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, sourceErrorText } from "../errors";
 import { WebmasterVerify } from "./WebmasterVerify";
+import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
-import { publishingLine, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
+import { publishingLine, publishKind, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
 import { BlogCard } from "./BlogCard";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
@@ -39,7 +40,7 @@ type StepId = (typeof ALL_STEPS)[number]["id"];
 const stepsFor = (showGoogle: boolean, otherEngine = false) =>
   ALL_STEPS.filter((s) => s.id !== "google" || showGoogle).map((s) => (s.id === "access" && otherEngine ? { ...s, title: "Статьи" } : s));
 
-const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "other", "unknown"];
+const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "static", "other", "unknown"];
 
 type DiscoverState =
   | { status: "idle" }
@@ -316,8 +317,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
-  // Сайт не на WordPress: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
-  const otherEngine = Boolean(me.site) && me.site?.engine !== "wordpress";
+  // Сайт не на WordPress и не из репозитория: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
+  const otherEngine = Boolean(me.site) && publishKind(me.site?.engine) === "blog";
   const steps = stepsFor(showGoogle, otherEngine);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
@@ -340,15 +341,18 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   };
   const leave = () => nav("/connect");
   // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
-  const isWp = me.site?.engine === "wordpress";
+  const kind = publishKind(me.site?.engine);
   const [extras, setExtras] = useState<Extras>({});
   useEffect(() => {
     if (step !== "done" || !me.site) return;
     let alive = true;
-    const set = (k: "wordpress" | "blog") => (r: Extras[typeof k]) => alive && setExtras((x) => ({ ...x, [k]: r }));
-    if (isWp) {
+    const set = (k: "wordpress" | "blog" | "repo") => (r: Extras[typeof k]) => alive && setExtras((x) => ({ ...x, [k]: r }));
+    if (kind === "wordpress") {
       setExtras({ wordpress: { status: "loading" } });
       api.getWordPressAccess().then((d) => set("wordpress")({ status: "ready", data: d }), () => set("wordpress")({ status: "failed" }));
+    } else if (kind === "repo") {
+      setExtras({ repo: { status: "loading" } });
+      api.getRepoAccess().then((d) => set("repo")({ status: "ready", data: d }), () => set("repo")({ status: "failed" }));
     } else {
       setExtras({ blog: { status: "loading" } });
       api.getBlog().then((d) => set("blog")({ status: "ready", data: d }), () => set("blog")({ status: "failed" }));
@@ -356,7 +360,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     return () => {
       alive = false;
     };
-  }, [step, isWp, me.site, api]);
+  }, [step, kind, me.site, api]);
   const publishing = publishingLine(me, extras, skipped);
 
   const ya = yandex(me);
@@ -557,6 +561,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       <span>
                         {ENGINE_LABEL[en]}
                         {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}
+                        {en === "static" && <span className="sub"> · Astro, Hugo, Next.js и другие генераторы</span>}
                       </span>
                     </label>
                   ))}
@@ -765,7 +770,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             engine={me.site.engine}
             guided={guided}
             onNext={() => advance("done", "Готово")}
-            onSkip={() => skip(me.site?.engine === "wordpress" ? "access" : "blog", "done")}
+            onSkip={() => skip(publishKind(me.site?.engine) === "blog" ? "blog" : "access", "done")}
             onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
           />
         )}
@@ -884,6 +889,7 @@ const FOR_ENGINE: Partial<Record<Engine, { gen: string; prep: string }>> = {
 
 function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   const guide = engine ? accessGuideFor(engine) : null;
+  if (engine === "static") return <RepoStep guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
   if (engine !== "wordpress") return <BlogStep engine={engine} guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
   return (
     <section className="card stack" aria-labelledby="s4">
@@ -904,6 +910,7 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
         </p>
       )}
       <WordPressAccess />
+      <RepoAccess hideWhenNone />
       <div className="row">
         <button className="btn primary" onClick={onNext}>
           {guided ? "Понятно, дальше" : "Понятно"}
@@ -916,6 +923,48 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
         </button>
       </div>
     </section>
+  );
+}
+
+/**
+ * Шаг «Доступ» у сайта из репозитория GitHub (Astro, Hugo, Next.js и др., решение 131): статьи приходят в репозиторий запросом на
+ * слияние, сливает его клиент. Запасной путь для того, кто не хочет давать токен, блог на поддомене: он остается под спойлером.
+ */
+function RepoStep({ guided, onNext, onSkip, onBack }: { guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
+  return (
+    <>
+      <section className="card stack" aria-labelledby="s4">
+        <h2 id="s4" style={{ fontSize: 18 }}>
+          Как будут выходить статьи
+        </h2>
+        <p className="muted">
+          Ваш сайт собирается из репозитория на GitHub. Мы не заходим в сайт и пароль хостинга не просим: статья приходит в ваш репозиторий запросом на слияние (pull request), сливаете его вы, сайт выкладывается вашей сборкой, а мы проверяем, что страница появилась. Для этого нужен токен GitHub на один репозиторий, он хранится у нас в зашифрованном виде.
+        </p>
+        <p className="small">
+          Движок вашего сайта: <b>{ENGINE_LABEL.static}</b>. Если это не так, исправьте на первом шаге.
+        </p>
+      </section>
+      <RepoAccess />
+      <details className="card stack">
+        <summary>Не хотите давать доступ к репозиторию?</summary>
+        <p className="small muted">Статьи можно выпускать в отдельном блоге на поддомене вашего домена, например blog.ваш-сайт.ru: вид и вес страниц отличаются от основного сайта.</p>
+        <BlogCard />
+      </details>
+      <section className="card stack" aria-label="Дальше">
+        <div className="row">
+          <button className="btn primary" onClick={onNext}>
+            {guided ? "Дальше" : "Готово"}
+          </button>
+          <button className="btn ghost" onClick={onSkip}>
+            Пропустить, подключу позже
+          </button>
+          <button className="btn ghost" onClick={onBack}>
+            {guided ? "Назад" : "К подключениям"}
+          </button>
+        </div>
+        <p className="small muted">Пока доступ не выдан, статьи на сайт не выйдут. Выдать его можно позже, на экране «Подключения».</p>
+      </section>
+    </>
   );
 }
 
@@ -954,6 +1003,7 @@ function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine |
           </p>
         )}
       </section>
+      <RepoAccess hideWhenNone />
       <BlogCard />
       <section className="card stack" aria-label="Дальше">
         <div className="row">

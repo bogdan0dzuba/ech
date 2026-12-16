@@ -215,6 +215,12 @@ describe("состояния сервисов на экране «Подключ
     // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
     expect(staleGsc.note).toContain("GA4: не подключен (по желанию)");
     expect(staleGsc.note).toContain("отметьте оба права");
+    // выдан только GA4, сервер предлагает только Search Console: «подключите заново» отнимет GA4 (Issue #561), так не советуем
+    const lossy = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(lossy.note).toContain("только вместо GA4");
+    expect(lossy.note).toContain("GA4 перестанет собираться");
+    expect(lossy.note).not.toContain("Подключите Google заново");
+    expect(lossy.note).not.toContain("отметьте");
     const staleGa = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(staleGa.state).toBe("in_progress");
     expect(staleGa.note).toContain("GA4: ресурс №123456 выбран, но доступ не выдан");
@@ -363,5 +369,31 @@ describe("сводка «Подключений» и «Обзора» (connectio
   it("Метрика и Вебмастер сломаны из-за Яндекса: одно действие", () => {
     const bad = { ...full, connections: [ya("action_required")] };
     expect(connectionsSummary(bad, serviceViews(bad, none, { wordpress: wp("connected") })).title).toBe("Нужно действие: 1");
+  });
+});
+
+describe("сайт из репозитория GitHub на «Подключениях» (решение 131)", () => {
+  const repoAcc = (status: string) => ({ status: "ready" as const, data: { status, reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: "v" } as unknown as import("./api/types").RepoAccess });
+  const m = me({ site: site({ engine: "static" }) });
+  it("строка доступа про репозиторий, без блога и без пароля WordPress", () => {
+    const v = by(m, none, { repo: repoAcc("active") });
+    expect(v.access.title).toBe("Доступ к репозиторию сайта");
+    expect(v.access.state).toBe("connected");
+    expect(v.blog).toBeUndefined();
+  });
+  it("нет ответа: загрузка и «нет данных», не «не выдан»", () => {
+    expect(by(m, none, {}).access.state).toBe("loading");
+    expect(by(m, none, { repo: { status: "failed" } }).access.state).toBe("no_data");
+  });
+  it("токен не выдан, ждет формат, перестал работать", () => {
+    expect(by(m, none, { repo: repoAcc("none") }).access.state).toBe("not_connected");
+    expect(by(m, none, { repo: repoAcc("no_format") }).access.state).toBe("in_progress");
+    expect(by(m, none, { repo: repoAcc("needs_action") }).access.state).toBe("action_required");
+  });
+  it("строка итога «Статьи» говорит про запрос на слияние и честна при отсутствии данных", () => {
+    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/запросом на слияние/);
+    expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
+    expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
+    expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);
   });
 });

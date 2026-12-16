@@ -12,6 +12,7 @@ const AUTH_ERRORS: Record<string, string> = {
   state_invalid: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
   state_expired: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
   account_disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
+  too_many_requests: "С вашего адреса слишком много запросов. Подождите минуту и нажмите кнопку входа еще раз.",
 };
 
 /** Коды ошибок и причин доступа к WordPress (PUT/POST /api/connections/wordpress, поле reason). */
@@ -51,6 +52,48 @@ const WP_REASONS: Record<string, string> = {
   not_configured: "Подключение кнопкой сейчас недоступно. Подключите доступ вручную.",
   oauth_failed: "Подключение кнопкой сейчас недоступно. Подключите доступ вручную.",
 };
+
+/**
+ * Коды ошибок и причин доступа к репозиторию сайта (PUT/POST /api/repo-access, поле reason; решение 131). Тексты не повторяют
+ * ответ GitHub: он в причины не копируется, клиент видит только код и наш текст.
+ */
+const REPO_REASONS: Record<string, string> = {
+  service_hold: "Работа с вашим аккаунтом остановлена (заявка на удаление данных или статус аккаунта): сохранить доступ сейчас нельзя. Напишите нам.",
+  consent_required: "Отметьте согласие: без него мы не откроем в вашем репозитории ни одного запроса.",
+  consent_outdated: "Текст согласия обновился, пока страница была открыта. Обновите страницу, прочитайте его и подтвердите заново.",
+  not_fine_grained: "Нужен токен нового вида (fine-grained): он начинается с github_pat_. Токен ghp_ (classic) не подходит: он открывает все ваши репозитории.",
+  repo: "Укажите репозиторий как владелец/название, например acme/site, или ссылкой вида https://github.com/acme/site.",
+  no_site: "Сначала укажите адрес сайта на шаге «Сайт».",
+  site_changed: "Адрес сайта в кабинете изменился, старый доступ удален. Подключите доступ заново.",
+  token_invalid: "GitHub не принимает этот токен: он отозван, истек или скопирован с ошибкой. Создайте новый токен и сохраните его заново.",
+  repo_not_found: "GitHub не показывает этому токену такой репозиторий. Проверьте адрес и то, что при создании токена выбран именно этот репозиторий. Если он принадлежит организации, токен может ждать одобрения ее администратора.",
+  archived: "Репозиторий в архиве: в него нельзя открывать запросы на слияние. Верните его из архива или укажите другой.",
+  contents_unreadable: "Токен не читает файлы репозитория. Выдайте разрешение Contents: Read and write и создайте токен заново.",
+  pulls_unreadable: "Токен не читает запросы на слияние. Выдайте разрешение Pull requests: Read and write и создайте токен заново.",
+  forbidden: "GitHub отказал токену в записи. Нужны разрешения Contents и Pull requests с правом записи (Read and write). Создайте токен с ними и сохраните заново.",
+  repo_moved: "Репозиторий переименован или перенесен. Укажите его новый адрес и сохраните токен заново.",
+  network: "GitHub не ответил. Попробуйте позже.",
+  unexpected: "GitHub ответил неожиданно. Попробуйте позже или напишите нам.",
+  not_connected: "Доступ к репозиторию не подключен.",
+  reconnect_needed: "Сохраненный токен не читается. Сохраните токен заново.",
+  rate_limited: "Проверять можно не чаще раза в 10 секунд. Повторите чуть позже.",
+  busy: "Сейчас идет много проверок. Повторите через 10 секунд.",
+  owner_only: "Подключать доступ к репозиторию может только владелец.",
+  client: "Доступ отключен вами.",
+  format: "Формат статьи не подошел к вашему сайту. Мы настроим его заново.",
+};
+
+/** Текст причины (поле reason) доступа к репозиторию. Незнакомый код показываем как есть, без догадок. */
+export function repoReasonText(code: string | null): string | null {
+  if (!code) return null;
+  return Object.prototype.hasOwnProperty.call(REPO_REASONS, code) ? REPO_REASONS[code] : `Причина: ${code.slice(0, 40)}.`;
+}
+
+/** Текст ошибки запроса к репозиторию: свои коды, остальное как в errorText. */
+export function repoErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(REPO_REASONS, e.code)) return REPO_REASONS[e.code];
+  return errorText(e);
+}
 
 /** Проекты (решение 107): свои коды сервера, остальное как в errorText. */
 const PROJECT_ERRORS: Record<string, string> = {
@@ -136,6 +179,7 @@ export function errorText(e: unknown): string {
     if (e.code === "owner_only") return "Подключение и сайт меняет только владелец клиента. Попросите его выполнить это действие.";
     if (e.code === "yandex_unavailable") return "Яндекс сейчас не отвечает. Ваше подключение не изменилось: повторите через минуту.";
     if (e.code === "storage_unavailable") return "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже или напишите нам.";
+    if (e.code === "too_many_requests") return `С вашего адреса слишком много запросов. Повторите через ${waitText(e.data.retry_after ?? 60)}.`;
     if (e.code === "rate_limited") return "Поиск уже запускали пару секунд назад. Подождите 15 секунд и повторите.";
     if (e.code === "webmaster_rate_limited") return "Вебмастер уже запрашивали несколько секунд назад. Подождите 10 секунд и повторите.";
     if (e.code === "yandex_rate_limited") return "Яндекс просит подождать: слишком много запросов. Повторите позже.";
@@ -206,6 +250,8 @@ const GOOGLE_ERRORS: Record<string, string> = {
   host_mismatch: "Выбранный сайт Search Console не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.",
   bad_gsc_site: "Этот адрес сайта Search Console не подходит. Выберите сайт из списка.",
   bad_property: "Этот номер ресурса GA4 не подходит. Выберите ресурс из списка.",
+  // Ресурс чужого сайта или ресурса нет у клиента (опечатка в номере): сервер отвечает одним кодом (Issue #704)
+  resource_mismatch: "Этот ресурс не подходит: он относится к другому сайту или его нет среди ресурсов вашего аккаунта Google. Проверьте номер или выберите подходящий из списка.",
 };
 export function googleErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(GOOGLE_ERRORS, e.code)) return GOOGLE_ERRORS[e.code];
@@ -290,6 +336,8 @@ export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}):
         return "Код больше не действует: он истек, уже использован, попытки кончились, или письмо запрошено в другом браузере. Запросите новый код.";
       case "rate_limited":
         return e.data.retry_after !== undefined ? `Слишком часто. Повторите через ${waitText(e.data.retry_after)}.` : "Слишком часто. Повторите через минуту.";
+      case "too_many_requests":
+        return `С вашего адреса слишком много запросов. Повторите через ${waitText(e.data.retry_after ?? 60)}.`;
       case "email_login_disabled":
         return "Вход по почте сейчас выключен. Войдите через Яндекс ID.";
       case "signup_closed":

@@ -4,6 +4,7 @@ import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import BaselinePanel, { baselineBadge } from "./Baseline";
 import BriefPublicPanel from "./BriefPublic";
+import RepoFormatPanel from "./RepoFormat";
 import ServicePackagePanel from "./ServicePackage";
 import StrategyTopicsPanel from "./StrategyTopics";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
@@ -34,6 +35,7 @@ export default function Clients() {
   const [packageFor, setPackageFor] = useState<{ id: string; name: string } | null>(null);
   const [strategyFor, setStrategyFor] = useState<{ id: string; name: string } | null>(null);
   const [baselineFor, setBaselineFor] = useState<{ id: string; name: string } | null>(null);
+  const [repoFor, setRepoFor] = useState<{ id: string; name: string } | null>(null);
   // состояние среза после действий на панели: строку обновляем на месте, иначе перезагрузка списка закрыла бы панель
   const [baselineNow, setBaselineNow] = useState<Record<string, AdminClient["baseline"]>>({});
   async function setPause(id: string, pause: boolean) {
@@ -118,7 +120,16 @@ export default function Clients() {
                   <tr key={c.id}>
                     <td>{c.name}</td>
                     <td><SlugCell client={c} canRename={can_rename_slug} onRenamed={q.retry} /></td>
-                    <td>{c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "не указан"}</td>
+                    <td>
+                      <span className="stack">
+                        {c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "не указан"}
+                        {c.site_url && (
+                          <button className="btn ghost sm" onClick={() => setRepoFor({ id: c.id, name: c.name })}>
+                            Формат статьи
+                          </button>
+                        )}
+                      </span>
+                    </td>
                     <td className="nowrap">{fmtDate(c.created_at)}</td>
                     <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                     <td>{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
@@ -199,6 +210,7 @@ export default function Clients() {
         </div>
       )}
       {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
+      {repoFor && <RepoFormatPanel key={repoFor.id} clientId={repoFor.id} name={repoFor.name} onClose={() => setRepoFor(null)} />}
       {packageFor && <ServicePackagePanel key={packageFor.id} clientId={packageFor.id} name={packageFor.name} onClose={() => setPackageFor(null)} />}
       {baselineFor && <BaselinePanel key={baselineFor.id} clientId={baselineFor.id} name={baselineFor.name} onClose={() => setBaselineFor(null)} onChanged={(b) => setBaselineNow((m) => ({ ...m, [baselineFor.id]: b }))} />}
       {strategyFor && <StrategyTopicsPanel key={strategyFor.id} clientId={strategyFor.id} name={strategyFor.name} onClose={() => setStrategyFor(null)} />}

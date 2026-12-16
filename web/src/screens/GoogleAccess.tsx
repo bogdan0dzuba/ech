@@ -405,7 +405,7 @@ function PickBlock<T extends ResourceFlags>({
       {cutSaved && saved !== null && (
         <div className="row-between" data-cut-saved>
           <span className="small">
-            Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b>. В показанном списке его нет: Google отдает первые {LIST_CUT_AT} ресурсов, выбор принят при сохранении.
+            Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b>. В показанном списке его нет: мы показываем первые {LIST_CUT_AT} ресурсов аккаунта, а выбор проверен при сохранении.
           </span>
           <button type="button" className="btn sm ghost" disabled={clearing} onClick={onClear}>
             {clearing ? "Снимаем…" : "Снять выбор"}

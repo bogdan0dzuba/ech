@@ -373,11 +373,15 @@ describe("шаг мастера «Google»", () => {
   it("список ресурсов обрезан (100): сохраненный по номеру ресурс не называется отсутствующим (приемка PR 732, О2)", async () => {
     const items = Array.from({ length: 100 }, (_, i) => ({ property_id: String(1000 + i), name: `Чужой ${i}`, account: "A", streams: [{ measurement_id: `G-X${i}AAAA`, uri: `https://other${i}.example` }], suggested: false, fits: false as boolean | null, in_other_project: null, selected: false }));
     const me = withConn({}, { site: { ...site, ga4_property_id: "424242" } });
-    await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items } })) });
+    // Search Console без подходящего сайта: «не тот аккаунт Google» все равно не утверждаем, ресурс GA4 у клиента выбран
+    const sc = { status: "ok" as const, items: [{ site_url: "https://old.example/", permission: "siteOwner" as const, verified: true, suggested: false, fits: false, selected: false }] };
+    await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ search_console: sc, analytics: { status: "ok", items } })) });
     await screen.findByText(/Ресурс в GA4/);
     expect(screen.queryByText(/на этом доступе Google такого нет/)).toBeNull();
     // выбор виден и снимается явно; призывов «выберите» и «добавьте по шагам ниже» нет (приемка PR 732 на 170ef12, О1)
     expect(document.querySelector("[data-cut-saved]")?.textContent).toContain("№424242");
+    expect(document.querySelector("[data-cut-saved]")?.textContent).toContain("мы показываем первые 100 ресурсов");
+    expect(screen.queryByText(/Google отдает/)).toBeNull(); // предел наш, не Google
     expect(screen.queryByText(/Автоматически подобрать ресурс/)).toBeNull();
     expect(screen.queryByText(/Подходящего ресурса нет: добавьте его по шагам ниже/)).toBeNull();
     expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).not.toContain("ga4-unchecked");

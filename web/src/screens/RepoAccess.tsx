@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type RepoAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { repoErrorText, repoReasonText } from "../errors";
-import { CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION, DISCONNECT_NOTE, expiryNote, GITHUB_TOKEN_URL, REMOTE_MANUAL, REMOTE_OK } from "../repoAccess";
+import { AUTO_MERGE_LABEL, AUTO_MERGE_RISKS, AUTO_MERGE_VERSION, CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION, DISCONNECT_NOTE, expiryNote, GITHUB_TOKEN_URL, REMOTE_MANUAL, REMOTE_OK } from "../repoAccess";
 import { isOwner } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
@@ -38,6 +38,9 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [problem, setProblem] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [outdated, setOutdated] = useState(false);
+  const [reconsent, setReconsent] = useState(false);
+  const [amOpen, setAmOpen] = useState(false);
+  const [amConsent, setAmConsent] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -105,6 +108,29 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       else setNote(rest.status === "needs_action" && rest.reason === "forbidden" ? "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи." : "Проверили: доступ читается.");
     } catch (err) {
       if (alive.current) setError(repoErrorText(err));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  // Повторное согласие с обновленным текстом без нового токена и включение или выключение автослияния (Issue #755)
+  async function act(run: () => Promise<Access>, done: string) {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    setProblem(null);
+    try {
+      const saved = await run();
+      if (!alive.current) return;
+      setLoad({ status: "ready", data: saved });
+      setReconsent(false);
+      setAmConsent(false);
+      setAmOpen(false);
+      setNote(done);
+    } catch (err) {
+      if (!alive.current) return;
+      setError(repoErrorText(err));
+      if (err instanceof ApiRequestError && err.code === "consent_outdated") setOutdated(true);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -182,8 +208,11 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
               Доступ сохранен. Папку статей и адрес страниц настраивает команда Echo AI по образцу из вашего репозитория. Пока формат не подтвержден, статьи не выходят.
             </Banner>
           )}
-          {data.status === "active" && (
+          {data.status === "active" && !data.auto_merge && (
             <p className="small muted">Статьи приходят в ваш репозиторий запросом на слияние. Слейте его, и после выкладки сайта мы проверим страницу и отметим статью вышедшей.</p>
+          )}
+          {data.status === "active" && data.auto_merge && (
+            <p className="small muted">Статьи приходят в ваш репозиторий запросом на слияние, и не раньше чем через час мы сливаем его сами. После выкладки сайта мы проверим страницу и отметим статью вышедшей.</p>
           )}
           {data.status === "needs_action" && (
             <Banner kind="warn">{repoReasonText(data.reason) ?? "Доступ перестал работать. Проверьте его или сохраните токен заново."}</Banner>
@@ -194,6 +223,85 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {error && <Banner kind="crit">{error}</Banner>}
 
           {!owner && <p className="small muted">Доступ к репозиторию меняет только владелец проекта.</p>}
+
+          {has && !data.consent_current && !owner && (
+            <Banner kind="info">Текст согласия на доступ к репозиторию обновился. Подтвердить его может владелец проекта.</Banner>
+          )}
+          {owner && has && !data.consent_current && !stale && !confirm && (
+            <div className="stack" data-reconsent>
+              <Banner kind="warn">Текст согласия обновился после того, как вы сохранили доступ. Пока вы его не подтвердите, команда Echo AI не будет заново настраивать формат статей по вашему репозиторию. Новый токен не нужен.</Banner>
+              <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+                {CONSENT_RISKS.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+              <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
+                <input type="checkbox" checked={reconsent} onChange={(e) => setReconsent(e.target.checked)} />
+                <span>{CONSENT_LABEL}</span>
+              </label>
+              <div className="row">
+                <button className="btn primary" disabled={busy || !reconsent} onClick={() => void act(() => api.reconfirmRepoConsent(CONSENT_VERSION), "Новый текст согласия подтвержден.")}>
+                  {busy ? "Сохраняем…" : "Подтвердить новый текст"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {has && (
+            <div className="stack" data-auto-merge>
+              <b className="small">Автоматическое слияние</b>
+              {data.auto_merge ? (
+                <p className="small" style={{ margin: 0 }}>Включено: мы сами сливаем свои запросы со статьями не раньше чем через час после открытия, если в них нет ваших правок, а у основной ветки нет защиты и правил.</p>
+              ) : (
+                <p className="small muted" style={{ margin: 0 }}>Выключено: запросы со статьями сливаете вы.</p>
+              )}
+              {data.auto_merge_outdated && (
+                <Banner kind="warn">Текст согласия на автоматическое слияние обновился. Пока вы не подтвердите новый, запросы ждут вашего слияния.</Banner>
+              )}
+              {owner && data.auto_merge && (
+                <div className="row">
+                  <button className="btn ghost" disabled={busy} onClick={() => void act(() => api.setRepoAutoMerge(false), "Автоматическое слияние выключено. Запросы со статьями будут ждать вашего слияния.")}>
+                    Выключить
+                  </button>
+                </div>
+              )}
+              {owner && !data.auto_merge && !amOpen && !confirm && (
+                <div className="row">
+                  <button className="btn" disabled={busy} onClick={() => { setAmOpen(true); setAmConsent(false); }}>
+                    {data.auto_merge_outdated ? "Подтвердить новый текст" : "Включить"}
+                  </button>
+                </div>
+              )}
+              {owner && !data.auto_merge && amOpen && (data.auto_merge_version !== AUTO_MERGE_VERSION || outdated ? (
+                <Banner kind="warn">
+                  Текст согласия обновился, а эта страница открыта со старым. Обновите страницу и прочитайте новый текст.{" "}
+                  <button className="btn sm" type="button" onClick={() => window.location.reload()}>
+                    Обновить страницу
+                  </button>
+                </Banner>
+              ) : (
+                <div className="stack">
+                  <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+                    {AUTO_MERGE_RISKS.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                  <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
+                    <input type="checkbox" checked={amConsent} onChange={(e) => setAmConsent(e.target.checked)} />
+                    <span>{AUTO_MERGE_LABEL}</span>
+                  </label>
+                  <div className="row">
+                    <button className="btn primary" disabled={busy || !amConsent} onClick={() => void act(() => api.setRepoAutoMerge(true, AUTO_MERGE_VERSION), "Автоматическое слияние включено.")}>
+                      {busy ? "Сохраняем…" : "Включить автоматическое слияние"}
+                    </button>
+                    <button className="btn ghost" type="button" disabled={busy} onClick={() => { setAmOpen(false); setAmConsent(false); }}>
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {showStale && (
             <Banner kind="warn">

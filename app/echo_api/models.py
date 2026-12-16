@@ -378,6 +378,9 @@ class RepoAccess(Base):
             "AND consented_at IS NOT NULL)",
             name="ck_repo_access_secret",
         ),
+        # согласие на автослияние (Issue #755): время и версия текста вместе; у отключенного доступа его нет
+        CheckConstraint("(auto_merge_at IS NULL) = (auto_merge_version IS NULL) AND "
+                        "(status <> 'revoked' OR auto_merge_at IS NULL)", name="ck_repo_access_auto_merge"),
         CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in REPO_REASONS),
                         name="ck_repo_access_reason"),
     )
@@ -400,6 +403,9 @@ class RepoAccess(Base):
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к GitHub
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    # согласие клиента «сливать статьи автоматически» (Issue #755): когда и с какой версией текста; пусто = выключено
+    auto_merge_at: Mapped[datetime | None] = _ts(nullable=True)
+    auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class WpCredential(Base):
@@ -1143,6 +1149,9 @@ class Publication(Base):
     # правка владельца это owner_edited)
     repo_round: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     repo_blob_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # автослияние своего PR по согласию клиента (Issue #755, миграция 0070): сколько раз GitHub отказал в слиянии
+    # этого раунда (после MERGE_TRIES решает человек; новый раунд начинает счет заново)
+    merge_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

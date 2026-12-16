@@ -258,3 +258,55 @@ def test_blog_export_keeps_published_blog_for_held_client(db, state):
     hold(db, cid, state)
     after = blog_mod.export_all(db)
     assert after == before and after["items"][0]["state"] == "ready" and after["items"][0]["approved"]
+
+
+# ---- ручная публикация (решение 94) читает service_hold, как и ручную паузу (приемка PR 673) ----
+
+from test_manual_publication import ART_URL as MANUAL_URL  # noqa: E402
+from test_manual_publication import T0 as MANUAL_T0  # noqa: E402
+from test_manual_publication import take as manual_take  # noqa: E402
+from test_publisher import make_client as pub_make_client  # noqa: E402
+from test_publisher import new_article as pub_new_article  # noqa: E402
+from test_publisher import pub as pub_row  # noqa: E402
+
+from echo_api.models import Client as _Client  # noqa: E402
+from echo_api.models import DeletionRequest as _DeletionRequest  # noqa: E402
+from echo_api.publishing import content as manual_content  # noqa: E402
+
+
+@pytest.mark.parametrize("status", ["suspended", "closed"])
+def test_manual_publication_closed_by_status(db, status):
+    cid = pub_make_client(db)
+    aid = pub_new_article(db, cid)
+    manual_take(db, cid, aid)
+    rid = pub_row(db, aid).id
+    aid2 = pub_new_article(db, cid, slug="vtoraya")
+    db.get(_Client, cid).status = status
+    db.commit()
+    for call in (
+        lambda: manual_content.show_manual_text(db, cid, rid, user_id=None, role="client", now=MANUAL_T0, secret=None),
+        lambda: manual_content.mark_manual_published(db, cid, rid, url=MANUAL_URL, user_id=None, role="client",
+                                                     now=MANUAL_T0),
+        lambda: manual_content.take_manual(db, cid, pub_row(db, aid2).id, user_id=None, role="client", now=MANUAL_T0),
+    ):
+        with pytest.raises(manual_content.ManualError) as e:
+            call()
+        assert e.value.code == "service_hold"
+        db.rollback()
+    assert pub_row(db, aid).status == "pending" and pub_row(db, aid2).mode == "auto"
+    db.get(_Client, cid).status = "active"
+    db.commit()
+    assert manual_content.mark_manual_published(db, cid, rid, url=MANUAL_URL, user_id=None, role="client",
+                                                now=MANUAL_T0)
+
+
+def test_manual_publication_closed_by_deletion_request(db):
+    cid = pub_make_client(db)
+    aid = pub_new_article(db, cid)
+    manual_take(db, cid, aid)
+    rid = pub_row(db, aid).id
+    db.add(_DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    with pytest.raises(manual_content.ManualError) as e:
+        manual_content.mark_manual_published(db, cid, rid, url=MANUAL_URL, user_id=None, role="client", now=MANUAL_T0)
+    assert e.value.code == "service_hold"

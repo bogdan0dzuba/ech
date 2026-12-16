@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
-import { firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -321,5 +321,18 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     const m = me({ site: site({ engine: "bitrix" }) });
     expect(publishingLine(m, { blog: { status: "loading" } }, none)).toBe("Статьи: состояние блога: нет данных");
     expect(publishingLine(m, { blog: { status: "failed" } }, none)).toBe("Статьи: состояние блога: нет данных");
+  });
+});
+
+describe("сводка «Подключений» и «Обзора» (connectionsSummary, Issue #568)", () => {
+  const full = me({ connections: [ya()], site: site({ metrika_counter_id: "1", webmaster_host_id: "h" }) });
+  it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
+  });
+  it("Метрика и Вебмастер сломаны из-за Яндекса: одно действие", () => {
+    const bad = { ...full, connections: [ya("action_required")] };
+    expect(connectionsSummary(bad, serviceViews(bad, none, { wordpress: wp("connected") })).title).toBe("Нужно действие: 1");
   });
 });

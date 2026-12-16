@@ -585,11 +585,11 @@ function demoPlan(url: string): OptimizationPlan {
         priority: "high",
         title: "Внутренние ссылки ведут на несуществующие страницы",
         what: "Внутренние ссылки ведут на несуществующие страницы: 1 из 23 адресов, на которые ведут ссылки. Внешние ссылки не проверяются",
-        where: ["/uslugi/staraya-stranitsa (код 404) ← /, /uslugi"],
+        where: ["/uslugi/staraya-stranitsa (страницы нет, код 404), ссылки с /, /uslugi"],
         count: 1,
         of: 23,
         why: "Ссылки на несуществующие страницы ведут посетителей и роботов в тупик.",
-        fix: "Исправить ссылку или вернуть страницу; для удаленных страниц поставить переадресацию 301 на близкую.",
+        fix: "Исправить ссылку или вернуть страницу; с удаленной страницы поставить постоянную переадресацию (301) на близкую.",
         fix_by: fixBy(["client"]),
         adapter: { fits: false, available: false, note: null },
         source: src,
@@ -634,7 +634,7 @@ function demoPlan(url: string): OptimizationPlan {
       { id: "speed_pagespeed", title: "Низкая скорость по замеру PageSpeed Insights", group: "speed", status: "no_data", reason: "источник не подключен или данных пока нет", source: null },
     ],
     totals: { items: 3, high: 1, medium: 1, low: 1, checks: 4, ok: 3, no_data: 1 },
-    groups: { indexing: "Индексация", metadata: "Метаданные", structured_data: "Структурированные данные", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
+    groups: { indexing: "Индексация", metadata: "Заголовки и описания", structured_data: "Разметка для поиска", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
     note: "План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.",
   };
 }

@@ -44,25 +44,36 @@ export interface ResourceSplit<T> {
   stale: T[];
   /** Единственный подходящий: предвыбирается, клиент нажимает «Все верно». */
   sole: T | null;
+  /**
+   * Не прочитаны потоки (GA4: сервер проверяет не больше 20 ресурсов за поиск), только при opts.checkUncheckedOnSave: видны в списке
+   * отдельной группой и выбираются без предвыбора; принадлежность сайту сервер проверит при сохранении (точечно, Issue #704).
+   */
+  tryable: T[];
+}
+
+export interface SplitOptions {
+  /** Непроверенные не выбранные раньше ресурсы не прячутся, а идут в `tryable`: выбор проверит сервер при сохранении. */
+  checkUncheckedOnSave?: boolean;
 }
 
 /**
  * Разбор списка ресурсов. isSaved: ресурс уже сохранен в проекте (помимо флага `selected` сервера).
  * canPick: дополнительное условие экрана (сайт Вебмастера подтвержден).
  */
-export function splitResources<T extends ResourceFlags>(items: readonly T[], isSaved: (x: T) => boolean = () => false, canPick: (x: T) => boolean = () => true): ResourceSplit<T> {
+export function splitResources<T extends ResourceFlags>(items: readonly T[], isSaved: (x: T) => boolean = () => false, canPick: (x: T) => boolean = () => true, opts: SplitOptions = {}): ResourceSplit<T> {
   const list: T[] = [];
+  const tryable: T[] = [];
   const hidden: T[] = [];
   const stale: T[] = [];
   for (const x of items) {
     const kind = resourceKind(x);
     const saved = x.selected === true || isSaved(x);
     if (kind === "foreign") (saved ? stale : hidden).push(x);
-    else if (kind === "unchecked" && !saved) hidden.push(x);
+    else if (kind === "unchecked" && !saved) (opts.checkUncheckedOnSave ? tryable : hidden).push(x);
     else list.push(x);
   }
   const pickable = list.filter((x) => isFit(x) && canPick(x));
-  return { list, pickable, hidden, stale, sole: pickable.length === 1 ? pickable[0] : null };
+  return { list, pickable, hidden, stale, tryable, sole: pickable.length === 1 ? pickable[0] : null };
 }
 
 /** Подпись ссылки, раскрывающей скрытое. */
@@ -70,5 +81,10 @@ export const showOthersLabel = (n: number) => `Показать другие р�
 export const hideOthersLabel = "Скрыть другие ресурсы";
 /** Одна строка над раскрытым списком (docs/CONNECT-AUTO.md, 4.2). */
 export const OTHERS_NOTE = "относятся к другому сайту";
+/** Заголовок группы ресурсов, у которых адрес сайта не читали (GA4, ресурсов больше предела проверки). */
+export const TRYABLE_TITLE = "Ресурсы, у которых адрес сайта мы не проверили";
+export const TRYABLE_NOTE =
+  "Адрес сайта мы прочитали не у всех ресурсов GA4: за один поиск их проверяется ограниченное число, или Google ответил медленно. Найдите нужный в списке или введите его номер ниже: мы проверим его при сохранении. Если ресурс окажется от другого сайта, он не сохранится.";
+export const tryableNote = "проверим при сохранении";
 export const UNCHECKED_NOTE = "не удалось проверить, относится ли ресурс к вашему сайту";
 export const inOtherProjectNote = (p: OtherProject) => `уже подключен в проекте «${p.name}»`;

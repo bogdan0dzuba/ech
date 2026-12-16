@@ -116,10 +116,12 @@ describe("шаги запуска: Google и «по желанию»", () => {
     const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GA4_SCOPE] })], site };
     expect(get(me, "search_console").note).toContain("отметьте оба права");
   });
-  it("предлагается только Search Console, выдан только GA4: шаг Search Console просит «это право», не «оба»", () => {
+  it("предлагается только Search Console, выдан только GA4: шаг Search Console не советует «подключите заново» (отнимет GA4, Issue #561)", () => {
     const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })], site };
     const note = get(me, "search_console").note;
-    expect(note).toContain("отметьте это право");
+    expect(note).toContain("только вместо GA4");
+    expect(note).toContain("GA4 перестанет собираться");
+    expect(note).not.toContain("отметьте");
     expect(note).not.toContain("оба права");
   });
   it("сервер предлагает только Search Console: шаг GA4 «пока недоступно», без «не выдан» и без «отметьте это право»", () => {

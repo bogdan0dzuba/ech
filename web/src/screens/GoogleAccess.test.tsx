@@ -269,7 +269,7 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("подходящие сайт и ресурс выбраны заранее; чужие и непроверенные скрыты за ссылкой и не выбираются", async () => {
+  it("подходящие сайт и ресурс выбраны заранее; чужие скрыты за ссылкой, непроверенный GA4 выбирается отдельной группой без предвыбора", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     expect((screen.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }) as HTMLInputElement).checked).toBe(true);
@@ -277,26 +277,95 @@ describe("шаг мастера «Google»", () => {
     // По умолчанию чужого нет ни в виде выбора, ни в виде текста.
     expect(screen.queryByText(/old\.example/)).toBeNull();
     expect(screen.queryByText(/unverified\.example/)).toBeNull();
-    expect(screen.queryByText(/Другой/)).toBeNull();
     expect(screen.getAllByRole("radio", { name: "Не выбирать" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" })).toBeTruthy(); // Search Console
-    expect(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (1)" })).toBeTruthy(); // GA4
+    // GA4 «Другой» (адрес не читали): не спрятан, выбирается и проверяется сервером при сохранении (Issue #704); предвыбран только подходящий
+    const tryable = screen.getByRole("radio", { name: /Другой/ }) as HTMLInputElement;
+    expect(tryable.disabled).toBe(false);
+    expect(tryable.checked).toBe(false);
+    expect(screen.getByText("Ресурсы, у которых адрес сайта мы не проверили")).toBeTruthy();
   });
 
-  it("ссылка раскрывает остальное без выбора: «относятся к другому сайту», у GA4 с fits null «не удалось проверить»", async () => {
+  it("ссылка раскрывает остальное без выбора: «относятся к другому сайту»; у GA4 чужого нет в списке выбора", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     const radiosBefore = screen.getAllByRole("radio").length;
     await userEvent.click(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }));
-    await userEvent.click(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (1)" }));
     expect(screen.getByText(/old\.example/)).toBeTruthy();
     expect(screen.getByText(/unverified\.example/)).toBeTruthy();
     expect(screen.getByText(/Не выбираются: относятся к другому сайту/)).toBeTruthy();
-    expect(screen.getByText(/Адрес сайта в этом ресурсе не смотрели/)).toBeTruthy(); // потоки «не читали» не выдаются за «нет»
-    expect(screen.getByText(/Не выбирается: не удалось проверить/)).toBeTruthy();
     expect(screen.getAllByRole("radio")).toHaveLength(radiosBefore); // новых выборов не появилось
-    await userEvent.click(screen.getAllByRole("button", { name: "Скрыть другие ресурсы" })[0]);
+    await userEvent.click(screen.getByRole("button", { name: "Скрыть другие ресурсы" }));
     expect(screen.queryByText(/old\.example/)).toBeNull();
+  });
+
+  it("ресурс GA4 из чужого сайта по данным потоков остается за ссылкой и не выбирается, непроверенный рядом выбирается (Issue #704)", async () => {
+    const d = discover({ analytics: { status: "ok", items: [
+      { property_id: "111", name: "ВентПром, сайт", account: "ВентПром", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: null, selected: false },
+      { property_id: "333", name: "Чужой сайт", account: "Иной", streams: [{ measurement_id: "G-3", uri: "https://other.example" }], suggested: false, fits: false, in_other_project: null, selected: false },
+      { property_id: "444", name: "Непроверенный", account: "Иной", streams: null, suggested: false, fits: null, in_other_project: null, selected: false },
+    ] } });
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByRole("radio", { name: /Непроверенный/ });
+    expect(screen.queryByRole("radio", { name: /Чужой сайт/ })).toBeNull();
+    expect(screen.queryByText(/Чужой сайт/)).toBeNull();
+  });
+
+  it("аккаунт с больше чем 20 ресурсами: 25-й не прочитан, его выбирают из списка, сервер проверяет при сохранении (Issue #704)", async () => {
+    const items = Array.from({ length: 25 }, (_, i) => {
+      const n = i + 1;
+      return n <= 20
+        ? { property_id: String(1000 + n), name: `Чужой ${n}`, account: "A", streams: [{ measurement_id: `G-X${n}AAAA`, uri: `https://other${n}.example` }], suggested: false, fits: false as boolean | null, in_other_project: null, selected: false }
+        : { property_id: String(1000 + n), name: n === 25 ? "Ресурс нашего сайта" : `Не прочитан ${n}`, account: "A", streams: null, suggested: false, fits: null as boolean | null, in_other_project: null, selected: false };
+    });
+    const d = discover({ analytics: { status: "ok", items } });
+    const api = await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    const ours = (await screen.findByRole("radio", { name: /Ресурс нашего сайта/ })) as HTMLInputElement;
+    expect(ours.checked).toBe(false); // без предвыбора: «Все верно» не нажимается вслепую
+    await userEvent.click(ours);
+    expect(ours.checked).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Все верно|Дальше/ }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalled());
+    expect(api.saveGoogleSite.mock.calls[0][0]).toMatchObject({ ga4_property_id: "1025" });
+  });
+
+  it("номер ресурса можно ввести вручную: только цифры, отправляется как есть, ошибка сервера показывается и выбор не сохраняется (Issue #704)", async () => {
+    const save = vi.fn().mockRejectedValue(new ApiRequestError("resource_mismatch", 422));
+    const api = await show(step(), withConn(), { saveGoogleSite: save });
+    const input = (await screen.findByLabelText(/Номер нужного ресурса/)) as HTMLInputElement;
+    await userEvent.type(input, "12ab");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText(/только из цифр/)).toBeTruthy();
+    await userEvent.clear(input);
+    await userEvent.type(input, "properties/424242");
+    expect(screen.getByText(/Выбран ресурс № 424242: проверим при сохранении/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Дальше/ }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalled());
+    expect(save.mock.calls[0][0]).toMatchObject({ ga4_property_id: "424242" });
+    await screen.findByText(/Этот ресурс относится к другому сайту/);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("введенный номер испорчен правкой: выбор возвращается к сохраненному, невалидное не уходит на сервер", async () => {
+    const api = await show(step(), withConn());
+    const input = (await screen.findByLabelText(/Номер нужного ресурса/)) as HTMLInputElement;
+    await userEvent.type(input, "555");
+    await userEvent.type(input, "x");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    // выбрано ничего нового: подходящий ресурс остался предвыбранным, кнопка «Все верно» сохраняет его, а не 555
+    await userEvent.click(screen.getByRole("button", { name: /Все верно|Сохранить и дальше|Дальше/ }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalled());
+    expect(JSON.stringify(api.saveGoogleSite.mock.calls[0][0])).not.toContain("555");
+  });
+
+  it("ведущий ноль и лишний текст в номере не принимаются", async () => {
+    const { manualPropertyId } = await import("./GoogleAccess");
+    expect(manualPropertyId("0424242")).toBeNull();
+    expect(manualPropertyId("№ 424242")).toBe("424242");
+    expect(manualPropertyId("properties/9")).toBe("9");
+    expect(manualPropertyId("1; drop")).toBeNull();
+    expect(manualPropertyId("123456789012345678901")).toBeNull(); // 21 знак
+    expect(manualPropertyId("")).toBeNull();
   });
 
   it("подходящий, но неподтвержденный сайт Search Console виден и не выбирается; предвыбора нет", async () => {
@@ -323,13 +392,15 @@ describe("шаг мастера «Google»", () => {
     const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "", streams: null, fits: null, in_other_project: null, selected: false }] } });
     const api = await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
     // ресурс GA4 есть, но адрес сайта в нем не прочитан: это «нет данных», создавать новый не предлагаем (приемка PR 687, О1)
-    await screen.findByText(/Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте/);
+    await screen.findByText(/Автоматически подобрать ресурс для сайта не удалось. Новый пока не создавайте/);
     expect(screen.getByText(/Подходящего сайта нет: добавьте его по шагам ниже/)).toBeTruthy();
     expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).toEqual(["gsc-add", "gsc-verify", "ga4-unchecked", "check"]);
-    expect(document.querySelector("[data-check-account]")).not.toBeNull();
+    // ресурс GA4 не проверен: «не тот аккаунт Google» не утверждаем (ресурс мог быть нашим)
+    expect(document.querySelector("[data-check-account]")).toBeNull();
     expect(document.querySelectorAll("[data-ai-task]")).toHaveLength(1);
-    expect(screen.queryByRole("radio")).toBeNull();
-    expect(screen.getAllByRole("button", { name: /Показать другие ресурсы этого аккаунта \(1\)/ })).toHaveLength(2);
+    // выбирается только непроверенный ресурс GA4 и «Не выбирать»; чужой сайт Search Console за ссылкой
+    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("name"))).toEqual(["Ресурс в GA4", "Ресурс в GA4"]);
+    expect(screen.getAllByRole("button", { name: /Показать другие ресурсы этого аккаунта \(1\)/ })).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
     expect(api.saveGoogleSite).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith(false);

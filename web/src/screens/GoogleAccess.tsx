@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
@@ -8,11 +8,11 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
-import { resourceKind, splitResources, type ResourceFlags } from "../resources";
+import { resourceKind, splitResources, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -280,6 +280,12 @@ export function initialPick<T>(items: T[], saved: string | null, id: (x: T) => s
   return s.length === 1 ? id(s[0]) : null;
 }
 
+/** Номер ресурса GA4, введенный вручную: только цифры без ведущего нуля (как PROPERTY_RE на сервере); «properties/…» и «№» допускаем. */
+export function manualPropertyId(raw: string): string | null {
+  const m = /^(?:properties\/|№\s*)?([1-9][0-9]{0,19})$/.exec(raw.trim());
+  return m ? m[1] : null;
+}
+
 function PickBlock<T extends ResourceFlags>({
   result,
   legend,
@@ -301,6 +307,7 @@ function PickBlock<T extends ResourceFlags>({
   savedLabel,
   onClear,
   clearing,
+  checkOnSave = false,
 }: {
   result: GoogleSource<T>;
   legend: string;
@@ -325,7 +332,11 @@ function PickBlock<T extends ResourceFlags>({
   savedLabel?: (v: string) => string;
   onClear: () => void;
   clearing: boolean;
+  /** GA4: ресурсы с непрочитанным адресом сайта выбираются, принадлежность сайту сервер проверит при сохранении (Issue #704). */
+  checkOnSave?: boolean;
 }) {
+  const [manual, setManual] = useState("");
+  const manualDomId = useId();
   const savedRow = saved && result.status !== "ok" && (
     <div className="row-between">
       <span className="small">Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b></span>
@@ -368,7 +379,8 @@ function PickBlock<T extends ResourceFlags>({
     );
   const missing = saved !== null && !items.some((x) => id(x) === saved);
   // Только подходящее к сайту (Issue #494): остальное за ссылкой, не выбирается; выбранное раньше и не подходящее не снимаем молча.
-  const split = splitResources(items, (x) => id(x) === saved, canPick);
+  const split = splitResources(items, (x) => id(x) === saved, canPick, { checkUncheckedOnSave: checkOnSave });
+  const manualId = manualPropertyId(manual);
   return (
     <div className="stack">
       {missing && (
@@ -379,7 +391,7 @@ function PickBlock<T extends ResourceFlags>({
       {split.stale.map((x) => (
         <StaleChoice key={id(x)} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(id(split.sole!)) } : null} none={staleNone} onClear={onClear} clearing={clearing} />
       ))}
-      {split.list.length === 0 ? (
+      {split.list.length === 0 && split.tryable.length === 0 ? (
         <>
           <b>{legend}</b>
           <Banner kind="info">{noFit}</Banner>
@@ -389,6 +401,7 @@ function PickBlock<T extends ResourceFlags>({
           <legend className="label" style={{ marginBottom: 8 }}>
             {legend}
           </legend>
+          {split.list.length === 0 && <Banner kind="info">{noFit}</Banner>}
           {split.list.map((x) => {
             const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
             return (
@@ -401,6 +414,50 @@ function PickBlock<T extends ResourceFlags>({
               </label>
             );
           })}
+          {split.tryable.length > 0 && (
+            <div className="stack" data-tryable>
+              <p className="small" style={{ margin: "8px 0 0" }}>
+                <b>{TRYABLE_TITLE}</b> ({split.tryable.length}). {TRYABLE_NOTE}
+              </p>
+              {split.tryable.map((x) => (
+                <label key={id(x)}>
+                  <input type="radio" name={name} checked={value === id(x)} onChange={() => onPick(id(x))} />
+                  <span className="grow">
+                    {render(x)}
+                    <div className="sub">Выбрать можно: {tryableNote}.</div>
+                  </span>
+                </label>
+              ))}
+              <div className="field">
+                <label htmlFor={manualDomId}>Номер нужного ресурса (если его нет в списке)</label>
+                <input
+                  id={manualDomId}
+                  className="input mono"
+                  inputMode="numeric"
+                  value={manual}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setManual(v);
+                    const pid = manualPropertyId(v);
+                    // Введенный номер стал нечитаемым: прежний введенный выбор не остается тихо в силе, возвращаем сохраненный.
+                    if (pid) onPick(pid);
+                    else if (manualId !== null && value === manualId) onPick(saved);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={manual.trim() !== "" && !manualId}
+                  aria-describedby={`${manualDomId}-hint`}
+                />
+                <p id={`${manualDomId}-hint`} className="hint">
+                  {manual.trim() !== "" && !manualId
+                    ? "Номер ресурса состоит только из цифр: Администратор GA4, Сведения о ресурсе."
+                    : manualId && value === manualId
+                      ? `Выбран ресурс № ${manualId}: ${tryableNote}.`
+                      : "Номер видно в GA4: Администратор, Сведения о ресурсе."}
+                </p>
+              </div>
+            </div>
+          )}
           <label>
             <input type="radio" name={name} checked={value === null} onChange={() => onPick(null)} />
             <span className="grow">Не выбирать</span>
@@ -479,13 +536,13 @@ export function GoogleStep({
   // Подходящее к сайту выбираем заранее, пока у клиента нет ни одного сохраненного выбора Google: иначе снятый им ресурс вернулся бы при следующем заходе.
   const fresh = savedGsc === null && savedGa === null;
   const gscSplit = splitResources(gscItems, (x) => x.site_url === savedGsc, (x) => x.verified);
-  const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa);
+  const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa, () => true, { checkUncheckedOnSave: true });
   const gscValue = gscPick !== undefined ? gscPick : initialPick(gscSplit.pickable, savedGsc, (x) => x.site_url, () => true, () => fresh);
   const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => fresh);
 
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
-  const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0);
+  const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0);
   const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && gaNoFit;
   const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
 
@@ -579,7 +636,7 @@ export function GoogleStep({
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
-            notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
             id={(x) => x.site_url}
@@ -600,8 +657,8 @@ export function GoogleStep({
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
             none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
-            noFit={gaUnchecked ? <>Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте.</> : <>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
-            notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            noFit={gaUnchecked ? <>Автоматически подобрать ресурс для сайта не удалось. Новый пока не создавайте: выберите нужный из списка ниже или введите его номер.</> : <>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
+            notGranted={<>Доступ к GA4 вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
             id={(x) => x.property_id}
@@ -615,6 +672,7 @@ export function GoogleStep({
             savedLabel={(v) => `№${v}`}
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
+            checkOnSave
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start()} />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} />}

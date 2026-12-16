@@ -26,8 +26,8 @@ export function briefChangedAfterExport(v: Pick<BriefPublic, "sha" | "exported_s
 export default function BriefPublicCard({ version }: { version: string | null }) {
   const api = useApi();
   const q = useAsync(() => api.getBriefPublic(), [api, version]);
-  if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем облачный бриф" />;
-  if (q.status === "error") return <ErrorState title="Не удалось загрузить облачный бриф" hint={errorText(q.error)} onRetry={q.retry} />;
+  if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
+  if (q.status === "error") return <ErrorState title="Не удалось загрузить текст для ИИ-автора" hint={errorText(q.error)} onRetry={q.retry} />;
   const v = q.data;
   const problems = briefPublicProblems(v);
   return (
@@ -37,7 +37,7 @@ export default function BriefPublicCard({ version }: { version: string | null })
         {v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
       <p className="small muted">
-        Только этот текст уходит ИИ-автору, контакты в него не входят. Перед первой выгрузкой его просматривает владелец Echo AI.
+        Только этот текст уходит ИИ-автору, контакты в него не входят. Перед первой выгрузкой его проверяем мы.
       </p>
       {problems.length > 0 && (
         <Banner kind="warn">
@@ -53,15 +53,15 @@ export default function BriefPublicCard({ version }: { version: string | null })
       <dl className="small">
         <dt>Версия брифа</dt>
         <dd>{v.sha}</dd>
-        <dt>Просмотр владельцем</dt>
-        <dd>{v.approved ? `пройден ${v.approved_at ? fmtDate(v.approved_at) : ""}`.trim() : "не пройден для этой версии"}</dd>
+        <dt>Наша проверка</dt>
+        <dd>{v.approved ? `пройдена ${v.approved_at ? fmtDate(v.approved_at) : ""}`.trim() : "этой версии еще не было"}</dd>
         <dt>Выгрузка</dt>
-        <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не выгружался"}</dd>
+        <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не было"}</dd>
       </dl>
       </details>
       {briefChangedAfterExport(v) && (
         <Banner kind="info">
-          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по версии {v.exported_sha}, текущая версия {v.sha}. Правки начнут действовать после новой выгрузки владельцем Echo AI.
+          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по прежней версии ({v.exported_sha}). Правки начнут действовать после следующей выгрузки.
         </Banner>
       )}
       <details>

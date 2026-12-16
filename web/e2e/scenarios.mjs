@@ -474,6 +474,7 @@ export const scenarios = {
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор", { exact: true }).count()) === 0, "у облачных полей нет метки на каждом поле");
     check(await page.getByText(/Все поля, кроме контактов, читает ИИ-автор/).isVisible(), "облачные поля названы в подзаголовке");
+    check((await page.getByText("Сохранено", { exact: true }).count()) === 0, "у пустых разделов нет метки «Сохранено» (Issue #569)");
     await noOverflow("бриф");
     await noYo("бриф");
     await shot("10-brief");
@@ -485,6 +486,7 @@ export const scenarios = {
     await page.locator("#f-regions").fill("Челябинск");
     await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
     await page.getByText("Сохранено: О компании").waitFor();
+    check(await page.getByText("Сохранено", { exact: true }).first().isVisible(), "у сохраненного раздела метка «Сохранено»");
     await page.reload();
     await page.locator("#f-company").waitFor();
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");

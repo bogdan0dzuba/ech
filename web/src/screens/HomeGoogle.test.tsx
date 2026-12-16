@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
@@ -50,6 +50,7 @@ async function show(me: Me, path = "/") {
 }
 
 describe("обзор: возврат из Google и шаги запуска", () => {
+  afterEach(() => window.localStorage.clear());
   it("?connected=google при полном согласии: подключено, выберите сайт и ресурс, параметры убраны", async () => {
     await show({ ...base, google_available: true, connections: [google()] }, "/?connected=google");
     await screen.findByText(/Google подключен\. Теперь выберите сайт Search Console и ресурс GA4/);
@@ -86,7 +87,8 @@ describe("обзор: возврат из Google и шаги запуска", ()
   it("шаги по желанию помечены и не входят в «осталось до запуска»", async () => {
     await show({ ...base, google_available: true });
     expect(screen.getAllByText("По желанию").length).toBe(4);
-    expect(screen.getByText(/Подключений по желанию осталось: 4, для начала работы они не нужны/)).toBeTruthy();
+    // Шапка называет только обязательные шаги: по желанию в «осталось» не входят.
+    expect(await screen.findByText(/^Осталось шагов до запуска: 1 \(Бриф о компании\)\./)).toBeTruthy();
     expect(screen.getByText("Google Search Console")).toBeTruthy();
     expect(screen.getByText("Google Analytics 4 (GA4)")).toBeTruthy();
   });
@@ -97,12 +99,11 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.getAllByText("По желанию").length).toBe(2);
   });
 
-  it("пропуск Google один: в шапке «Пропущено: 1», как и в блоке «Подключения»", async () => {
+  it("пропуск Google один: в сводке подключений «пропущено: 1», в шапке про пропуск ни слова", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c", '["google"]');
     await show({ ...base, google_available: true });
-    expect(screen.getByText(/Пропущено: 1, подключить можно позже/)).toBeTruthy();
-    expect(screen.getByText(/пропущено: 1\./)).toBeTruthy();
-    window.localStorage.clear();
+    expect(screen.queryByText(/Пропущено: 1, подключить можно позже/)).toBeNull();
+    expect(screen.getByTestId("conn-summary").textContent).toMatch(/пропущено: 1[,.]/);
   });
 
   it("сервер предлагает только Search Console: шаг GA4 «Пока недоступно», в «осталось по желанию» не входит", async () => {
@@ -131,23 +132,17 @@ describe("обзор: возврат из Google и шаги запуска", ()
     const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!;
     expect(within(steps).getAllByText("Нужно действие").length).toBe(1);
     expect(within(steps).getByText("Пока недоступно")).toBeTruthy();
-    // Метрика, Вебмастер и Search Console; GA4 не считается
-    expect(screen.getByText(/Подключений по желанию осталось: 3,/)).toBeTruthy();
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
     expect(ga4.querySelector("a")).toBeNull();
   });
 
-  it("на главной подсказка про невыбранный ресурс GA4 без кнопки «Изменить»: владельцу место, участнику без призыва", async () => {
+  it("на главной невыбранный ресурс GA4 назван шагом GA4, без кнопки «Изменить» и без второго списка подключений", async () => {
     const me: Me = { ...base, google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
     await show(me);
-    expect(screen.getByText(/GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google/)).toBeTruthy();
+    const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
+    expect(within(ga4).getByText("Выберите в мастере подключения")).toBeTruthy();
     expect(screen.queryByText(/Изменить/)).toBeNull();
-  });
-
-  it("на главной участник видит «ресурс не выбран» без призыва", async () => {
-    const me: Me = { ...base, membership_role: "member", google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
-    await show(me);
-    expect(screen.getByText(/GA4: ресурс не выбран/)).toBeTruthy();
-    expect(screen.queryByText(/выбрать можно/)).toBeNull();
+    // Блока «Подключения» со своим списком на «Обзоре» больше нет (Issue #568): только сводка и ссылка.
+    expect(screen.queryByRole("heading", { name: "Подключения" })).toBeNull();
   });
 });

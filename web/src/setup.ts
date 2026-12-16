@@ -1,4 +1,4 @@
-import type { BlogView, Connection, Me, WebmasterRights } from "./api/types";
+import type { BlogView, Connection, Me, WebmasterRights, WordPressAccess } from "./api/types";
 import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 
@@ -87,13 +87,37 @@ export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: 
  */
 function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
+  // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
+  const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
+  const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
+  if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
   const v = blog.data;
   if (v.state === "ready") return { state: "done", note: v.host ? `Блог ${v.host}, домен подтвержден` : "Блог подключен, домен подтвержден" };
-  if (v.state === "unverified") return { state: "todo", note: "Блог ждет подтверждения домена: добавьте запись и нажмите «Проверить запись»" };
   if (v.state === "blocked") return { state: "attention", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
-  if (skipped?.has("blog") || skipped?.has("access")) return { state: "skipped", note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
+  if (isSkipped) return skippedStep;
+  if (v.state === "unverified") return { state: "todo", note: "Блог ждет подтверждения домена: добавьте запись и нажмите «Проверить запись»" };
   return { state: "todo", note: "Подключите блог: так будут выходить статьи (доступ в сайт не нужен)" };
+}
+
+const SKIPPED_PUBLISHING_WP: Pick<SetupStep, "state" | "note"> = { state: "skipped", note: "Пропущено, статьи на сайт не выйдут: подключить можно позже" };
+
+/** Ответ сервера о доступе WordPress (GET /api/connections/wordpress): loading и failed дают «нет данных», не «не выдан». */
+export type WordPressLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: WordPressAccess };
+
+/**
+ * Шаг «Доступ» у сайта на WordPress (Issue #568): состояние по ответу сервера о пароле приложения, те же правила, что у строки
+ * «Доступ к сайту для публикации» на «Подключениях» (connections.ts, accessState). Раньше шаг всегда был «нет данных», и «Обзор»
+ * не говорил, что без доступа утвержденные статьи не выйдут. Нет ответа (не запрашивали, грузится, сбой) = unknown.
+ */
+function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+  if (!wp || wp.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
+  // Пропуск прячет «нет данных» так же, как строка «Подключений» (withSkip): одно утверждение на экране, а не четыре.
+  if (wp.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_WP : { state: "unknown", note: "Состояние доступа получить не удалось" };
+  if (wp.data.status === "connected") return { state: "done", note: "Пароль приложения WordPress сохранен" };
+  if (wp.data.status === "action_required") return { state: "attention", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
+  if (skipped?.has("access")) return SKIPPED_PUBLISHING_WP;
+  return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
 }
 
 /** Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен. */
@@ -108,7 +132,7 @@ function googleSteps(me: Me): SetupStep[] {
     // Не предлагается и не выдано: действия по сервису нет, даже если у подключения «нужно действие».
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
-    if (g?.status !== "connected") return { ...base, state: "todo", note: "По желанию: подключите Google" };
+    if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
     if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан: подключите Google заново и отметьте ${offers.gsc && offers.ga4 ? "оба права" : "это право"}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
@@ -121,14 +145,14 @@ function googleSteps(me: Me): SetupStep[] {
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
-export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad }): SetupStep[] {
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad }): SetupStep[] {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
   const site = me.site;
   const bySite = (ok: boolean, what: string): Pick<SetupStep, "state" | "note"> => {
-    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Нужен доступ к Метрике и Вебмастеру: подключите Яндекс в настройках" };
-    return ok ? { state: "done", note: what } : { state: "todo", note: "Выберите на экране «Подключения»" };
+    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Нужен доступ к Метрике и Вебмастеру: подключите Яндекс на экране «Подключения»" };
+    return ok ? { state: "done", note: what } : { state: "todo", note: "Не выбрано" };
   };
   // Пропущенное клиентом не считается «не сделано» (Issue #437): так и показываем, подключить можно позже. Проблемное (отозван доступ) не прячем.
   const skipIfTodo = (id: string, s: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> =>
@@ -142,7 +166,9 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && site.engine !== "wordpress"
       ? { id: "access", title: "Блог для публикации статей", ...blogStep(me, opts.blog, opts.skipped) }
-      : { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },
+      : site
+        ? { id: "access", title: "Доступ к сайту для публикации", ...wordpressStep(opts.wordpress, opts.skipped) }
+        : { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },
     {
       id: "brief",
       title: "Бриф о компании",

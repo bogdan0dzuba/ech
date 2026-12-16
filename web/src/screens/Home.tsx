@@ -4,7 +4,9 @@ import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, type SetupStep } from "../setup";
-import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "../connections";
+import { connectionsSummary, serviceViews, STATE_LABEL as CONN_LABEL, useSkipped } from "../connections";
+import { type ArticlesLoad, blockedArticles, headline, needFromYou, STEP_LINKS } from "../overview";
+import { useLoadable } from "./Connections";
 import { connectErrorText } from "../errors";
 import { googleConnectErrorText, googleOffers } from "../google";
 import { googleReturnText, pathWithReturn, returnProvider, takeReturn, yandexReturnNotice } from "../connectReturn";
@@ -19,16 +21,6 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   skipped: { label: "Пропущено" },
   // Сервер этот сервис пока не предлагает: не «не сделано» и не «нет данных».
   not_offered: { label: "Пока недоступно" },
-};
-
-const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
-  site: "/connect?step=site",
-  metrika: "/connect?step=metrika",
-  webmaster: "/connect?step=webmaster",
-  search_console: "/connect?step=google",
-  ga4: "/connect?step=google",
-  access: "/connect?step=access",
-  brief: "/brief",
 };
 
 export default function Home() {
@@ -66,44 +58,74 @@ export default function Home() {
     setParams(rest, { replace: true });
   }, [params, setParams, me, nav]);
   const brief = useAsync(() => api.getBrief(), [api]);
-  const articles = useAsync(() => api.listArticles(), [api]);
-  // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
+  const articlesRaw = useAsync(() => api.listArticles(), [api]);
+  const articles: ArticlesLoad = articlesRaw.status === "ready" ? { status: "ready", data: articlesRaw.data } : articlesRaw.status === "error" ? { status: "failed" } : { status: "loading" };
   const skipped = useSkipped(me.client.id);
-  // Сайт не на WordPress: способ публикации это блог на поддомене, его состояние нужно шагу «Доступ». Нет ответа = «нет данных».
-  const blogNeeded = Boolean(me.site) && me.site?.engine !== "wordpress";
-  const blogRaw = useAsync(async () => (blogNeeded ? await api.getBlog() : null), [api, blogNeeded]);
-  const blog: BlogLoad | undefined = !blogNeeded ? undefined : blogRaw.status === "ready" && blogRaw.data ? { status: "ready", data: blogRaw.data } : blogRaw.status === "error" ? { status: "failed" } : { status: "loading" };
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog });
-  const stepLinks = STEP_LINKS;
+  // Доступ WordPress и блог на поддомене загружаются так же, как на «Подключениях» (Issue #568): одни ответы, одни статусы на обоих экранах.
+  // Раньше «Обзор» брал только /api/me и не знал, выдан ли доступ WordPress, поэтому писал «нет данных» там, где «Подключения» видели «не выдан».
+  const isWp = me.site?.engine === "wordpress";
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
+  const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
+  const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blogRaw : undefined });
+  const blog: BlogLoad | undefined = me.site && !isWp ? blogRaw : undefined;
+  const briefLoading = brief.status === "loading";
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && isWp ? wordpress : undefined });
+  // Метка шага, у которого есть строка на «Подключениях», берется из нее: «В процессе» там значит «В процессе» и здесь.
+  // Google в «Подключениях» одна строка на два шага (Search Console и GA4), поэтому у них метки свои.
+  const viewOf = (id: SetupStep["id"]) => (id === "site" || id === "metrika" || id === "webmaster" ? views.find((v) => v.id === id) : id === "access" ? views.find((v) => v.id === (isWp || !me.site ? "access" : "blog")) : undefined);
+  const badgeOf = (st: SetupStep) => {
+    const v = viewOf(st.id);
+    // Пропущенное шагом так и называется: у блога пропуск может стоять на старой пометке «access», которую строка «Блог» не читает.
+    return v && st.state !== "not_offered" && st.state !== "skipped" ? CONN_LABEL[v.state] : STATE_LABEL[st.state];
+  };
+  const pending = briefLoading || (Boolean(me.site) && (isWp ? wordpress.status === "loading" : blogRaw.status === "loading"));
+  const need = needFromYou(steps, articles, pending);
+  const sum = connectionsSummary(me, views);
   const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
-  // Блок «Подключения» только из /api/me: доступ WordPress и блог требуют отдельных ответов, их состояние на экране «Подключения».
-  const conn = serviceViews(me, skipped).filter((v) => v.id === "site" || v.id === "metrika" || v.id === "webmaster" || v.id === "google");
-  const sum = summary(conn);
-  // Подключения по желанию (Метрика, Вебмастер, Google) не условие начала работы: в «осталось до запуска» они не входят.
-  const required = steps.filter((s) => !s.optional);
-  const left = required.filter((s) => s.state === "todo" || s.state === "attention").length;
-  const unknown = required.filter((s) => s.state === "unknown").length;
-  const optionalOpen = steps.filter((s) => s.optional && (s.state === "todo" || s.state === "attention")).length;
-  const optionalNote = optionalOpen > 0 ? ` Подключений по желанию осталось: ${optionalOpen}, для начала работы они не нужны.` : "";
-  // Пропуск Google один на два шага (Search Console и GA4), считаем его один раз, как блок «Подключения» ниже.
-  const skippedSteps = new Set(steps.filter((s) => s.state === "skipped").map((s) => (s.id === "search_console" || s.id === "ga4" ? "google" : s.id))).size;
+  const blocked = blockedArticles(articles).length;
   return (
     <>
-      <PageHead
-        title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={`${left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все обязательные шаги запуска пройдены."}${optionalNote}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
-      />
+      <PageHead title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`} sub={headline(steps, articles, pending)} />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      {need && need !== "loading" && (
+        <section className="card stack" aria-labelledby="need-h" data-need={need.kind}>
+          <div className="panel-title">
+            <h2 id="need-h">Нужно от вас</h2>
+          </div>
+          <div className="list-item" style={{ cursor: "default" }}>
+            <div className="grow">
+              <div className="title">
+                {need.title}
+                {need.kind === "step" && (
+                  <>
+                    {" "}
+                    <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
+                  </>
+                )}
+              </div>
+              <div className="small muted">{need.note}</div>
+            </div>
+            <div className="row" style={{ flexShrink: 0 }}>
+              <Link className="btn" to={need.link}>
+                {need.linkText}
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
       <section className="card stack" aria-labelledby="steps-h">
         <div className="panel-title">
           <h2 id="steps-h">Запуск</h2>
         </div>
+        <p className="small muted" data-testid="conn-summary">
+          Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
+        </p>
         <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {steps.map((s, i) => {
-            const label = STATE_LABEL[s.state];
-            const link = stepLinks[s.id];
+            const label = badgeOf(s);
+            const link = STEP_LINKS[s.id];
             return (
-              <li key={s.id} className="list-item" style={{ cursor: "default" }}>
+              <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
                 <span className="mono faint" aria-hidden="true">{i + 1}</span>
                 <div className="grow">
                   <div className="title">
@@ -129,6 +151,12 @@ export default function Home() {
             );
           })}
         </ol>
+        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+        <div className="row">
+          <Link className="btn sm" to="/connect">
+            Все подключения
+          </Link>
+        </div>
       </section>
       <FirstDiagnostics me={me} />
       <section className="card stack" aria-labelledby="art-h">
@@ -138,45 +166,13 @@ export default function Home() {
         <div className="row-between">
           <p className="small muted">
             {waiting === null
-              ? articles.status === "error"
+              ? articles.status === "failed"
                 ? "Нет данных: не удалось загрузить статьи."
                 : "Загружаем…"
-              : waiting > 0
-                ? `Ждут вашего решения: ${waiting}.`
-                : "Статей, которые ждут вашего решения, нет."}
+              : `${waiting > 0 ? `Ждут вашего решения: ${waiting}.` : "Статей, которые ждут вашего решения, нет."}${blocked > 0 ? ` Утверждены, но не выйдут: ${blocked}.` : ""}`}
           </p>
           <Link className="btn sm" to="/articles">
             Открыть статьи
-          </Link>
-        </div>
-      </section>
-      <section className="card stack" aria-labelledby="conn-h">
-        <div className="panel-title">
-          <h2 id="conn-h">Подключения</h2>
-        </div>
-        <p className="small muted">
-          Подключайте в любом порядке: пропущенное можно подключить позже. Подключено {sum.connected} из {sum.total}
-          {sum.skipped ? `, пропущено: ${sum.skipped}` : ""}.
-        </p>
-        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-        <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-          {conn.map((v) => {
-            const l = CONN_LABEL[v.state];
-            return (
-              <li key={v.id} className="list-item" style={{ cursor: "default" }} data-service={v.id}>
-                <div className="grow">
-                  <div className="title">{v.title}</div>
-                  {/* Проблемы и подсказки подробно на экране «Подключения»: здесь только факты, чтобы не повторять плашку «Подключить заново». */}
-                  {(v.state === "connected" || v.state === "skipped" || v.state === "no_data") && <div className="small muted">{v.note}</div>}
-                </div>
-                <Badge tone={l.tone}>{l.label}</Badge>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="row">
-          <Link className="btn" to="/connect">
-            Все подключения
           </Link>
         </div>
       </section>

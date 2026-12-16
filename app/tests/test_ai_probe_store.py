@@ -293,13 +293,13 @@ def test_summary_counts_only_complete_general_answers_and_needs_three_quarters(d
     db.commit()
     s2 = st.summary(db, run2)
     assert s2["conclusion"] is False and s2["mention_share"] is None and s2["note"] == "small_sample"
-    # замер не завершен (лимит): в долю не входит, даже если ответов много
+    # замер закрыт как «не выполнен: лимит»: в долю не входит, даже если ответов много; причина названа лимитом
     run3 = run_of(db, cid, planned=DAY + timedelta(days=30))
     fill(db, run3, ok=15, mentioned=15)
     st.finish_run(db, run3, "limit")
     db.commit()
     s3 = st.summary(db, run3)
-    assert s3["conclusion"] is False and s3["mention_share"] is None and s3["note"] == "not_done"
+    assert s3["conclusion"] is False and s3["mention_share"] is None and s3["note"] == "limit"
 
 
 def test_branded_answers_are_a_separate_block_and_never_enter_the_share(db):

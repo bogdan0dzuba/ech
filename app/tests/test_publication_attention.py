@@ -1,0 +1,363 @@
+"""Очередь «Ждет решения» (Issue #621; находки A7-01, A9-07 аудита 16.12.2026; решение 150).
+
+Критерии Issue: `unknown` у роли WordPress «Автор» (площадка без автосверки) снимается через маршрут; повтор `failed`
+не дает дубля; запрос доработки виден в очереди. Плюс права, свежий вход, чужой клиент, адрес «вышло» на сайте клиента,
+выгрузка правок без ПДн и команды `python -m echo_api.publishing attention|decide|retry`.
+"""
+import io
+
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, text
+from test_publisher import (
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    imp,
+    make_client,
+    new_article,
+    pub,
+    publisher,
+)
+
+from echo_api import yandex_oauth as y
+from echo_api.admin_routes import guarded
+from echo_api.main import app
+from echo_api.models import AppUser, AuditLog, PlatformAuditLog, Publication
+from echo_api.publishing import __main__ as cli
+from echo_api.publishing import attention
+from echo_api.publishing import content as c
+
+H = {"Origin": ORIGIN}
+
+
+def admin(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web
+
+
+def url(cid, pid, action):
+    return f"/api/admin/publications/{cid}/{pid}/{action}"
+
+
+def unknown_on_author_wp(db, script="timeout_after_accept"):
+    """Строка `unknown` на площадке без автосверки (WordPress с ролью «Автор»: can_reconcile = false)."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(script=[script]), FakeClock()
+    ch = FakeChannel(plat, auto=False)
+    publisher(Source(site=ch), clock).run_once()
+    clock.advance(minutes=11)
+    publisher(Source(site=ch), clock).run_once()  # следующий проход: автосверки нет, строка уходит человеку
+    return cid, aid, plat, clock, ch
+
+
+def client_actions(db, cid):
+    db.expire_all()
+    return db.scalars(select(AuditLog.action).where(AuditLog.client_id == cid).order_by(AuditLog.id)).all()
+
+
+# ---------- критерий 1: unknown у роли «Автор» снимается через маршрут ----------
+
+def test_unknown_on_author_wordpress_is_resolved_through_route(db, web, monkeypatch):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and plat.count() == 1
+    a = admin(web, monkeypatch)
+    q = a.get("/api/admin/publications/attention", headers=H)
+    assert q.status_code == 200 and q.headers["cache-control"] == "no-store"
+    rows = [r for r in q.json()["publications"] if r["id"] == str(p.id)]
+    assert len(rows) == 1 and rows[0]["needs_human"] and rows[0]["actions"] == ["published", "not_published", "failed"]
+    assert rows[0]["site_url"] == "https://kuhni.ru" and q.json()["counts"]["unknown_needs_human"] == 1
+    # адрес не на сайте клиента, без https, с логином: отказ, строка не меняется
+    for bad, code in (("https://evil.ru/p/", "foreign_host"), ("http://kuhni.ru/p/", "invalid_url"),
+                      ("https://u:p@kuhni.ru/p/", "invalid_url"), ("", "invalid_url")):
+        r = a.post(url(cid, p.id, "decision"), json={"outcome": "published", "url": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": code}), bad
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "not_published"}, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "confirm_required"})
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "published", "url": "https://kuhni.ru/kak-vybrat/"},
+               headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "published"})
+    p = pub(db, aid)
+    assert p.status == "published" and p.url == "https://kuhni.ru/kak-vybrat/" and not p.needs_human
+    assert p.published_sha256 == p.attempt_sha256 and not p.alert_pending
+    # второе решение по той же строке: уже решено
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_waiting"})
+    assert "publication_resolved" in client_actions(db, cid)
+    plat_acts = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail)
+                           .where(PlatformAuditLog.action.like("publication.%"))).all()
+    assert [x for x, _ in plat_acts] == ["publication.decision"] and "kuhni.ru" not in str(plat_acts)
+    # публикатор больше ничего не шлет
+    clock.advance(hours=2)
+    publisher(Source(site=ch), clock).run_once()
+    assert plat.count() == 1
+
+
+def test_not_published_confirmed_returns_row_to_queue_and_publishes_once(db, web, monkeypatch):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db, script="late")  # пост не появился: человек проверил сайт
+    p = pub(db, aid)
+    assert p.status == "unknown" and plat.count() == 0
+    a = admin(web, monkeypatch)
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "not_published", "confirmed": True}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "pending"})
+    clock.advance(minutes=30)
+    publisher(Source(site=ch), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1
+
+
+def test_failed_outcome_and_awaiting(db, web, monkeypatch):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    a = admin(web, monkeypatch)
+    p = pub(db, aid)
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "failed"})
+    listed = a.get("/api/admin/publications/attention", headers=H).json()["publications"]
+    row = [x for x in listed if x["id"] == str(p.id)]
+    assert row[0]["status"] == "failed" and row[0]["actions"] == ["retry_confirmed"]  # пост мог выйти
+    # awaiting (канал «репозиторий сайта»): только «вышло» и «не выйдет»
+    aid2 = new_article(db, cid, slug="vtoraya")
+    db.execute(text("UPDATE publication SET status='awaiting', needs_human=true, maybe_posted=true, "
+                    "url='https://github.com/o/r/pull/1' WHERE article_id=:a"), {"a": aid2})
+    db.commit()
+    p2 = pub(db, aid2)
+    # приемка С2: awaiting без needs_human ведет публикатор (PR открыт): ни в списке, ни в решениях
+    db.execute(text("UPDATE publication SET needs_human=false WHERE id=:p"), {"p": p2.id})
+    db.commit()
+    listed = a.get("/api/admin/publications/attention", headers=H).json()["publications"]
+    assert str(p2.id) not in {x["id"] for x in listed}
+    r = a.post(url(cid, p2.id, "decision"), json={"outcome": "published", "url": "https://kuhni.ru/vtoraya/"},
+               headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_waiting"})
+    assert pub(db, aid2).status == "awaiting"
+    db.execute(text("UPDATE publication SET needs_human=true WHERE id=:p"), {"p": p2.id})
+    db.commit()
+    r = a.post(url(cid, p2.id, "decision"), json={"outcome": "not_published", "confirmed": True}, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "bad_outcome"})
+    r = a.post(url(cid, p2.id, "decision"), json={"outcome": "published", "url": "https://www.kuhni.ru/blog/vtoraya/"},
+               headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "published"})
+    p2 = pub(db, aid2)
+    assert p2.status == "published" and p2.published_sha256 is None  # версия текста на сайте не подтверждена
+
+
+# ---------- критерий 1б: повтор failed не дает дубля ----------
+
+def test_retry_failed_once_without_duplicate(db, web, monkeypatch):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db, script="reject")
+    p = pub(db, aid)
+    assert p.status == "failed" and not p.maybe_posted and plat.count() == 0
+    a = admin(web, monkeypatch)
+    r = a.post(url(cid, p.id, "retry"), json={}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "pending"})
+    r = a.post(url(cid, p.id, "retry"), json={}, headers=H)  # двойное нажатие
+    assert (r.status_code, r.json()) == (409, {"error": "not_waiting"})
+    clock.advance(minutes=5)
+    publisher(Source(site=ch), clock).run_once()
+    clock.advance(minutes=5)
+    publisher(Source(site=ch), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1
+    assert "publication_retry" in client_actions(db, cid)
+
+
+def test_retry_after_possible_post_needs_confirm_and_reconciles_first(db, web, monkeypatch):
+    """Прошлая попытка могла выйти (maybe_posted): без подтверждения повтора нет; на площадке с автосверкой публикатор
+    сначала находит прежний пост и второго не шлет."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(script=["timeout_after_accept"]), FakeClock()
+    ch = FakeChannel(plat, auto=True)
+    publisher(Source(site=ch), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and plat.count() == 1
+    a = admin(web, monkeypatch)
+    assert a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H).status_code == 200
+    r = a.post(url(cid, p.id, "retry"), json={}, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "confirm_required"})
+    assert pub(db, aid).status == "failed"
+    r = a.post(url(cid, p.id, "retry"), json={"confirmed": True}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "pending"})
+    for _ in range(3):
+        clock.advance(minutes=11)
+        publisher(Source(site=ch), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1 and plat.calls == 1
+
+
+# ---------- критерий 2: запрос доработки виден в очереди и в выгрузке автору ----------
+
+def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
+    cid = make_client(db)
+    r1 = imp(db, cid, slug="pravki")
+    r2 = imp(db, cid, slug="otkaz")
+    r3 = imp(db, cid, slug="pdn")
+    assert c.request_revision(db, cid, r1.article_id, "Уберите абзац про доставку,\nдобавьте таблицу размеров",
+                              user_id=None, role="client", now=c.utcnow())
+    assert c.reject_article(db, cid, r2.article_id, "Тема не наша", user_id=None, role="client", now=c.utcnow())
+    assert c.request_revision(db, cid, r3.article_id, "Позвоните мне +7 916 123-45-67", user_id=None, role="client",
+                              now=c.utcnow())
+    db.commit()
+    a = admin(web, monkeypatch)
+    body = a.get("/api/admin/publications/attention", headers=H).json()
+    arts = {x["slug"]: x for x in body["articles"]}
+    assert set(arts) == {"pravki", "otkaz", "pdn"}
+    assert arts["pravki"]["status"] == "revision_requested" and "таблицу размеров" in arts["pravki"]["comment"]
+    assert arts["otkaz"]["status"] == "rejected" and arts["pdn"]["comment_pii"]
+    assert body["counts"]["revision_requested"] == 2 and body["counts"]["rejected"] == 1
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
+    assert 'filename="revisions-kuhni.md"' in r.headers["content-disposition"]
+    md = r.text
+    assert "## pravki" in md and "> добавьте таблицу размеров" in md and "## otkaz" in md and "> Тема не наша" in md
+    assert "916" not in md and "Комментарий не выгружен" in md
+    db.expire_all()
+    det = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "publication.revisions_export"))
+    assert det == {"articles": 3, "withheld": 1}
+    # новая версия файла снимает статью с правок: из очереди уходит
+    imp(db, cid, slug="pravki", body="v2")
+    assert "pravki" not in {x["slug"] for x in a.get("/api/admin/publications/attention", headers=H).json()["articles"]}
+
+
+def test_export_refused_under_service_hold(db, web, monkeypatch):
+    cid = make_client(db)
+    a = admin(web, monkeypatch)
+    db.execute(text("UPDATE client SET status='suspended' WHERE id=:c"), {"c": cid})
+    db.commit()
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    assert a.post("/api/admin/publications/00000000-0000-0000-0000-000000000000/revisions.md",
+                  headers=H).status_code == 404
+    assert a.post("/api/admin/publications/bad/revisions.md", headers=H).status_code == 404
+
+
+# ---------- права, свежий вход, чужой клиент ----------
+
+def test_rights_fresh_login_and_foreign_client(db, web, gw, monkeypatch):
+    assert not [p for p in guarded(app) if "/publications" in p]
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    other = make_client(db, slug="drugoi", site="https://drugoi.ru")
+    p = pub(db, aid)
+    a = admin(web, monkeypatch)
+    # строка другого клиента под чужим client_id: не найдена, не изменена
+    r = a.post(url(other, p.id, "decision"), json={"outcome": "failed"}, headers=H)
+    assert (r.status_code, r.json()) == (404, {"error": "not_found"})
+    assert a.post(url("bad", p.id, "retry"), json={}, headers=H).status_code == 404
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed", "extra": 1}, headers=H)
+    assert r.status_code == 422
+    assert pub(db, aid).status == "unknown"
+    # клиент и аноним
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    assert petr.get("/api/admin/publications/attention", headers=H).json() == {"error": "admin_only"}
+    assert TestClient(app).get("/api/admin/publications/attention", headers=H).status_code == 401
+    # admin без раздела «Клиенты»
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    a.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert olga.get("/api/admin/publications/attention", headers=H).status_code == 200
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    a.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
+    assert olga.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H).json() == {
+        "error": "section_closed"}
+    # несвежий вход: список виден, решения закрыты
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
+    db.commit()
+    assert a.get("/api/admin/publications/attention", headers=H).status_code == 200
+    r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert pub(db, aid).status == "unknown"
+    # выгрузка правок модели вне России: тоже только свежий вход (как бриф, приемка С3)
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H).status_code == 405
+
+
+# ---------- команды без админки ----------
+
+def test_cli_attention_decide_retry(db, capsys, monkeypatch):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    p = pub(db, aid)
+    db.execute(text("UPDATE publication SET last_reason='reconcile_first: HTTPError https://kuhni.ru/secret' "
+                    "WHERE id=:p"), {"p": p.id})
+    db.commit()
+    assert cli.main(["attention"]) == 0
+    out = capsys.readouterr().out
+    assert "attention_unknown_needs_human 1" in out and str(p.id) in out
+    assert "actions published,not_published,failed" in out
+    assert "kuhni.ru" not in out and "reason reconcile_first " in out
+    monkeypatch.setattr("sys.stdin", io.StringIO("https://evil.ru/x/\n"))
+    assert cli.main(["decide", str(cid), str(p.id), "published"]) == 3
+    assert "foreign_host" in capsys.readouterr().err
+    assert cli.main(["decide", str(cid), str(p.id), "not_published"]) == 3
+    assert cli.main(["decide", str(cid), str(p.id), "maybe"]) == 2
+    assert cli.main(["decide", "bad", str(p.id), "failed"]) == 2
+    assert cli.main(["decide", str(cid), str(p.id), "failed"]) == 0
+    assert pub(db, aid).status == "failed"
+    assert cli.main(["retry", str(cid), str(p.id)]) == 3  # пост мог выйти: нужно --confirm
+    assert cli.main(["retry", str(cid), str(p.id), "--confirm"]) == 0
+    p = pub(db, aid)
+    assert p.status == "pending"
+    db.expire_all()
+    who = db.execute(select(AuditLog.actor_role, AuditLog.actor_user_id).where(
+        AuditLog.client_id == cid, AuditLog.action.in_(("publication_resolved", "publication_retry")))).all()
+    assert who == [("admin", None), ("admin", None)]
+    capsys.readouterr()
+    assert cli.main(["status"]) == 0
+    assert "attention_unknown 0" in capsys.readouterr().out
+
+
+def test_counts_skip_withdrawn_and_resolved_rows(db):
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    assert attention.counts(db)["unknown"] == 1
+    db.execute(text("UPDATE publication SET status='published' WHERE article_id=:a"), {"a": aid})
+    db.commit()
+    assert attention.counts(db) == {"unknown": 0, "unknown_needs_human": 0, "failed": 0, "awaiting_needs_human": 0,
+                                    "revision_requested": 0, "rejected": 0}
+    assert db.scalar(select(Publication.status).where(Publication.article_id == aid)) == "published"
+
+
+def test_published_url_must_be_on_channel_platform(db):
+    """Приемка С1: адрес «вышло» канала проверяется по площадке канала; канал без списка площадок адрес не принимает."""
+    cid = make_client(db)
+    for channel, good, bad in (("tg", "https://t.me/kuhni/15", "https://evil.example/phish"),
+                               ("vk", "https://vk.com/wall-1_2", "https://t.me/kuhni/15"),
+                               ("site", "https://www.kuhni.ru/a/", "https://kuhni.ru.evil.example/a/")):
+        assert attention.check_url(db, cid, channel, good) == good
+        try:
+            attention.check_url(db, cid, channel, bad)
+        except attention.DecisionError as e:
+            assert e.code == "foreign_host", (channel, bad)
+        else:
+            raise AssertionError((channel, bad))
+    try:
+        attention.check_url(db, cid, "fax", "https://t.me/x")
+    except attention.DecisionError as e:
+        assert e.code == "foreign_host"
+    else:
+        raise AssertionError("канал без площадок принял адрес")
+
+
+def test_site_url_must_be_valid_announcement_link(db, web, monkeypatch):
+    """Приемка С6: адрес «вышло» сайта становится ссылкой в анонсах; с # или utm_ или длиннее 400 знаков анонсы
+    падали бы навсегда (article_url_invalid), поэтому он отклоняется, а строка остается в очереди."""
+    for bad in ("https://kuhni.ru/kak-vybrat/#comments", "https://kuhni.ru/kak-vybrat/?utm_source=x",
+                "https://kuhni.ru/" + "a" * 400):
+        try:
+            attention.check_url(db, make_client(db, slug="k%d" % len(bad)), "site", bad)
+        except attention.DecisionError as e:
+            assert (e.code, e.status) == ("invalid_url", 400), bad
+        else:
+            raise AssertionError(bad)
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    p = pub(db, aid)
+    a = admin(web, monkeypatch)
+    frag = {"outcome": "published", "url": "https://kuhni.ru/kak-vybrat/#comments"}
+    r = a.post(url(cid, p.id, "decision"), json=frag, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "invalid_url"}) and pub(db, aid).status == "unknown"
+    ok = {"outcome": "published", "url": "https://kuhni.ru/kak-vybrat/"}
+    r = a.post(url(cid, p.id, "decision"), json=ok, headers=H)
+    assert r.status_code == 200 and pub(db, aid).status == "published"

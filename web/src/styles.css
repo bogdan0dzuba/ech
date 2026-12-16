@@ -339,9 +339,6 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .login-brand { --logo-a: #ffffff; --logo-b: #ffffff; color: #fff; display: flex; flex-direction: column; justify-content: space-between; gap: 40px; padding: clamp(32px, 6vw, 80px); background: radial-gradient(ellipse 90% 70% at 0% 0%, var(--brand-1) 0%, rgba(33, 70, 224, 0) 70%), linear-gradient(180deg, #14267f 0%, var(--brand-2) 55%, #091650 100%); }
 .login-brand .logo { color: #fff; }
 .login-lead { font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; line-height: 1.14; letter-spacing: -0.025em; max-width: 14em; }
-.login-points { list-style: none; margin: 28px 0 0; padding: 0; display: grid; gap: 14px; font-size: 17px; color: rgba(255, 255, 255, .92); }
-.login-points li { display: flex; gap: 12px; align-items: baseline; }
-.login-points li::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: #8da2ff; flex: none; transform: translateY(-1px); }
 .login-foot { font-size: 14px; color: rgba(255, 255, 255, .6); }
 .login-form { display: grid; place-items: center; padding: 40px clamp(20px, 5vw, 72px); background: var(--bg); }
 .login-card { width: min(440px, 100%); display: grid; gap: 18px; }
@@ -361,7 +358,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
   .login-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .login-brand { padding: calc(24px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 24px max(20px, env(safe-area-inset-left, 0px)); gap: 16px; justify-content: flex-start; }
   .login-lead { font-size: 22px; }
-  .login-points, .login-foot { display: none; }
+  .login-foot { display: none; }
   .login-form { place-items: start center; padding: 28px max(20px, env(safe-area-inset-right, 0px)) 40px max(20px, env(safe-area-inset-left, 0px)); }
   .login-card h1 { font-size: 26px; }
 }
@@ -523,8 +520,10 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; display: grid; gap: 12px; min-width: 0; }
 .step-head { display: flex; gap: 12px; align-items: center; }
+.step .btn, .ai-task .btn { white-space: normal; max-width: 100%; text-align: center; min-height: 40px; height: auto; padding-top: 8px; padding-bottom: 8px; }
 .step-num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
-.dns-rec { border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 12px 14px; display: grid; gap: 10px; background: var(--surface-2); min-width: 0; }
+.dns-rec { border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; background: var(--surface-2); min-width: 0; }
+.dns-hint { overflow-wrap: anywhere; }
 .dns-fields { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 14px; margin: 0; align-items: start; }
 .dns-fields dt { color: var(--muted); padding-top: 7px; }
 .dns-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

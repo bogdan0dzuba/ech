@@ -20,7 +20,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, yandex } fro
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { googleReturnText, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
@@ -210,7 +210,6 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
   if (result.status === "error") return <Banner kind="crit">{sourceErrorText(result.error)}</Banner>;
   if (result.status === "none") return <Banner kind="info">{none}</Banner>;
   const split = splitResources(result.items, (x) => x.id === savedId, canPick);
-  const auto = split.sole !== null && savedId === null && value === split.sole.id;
   return (
     <div className="stack">
       {split.stale.map((x) => (
@@ -223,7 +222,6 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
           <legend className="label" style={{ marginBottom: 8 }}>
             {title}
           </legend>
-          {auto && <p className="hint">Нашли подходящий для вашего сайта. Если это он, нажмите «Все верно».</p>}
           {split.list.map((x) => {
             const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
             return (
@@ -492,7 +490,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
   return (
     <>
-      <PageHead title="Подключения" sub={guided ? "Помощник по шагам: любой шаг можно открыть, пропустить и вернуться позже. Пароли в кабинет не вводятся, доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение." : "Пароли в кабинет не вводятся, доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение."}>
+      <PageHead title="Подключения" sub={"Основные пароли мы не просим. Доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение."}>
         <Link className="btn ghost" to="/connect">
           Все подключения
         </Link>
@@ -543,7 +541,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Banner kind="info">По коду сайта движок определить не удалось. Выберите сами, на остальные шаги это не влияет.</Banner>
             )}
             {!probeBusy && probeForUrl && probeForUrl.status !== "ok" && (
-              <Banner kind="info">Сайт проверить не удалось: {probeForUrl.reason ?? "нет данных"}. Выберите, на чем он сделан, сами.</Banner>
+              <Banner kind="info">Сайт проверить не удалось. {probeForUrl.reason ? `${sentence(probeForUrl.reason)} ` : ""}Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
             {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
@@ -563,10 +561,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     </label>
                   ))}
                 </fieldset>
-                <p className="hint">Движок нужен, чтобы показать правильную инструкцию доступа. WordPress, Тильда, Битрикс и другие системы, на которых работает сайт.</p>
               </>
             )}
-            {!choosing && !probeBusy && <p className="hint">Мы посмотрим главную страницу сайта и сами определим, на чем он сделан и стоит ли на нем счетчик Метрики. Вход на сайт и пароли для этого не нужны.</p>}
+            {!choosing && !probeBusy && <p className="hint">Движок и счетчик Метрики определим сами. Вход на сайт и пароли для этого не нужны.</p>}
             {urlError && (
               <p id="site-err" className="error-text" role="alert">
                 {urlError}
@@ -607,11 +604,11 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       <>Счетчиков на этом Яндекс-аккаунте нет.</>
                     ) : metrikaGuide(mv) ? (
                       // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
-                      <>Счетчиков на этом Яндекс-аккаунте нет. Метрика по желанию: можно подключить без нее и вернуться позже.</>
+                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
                     ) : (
                       <>
                         Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
-                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>. Метрика по желанию: можно подключить без нее и вернуться позже.
+                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
                       </>
                     )
                   }
@@ -621,7 +618,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
                     ) : (
                       <>
-                        В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже. Метрика по желанию, остальные шаги от нее не зависят.
+                        В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже.
                       </>
                     )
                   }
@@ -661,7 +658,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 {guided ? "Назад" : "К подключениям"}
               </button>
             </div>
-            <p className="hint">Без Метрики мы не увидим посещаемость и заявки. Так и покажем: «нет данных», а не ноль.</p>
+            <p className="hint">Без Метрики не будет данных о посещаемости и заявках.</p>
           </section>
         )}
 
@@ -689,10 +686,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                   noFit={
                     wv.kind === "absent" ? (
                       // Что сайта нет и как его добавить, уже сказано в плашке выше: второй раз не повторяем.
-                      <>Вебмастер по желанию: можно подключить позже, остальные шаги от него не зависят.</>
+                      <>Подходящего сайта нет.</>
                     ) : (
                       <>
-                        Вашего сайта в Вебмастере на этом аккаунте нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>. Вебмастер по желанию: можно подключить позже.
+                        Вашего сайта в Вебмастере на этом аккаунте нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
                       </>
                     )
                   }
@@ -819,7 +816,7 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
     case "match":
       return (
         <Banner kind="info">
-          Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>, он есть на вашем Яндекс-аккаунте. Выбрали его ниже.{ago(probe)}
+          Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>.{ago(probe)}
         </Banner>
       );
     case "foreign":
@@ -849,17 +846,17 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
       );
     default:
       // Сайт прочитан, но счетчика в коде не видно: это не «сайт проверить не удалось» (Issue #578).
-      return probe?.status === "ok" ? (
-        <Banner kind="info">{verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+      return probe && probe.status !== "ok" ? (
+        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}Ниже счетчики, подходящие к адресу сайта.</Banner>
       ) : (
-        <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+        <Banner kind="info">{sentence(verdict.reason)} Ниже счетчики, подходящие к адресу сайта.</Banner>
       );
   }
 }
 
 function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict; listed: boolean }) {
   const guide = webmasterGuide(verdict);
-  if (verdict.kind === "verified") return <Banner kind="info">Ваш сайт уже добавлен в Вебмастере и подтвержден. Выбрали его ниже.</Banner>;
+  if (verdict.kind === "verified") return <Banner kind="info">Ваш сайт есть в Вебмастере и подтвержден.</Banner>;
   if (verdict.kind === "unverified")
     return (
       <Banner kind="warn">

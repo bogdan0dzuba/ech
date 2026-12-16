@@ -122,7 +122,7 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
           </div>
         </div>
       )}
-      <p className="hint">Утвержденная статья уходит в расписание публикации. Позиции в поиске и рост трафика мы не обещаем.</p>
+      <p className="hint">Утвержденная статья уходит в расписание публикации.</p>
     </section>
   );
 }

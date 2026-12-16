@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import site_health as sh
-from echo_api.models import Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
+from echo_api.models import Article, Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
 from echo_api.publishing import content
 
 REQUIRED_SOURCES = ("indexing", "search", "goals", "speed")  # по каждому нужно наблюдение или недоступность
@@ -128,9 +128,7 @@ def _site(db: Session, client_id) -> Site:
 def site_changed(db: Session, client_id) -> bool:
     """Наша сторона уже могла изменить сайт: есть публикация на сайт, которая идет, дошла или неизвестна."""
     return db.scalar(select(func.count()).select_from(Publication).where(
-        Publication.client_id == client_id, Publication.channel == "site",
-        (Publication.status.in_(("published", "publishing", "unknown", "awaiting")))
-        | (Publication.maybe_posted.is_(True)))) > 0
+        Publication.client_id == client_id, _changed_filter())) > 0
 
 
 def create(db: Session, client_id, user, control_url=None, control_reason=None) -> SiteBaseline:
@@ -269,9 +267,22 @@ def add_item(db: Session, client_id, user, *, source: str, origin: str, status: 
     return item
 
 
+def default_target_version(site: Site, data) -> str | None:
+    """Версия целей по умолчанию для копии чисел Метрики (Issue #625): счетчик и отпечаток набора целей-заявок
+    (leads_set), если число заявок посчитано по нынешнему выбору. «До» и «после» сравнимы только при той же версии;
+    человек может задать свою. Без счетчика версии нет (None): копия целей пропускается с target_version_required."""
+    if not site.metrika_counter_id:
+        return None
+    fp = data.get("leads_set") if isinstance(data, dict) else None
+    if isinstance(fp, int) and not isinstance(fp, bool):
+        return "metrika-%d-leads-%d" % (site.metrika_counter_id, fp)
+    return "metrika-%d-visits" % site.metrika_counter_id
+
+
 def capture_projection(db: Session, client_id, user, target_version: str | None = None) -> dict[str, str]:
     """Скопировать в срез текущие числа «Здоровья сайта» (то, что собрали сборщики). Источник без свежих чисел по
     выбранному объекту пропускается с причиной: «нет данных» записывает человек отдельно, автоматически не пишется.
+    Версия целей без явной: default_target_version (счетчик и набор целей-заявок, Issue #625).
     Возвращает {источник: added или код причины}."""
     content.lock_client(db, client_id)
     site = _site(db, client_id)
@@ -290,19 +301,20 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
         if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]) or sh.history_stalled(spec, row):
             out[source] = "stale"  # застывшая история Вебмастера (Issue #607) тоже не свежая
             continue
-        if source == "goals" and not target_version:
+        data = sh.goals_for_capture(site, row.data) if source == "goals" else row.data
+        version = (target_version or default_target_version(site, data)) if source == "goals" else None
+        if source == "goals" and not version:
             out[source] = "target_version_required"
             continue
         dims = {"region": "all", "query": "all", "device": "all"} if source in DIMENSION_SOURCES else {}
         try:
             add_item(db, client_id, user, source=source, origin=PROJECTION_ORIGIN[source], status="ok",
-                     subject=row.subject, method="projection", captured_at=_aware(row.fetched_at),
-                     data=sh.goals_for_capture(site, row.data) if source == "goals" else row.data,
+                     subject=row.subject, method="projection", captured_at=_aware(row.fetched_at), data=data,
                      # у источников без периода period_to это дата последнего реального наблюдения (Issue #607), в
                      # срез она не идет: срез снимает числа, а не историю
                      period_from=spec.get("period") and row.period_from and _aware(row.period_from) or None,
                      period_to=spec.get("period") and row.period_to and _aware(row.period_to) or None,
-                     target_version=target_version if source == "goals" else None, **dims)
+                     target_version=version, **dims)
         except BaselineError as exc:
             out[source] = exc.code
             continue
@@ -365,6 +377,64 @@ def publish_gate(db: Session, client_id) -> str | None:
     return None
 
 
+def _changed_filter():
+    return (Publication.channel == "site") & (
+        Publication.status.in_(("published", "publishing", "unknown", "awaiting")) | Publication.maybe_posted.is_(True))
+
+
+def _waiting_query():
+    """Строки сайта, которые ждут выхода: статья согласована в нынешней версии и не снята (как у публикатора)."""
+    return (select(Publication.client_id, func.count()).join(Article, Article.id == Publication.article_id)
+            .where(Publication.channel == "site", Publication.status == "pending", Article.status == "approved",
+                   Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None))
+            .group_by(Publication.client_id))
+
+
+def list_states(db: Session, client_ids: list) -> dict:
+    """Состояние среза для списка клиентов в админке (Issue #625), тремя-четырьмя запросами на страницу:
+    {client_id: {"state", "waiting"}}. state: no_site (адреса нет), not_needed (сайт уже менялся нашей стороной:
+    стоп не ставится, решение 85), sealed, draft, none. waiting: строки сайта с согласованной статьей, которые
+    стоят из-за среза (0, если срез не мешает)."""
+    if not client_ids:
+        return {}
+    sites = dict(db.execute(select(Site.client_id, Site.url).where(Site.client_id.in_(client_ids))).all())
+    rows = db.execute(select(SiteBaseline.client_id, SiteBaseline.site_url, SiteBaseline.sealed_at)
+                      .where(SiteBaseline.client_id.in_(client_ids))).all()
+    current = {cid: sealed for cid, url, sealed in rows if cid in sites and url == norm_url(sites[cid])}
+    changed = set(db.scalars(select(Publication.client_id).where(Publication.client_id.in_(client_ids),
+                                                                  _changed_filter()).distinct()).all())
+    waiting = dict(db.execute(_waiting_query().where(Publication.client_id.in_(client_ids))).all())
+    out = {}
+    for cid in client_ids:
+        if cid not in sites:
+            state = "no_site"
+        elif cid in changed:
+            state = "not_needed"
+        elif cid not in current:
+            state = "none"
+        else:
+            state = "sealed" if current[cid] is not None else "draft"
+        out[cid] = {"state": state, "waiting": waiting.get(cid, 0) if state in ("none", "draft") else 0}
+    return out
+
+
+def hints(site: Site | None) -> dict:
+    """Подсказки экрана среза по каждому источнику (Issue #625): объект, выбранный в кабинете (None: не выбран), с
+    каким объектом записывать «нет данных» и предложенная причина. Причину выбирает человек: экран только
+    подставляет not_connected, если объект источника в кабинете не выбран (решение 85: «нет данных» пишет человек)."""
+    if site is None:
+        return {}
+    out = {}
+    for source in REQUIRED_SOURCES:
+        subject = sh.subject_of(source, site)
+        out[source] = {"title": sh.SOURCES[source]["title"], "origin": PROJECTION_ORIGIN[source],
+                       "origin_title": ORIGINS[PROJECTION_ORIGIN[source]]["title"],
+                       "subject": subject, "record_subject": subject or norm_url(site.url),
+                       "suggest": None if subject else "not_connected",
+                       "metrics": {m[0]: m[1] for m in sh.SOURCES[source]["metrics"]}}
+    return out
+
+
 def _iso(value):
     return None if value is None else _aware(value).isoformat()
 
@@ -373,6 +443,12 @@ def view(db: Session, client_id) -> dict:
     """Состояние среза для админки: что снято, чего не хватает, можно ли начинать публикации."""
     row = baseline_of(db, client_id)
     changed = site_changed(db, client_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    gate = publish_gate(db, client_id)
+    waiting = db.execute(_waiting_query().where(Publication.client_id == client_id)).first()
+    common = {"site_url_now": norm_url(site.url) if site else None, "hints": hints(site),
+              "waiting": (waiting[1] if waiting else 0) if gate else 0,
+              "reasons": REASONS, "control_reasons": CONTROL_REASONS}
     first_change = db.scalar(select(func.min(Publication.published_at)).where(
         Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
     total = db.scalar(select(func.count()).select_from(SiteBaseline).where(SiteBaseline.client_id == client_id))
@@ -380,8 +456,8 @@ def view(db: Session, client_id) -> dict:
     if row is None:
         return {"state": "none", "other_site_baselines": others, "changed": changed,
                 "first_change_at": _iso(first_change),
-                "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "items": [],
-                "missing": list(REQUIRED_SOURCES)}
+                "gate": gate, "required_sources": list(REQUIRED_SOURCES), "items": [],
+                "missing": list(REQUIRED_SOURCES), **common}
     items = effective_items(db, row.id)
     miss = missing_sources(items)
     state = "sealed" if row.sealed_at is not None else "draft"
@@ -391,7 +467,7 @@ def view(db: Session, client_id) -> dict:
         "first_change_at": _iso(first_change),
         "created_at": _iso(row.created_at), "sealed_at": _iso(row.sealed_at), "late": late,
         "control": {"url": row.control_url, "reason": row.control_reason},
-        "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "missing": miss,
+        "gate": gate, "required_sources": list(REQUIRED_SOURCES), "missing": miss, **common,
         "all_unavailable": bool(items) and all(i.status == "unavailable" for i in items),
         "items": [{
             "id": str(i.id), "source": i.source, "origin": i.origin, "status": i.status, "reason": i.reason,

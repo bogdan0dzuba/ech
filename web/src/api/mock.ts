@@ -18,6 +18,9 @@ import { createLedgerMock } from "./mockLedger";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
+  type AdminBaseline,
+  type BaselineItem,
+  type BaselineSource,
   type ClientPayment,
   type AdminDeletion,
   type AdminDeletionList,
@@ -1044,9 +1047,64 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
   const demoClients: AdminClient[] = [
-    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
-    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 } },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "not_needed", waiting: 0 } },
   ];
+  // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
+  const BASELINE_REASONS: Record<string, string> = {
+    not_connected: "Поставщик не подключен",
+    no_access: "Нет прав на данные",
+    provider_no_history: "Поставщик не отдает прошлые данные",
+    site_new: "Сайт новый, данных еще нет",
+    not_applicable: "Показатель для этого сайта не применим",
+  };
+  const BASELINE_CONTROL: Record<string, string> = { no_suitable_page: "Нет подходящей страницы", single_page_site: "На сайте одна страница" };
+  const BL_SOURCES: BaselineSource[] = ["indexing", "search", "goals", "speed"];
+  const BL_HINTS: AdminBaseline["hints"] = {
+    indexing: { title: "Индексация статей", origin: "yandex_webmaster", origin_title: "Яндекс Вебмастер", subject: "https:ventprom.example:443", record_subject: "https:ventprom.example:443", suggest: null, metrics: { articles_published: "Статей опубликовано", articles_in_search: "Из них в поиске", pages_in_search: "Страниц сайта в поиске" } },
+    search: { title: "Показы и клики в Яндексе", origin: "yandex_webmaster", origin_title: "Яндекс Вебмастер", subject: "https:ventprom.example:443", record_subject: "https:ventprom.example:443", suggest: null, metrics: {} },
+    goals: { title: "Цели и визиты", origin: "yandex_metrika", origin_title: "Яндекс Метрика", subject: null, record_subject: "https://ventprom.example", suggest: "not_connected", metrics: {} },
+    speed: { title: "Скорость главной страницы", origin: "pagespeed", origin_title: "Google PageSpeed Insights", subject: "https://ventprom.example", record_subject: "https://ventprom.example", suggest: null, metrics: {} },
+  };
+  const demoBaselines: Record<string, { state: "none" | "draft" | "sealed"; items: BaselineItem[]; control: { url: string | null; reason: string | null }; sealed_at: string | null; created_at: string | null }> = {};
+  const demoBaseline = (clientId: string, result?: unknown): AdminBaseline => {
+    const c = demoClients.find((x) => x.id === clientId);
+    if (!c) throw new ApiRequestError("not_found", 404);
+    const b = demoBaselines[clientId] ?? { state: "none", items: [], control: { url: null, reason: null }, sealed_at: null, created_at: null };
+    const changed = c.baseline.state === "not_needed";
+    const gate = changed ? null : b.state === "sealed" ? null : b.state === "draft" ? "baseline_unsealed" : "baseline_missing";
+    const have = new Set(b.items.map((i) => i.source));
+    return {
+      state: b.state,
+      site_url_now: c.site_url,
+      changed,
+      gate,
+      missing: BL_SOURCES.filter((x) => !have.has(x)),
+      all_unavailable: b.items.length > 0 && b.items.every((i) => i.status === "unavailable"),
+      late: false,
+      sealed_at: b.sealed_at,
+      created_at: b.created_at,
+      control: b.control,
+      other_site_baselines: 0,
+      waiting: gate ? (clientId === "c2" ? 1 : 0) : 0,
+      items: b.items,
+      hints: BL_HINTS,
+      reasons: BASELINE_REASONS,
+      control_reasons: BASELINE_CONTROL,
+      result,
+    };
+  };
+  const draftOf = (clientId: string) => {
+    const b = demoBaselines[clientId];
+    if (!b) throw new ApiRequestError("not_found", 404);
+    if (b.state === "sealed") throw new ApiRequestError("sealed", 409);
+    return b;
+  };
+  const syncListBaseline = (clientId: string) => {
+    const c = demoClients.find((x) => x.id === clientId);
+    const b = demoBaselines[clientId];
+    if (c && b && c.baseline.state !== "not_needed") c.baseline = { state: b.state, waiting: b.state === "sealed" ? 0 : c.baseline.waiting };
+  };
   // Тарифы и пакет услуги (Issue #601): в демо один пакет на клиента, счетчики условные (на месяц по одной статье меньше оплаченного).
   let demoPlans: ServicePlan[] = [
     { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, active: true },
@@ -2359,6 +2417,73 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
     },
     // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    async getClientBaseline(clientId: string): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(80);
+      return demoBaseline(clientId);
+    },
+    async startClientBaseline(clientId: string): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(100);
+      const view = demoBaseline(clientId);
+      if (view.changed) throw new ApiRequestError("already_changed", 409);
+      if (demoBaselines[clientId]) throw new ApiRequestError("exists", 409);
+      demoBaselines[clientId] = { state: "draft", items: [], control: { url: null, reason: null }, sealed_at: null, created_at: new Date().toISOString() };
+      syncListBaseline(clientId);
+      return demoBaseline(clientId);
+    },
+    async captureClientBaseline(clientId: string): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(120);
+      const b = draftOf(clientId);
+      const at = new Date().toISOString();
+      b.items = [
+        ...b.items.filter((i) => i.source !== "indexing"),
+        { id: "bi" + (b.items.length + 1), source: "indexing", origin: "yandex_webmaster", status: "ok", reason: null, subject: "https:ventprom.example:443", region: null, query: null, device: null, method: "projection", target_version: null, data: { articles_published: 0, articles_in_search: 0, pages_in_search: 42 }, period_from: null, period_to: null, captured_at: at, recorded_at: at },
+      ];
+      return demoBaseline(clientId, { indexing: "added", search: "stale", goals: "subject_changed", speed: "no_data" });
+    },
+    async addClientBaselineNoData(clientId: string, source: BaselineSource, origin: string, subject: string, reason: string): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(80);
+      const b = draftOf(clientId);
+      if (!BASELINE_REASONS[reason]) throw new ApiRequestError("bad_reason", 400);
+      const at = new Date().toISOString();
+      const dims = source === "search" || source === "goals" ? "all" : null;
+      b.items = [...b.items.filter((i) => i.source !== source), { id: "bi" + (b.items.length + 1), source, origin, status: "unavailable", reason, subject, region: dims, query: dims, device: dims, method: "manual", target_version: null, data: null, period_from: null, period_to: null, captured_at: at, recorded_at: at }];
+      return demoBaseline(clientId);
+    },
+    async setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(80);
+      const b = draftOf(clientId);
+      if ("control_url" in body) {
+        const c = demoClients.find((x) => x.id === clientId);
+        let host = "";
+        try {
+          host = new URL(body.control_url).hostname;
+        } catch {
+          throw new ApiRequestError("bad_control_url", 400);
+        }
+        if (!c?.site_url || host !== new URL(c.site_url).hostname) throw new ApiRequestError("control_other_site", 400);
+        b.control = { url: body.control_url, reason: null };
+      } else {
+        if (!BASELINE_CONTROL[body.control_reason]) throw new ApiRequestError("bad_control_reason", 400);
+        b.control = { url: null, reason: body.control_reason };
+      }
+      return demoBaseline(clientId);
+    },
+    async sealClientBaseline(clientId: string): Promise<AdminBaseline> {
+      needAdmin();
+      await delay(100);
+      const b = draftOf(clientId);
+      if (demoBaseline(clientId).missing.length) throw new ApiRequestError("incomplete", 409);
+      if (!b.control.url && !b.control.reason) throw new ApiRequestError("control_missing", 409);
+      b.state = "sealed";
+      b.sealed_at = new Date().toISOString();
+      syncListBaseline(clientId);
+      return demoBaseline(clientId);
+    },
     async getClientStrategyTopics(): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);

@@ -20,6 +20,11 @@ import {
   type FinCategoryPatch,
   type LabelInput,
   type LedgerFilters,
+  type AdminBaseline,
+  type AdminClientBaseline,
+  type BaselineItem,
+  type BaselineListState,
+  type BaselineSource,
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
@@ -636,6 +641,80 @@ export function normalizeAuditConsent(raw: unknown): AuditConsent {
     can_edit: r.can_edit === true,
   };
 }
+const BASELINE_LIST_STATES: BaselineListState[] = ["no_site", "not_needed", "none", "draft", "sealed"];
+/** Неизвестное или пустое состояние среза читается как «не нужен»: в списке это только подсказка, стоп держит сервер. */
+export function normalizeClientBaseline(raw: unknown): AdminClientBaseline {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const state = BASELINE_LIST_STATES.includes(o.state as BaselineListState) ? (o.state as BaselineListState) : "not_needed";
+  return { state, waiting: countOr0(o.waiting) };
+}
+
+const BASELINE_SOURCES: BaselineSource[] = ["indexing", "search", "goals", "speed"];
+const strMap = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) if (typeof x === "string") out[k] = x;
+  return out;
+};
+
+export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
+  const r = asObj(raw);
+  if (r.state !== "none" && r.state !== "draft" && r.state !== "sealed") throw new ApiRequestError("bad_response", 502);
+  const hints: AdminBaseline["hints"] = {};
+  const rh = r.hints && typeof r.hints === "object" ? (r.hints as Record<string, unknown>) : {};
+  for (const s of BASELINE_SOURCES) {
+    if (!rh[s] || typeof rh[s] !== "object") continue;
+    const h = rh[s] as Record<string, unknown>;
+    hints[s] = { title: str(h.title, s), origin: str(h.origin), origin_title: str(h.origin_title), subject: strOrNull(h.subject), record_subject: str(h.record_subject), suggest: strOrNull(h.suggest), metrics: strMap(h.metrics) };
+  }
+  const control = r.control && typeof r.control === "object" ? (r.control as Record<string, unknown>) : {};
+  const items = Array.isArray(r.items) ? r.items : [];
+  return {
+    state: r.state,
+    site_url_now: strOrNull(r.site_url_now),
+    changed: r.changed === true,
+    gate: strOrNull(r.gate),
+    missing: (Array.isArray(r.missing) ? r.missing : []).filter((x): x is BaselineSource => BASELINE_SOURCES.includes(x as BaselineSource)),
+    all_unavailable: r.all_unavailable === true,
+    late: r.late === true,
+    sealed_at: strOrNull(r.sealed_at),
+    created_at: strOrNull(r.created_at),
+    control: { url: strOrNull(control.url), reason: strOrNull(control.reason) },
+    other_site_baselines: countOr0(r.other_site_baselines),
+    waiting: countOr0(r.waiting),
+    items: items
+      .map((x) => asObj(x))
+      .filter((o) => BASELINE_SOURCES.includes(o.source as BaselineSource))
+      .map((o): BaselineItem => {
+        const data: Record<string, number | null> = {};
+        if (o.data && typeof o.data === "object") {
+          for (const [k, v] of Object.entries(o.data)) data[k] = typeof v === "number" && Number.isFinite(v) ? v : null;
+        }
+        return {
+          id: str(o.id),
+          source: o.source as BaselineSource,
+          origin: str(o.origin),
+          status: o.status === "ok" ? "ok" : "unavailable",
+          reason: strOrNull(o.reason),
+          subject: str(o.subject),
+          region: strOrNull(o.region),
+          query: strOrNull(o.query),
+          device: strOrNull(o.device),
+          method: str(o.method),
+          target_version: strOrNull(o.target_version),
+          data: o.data && typeof o.data === "object" ? data : null,
+          period_from: strOrNull(o.period_from),
+          period_to: strOrNull(o.period_to),
+          captured_at: str(o.captured_at),
+          recorded_at: str(o.recorded_at),
+        };
+      }),
+    hints,
+    reasons: strMap(r.reasons),
+    control_reasons: strMap(r.control_reasons),
+    result: r.result,
+  };
+}
+
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
@@ -656,6 +735,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
         yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+        baseline: normalizeClientBaseline(o.baseline),
         publishing_paused: o.publishing_paused
           ? {
               at: str(asObj(o.publishing_paused).at),
@@ -1736,6 +1816,24 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`)),
+    startClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`, {})),
+    captureClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/capture`, {})),
+    addClientBaselineNoData: async (clientId: string, source: BaselineSource, origin: string, subject: string, reason: string) =>
+      normalizeAdminBaseline(
+        await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/items`, {
+          source,
+          origin,
+          subject,
+          reason,
+          status: "unavailable",
+          method: "manual",
+          captured_at: new Date().toISOString(),
+        }),
+      ),
+    setClientBaselineControl: async (clientId: string, body: { control_url: string } | { control_reason: string }) =>
+      normalizeAdminBaseline(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/control`, body)),
+    sealClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/seal`)),
     getClientStrategyTopics: async (clientId: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>

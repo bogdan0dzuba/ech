@@ -1009,6 +1009,69 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
+  baseline: AdminClientBaseline;
+}
+/** no_site: адреса нет; not_needed: сайт уже менялся нашей стороной, стоп не ставится; none, draft, sealed: срез текущего адреса. */
+export type BaselineListState = "no_site" | "not_needed" | "none" | "draft" | "sealed";
+export interface AdminClientBaseline {
+  state: BaselineListState;
+  /** Строки сайта с согласованной статьей, которые стоят из-за среза (0, если срез не мешает). */
+  waiting: number;
+}
+export type BaselineSource = "indexing" | "search" | "goals" | "speed";
+export interface BaselineItem {
+  id: string;
+  source: BaselineSource;
+  origin: string;
+  status: "ok" | "unavailable";
+  reason: string | null;
+  subject: string;
+  region: string | null;
+  query: string | null;
+  device: string | null;
+  method: string;
+  target_version: string | null;
+  data: Record<string, number | null> | null;
+  period_from: string | null;
+  period_to: string | null;
+  captured_at: string;
+  recorded_at: string;
+}
+export interface BaselineHint {
+  title: string;
+  origin: string;
+  origin_title: string;
+  /** Объект, выбранный в кабинете (сайт Вебмастера, счетчик, адрес); null: не выбран. */
+  subject: string | null;
+  /** С каким объектом записывать «нет данных». */
+  record_subject: string;
+  /** Предложенная причина «нет данных»; выбирает человек (решение 85). */
+  suggest: string | null;
+  /** Подписи чисел источника из каталога «Здоровья сайта». */
+  metrics: Record<string, string>;
+}
+/** Исходный срез клиента в админке (GET /api/admin/clients/{id}/baseline, решение 85, Issue #625). */
+export interface AdminBaseline {
+  state: "none" | "draft" | "sealed";
+  site_url_now: string | null;
+  changed: boolean;
+  /** null: публикация на сайт может идти; baseline_missing или baseline_unsealed: первая статья стоит. */
+  gate: string | null;
+  missing: BaselineSource[];
+  all_unavailable: boolean;
+  late: boolean;
+  sealed_at: string | null;
+  created_at: string | null;
+  control: { url: string | null; reason: string | null };
+  other_site_baselines: number;
+  waiting: number;
+  items: BaselineItem[];
+  hints: Partial<Record<BaselineSource, BaselineHint>>;
+  reasons: Record<string, string>;
+  control_reasons: Record<string, string>;
+  /** Итог последнего действия: у capture {источник: added или код пропуска}. */
+  result?: unknown;
 }
 export interface PublishingState {
   site: { url: string; engine: string } | null;
@@ -1896,6 +1959,18 @@ export interface Api {
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
   /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
+  /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
+  getClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline: начать срез (черновик) текущего адреса сайта. 409 exists, already_changed, site_missing. */
+  startClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/capture: копия свежих чисел «Здоровья сайта»; result по источнику added или причина пропуска. */
+  captureClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/items: запись «нет данных» с причиной из закрытого списка. */
+  addClientBaselineNoData(clientId: string, source: BaselineSource, origin: string, subject: string, reason: string): Promise<AdminBaseline>;
+  /** PUT .../baseline/control: контрольная страница того же сайта либо причина ее отсутствия. */
+  setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline>;
+  /** POST .../baseline/seal: печать; после нее срез неизменен. 409 incomplete, control_missing, already_changed. */
+  sealClientBaseline(clientId: string): Promise<AdminBaseline>;
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;

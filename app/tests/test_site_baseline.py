@@ -16,6 +16,7 @@ from test_publisher import (
     FakeClock,
     Platform,
     Source,
+    imp,
     make_client,
     new_article,
     pub,
@@ -324,8 +325,11 @@ def test_capture_skips_missing_stale_and_foreign_subject(db, draft):
     sh.record(db, cid, "goals", sh.subject_of("goals", site), numbers("goals"), period_from=ago(days=31),
               period_to=ago(days=2))
     out = sb.capture_projection(db, cid, u)
-    assert out == {"indexing": "added", "search": "subject_changed", "goals": "target_version_required",
-                   "speed": "stale"}
+    assert out == {"indexing": "added", "search": "subject_changed", "goals": "added", "speed": "stale"}
+    view = sb.view(db, cid)
+    goals = next(i for i in view["items"] if i["source"] == "goals")
+    # версия целей по умолчанию (Issue #625): счетчик и набор целей-заявок, без ввода человеком
+    assert goals["target_version"] in ("metrika-114964106-leads-12345", "metrika-114964106-visits")
     other = site_client(db, "drugoy")
     sb.create(db, other, u)
     assert sb.capture_projection(db, other, u) == {s: "no_data" for s in sb.REQUIRED_SOURCES}
@@ -583,3 +587,109 @@ def test_no_data_with_dimensions_replaces_the_same_numbers_and_google_subjects_a
     p = item(db, cid, u, "search", origin="google_search_console", subject="https://srez.ru/")
     ids = {i.id for i in sb.effective_items(db, b) if i.origin == "google_search_console"}
     assert ids == {a.id, p.id}
+
+
+# ---------- экран среза в админке (Issue #625) ----------
+
+def test_default_target_version_follows_counter_and_lead_set(db):
+    site = Site(url="https://a.ru", metrika_counter_id=7)
+    assert sb.default_target_version(site, {"leads": 3, "leads_set": 99}) == "metrika-7-leads-99"
+    assert sb.default_target_version(site, {"leads": None}) == "metrika-7-visits"
+    assert sb.default_target_version(site, {"leads_set": True}) == "metrika-7-visits"  # bool не отпечаток
+    assert sb.default_target_version(site, None) == "metrika-7-visits"
+    assert sb.TARGET_VERSION.fullmatch("metrika-%d-leads-%d" % (2**63 - 1, 2**32))  # длина и символы проходят
+    site.metrika_counter_id = None
+    assert sb.default_target_version(site, {"leads_set": 99}) is None
+
+
+def test_capture_keeps_explicit_target_version(db, draft):
+    cid, u = draft
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record(db, cid, "goals", sh.subject_of("goals", site), numbers("goals"), period_from=ago(days=31),
+              period_to=ago(days=2))
+    assert sb.capture_projection(db, cid, u, "ruchnaya:v2")["goals"] == "added"
+    assert [i["target_version"] for i in sb.view(db, cid)["items"]] == ["ruchnaya:v2"]
+
+
+def test_view_hints_and_waiting(db):
+    u = admin_user(db)
+    cid = site_client(db, metrika_counter_id=None)
+    v = sb.view(db, cid)
+    assert v["site_url_now"] == "https://srez.ru" and v["waiting"] == 0
+    goals = dict(v["hints"]["goals"])
+    assert goals.pop("metrics")["visits"]  # подписи чисел из каталога «Здоровья сайта»
+    assert goals == {"title": "Цели и визиты", "origin": "yandex_metrika", "origin_title": "Яндекс Метрика",
+                     "subject": None, "record_subject": "https://srez.ru", "suggest": "not_connected"}
+    assert v["hints"]["indexing"]["suggest"] is None and v["hints"]["indexing"]["subject"] == "https:srez.ru:443"
+    assert set(v["reasons"]) == set(sb.REASONS) and set(v["control_reasons"]) == set(sb.CONTROL_REASONS)
+    new_article(db, cid)
+    imp(db, cid, "vtoraya")  # не согласована: не ждет
+    assert sb.view(db, cid)["waiting"] == 1
+    assert sb.list_states(db, [cid])[cid] == {"state": "none", "waiting": 1}
+    sb.create(db, cid, u, control_reason="no_suitable_page")
+    for source in sb.REQUIRED_SOURCES:
+        item(db, cid, u, source, status="unavailable", reason="not_connected", data=None, region=None, query=None,
+             device=None, target_version=None, period_from=None, period_to=None, subject="https://srez.ru")
+    db.commit()
+    assert sb.list_states(db, [cid])[cid] == {"state": "draft", "waiting": 1}
+    sb.seal(db, cid, u)
+    db.commit()
+    assert sb.view(db, cid)["waiting"] == 0  # срез больше не мешает: ждать нечего
+    assert sb.list_states(db, [cid])[cid] == {"state": "sealed", "waiting": 0}
+
+
+def test_list_states_no_site_changed_and_moved(db):
+    u = admin_user(db)
+    a = site_client(db, "aaa")
+    b = site_client(db, "bbb")
+    pub(db, new_article(db, b)).status = "published"
+    db.commit()
+    c = site_client(db, "ccc")
+    db.delete(db.scalar(select(Site).where(Site.client_id == c)))
+    db.commit()
+    sb.create(db, a, u, control_reason="single_page_site")
+    for source in sb.REQUIRED_SOURCES:
+        item(db, a, u, source)
+    sb.seal(db, a, u)
+    db.commit()
+    assert sb.list_states(db, [a, b, c]) == {a: {"state": "sealed", "waiting": 0},
+                                              b: {"state": "not_needed", "waiting": 0},
+                                              c: {"state": "no_site", "waiting": 0}}
+    site = db.scalar(select(Site).where(Site.client_id == a))
+    site.url = "https://novyi.ru"  # переезд: срез прежнего адреса текущий не открывает
+    db.commit()
+    assert sb.list_states(db, [a])[a]["state"] == "none"
+    assert sb.list_states(db, []) == {}
+
+
+def test_admin_clients_list_carries_baseline_state(web, db, gw, monkeypatch):
+    cid = site_client(db)
+    new_article(db, cid)
+    b = boss(web, monkeypatch)
+    rows = {r["id"]: r for r in b.get("/api/admin/clients").json()["items"]}
+    assert rows[str(cid)]["baseline"] == {"state": "none", "waiting": 1}
+
+
+def test_admin_screen_flow_start_capture_no_data_seal(web, db, gw, monkeypatch):
+    """Путь экрана: начать срез, взять числа, записать «нет данных» по остальным, контрольная страница, печать;
+    после этого стоп первой статьи снят (повторный E2E, Issue #625)."""
+    cid = site_client(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record(db, cid, "indexing", sh.subject_of("indexing", site), numbers("indexing"))
+    db.commit()
+    new_article(db, cid)
+    b = boss(web, monkeypatch)
+    url = "/api/admin/clients/%s/baseline" % cid
+    v = b.post(url, json={}, headers=H).json()
+    assert v["state"] == "draft" and v["gate"] == "baseline_unsealed" and v["waiting"] == 1
+    v = b.post(url + "/capture", json={}, headers=H).json()
+    assert v["result"] == {"indexing": "added", "search": "no_data", "goals": "no_data", "speed": "no_data"}
+    for source in v["missing"]:
+        h = v["hints"][source]
+        v = b.post(url + "/items", json={"source": source, "origin": h["origin"], "status": "unavailable",
+                                         "reason": "provider_no_history", "subject": h["record_subject"],
+                                         "captured_at": now().isoformat()}, headers=H).json()
+    assert v["missing"] == [] and not v["all_unavailable"]
+    v = b.put(url + "/control", json={"control_url": "https://srez.ru/kontakty"}, headers=H).json()
+    v = b.post(url + "/seal", headers=H).json()
+    assert v["state"] == "sealed" and v["gate"] is None and v["waiting"] == 0

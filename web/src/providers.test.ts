@@ -93,28 +93,28 @@ describe("Таблица провайдеров домена (#498)", () => {
     for (const id of PROVIDER_IDS) for (const v of PROVIDERS[id].variants) for (const s of v.steps) expect(s).not.toMatch(/таблиц|вернитесь|в кабинет Echo/i);
   });
 
-  it("режимы шагов: полный отсылает к таблице, обзорный нет", () => {
+  it("режимы шагов: полный отсылает к шагу 2 карточки, обзорный нет", () => {
     for (const id of PROVIDER_IDS) {
       for (const v of PROVIDERS[id].variants) {
         for (const s of v.steps) {
-          expect(resolveStep(s, "preview")).not.toMatch(/таблиц|вернитесь|\{v\}|\{each\}/i);
+          expect(resolveStep(s, "preview")).not.toMatch(/таблиц|шага 2|вернитесь|\{v\}|\{each\}/i);
           expect(resolveStep(s, "full")).not.toMatch(/\{v\}|\{each\}/);
         }
       }
     }
-    expect(resolveStep("Значения {v}.", "full")).toContain("таблицы с записями для блога");
+    expect(resolveStep("Значения {v}.", "full")).toContain("из шага 2");
     expect(resolveStep("Значения {v}.", "preview")).toContain("покажет кабинет Echo AI на шаге блога");
   });
 
   it("вступление полного режима: две записи с разными именами, одна запись, число неизвестно", () => {
-    expect(recordsIntro(2)).toContain("Добавьте две записи (имена у них разные), значения берите из таблицы");
-    expect(recordsIntro(1)).toBe("Добавьте запись, значения берите из таблицы.");
-    expect(recordsIntro(undefined)).toContain("каждую запись из таблицы");
+    expect(recordsIntro(2)).toContain("Нужны две записи (имена у них разные), значения берите из шага 2");
+    expect(recordsIntro(1)).toBe("Нужна одна запись, значения берите из шага 2.");
+    expect(recordsIntro(undefined)).toContain("каждую запись из шага 2");
     expect(recordsIntro(1)).not.toContain("две");
   });
 
-  it("метка {each}: каждая запись из таблицы или каждая запись, которую покажет кабинет", () => {
-    expect(resolveStep("Повторите для {each}.", "full")).toContain("каждой записи из таблицы");
+  it("метка {each}: каждая запись из шага 2 или каждая запись, которую покажет кабинет", () => {
+    expect(resolveStep("Повторите для {each}.", "full")).toContain("каждой записи из шага 2");
     expect(resolveStep("Повторите для {each}.", "preview")).toContain("каждой записи, которую покажет кабинет");
     expect(resolveStep("Повторите для {each}.", "preview")).not.toContain("{each}");
   });

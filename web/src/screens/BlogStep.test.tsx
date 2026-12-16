@@ -102,9 +102,10 @@ describe("шаг «Доступ» у сайта не на WordPress", () => {
     await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
   });
 
-  it("число записей названо без обещания одной: «одну или две», пока флаг CNAME выключен", async () => {
+  it("вступление шага не обещает число записей: сколько их, говорит карточка блога", async () => {
     await show(meWith("tilda"), "/connect?step=access");
-    expect(await screen.findByText(/Добавляете одну или две записи/)).toBeTruthy();
+    await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
+    expect(screen.queryByText(/Добавляете одну или две записи/)).toBeNull();
     expect(screen.queryByText(/одну запись \(иногда две\)/)).toBeNull();
   });
 

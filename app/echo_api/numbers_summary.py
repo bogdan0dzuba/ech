@@ -42,7 +42,7 @@ INTERNAL_SITES = {"lida-ai.ru": "lida", "echo-ai.tech": "echo-ai"}
 GROUPS = (
     ("metrika", ("goals",)),
     ("webmaster", ("indexing", "search", "diagnostics", "sitemap")),
-    ("gsc", ("google_search",)),
+    ("gsc", ("google_search", "google_genai")),
     ("ga4", ("google_traffic",)),
 )
 STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})

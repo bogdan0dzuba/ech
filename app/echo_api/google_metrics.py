@@ -2,13 +2,17 @@
 
 Что собирается (раз в сутки, отдельно от сборщиков Яндекса; в site_metric два источника):
 - google_search: показы, клики, CTR (в процентах), средняя позиция из Search Console по `site.gsc_site_url`;
+- google_genai: показы, клики, CTR генеративного поиска (AI Overviews, AI Mode) из Search Console, метод
+  gsc_generative_totals (scope=generativeAi, Issue #605), тот же `site.gsc_site_url`; с google_search не складывается,
+  позиции нет;
 - google_traffic: сеансы и пользователи GA4 по `site.ga4_property_id`.
 Числа за 28 дней: Search Console до даты «сегодня минус 3 дня» (окончательные данные приходят с задержкой), GA4 до
 «вчера». Период и дата получения пишутся вместе с числами, Яндекс и Google в одно число не складываются.
 
 Правила:
 - токены берутся тем же путем, что у проверки живости (connections.access и connections.refresh, расшифровка и
-  обновление под блокировкой строки); вызовы Google только методы gsc_totals и ga4_totals (белый список, #434);
+  обновление под блокировкой строки); вызовы Google только методы gsc_totals, gsc_generative_totals и ga4_totals
+  (белый список, #434);
 - права читаются из connection.scopes: нет права на сервис, не выбран сайт или ресурс, нет подключения или оно в
   «нужно действие» это «нет данных», строка site_metric не пишется и ошибкой не считается;
 - нет строк в ответе Google = «нет данных»: ноль не пишется; пишется только отметка проверки (код no_rows, без
@@ -45,7 +49,7 @@ log = logging.getLogger("echo_api.google_metrics")
 LOCK_KEY = 335_000_335  # pg_advisory_lock: один сбор за раз (отдельно от token_health)
 RUN_DEADLINE = 10 * 60  # секунд на сбор по умолчанию; остальные клиенты в следующий суточный прогон
 PERIOD_DAYS = 28
-LAG_DAYS = {"google_search": 3, "google_traffic": 1}  # конец периода: сегодня минус столько дней
+LAG_DAYS = {"google_search": 3, "google_genai": 3, "google_traffic": 1}  # конец периода: сегодня минус столько дней
 
 
 def _period(source: str, today: date) -> tuple[date, date]:
@@ -66,6 +70,11 @@ def _fetch(api, source: str, token: str, subject: str, start: str, end: str):
         return {"impressions": total["impressions"], "clicks": total["clicks"],
                 "ctr": round(total["ctr"] * 100, 2),  # Google отдает долю, показываем проценты
                 "avg_position": round(total["avg_position"], 2)}
+    if source == "google_genai":
+        total = api.gsc_generative_totals(token, subject, start, end)
+        if total is None:
+            return None
+        return {"impressions": total["impressions"], "clicks": total["clicks"], "ctr": round(total["ctr"] * 100, 2)}
     total = api.ga4_totals(token, subject, start, end)
     return None if total is None else {"sessions": total["sessions"], "users": total["users"]}
 
@@ -81,7 +90,8 @@ def _plan(db: Session, client_id) -> tuple[dict, object] | None:
     for key in sh.GOOGLE_KEYS:
         if sh.GOOGLE_NEEDS[sh.SOURCES[key]["needs"]] not in granted:
             continue  # права нет: «нет данных», не ошибка
-        subject = {"google_search": site.gsc_site_url, "google_traffic": site.ga4_property_id}[key]
+        subject = {"google_search": site.gsc_site_url, "google_genai": site.gsc_site_url,
+                   "google_traffic": site.ga4_property_id}[key]
         if subject:
             todo[key] = subject
     return (todo, conn.id) if todo else None
@@ -96,7 +106,8 @@ def guard(db: Session, client_id, source: str, subject: str) -> bool:
     if conn is None or conn.status == "revoked":
         db.rollback()
         return False
-    column = {"google_search": Site.gsc_site_url, "google_traffic": Site.ga4_property_id}[source]
+    column = {"google_search": Site.gsc_site_url, "google_genai": Site.gsc_site_url,
+              "google_traffic": Site.ga4_property_id}[source]
     if db.scalar(select(column).where(Site.client_id == client_id)) != subject:
         db.rollback()
         return False

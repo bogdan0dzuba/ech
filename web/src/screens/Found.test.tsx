@@ -267,7 +267,7 @@ describe("BlogCard: инструкция под провайдера вмест�
     );
     await screen.findByText("159.194.252.11");
   }
-  const generic = /Откройте управление вашим доменом/;
+  const generic = /Найдите записи домена/;
 
   it("Beget: шаги провайдера, общего текста нет, кнопки «Копировать» у имени и значения", async () => {
     await open(probe({ domain: domain("beget") }));
@@ -279,12 +279,14 @@ describe("BlogCard: инструкция под провайдера вмест�
     fireEvent.click(screen.getByRole("button", { name: "Копировать значение записи A" }));
     await waitFor(() => expect(write).toHaveBeenCalledWith("159.194.252.11"));
     fireEvent.click(screen.getByRole("button", { name: "Копировать имя записи TXT" }));
+    await waitFor(() => expect(write).toHaveBeenCalledWith("_echo-blog.blog"));
+    fireEvent.click(screen.getByRole("button", { name: "Копировать полное имя записи TXT" }));
     await waitFor(() => expect(write).toHaveBeenCalledWith("_echo-blog.blog.a.ru"));
   });
 
-  it("полный режим: шаги отсылают к таблице записей", async () => {
+  it("полный режим: шаги отсылают к шагу 2 с записями", async () => {
     await open(probe({ domain: domain("beget") }));
-    expect(await screen.findByText(/Значения берите из таблицы с записями для блога/)).toBeTruthy();
+    expect(await screen.findByText(/Значения берите из шага 2 ниже/)).toBeTruthy();
     expect(screen.queryByText(/покажет кабинет Echo AI на шаге блога/)).toBeNull();
   });
 
@@ -324,19 +326,19 @@ describe("BlogCard: инструкция под провайдера вмест�
     expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
   });
 
-  it("полный режим: явно две записи с разными именами, шаги Beget повторяются для каждой записи из таблицы", async () => {
+  it("полный режим: явно две записи с разными именами, шаги Beget повторяются для каждой записи из шага 2", async () => {
     await open(probe({ domain: domain("beget") }));
-    expect(await screen.findByText("Добавьте две записи (имена у них разные), значения берите из таблицы. Шаги ниже повторите для каждой записи из таблицы.")).toBeTruthy();
-    expect(screen.getByText(/Повторите два предыдущих шага для каждой записи из таблицы \(имена у них разные\)/)).toBeTruthy();
+    expect(await screen.findByText("Нужны две записи (имена у них разные), значения берите из шага 2. Действия ниже повторите для каждой записи.")).toBeTruthy();
+    expect(screen.getByText(/Повторите два предыдущих шага для каждой записи из шага 2 \(имена у них разные\)/)).toBeTruthy();
     expect(screen.getByText(/Для имени записи нужна своя подзона/)).toBeTruthy();
   });
 
   it("полный режим у Timeweb (хостинг): поддомен из имени записи и повтор для каждой записи", async () => {
     await open(probe({ domain: domain("timeweb") }));
     await userEvent.click(await screen.findByRole("radio", { name: "Хостинг Timeweb" }));
-    expect(screen.getByText("Добавьте две записи (имена у них разные), значения берите из таблицы. Шаги ниже повторите для каждой записи из таблицы.")).toBeTruthy();
+    expect(screen.getByText("Нужны две записи (имена у них разные), значения берите из шага 2. Действия ниже повторите для каждой записи.")).toBeTruthy();
     expect(screen.getByText(/выберите поддомен из имени записи/)).toBeTruthy();
-    expect(screen.getByText(/Нажмите «Сохранить» и повторите для каждой записи из таблицы/)).toBeTruthy();
+    expect(screen.getByText(/Нажмите «Сохранить» и повторите для каждой записи из шага 2/)).toBeTruthy();
   });
 
   it("сайт на адресе платформы без пробы: баннер и нет формы, платформу видно по адресу сайта", async () => {

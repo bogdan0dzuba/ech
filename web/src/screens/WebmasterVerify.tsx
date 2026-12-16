@@ -3,6 +3,9 @@ import { useApi } from "../api/context";
 import type { WebmasterMethod, WebmasterState, WebmasterStatus } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { webmasterAiTask } from "../dnsGuide";
+import { CopyForAi } from "./CopyForAi";
+import { CopyButton } from "./ProviderGuide";
 
 const STATE_TEXT: Record<WebmasterState, { label: string; tone?: "ok" | "warn" | "crit" }> = {
   not_started: { label: "Сайт еще не подтвержден в Вебмастере", tone: "warn" },
@@ -18,11 +21,16 @@ const METHODS: { id: WebmasterMethod; label: string }[] = [
   { id: "DNS", label: "Запись у компании, где управляется домен" },
 ];
 
-function Code({ children }: { children: string }) {
+function Code({ children, what }: { children: string; what: string }) {
   return (
-    <pre className="mono small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 }}>
-      {children}
-    </pre>
+    <div className="stack" style={{ gap: 6 }}>
+      <pre className="mono small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 }}>
+        {children}
+      </pre>
+      <div>
+        <CopyButton value={children} what={what} />
+      </div>
+    </div>
   );
 }
 
@@ -33,7 +41,7 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
     return (
       <div className="stack small">
         <span>Добавьте {i.META_TAG.where}:</span>
-        <Code>{i.META_TAG.code}</Code>
+        <Code what="код метатега">{i.META_TAG.code}</Code>
       </div>
     );
   if (method === "HTML_FILE" && i.HTML_FILE)
@@ -42,7 +50,7 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
         <span>
           Создайте файл <b className="mono">{i.HTML_FILE.file_name}</b> {i.HTML_FILE.where} (он должен открываться по адресу {i.HTML_FILE.url}) с содержимым:
         </span>
-        <Code>{i.HTML_FILE.content}</Code>
+        <Code what="содержимое файла">{i.HTML_FILE.content}</Code>
       </div>
     );
   if (method === "DNS" && i.DNS)
@@ -51,7 +59,7 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
         <span>
           Добавьте там, где управляется ваш домен: {i.DNS.where}, тип записи {i.DNS.record_type}, значение:
         </span>
-        <Code>{i.DNS.value}</Code>
+        <Code what="значение записи">{i.DNS.value}</Code>
         <span className="muted">Изменения доходят до суток.</span>
       </div>
     );
@@ -103,6 +111,7 @@ export function WebmasterVerify({ onVerified }: { onVerified: () => void }) {
   if (!st) return <LoadingBlock rows={1} label="Читаем состояние подтверждения" />;
 
   const state = st.state ? STATE_TEXT[st.state] : null;
+  const aiText = webmasterAiTask(st, method);
   return (
     <section className="stack" aria-label="Подтверждение прав в Вебмастере">
       <div className="row-between">
@@ -142,6 +151,11 @@ export function WebmasterVerify({ onVerified }: { onVerified: () => void }) {
                 ))}
               </fieldset>
               <Instruction st={st} method={method} />
+              {aiText && (
+                <CopyForAi text={aiText}>
+                  Не хотите разбираться сами? Скопируйте готовое задание для выбранного способа и отправьте его ИИ-ассистенту или тому, кто ведет ваш сайт. Пароли и доступ к Яндексу в нем не нужны.
+                </CopyForAi>
+              )}
               <div className="row">
                 <button className="btn primary" disabled={busy !== null} onClick={() => void run("verify", () => api.webmasterVerify(method))}>
                   {busy === "verify" ? "Запускаем…" : "Я разместил, проверить"}

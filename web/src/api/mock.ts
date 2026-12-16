@@ -462,6 +462,7 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
         miss("goals", "Цели и визиты", "Яндекс Метрика"),
         miss("google_search", "Показы и клики в Google", "Google Search Console"),
+        miss("google_genai", "Показы и клики в генеративном поиске Google", "Google Search Console, генеративный поиск"),
         miss("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4"),
         miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
       ],
@@ -473,12 +474,12 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
   // Google как у сервера (site_health._google_gate): отдельные источники, нет подключения, права или выбора это «нет данных»
-  const googleSrc = (key: string, title: string, origin: string, scope: string, selected: string | null | undefined, notSelected: string, items: ReturnType<typeof item>[]) => {
+  const googleSrc = (key: string, title: string, origin: string, scope: string, selected: string | null | undefined, notSelected: string, items: ReturnType<typeof item>[], note: string | null = null) => {
     if (!googleConn || googleConn.status === "revoked" || googleConn.status === "not_connected") return src(key, title, origin, "no_data", { reason: "google_not_connected" });
     if (googleConn.status === "action_required") return src(key, title, origin, "action_required", { reason: `google_${googleConn.reason ?? "unknown"}`, observed_at: googleConn.checked_at ?? null });
     if (!googleConn.scopes.includes(scope)) return src(key, title, origin, "no_data", { reason: "google_scope_not_granted" });
     if (!selected) return src(key, title, origin, "no_data", { reason: notSelected });
-    return src(key, title, origin, "ok", { observed_at: "2026-12-14T03:00:00Z", period: { from: "2026-11-16T00:00:00Z", to: "2026-12-11T00:00:00Z" }, items });
+    return src(key, title, origin, "ok", { observed_at: "2026-12-14T03:00:00Z", period: { from: "2026-11-16T00:00:00Z", to: "2026-12-11T00:00:00Z" }, items, note });
   };
   return {
     generated_at: gen,
@@ -533,6 +534,10 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
       googleSrc("google_search", "Показы и клики в Google", "Google Search Console", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
         item("impressions", "Показы", 2300, "шт."), item("clicks", "Клики", 61, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.65, "%"), item("avg_position", "Средняя позиция по данным Search Console", 14.2),
       ]),
+      // как у сервера: отдельный замер, без средней позиции, с общими показателями Google не складывается
+      googleSrc("google_genai", "Показы и клики в генеративном поиске Google", "Google Search Console, генеративный поиск", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
+        item("impressions", "Показы в генеративном поиске", 180, "шт."), item("clicks", "Клики из генеративного поиска", 5, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.78, "%"),
+      ], "Отдельный замер генеративного поиска Google: с показами и кликами поиска выше он не складывается. Средней позиции и разреза по запросам Google в этом режиме не дает."),
       googleSrc("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4", GA4_SCOPE, site.ga4_property_id, "ga4_not_selected", [
         item("sessions", "Сеансы (визиты) на сайт, все источники", 410, "шт."), item("users", "Пользователи", 352, "шт."),
       ]),

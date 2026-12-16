@@ -59,6 +59,14 @@ jobs:
                   print('%s: %s' % (f, str(e).splitlines()[0] if str(e) else 'ошибка YAML')); bad += 1
           sys.exit(1 if bad else 0)
           PY
+      - name: Секреты только в защищенных окружениях, выкат только коммитов main (Issue 617)
+        # Обязательная проверка (backend): задание с секретами объявляет окружение с правилом «только main»
+        # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
+        working-directory: .
+        run: |
+          (cd scripts && python3 -m unittest test_check_workflow_secrets)
+          python3 -I scripts/check_workflow_secrets.py
+          scripts/test-wait-checks.sh
       - name: Установить зависимости
         run: python -m pip install --require-hashes -r requirements.lock
       - name: Проверить код

@@ -295,6 +295,11 @@ class Site(Base):
     # Google (Issue #332, миграция 0040): выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4
     gsc_site_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     ga4_property_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # цели Метрики, которые клиент считает заявками (Issue #603, решение 138 предв., миграция 0051): номера целей и
+    # счетчик, для которого выбор сделан. Выбор действует, только пока lead_goals_counter = metrika_counter_id;
+    # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
+    lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    lead_goals_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -1489,7 +1494,7 @@ class ArticleResult(Base):
 
 
 class ServicePlan(Base):
-    """Справочник тарифов (Issue #601, B14.5, решение 142 предв., миграция 0051): сколько статей в месяц и на сколько
+    """Справочник тарифов (Issue #601, B14.5, решение 143 предв., миграция 0051): сколько статей в месяц и на сколько
     месяцев. Это условия услуги, не цена: цен в кабинете клиента нет. Тариф не удаляется (active = false): на него
     ссылаются пакеты клиентов. Правка тарифа пакеты не меняет: у пакета своя копия условий. Данные компании, не
     клиента (client_id нет); клиент видит только копию условий своего пакета."""

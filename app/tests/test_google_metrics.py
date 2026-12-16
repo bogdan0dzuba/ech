@@ -424,7 +424,7 @@ def yandex_numbers(db, cid):
     sh.record(db, cid, "search", sh.subject_of("search", site),
               {"impressions": 5000, "clicks": 90, "avg_position": 11.5},
               period_from=got - timedelta(days=31), period_to=got - timedelta(days=1))
-    sh.record(db, cid, "goals", sh.subject_of("goals", site), {"visits": 700, "goal_reaches": 12},
+    sh.record(db, cid, "goals", sh.subject_of("goals", site), {"visits": 700, "visits_no_robots": 690},
               period_from=got - timedelta(days=31), period_to=got - timedelta(days=1))
 
 

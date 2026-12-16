@@ -26,6 +26,8 @@ METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
 METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
+METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # единственный фильтр отчета, который мы передаем (Issue #606, B5.26)
+METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS})
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
@@ -407,11 +409,14 @@ class YandexApi:
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("bad_response") from None
 
-    def metrika_totals(self, token, counter_id, metrics, date_from, date_to):
+    def metrika_totals(self, token, counter_id, metrics, date_from, date_to, filters=None):
         """GET /stat/v1/data без группировок: итоги за даты date_from..date_to включительно (date, день по часовому
         поясу счетчика). metrics: ym:s:visits и ym:s:goal<номер>reaches, до METRIKA_MAX_METRICS. Возвращает
         {"values": [число или None по каждому показателю], "sampled": bool}. None = Метрика числа не дала (нет
-        данных), ноль из этого не делается. accuracy=full просит данные без выборки."""
+        данных), ноль из этого не делается. accuracy=full просит данные без выборки. filters: None или METRIKA_NO_ROBOTS
+        (визиты без роботов; другие строки фильтра не принимаются, bad_filter: фильтр из чужих данных не строим).
+        Название измерения по справочнику Метрики, на живом счетчике не проверено: отказ Метрики приходит как
+        bad_response, и вызывающий не выдает такое число за известное."""
         try:
             cid = _positive_id(counter_id)
         except ValueError:
@@ -424,8 +429,13 @@ class YandexApi:
                 raise ApiError("bad_period")
         if date_from > date_to:
             raise ApiError("bad_period")
-        query = urllib.parse.urlencode({"ids": cid, "metrics": ",".join(metrics), "date1": date_from.isoformat(),
-                                        "date2": date_to.isoformat(), "accuracy": "full"})
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        params = {"ids": cid, "metrics": ",".join(metrics), "date1": date_from.isoformat(),
+                  "date2": date_to.isoformat(), "accuracy": "full"}
+        if filters is not None:
+            params["filters"] = filters
+        query = urllib.parse.urlencode(params)
         data = self._metrika_read(token, METRIKA_STAT + "?" + query)
         totals, rows = data.get("totals"), data.get("data")
         if isinstance(totals, list) and len(totals) == len(metrics):

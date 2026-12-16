@@ -1971,7 +1971,7 @@ class SiteTrafficState(Base):
 
 
 class WeeklyReportPart(Base):
-    """Часть недельного отчета клиенту (Issue #719, B5.9, docs/WEEKLY-REPORT.md, раздел 6, решение 166 предв.,
+    """Часть недельного отчета клиенту (Issue #719, B5.9, docs/WEEKLY-REPORT.md, раздел 6, решение 744,
     миграция 0068): сохраненный снимок одной календарной недели (понедельник-воскресенье по Москве) одного проекта.
     Строка на клиента, неделю и часть. part: раздел отчета и, для Google, суффикс `_google` (header, summary_yandex,
     summary_google, traffic, articles, indexing, ai, start_yandex, start_google, notes, notes_google).

@@ -199,7 +199,7 @@ Issue #318, карта B5.9, решение 163 (номер назначен к�
 
 ## 12. Состояние реализации
 
-Задача 1 (#719) сделана: `echo_api.weekly_report`, таблица `weekly_report_part` (миграция 0068), API `GET /api/reports/weekly` и `/api/reports/weekly/{понедельник}`, вызовы сборки из `notify run` и `token_health`, команды `run` и `rebuild`, строка `report:` в `echo-ctl numbers`. Что отличается от плана или уточнено при сборке:
+Задача 1 (#719, PR 744, решение 744) сделана: `echo_api.weekly_report`, таблица `weekly_report_part` (миграция 0068), API `GET /api/reports/weekly` и `/api/reports/weekly/{понедельник}`, вызовы сборки из `notify run` и `token_health`, команды `run` и `rebuild`, строка `report:` в `echo-ctl numbers`. Что отличается от плана или уточнено при сборке:
 - Части: `header`, `summary_yandex`, `traffic`, `articles`, `indexing`, `ai`, `start_yandex`, `notes` и Google `header_google`, `summary_google`, `start_google`, `notes_google`. Недельный вклад статей (`articles.contribution`) отдает `no_data` с причиной `weekly_contribution_not_available` до #721; сигналы в ответе API: `not_available` до #720; раздел 6 (изменения страниц) до #724. `sent=-` в `echo-ctl numbers` до #722.
 - У клиента без выбранных целей-заявок источник «Цели и визиты» считается полной неделей (нет измерения заявок это «цели не выбраны», а не пропущенный день); у такой строки `leads=not_chosen` и причина изменения `leads_not_chosen`.
 - Индексация: суммы берутся из точки `indexing` не раньше чем за 3 дня до воскресенья и такой же точки прошлой недели; когорты возраста статей считаются «на дату сборки».

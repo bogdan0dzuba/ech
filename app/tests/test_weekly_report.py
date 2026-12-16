@@ -1,4 +1,4 @@
-"""Недельный отчет клиенту: ядро (Issue #719, B5.9, docs/WEEKLY-REPORT.md, решение 166 предв.).
+"""Недельный отчет клиенту: ядро (Issue #719, B5.9, docs/WEEKLY-REPORT.md, решение 744).
 Внешние сервисы не вызываются: числа кладутся в site_metric_history и site_traffic_day как их кладут сборщики."""
 from datetime import UTC, date, datetime, timedelta
 

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
 import type { MetricDaySource, MetricPeriod, MetricPeriods, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
@@ -267,7 +268,13 @@ function Indexing() {
   );
 }
 
+function SupportClosed() {
+  return <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState>;
+}
+
 export default function Analytics() {
+  const session = useSessionOptional();
+  const support = session?.state.status === "ready" && Boolean(session.state.me.support);
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
   const tab: Tab = isTab(raw) ? raw : "overview";
@@ -293,8 +300,10 @@ export default function Analytics() {
         )}
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
           {tab === "overview" && <Overview period={period} system={system} />}
-          {tab === "sources" && <Sources period={period} />}
-          {tab === "pages" && <PublishedList />}
+          {/* режим поддержки: /api/site/traffic-sources и /api/published/results вне ALLOWED_GET (app/echo_api/support.py),
+              сервер ответил бы 403; не запрашиваем и говорим прямо */}
+          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} />)}
+          {tab === "pages" && (support ? <SupportClosed /> : <PublishedList />)}
           {tab === "indexing" && <Indexing />}
         </div>
       </div>

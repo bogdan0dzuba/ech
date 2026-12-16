@@ -5,6 +5,8 @@ import { ApiProvider } from "../api/context";
 import { demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
+import { SessionProvider, useSession } from "../auth/session";
+import type { Me } from "../api/types";
 
 const st = (over: Partial<MockAnalyticsState> = {}): MockAnalyticsState => ({ scenario: "connected", site: {} as Site, connection: "connected", google: null, ...over });
 
@@ -151,5 +153,38 @@ describe("Аналитика", () => {
   it("страницы и статьи: пустой список", async () => {
     show({ path: "/analytics?tab=pages" });
     expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
+  });
+});
+
+// как в приложении: экран монтируется только после ответа /api/me (RequireAuth)
+function WhenReady() {
+  return useSession().state.status === "ready" ? <Analytics /> : null;
+}
+
+describe("Аналитика в режиме поддержки", () => {
+  it("источники визитов и результаты статей не запрашиваются (вне ALLOWED_GET), сказано словами", async () => {
+    const who = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" },
+      platform_role: "admin",
+      support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+    } as unknown as Me;
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn() };
+    for (const tab of ["sources", "pages"]) {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
+          <ApiProvider api={api as unknown as Api}>
+            <SessionProvider>
+              <WhenReady />
+            </SessionProvider>
+          </ApiProvider>
+        </MemoryRouter>,
+      );
+      await screen.findByText("В режиме поддержки не показываются");
+      unmount();
+    }
+    expect(api.getTrafficSources).not.toHaveBeenCalled();
+    expect(api.listPublishedResults).not.toHaveBeenCalled();
+    expect(api.listPublished).not.toHaveBeenCalled();
   });
 });

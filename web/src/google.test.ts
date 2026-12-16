@@ -156,8 +156,8 @@ describe("набор прав сервера (google_offered)", () => {
 });
 
 describe("GOOGLE_NOW", () => {
-  it("числа выводятся в «Здоровье сайта» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
-    expect(GOOGLE_NOW).toContain("«Здоровье сайта»");
+  it("числа выводятся на «Главной» и в «Аналитике» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
+    expect(GOOGLE_NOW).toContain("«Аналитике»");
     expect(GOOGLE_NOW).toContain("раз в сутки");
     expect(GOOGLE_NOW).toContain("не обещаем");
     expect(GOOGLE_NOW).not.toMatch(/пока не выводятся|сохраняет доступ/);

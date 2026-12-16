@@ -20,7 +20,9 @@ export const scenarios = {
     await noYo("обзор");
     // готовый шаг входа на Главной не повторяется (решение 134): кто вошел, видно в кнопке аккаунта
     check(await page.locator(".side .acct").getByText("ivan.petrov").isVisible() || (await page.locator(".burger").isVisible()), "вход виден в кнопке аккаунта");
-    check((await page.getByText("Нет данных").count()) >= 1, "бриф: нет данных, а не пусто");
+    // пока ответ о брифе в пути, шаг не мелькает «Нет данных» (B14.11); после ответа на месте с понятным действием
+    await page.locator('[data-step="brief"]').waitFor();
+    check(await page.locator('[data-step="brief"]').getByText(/Расскажите о компании/).isVisible(), "бриф: шаг с действием, а не пусто");
     await shot("2-home-fresh");
     await go("/settings");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();

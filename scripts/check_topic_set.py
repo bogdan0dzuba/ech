@@ -10,14 +10,15 @@
 `POST /api/admin/clients/{id}/strategy-topics` (`app/echo_api/strategy.py::validate_topic_set`), brief_sha сверяется с
 sha256 файла brief-public.md (сервер сверяет с текущим облачным брифом). Сверх сервера: набор треда только `source:
 model`, и в запросе и активе не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
-Замечания (код выхода 0) предсказывают решение правил сервера: дубль внутри набора, близкие темы, нет актива, похожая
-своя страница. Решает все равно сервер при сборке стратегии, а не скрипт.
+Замечания (код выхода 0) предсказывают решение правил сервера: дубль внутри набора, близкие темы, нет актива или он
+короче 10 знаков, похожая своя страница или статья (заголовки статей из каталогов месяцев входа), нет списка страниц. Решает все равно сервер при сборке стратегии, а не скрипт.
 
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +26,9 @@ APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
 from echo_api import pii, query_norm  # noqa: E402
 from echo_api import strategy as st  # noqa: E402
+
+ASSET_MIN = 10  # как generation_input.ASSET_MIN: короче выгрузка для генерации тему пропустит (тест сверяет)
+MONTH_RE = re.compile(r"\d{4}-\d{2}")
 
 CODES = {
     "bad_body": "неверный формат набора: разрешены только поля source, generator, brief_sha, topics",
@@ -60,7 +64,30 @@ def read_pages(path: Path) -> list:
     return out
 
 
-def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False) -> tuple[list, list, dict | None]:
+def read_articles(cdir: Path) -> list:
+    """Свои статьи клиента: [(путь, title)] из front matter файлов каталогов месяцев content/<slug>/<ГГГГ-ММ>/*.md
+    (варианты каналов не берутся: у них тот же заголовок темы). Сервер сравнивает темы и с ними (strategy._own_pages)."""
+    out = []
+    if not cdir.is_dir():
+        return out
+    for month in sorted(d for d in cdir.iterdir() if d.is_dir() and MONTH_RE.fullmatch(d.name)):
+        for f in sorted(month.glob("*.md")):
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            if not lines or lines[0].strip() != "---":
+                continue
+            for line in lines[1:]:
+                if line.strip() == "---":
+                    break
+                if line.startswith("title:"):
+                    title = line[len("title:"):].strip().strip("\"'")
+                    if title:
+                        out.append(("%s/%s" % (month.name, f.name), title))
+                    break
+    return out
+
+
+def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
+          articles: list = ()) -> tuple[list, list, dict | None]:
     """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст)."""
     if len(body_bytes) > st.MAX_BYTES * 2:  # как маршрут загрузки: тело больше 512 КБ не разбирается
         return [(None, None, CODES["too_large"])], [], None
@@ -80,12 +107,19 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         errors.append((None, "brief_sha", CODES["no_brief"]))
     elif clean["brief_sha"] != hashlib.sha256(brief).hexdigest():
         errors.append((None, "brief_sha", CODES["brief_mismatch"]))
+    if not pages:  # strategy._decide: page_status none
+        notes.append((None, None, "списка страниц сайта нет: сервер поставит каждой теме «нужна проверка»; сначала "
+                                  "нужен запуск плана оптимизации и новый вход"))
     page_keys = []
     for url, title, h1 in pages:
         for text in (title, h1):
             stems = st.stemset(text)
             if stems:
-                page_keys.append((url, stems))
+                page_keys.append(("страницу " + url, stems))
+    for path, title in articles:
+        stems = st.stemset(title)
+        if stems:
+            page_keys.append(("статью %s «%s»" % (path, title), stems))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
         found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)))
@@ -105,10 +139,12 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         kept.append((i, stems))
         page = next((u for u, s in page_keys if st._similar(stems, s)), None)
         if page is not None:
-            notes.append((i, "query", "похожа на свою страницу %s: сервер поставит «обновление», «нужна проверка» "
+            notes.append((i, "query", "похожа на свою %s: сервер поставит «обновление», «нужна проверка» "
                                       "или отказ, новой статьи не будет" % page))
         if not t["asset"]:
             notes.append((i, "asset", "нет своего актива (таблица, расчет, шаблон): сервер поставит отказ"))
+        elif len(t["asset"]) < ASSET_MIN:
+            notes.append((i, "asset", "актив короче %d знаков: выгрузка для генерации тему пропустит" % ASSET_MIN))
     return errors, notes, clean
 
 
@@ -126,7 +162,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     brief_path = args.input / "brief-public.md"
     brief = brief_path.read_bytes() if brief_path.is_file() else None
-    errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual)
+    errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual,
+                                 read_articles(args.input))
     for e in errors:
         print(_line("ошибка", e))
     for n in notes:

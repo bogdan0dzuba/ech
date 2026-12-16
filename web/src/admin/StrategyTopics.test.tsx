@@ -103,7 +103,7 @@ describe("Набор тем стратегии (админка)", () => {
 
   describe("Выгрузить вход для набора тем (Issue #516)", () => {
     beforeEach(() => vi.restoreAllMocks());
-    const input = { slug: "shop-ru", blocked: null, brief: { ready: true, approved: true, full_sha: "b".repeat(64) }, pages: 3 };
+    const input = { slug: "shop-ru", blocked: null, brief: { ready: true, approved: true, full_sha: "b".repeat(64), deletion_pending: false }, pages: 3 };
 
     it("кнопка показывает состав архива, архив уходит с brief_sha просмотра", async () => {
       const save = vi.spyOn(ledger, "saveBlob").mockImplementation(() => {});
@@ -137,11 +137,11 @@ describe("Набор тем стратегии (админка)", () => {
 
     it("тексты отказов и нормализация ответа", () => {
       expect(topicsInputErrorText(new ApiRequestError("slug_random", 409))).toContain("переименуйте");
-      expect(topicsInputErrorText(new ApiRequestError("public_client", 409))).toContain("content/echo-ai");
+      expect(topicsInputErrorText(new ApiRequestError("public_client", 409))).toContain("#440");
       expect(topicsInputErrorText(new ApiRequestError("not_approved_brief", 409))).toContain("одобренного облачного брифа");
       expect(topicsInputErrorText(new ApiRequestError("super_admin_only", 403))).toContain("владелец");
       const n = normalizeTopicsInput({ slug: "a", blocked: { code: "x", message: "m" }, brief: { ready: true, approved: "да", full_sha: 5 }, pages: 1.5 });
-      expect(n).toEqual({ slug: "a", blocked: { code: "x", message: "m" }, brief: { ready: true, approved: false, full_sha: "" }, pages: 0 });
+      expect(n).toEqual({ slug: "a", blocked: { code: "x", message: "m" }, brief: { ready: true, approved: false, full_sha: "", deletion_pending: false }, pages: 0 });
     });
   });
 

@@ -407,6 +407,10 @@ def test_crash_after_journal_flush_leaves_nothing(web, db, gw, monkeypatch):
     assert db.get(Brief, cid).exported_at is None
 
 
+def test_check_script_asset_minimum_matches_generation():
+    assert load_script("check_topic_set").ASSET_MIN == gen.ASSET_MIN
+
+
 def test_every_message_is_russian_without_yo():
     for code, msg in tin.MESSAGES.items():
         assert msg and not msg.isascii() and "ё" not in msg.lower(), code

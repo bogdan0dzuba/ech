@@ -28,8 +28,8 @@ RECIPIENT = gen.RECIPIENT  # ech-content: файлы ложатся туда ж�
 
 MESSAGES = {
     "no_site": "У клиента не сохранен сайт: набор тем не для чего готовить.",
-    "public_client": "Это собственный клиент Echo AI: его бриф и страницы лежат в публичном репозитории ech "
-                     "(content/echo-ai/), выгрузка в ech-content не нужна.",
+    "public_client": "Для собственного клиента Echo AI вход пока не выгружается: его папка в публичном репозитории, "
+                     "списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
     "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка клиента в ech-content "
                    "это slug).",
     "service_hold": gen.MESSAGES["service_hold"],

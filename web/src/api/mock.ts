@@ -2397,7 +2397,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getClientTopicsInput(): Promise<TopicsInputPreview> {
       needAdmin();
       await delay(100);
-      return { slug: "ventprom", blocked: null, brief: { ready: true, approved: true, full_sha: demoAdminStrategy.brief_sha }, pages: 3 };
+      return { slug: "ventprom", blocked: null, brief: { ready: true, approved: true, full_sha: demoAdminStrategy.brief_sha, deletion_pending: false }, pages: 3 };
     },
     async exportClientTopicsInput(): Promise<Blob> {
       needFresh();

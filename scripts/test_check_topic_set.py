@@ -26,8 +26,8 @@ def body(*topics, source="model", sha=SHA):
 
 
 class Check(unittest.TestCase):
-    def run_check(self, raw, brief=BRIEF, pages=(), manual=False):
-        return cts.check(raw, brief, list(pages), manual)
+    def run_check(self, raw, brief=BRIEF, pages=PAGES, manual=False, articles=()):
+        return cts.check(raw, brief, list(pages), manual, list(articles))
 
     def test_good_set_passes(self):
         errors, notes, clean = self.run_check(body(topic("кухонный уголок"), topic("шкаф купе на заказ")))
@@ -81,6 +81,31 @@ class Check(unittest.TestCase):
         self.assertIn("https://shop.ru/divany", by[(3, "query")])
         self.assertIn("актива", by[(4, "asset")])
         self.assertIn("значимых слов", by[(5, "query")])
+
+    def test_no_pages_is_one_general_note(self):
+        _, notes, _ = self.run_check(body(topic("кухонный уголок")), pages=())
+        self.assertEqual(len(notes), 1)
+        self.assertIsNone(notes[0][0])
+        self.assertIn("нужна проверка", notes[0][2])
+
+    def test_short_asset_and_own_article(self):
+        raw = body(topic("кухонный уголок", asset="схема"), topic("шкаф купе на заказ"))
+        _, notes, _ = self.run_check(raw, articles=[("2026-12/01-shkaf.md", "Шкаф купе на заказ: таблица размеров")])
+        by = {(n, f): text for n, f, text in notes}
+        self.assertIn("короче 10", by[(1, "asset")])
+        self.assertIn("2026-12/01-shkaf.md", by[(2, "query")])
+
+    def test_read_articles_takes_titles_of_month_dirs_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d)
+            (c / "2026-12" / "channels").mkdir(parents=True)
+            (c / "topics").mkdir()
+            (c / "2026-12" / "01-a.md").write_text('---\ntitle: "Шкаф купе: размеры"\ndate: 2026-12-20\n---\nтекст\n', encoding="utf-8")
+            (c / "2026-12" / "02-b.md").write_text("без front matter\n", encoding="utf-8")
+            (c / "2026-12" / "channels" / "01-a.vc.md").write_text("---\ntitle: Вариант\n---\n", encoding="utf-8")
+            (c / "topics" / "x.md").write_text("---\ntitle: Не статья\n---\n", encoding="utf-8")
+            self.assertEqual(cts.read_articles(c), [("2026-12/01-a.md", "Шкаф купе: размеры")])
+            self.assertEqual(cts.read_articles(c / "none"), [])
 
     def test_read_pages_skips_comments(self):
         with tempfile.TemporaryDirectory() as d:

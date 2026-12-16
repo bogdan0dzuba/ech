@@ -1323,7 +1323,7 @@ export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
   return {
     slug: str(r.slug),
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
-    brief: { ready: br.ready === true, approved: br.approved === true, full_sha: str(br.full_sha) },
+    brief: { ready: br.ready === true, approved: br.approved === true, full_sha: str(br.full_sha), deletion_pending: br.deletion_pending === true },
     pages: typeof r.pages === "number" && Number.isInteger(r.pages) && r.pages >= 0 ? r.pages : 0,
   };
 }

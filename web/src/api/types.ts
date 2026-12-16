@@ -2139,7 +2139,7 @@ export interface TopicsInputPreview {
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */
-  brief: { ready: boolean; approved: boolean; full_sha: string };
+  brief: { ready: boolean; approved: boolean; full_sha: string; deletion_pending: boolean };
   /** Страниц сайта в site-pages.tsv. */
   pages: number;
 }

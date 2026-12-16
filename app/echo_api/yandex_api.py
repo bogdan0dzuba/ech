@@ -629,7 +629,8 @@ class YandexApi:
             status, data = self._write_call("GET", WEBMASTER_USER, token)
             if not 200 <= status < 300:
                 code = _error_code(data)
-                raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code, "u_"))
+                raise ApiError(_write_error(status, code) or "unavailable",
+                               detail=_forbidden_detail(status, code, "u_"))
             try:
                 self._uids[token] = int(data["user_id"])
             except (KeyError, TypeError, ValueError):
@@ -680,10 +681,12 @@ class YandexApi:
         return self._wm_data(status, data)  # всегда ApiError: 2xx выше
 
     def webmaster_host_verified(self, token, host_id):
-        """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле verified
-        у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта нет в списке,
+        """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
+        verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
+        нет в списке,
         а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
-        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает кабинету
+        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
+        кабинету
         «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
         Яндекса, живьем не проверен."""
         if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):

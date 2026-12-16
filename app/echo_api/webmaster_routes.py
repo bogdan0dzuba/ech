@@ -20,7 +20,8 @@ from echo_api.yandex_api import VERIFY_METHODS, ApiError, YandexApi, get_api
 
 router = APIRouter(prefix="/api/site/webmaster")
 
-# отказ чтения сайта -> код сбоя источников, как RIGHTS_REFUSAL сборщика (webmaster_collect); остальные ошибки отказом не считаются
+# отказ чтения сайта -> код сбоя источников, как RIGHTS_REFUSAL сборщика (webmaster_collect);
+# остальные ошибки отказом не считаются
 _READ_REFUSED = {"forbidden": "forbidden", "host_not_found": "not_found"}
 
 # код ошибки Яндекса клиента -> (HTTP-статус, код ответа кабинета)
@@ -160,15 +161,16 @@ def check(
         _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     view = _save(db, site, url, host_id, host_id, result)
-    # Подтверждение не значит, что данные читаются: сборщик читает сайт другим вызовом (решение 132). Кнопка делает тот же
+    # Подтверждение не значит, что данные читаются: сборщик читает сайт другим вызовом (решение 132). Кнопка делает тот
+    # же
     # вызов и запоминает отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора.
     view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
     return view
 
 
 def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str) -> str:
-    """Тот же вызов, что в сборщике (`webmaster_collect.rights`): GET .../hosts/{id}/, право hostinfo, в аккаунте клиента
-    ничего не создает. ok: Яндекс отдал сайт, подтвержден; refused: отказ (403, сайт не найден или подтверждение отрицает),
+    """Тот же вызов, что в сборщике (`webmaster_collect.rights`): список сайтов, право hostinfo, в аккаунте клиента
+    ничего не создает. ok: Яндекс отдал сайт, подтвержден; refused: отказ (403, сайта нет или подтверждение отрицает),
     он записан в источники Вебмастера, и кабинет покажет «нет доступа к данным»; unknown: Яндекс не ответил, формат не
     тот, лимит или отвергнутый токен (токен решает ежедневная проверка): ничего не пишем, прежнее состояние остается."""
     try:

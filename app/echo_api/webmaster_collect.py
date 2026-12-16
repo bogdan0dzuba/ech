@@ -187,8 +187,9 @@ class ClientRun:
             sm.hold(db, self.client_id, max(MIN_WAIT, seconds or 0), self.clock())
 
     def _detail(self, prefix: str, e: ApiError) -> None:
-        """Диагностика отказа 403 (Issue #758): счетчик «<префикс>_<метка>» (метка: код ошибки Яндекса строчными буквами,
-        без значений и секретов; итог token-health-run пропускает только [a-z_]{1,40}), чтобы по строке итога видеть, какой
+        """Диагностика отказа 403 (Issue #758): счетчик «<префикс>_<метка>» (метка: код ошибки Яндекса строчными
+        буквами, без значений и секретов; итог token-health-run пропускает только [a-z_]{1,40}), чтобы по строке итога
+        видеть, какой
         именно ответ Яндекса стоит за «forbidden»."""
         detail = getattr(e, "detail", None)
         if isinstance(detail, str) and re.fullmatch(r"[a-z_]{1,24}", detail):

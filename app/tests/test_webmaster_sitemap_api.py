@@ -141,7 +141,8 @@ def listing(*hosts):
 @pytest.mark.parametrize("flag, want", [(True, True), (False, False), ("true", None), (1, None), (None, None)])
 def test_host_verified_reads_the_flag_from_the_sites_list_with_get_only(flag, want):
     """Список сайтов (а не GET одного сайта, который у Лиды получал 403, Issue #758): поле verified нашего сайта."""
-    api, rec = api_with(listing({"host_id": "https:other.ru:443", "verified": False}, {"host_id": HOST, "verified": flag}))
+    api, rec = api_with(listing({"host_id": "https:other.ru:443", "verified": False},
+                                {"host_id": HOST, "verified": flag}))
     assert api.webmaster_host_verified("T", HOST) is want
     assert [(c[0], c[1]) for c in rec.calls] == [("GET", USER), ("GET", HOSTS)]  # только чтение, тела нет
     assert rec.calls[1][3] is None
@@ -177,7 +178,8 @@ def test_host_verified_ignores_non_dict_items_and_other_hosts_flags():
     assert e.value.code == "host_not_found"  # чужой подтвержденный сайт за наш не принимается
 
 
-@pytest.mark.parametrize("reply, code", [((401, {}), "token_rejected"), ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
+@pytest.mark.parametrize("reply, code", [((401, {}), "token_rejected"),
+                                         ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
                                          (ApiError("rate_limited", 90), "rate_limited"), ((500, {}), "unavailable")])
 def test_host_verified_maps_errors(reply, code):
     api, _ = api_with(reply)
@@ -198,7 +200,7 @@ def test_host_verified_refuses_bad_host_id_before_any_request():
 
 @pytest.mark.parametrize("reply, detail", [((403, {"error_code": "ACCESS_FORBIDDEN"}), "access_forbidden"),
                                            ((403, {}), "nocode"),
-                                           ((403, {"error_code": "lowercase"}), "nocode"),  # код вне белого списка не попадает
+                                           ((403, {"error_code": "lowercase"}), "nocode"),  # вне белого списка
                                            ((403, {"error_code": "X" * 61}), "nocode"),
                                            ((403, {"error_code": "ВАЛИД"}), "nocode")])
 def test_forbidden_detail_is_a_whitelisted_label(reply, detail):

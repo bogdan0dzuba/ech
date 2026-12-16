@@ -505,7 +505,8 @@ def test_check_reads_the_site_and_confirms(web, db, gw, fake):
     assert rights_of(web) == "ok" and refusals(db) == []
 
 
-@pytest.mark.parametrize("failure, code", [(ApiError("forbidden", detail="access_forbidden"), "forbidden"), (ApiError("host_not_found"), "not_found")])
+@pytest.mark.parametrize("failure, code", [(ApiError("forbidden", detail="access_forbidden"), "forbidden"),
+                                           (ApiError("host_not_found"), "not_found")])
 def test_check_read_refusal_is_remembered_like_the_collector_does(web, db, gw, fake, failure, code):
     verified_site(web, db, fake)
     fake.error["read"] = failure
@@ -523,7 +524,8 @@ def test_check_verified_flag_false_is_a_refusal(web, db, gw, fake):
     assert body["read"] == "refused" and rights_of(web) == "needs_confirm"
 
 
-@pytest.mark.parametrize("failure", [ApiError("unavailable"), ApiError("rate_limited", 30), ApiError("token_rejected"), ApiError("bad_response")])
+@pytest.mark.parametrize("failure", [ApiError("unavailable"), ApiError("rate_limited", 30), ApiError("token_rejected"),
+                                     ApiError("bad_response")])
 def test_check_read_failure_other_than_refusal_writes_nothing(web, db, gw, fake, failure):
     verified_site(web, db, fake)
     fake.error["read"] = failure

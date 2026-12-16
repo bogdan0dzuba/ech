@@ -339,3 +339,25 @@ def test_published_url_must_be_on_channel_platform(db):
         assert e.code == "foreign_host"
     else:
         raise AssertionError("канал без площадок принял адрес")
+
+
+def test_site_url_must_be_valid_announcement_link(db, web, monkeypatch):
+    """Приемка С6: адрес «вышло» сайта становится ссылкой в анонсах; с # или utm_ или длиннее 400 знаков анонсы
+    падали бы навсегда (article_url_invalid), поэтому он отклоняется, а строка остается в очереди."""
+    for bad in ("https://kuhni.ru/kak-vybrat/#comments", "https://kuhni.ru/kak-vybrat/?utm_source=x",
+                "https://kuhni.ru/" + "a" * 400):
+        try:
+            attention.check_url(db, make_client(db, slug="k%d" % len(bad)), "site", bad)
+        except attention.DecisionError as e:
+            assert (e.code, e.status) == ("invalid_url", 400), bad
+        else:
+            raise AssertionError(bad)
+    cid, aid, plat, clock, ch = unknown_on_author_wp(db)
+    p = pub(db, aid)
+    a = admin(web, monkeypatch)
+    frag = {"outcome": "published", "url": "https://kuhni.ru/kak-vybrat/#comments"}
+    r = a.post(url(cid, p.id, "decision"), json=frag, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "invalid_url"}) and pub(db, aid).status == "unknown"
+    ok = {"outcome": "published", "url": "https://kuhni.ru/kak-vybrat/"}
+    r = a.post(url(cid, p.id, "decision"), json=ok, headers=H)
+    assert r.status_code == 200 and pub(db, aid).status == "published"

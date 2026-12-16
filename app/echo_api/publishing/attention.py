@@ -17,7 +17,7 @@
   на площадке без автосверки публикатор отправит пост сразу, без поиска прежнего (publisher._publish_claimed).
 
 Адрес «вышло» проверяется как у ручной публикации: только https без логина и управляющих знаков, на сайте клиента для
-канала `site`, на площадке канала для остальных (DECISION_HOSTS: площадки ручной публикации и t.me); канал без списка
+канала `site` и по правилам ссылки анонсов (article_link: до 400 знаков, без # и utm_), на площадке канала для остальных (DECISION_HOSTS: площадки ручной публикации и t.me); канал без списка
 площадок адрес не принимает.
 
 Выгрузка правок для автора (`revisions_text`): комментарии клиента к правкам и отказам одним файлом Markdown. Автор это
@@ -34,7 +34,7 @@ from echo_api import pii, service_hold
 from echo_api.models import Article, Client, Publication, Site
 
 from . import content
-from .marker import host_belongs
+from .marker import article_link, host_belongs
 
 PUB_FILTER = or_(Publication.status.in_(("unknown", "failed")),
                  and_(Publication.status == "awaiting", Publication.needs_human.is_(True)))
@@ -141,6 +141,10 @@ def check_url(db: Session, client_id, channel: str, url) -> str:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if not site_url or not host_belongs(url, site_url):
             raise DecisionError("foreign_host", 400, "адрес статьи не на сайте клиента")
+        try:  # адрес станет ссылкой в анонсах каналов: правила article_link, как у ручной публикации (до 400, без # и utm_)
+            article_link(url, "site", "0" * 24)
+        except ValueError:
+            raise DecisionError("invalid_url", 400, "адрес для анонсов: до 400 знаков, без # и utm_") from None
     elif not any(host_belongs(url, "https://" + h) for h in DECISION_HOSTS.get(channel, ())):
         raise DecisionError("foreign_host", 400, "адрес поста не на площадке этого канала")
     return url

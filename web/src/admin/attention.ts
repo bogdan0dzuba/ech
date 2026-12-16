@@ -54,7 +54,7 @@ export function attentionErrorText(e: unknown): string {
       case "confirm_required":
         return "Нужно подтверждение: отметьте, что проверили площадку.";
       case "invalid_url":
-        return "Адрес должен быть полным и начинаться с https://.";
+        return "Адрес: полный, с https://, без логина, до 400 знаков, без # и utm_ (адрес сайта станет ссылкой в анонсах).";
       case "foreign_host":
         return "Адрес не на сайте клиента и не на площадке этого канала.";
       case "super_admin_only":

@@ -32,11 +32,16 @@ import {
   type AdminSection,
   type HealthSource,
   type HealthStatus,
+  type TrafficAi,
+  type TrafficAiRow,
+  type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
   type AiAnswerFlags,
   type AiRunRow,
   type AiQuestionAnswers,
+  type AiBots,
+  type AiBotsState,
   type AiResults,
   type SiteEditField,
   type SiteEditItem,
@@ -1233,6 +1238,87 @@ export function normalizeAiResults(raw: unknown): AiResults {
   };
 }
 
+const AI_BOTS_STATES: AiBotsState[] = ["ok", "no_blog", "blog_not_live", "no_collector"];
+const AI_BOTS_UNKNOWN: AiBots = { state: "unknown", days: 30, since: null, until: null, host: null, fresh: null, flushed_at: null, classes: [], families: [], fake_hits: 0, top_paths: [] };
+
+/**
+ * Заходы роботов ИИ (Issue #611). Неизвестное состояние, класс без целого числа заходов или пустой список классов при
+ * состоянии ok = «нет данных» (state unknown, чисел нет): неверное число не превращаем в ноль.
+ */
+export function normalizeAiBots(raw: unknown): AiBots {
+  const r = asObj(raw);
+  const state = AI_BOTS_STATES.find((x) => x === r.state);
+  const days = nonNegOrNull(r.days) ?? 30;
+  const base = { ...AI_BOTS_UNKNOWN, days, since: strOrNull(r.since), until: strOrNull(r.until), host: strOrNull(r.host) };
+  if (!state) return base;
+  if (state !== "ok") return { ...base, state };
+  const col = r.collector && typeof r.collector === "object" && !Array.isArray(r.collector) ? (r.collector as Record<string, unknown>) : {};
+  const classes = aiObjs(r.classes);
+  const hits = classes.map((c) => nonNegOrNull(c.hits));
+  if (classes.length === 0 || hits.some((h) => h === null) || classes.some((c) => typeof c.class !== "string" || c.class === "")) return base;
+  return {
+    ...base,
+    state: "ok",
+    fresh: typeof col.fresh === "boolean" ? col.fresh : null,
+    flushed_at: strOrNull(col.flushed_at),
+    classes: classes.map((c, i) => ({ class: str(c.class), label: str(c.label, str(c.class)), hits: hits[i] ?? 0, confirmed: Math.min(nonNegOrNull(c.confirmed) ?? 0, hits[i] ?? 0) })),
+    families: aiObjs(r.families)
+      .filter((f) => typeof f.family === "string" && f.family !== "" && nonNegOrNull(f.hits) !== null)
+      .map((f) => ({ family: str(f.family), publisher: str(f.publisher), class: str(f.class), hits: intOr0(f.hits) })),
+    fake_hits: intOr0(r.fake_hits),
+    top_paths: aiObjs(r.top_paths)
+      .filter((p) => typeof p.path === "string" && p.path !== "" && nonNegOrNull(p.hits) !== null)
+      .map((p) => ({ path: str(p.path), hits: intOr0(p.hits) })),
+  };
+}
+
+const TRAFFIC_LEADS: TrafficLeads[] = ["ok", "not_chosen", "no_data"];
+function trafficPeriod(v: unknown): { from: string; to: string } | null {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  return o && typeof o.from === "string" && typeof o.to === "string" ? { from: o.from, to: o.to } : null;
+}
+function trafficRow(raw: Record<string, unknown> | undefined): TrafficAiRow | null {
+  if (!raw || typeof raw.key !== "string") return null;
+  const visits = nonNegOrNull(raw.visits);
+  if (visits === null) return null;
+  const prev = raw.previous && typeof raw.previous === "object" && !Array.isArray(raw.previous) ? (raw.previous as Record<string, unknown>) : null;
+  const pv = prev ? nonNegOrNull(prev.visits) : null;
+  return {
+    key: raw.key,
+    label: str(raw.label, raw.key),
+    visits,
+    leads: nonNegOrNull(raw.leads),
+    previous: prev && pv !== null ? { visits: pv, leads: nonNegOrNull(prev.leads) } : null,
+  };
+}
+
+/**
+ * Переходы людей из нейросетей (Issue #613): группа «нейросети» из ответа вкладки «Источники и заявки». Неизвестный статус
+ * = no_data; число не целое = строки нет (не ноль); при статусах без чисел строк нет.
+ */
+export function normalizeTrafficAi(raw: unknown): TrafficAi {
+  const r = asObj(raw);
+  const status = HEALTH_STATUSES.includes(r.status as HealthStatus) ? (r.status as HealthStatus) : "no_data";
+  const withNumbers = status === "ok" || status === "stale" || status === "error" || status === "action_required";
+  const rows = aiObjs(r.rows);
+  const total = withNumbers ? trafficRow(rows.find((x) => x.key === "ai")) : null;
+  const systems = withNumbers && total ? aiObjs(r.ai).map(trafficRow).filter((x): x is TrafficAiRow => x !== null && (x.visits > 0 || (x.previous?.visits ?? 0) > 0)) : [];
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    days: nonNegOrNull(r.days) ?? 28,
+    period: total ? trafficPeriod(r.period) : null,
+    previous_period: total && total.previous ? trafficPeriod(r.previous_period) : null,
+    data_from: total ? strOrNull(r.data_from) : null,
+    fetched_at: strOrNull(r.fetched_at),
+    leads: total ? (TRAFFIC_LEADS.find((x) => x === r.leads) ?? null) : null,
+    leads_text: total ? strOrNull(r.leads_text) : null,
+    total,
+    systems,
+    notes: stringList(r.notes),
+  };
+}
+
 export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
   const r = asObj(raw);
   return {
@@ -1895,6 +1981,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
+    getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
+    getTrafficAi: async () => normalizeTrafficAi(await must<unknown>("GET", "/api/site/traffic-sources?days=28")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),

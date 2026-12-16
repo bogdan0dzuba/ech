@@ -1885,6 +1885,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       let blogUrl: string | null = null;
       if (place === "path") {
         if (!url?.trim()) throw new ApiRequestError("blog_url_needed", 422);
+        if (blog?.enabled && blog.verified) throw new ApiRequestError("blog_active", 409);
         const raw = url.trim();
         const full = raw.startsWith("/") ? state.site.url + raw : /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
         let u: URL;

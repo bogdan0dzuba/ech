@@ -7,7 +7,7 @@ from sqlalchemy import select
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import blog_path_url
 from echo_api.main import app
-from echo_api.models import AppUser, Connection, Membership, Site
+from echo_api.models import AppUser, ClientBlog, Connection, Membership, Site, now
 
 H = {"Origin": ORIGIN}
 URL = "/api/site/blog-place"
@@ -142,3 +142,21 @@ def test_db_rejects_url_without_path_place(db, web):
     with pytest.raises(Exception):
         db.commit()
     db.rollback()
+
+
+@pytest.mark.parametrize("enabled, verified, code", [
+    (True, True, 409),    # блог на поддомене работает: статьи ушли бы в него, а кабинет сказал бы «ставите вы»
+    (False, True, 200),   # выключен: публикатор в него не пишет
+    (True, False, 200),   # имя не подтверждено: блога еще нет
+])
+def test_path_refused_while_subdomain_blog_works(web, db, enabled, verified, code):
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=enabled,
+                      verified_at=now() if verified else None))
+    db.commit()
+    r = web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H)
+    assert r.status_code == code, r.text
+    if code == 409:
+        assert r.json()["error"] == "blog_active"
+        assert site_of(db, cid).blog_place is None  # ответ не сохранен
+    assert web.put(URL, json={"place": "subdomain"}, headers=H).status_code == 200  # поддомен выбрать можно всегда

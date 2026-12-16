@@ -1044,7 +1044,7 @@ function ManualSection({ blogUrl, engineLabel }: { blogUrl: string; engineLabel:
   return (
     <section className="card stack" aria-label="Статьи в разделе сайта">
       <p className="muted" style={{ margin: 0 }}>
-        Статьи будут выходить в разделе <b>{blogUrl}</b>. Сами класть их в раздел сайта{engineLabel ? ` (${engineLabel})` : ""} мы пока не умеем: статья готовится и согласуется в кабинете, на сайт ее ставите вы или ваш помощник (в карточке статьи, блок «Публикация статьи»), а мы проверяем, что страница вышла. Записи домена не нужны.
+        Статьи будут выходить в разделе <b>{blogUrl}</b>. Сами класть их в раздел сайта{engineLabel ? ` (${engineLabel})` : ""} мы пока не умеем: статья готовится и согласуется в кабинете, на сайт ее ставите вы или ваш помощник (в карточке статьи, блок «Публикация статьи») и указываете там адрес страницы: мы сверяем, что он на вашем сайте, и отмечаем статью вышедшей. Записи домена не нужны.
       </p>
       <CopyForAi text={sectionAiTask(blogUrl, engineLabel)}>
         Объяснит, как поставить утвержденную статью в раздел {blogUrl} и вернуть адрес в кабинет. Паролей в задании нет.
@@ -1052,7 +1052,7 @@ function ManualSection({ blogUrl, engineLabel }: { blogUrl: string; engineLabel:
       {owner && (
         <div className="stack" style={{ gap: 6 }}>
           <p className="small" style={{ margin: 0 }}>
-            Сайт собирается из репозитория на GitHub (Astro, Hugo, Next.js)? Тогда статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется.
+            Сайт собирается генератором Astro из репозитория на GitHub? Тогда статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется. Другие генераторы (Hugo, Next.js и прочие) мы пока не поддерживаем: для них статьи ставите вы.
           </p>
           <p style={{ margin: 0 }}>
             <button type="button" className="btn sm" onClick={() => void toStatic()} disabled={busy}>

@@ -236,7 +236,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
       title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Где выходят статьи" : "Блог на поддомене",
       about:
         place === "path"
-          ? "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст и проверяем, что страница вышла."
+          ? "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
           : place === null
             ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
@@ -334,7 +334,7 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
-    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы, мы проверяем выход` };
+    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы и указываете адрес страницы` };
   }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
@@ -446,8 +446,8 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     };
     return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
   }
-  if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Статьи»";
-  if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы, мы проверяем выход`;
+  if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Как будут выходить статьи»";
+  if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы и указываете адрес страницы`;
   const b = blogState(me, extras.blog);
   const host = extras.blog?.status === "ready" && extras.blog.data.host ? ` ${extras.blog.data.host}` : "";
   switch (b.state) {

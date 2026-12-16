@@ -27,6 +27,7 @@ from echo_api import (
     wp_credentials,
 )
 from echo_api import auth_service as svc
+from echo_api import blog as client_blog
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
 from echo_api import webmaster as wm
@@ -504,7 +505,8 @@ def blog_path_url(site_url: str, raw: str) -> str:
 def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Ответ клиента «где выходят статьи» (решение 768): раздел основного сайта (place=path, url обязателен), блог
     на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
-    сайта; 422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
+    сайта; 409 blog_active (раздел сайта при включенном подтвержденном блоге на поддомене: сначала выключить блог);
+    422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
@@ -514,6 +516,11 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
     if body.place == "path":
         if not body.url:
             raise HTTPException(422, "blog_url_needed")
+        # работающий блог на поддомене публикатор выбирает раньше ответа (site_target, LiveSource): пока он включен и
+        # подтвержден, статьи продолжат уходить в него, а кабинет писал бы «ставите вы». Сначала выключить блог.
+        live = client_blog.get(db, cur.client.id)
+        if live is not None and live.enabled and live.verified_at is not None:
+            raise HTTPException(409, "blog_active")
         try:
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:

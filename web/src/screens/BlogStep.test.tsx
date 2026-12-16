@@ -288,10 +288,10 @@ describe("вопрос «Где будут выходить статьи?» (р�
 
   it("итог мастера без ответа просит ответить, а не подключить поддомен", async () => {
     await show(meWith("tilda", null), "/connect?step=done");
-    expect(await screen.findByText("Статьи: не выбрано, где они выходят; ответьте на шаге «Статьи»")).toBeTruthy();
+    expect(await screen.findByText("Статьи: не выбрано, где они выходят; ответьте на шаге «Как будут выходить статьи»")).toBeTruthy();
   });
   it("итог мастера у раздела сайта: адрес раздела, ставит клиент", async () => {
     await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=done");
-    expect(await screen.findByText("Статьи: выходят в разделе https://ventprom.example/blog/, ставите их вы, мы проверяем выход")).toBeTruthy();
+    expect(await screen.findByText("Статьи: выходят в разделе https://ventprom.example/blog/, ставите их вы и указываете адрес страницы")).toBeTruthy();
   });
 });

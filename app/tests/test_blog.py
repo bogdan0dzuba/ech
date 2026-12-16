@@ -623,8 +623,12 @@ def test_abandoned_cname_of_previous_client_gives_nothing_to_next_client(web, db
     v = other.post("/api/blog/check", headers=H).json()
     assert v["state"] == "unverified" and v["ownership"]["verified"] is False
     assert db.scalars(select(ClientBlog).where(ClientBlog.verified_at.is_not(None))).all() == []
-    # прежний клиент возвращается с тем же токеном и той же записью: подтверждается снова (токен его, пары не менялись)
+    # прежний клиент возвращается: повторное включение выдает новый токен, оставленная запись больше не доказательство
     assert put(web).status_code == 200
+    assert d.cname_target(token_of(web)) != old
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "unverified"
+    dns.cname_to = d.cname_target(token_of(web))
     reset_limit(db)
     assert web.post("/api/blog/check", headers=H).json()["state"] == "ready"
 
@@ -665,3 +669,57 @@ def test_verify_method_check_constraint(db):
     with pytest.raises(IntegrityError):
         db.flush()
     db.rollback()
+
+
+def test_check_result_is_not_written_if_host_changed_during_dns_queries(web, db, gw, dns):
+    """Гонка: пока идут запросы DNS, клиент меняет имя (новый токен). Доказательство для старого имени не подтверждает новое."""
+    from sqlalchemy.orm import Session
+
+    ready(web)
+    put(web)
+    old_token = token_of(web)
+    blog = row(db)
+
+    class Racing(FakeResolver):
+        def lookup(self, name, rtype):
+            if not getattr(self, "raced", False):
+                self.raced = True
+                with Session(bind=db.get_bind()) as other:  # второй запрос того же клиента: новое имя, новый токен
+                    other.execute(text("UPDATE client_blog SET host = 'news.example.ru', verify_token = :t, "
+                                       "verified_at = NULL"), {"t": "9" * 32})
+                    other.commit()
+            return super().lookup(name, rtype)
+
+    resolver = Racing(cname_to=d.cname_target(old_token))
+    b.run_check(db, blog, resolver, None)
+    db.commit()
+    after = row(db)
+    assert after.host == "news.example.ru" and after.verified_at is None and after.verify_method is None
+    # выключили блог во время проверки: тоже ничего не подтверждается
+    after.verify_token, after.host = old_token, HOST
+    db.commit()
+
+    class Disabling(FakeResolver):
+        def lookup(self, name, rtype):
+            if not getattr(self, "raced", False):
+                self.raced = True
+                with Session(bind=db.get_bind()) as other:
+                    other.execute(text("UPDATE client_blog SET enabled = false"))
+                    other.commit()
+            return super().lookup(name, rtype)
+
+    b.run_check(db, row(db), Disabling(cname_to=d.cname_target(old_token)), None)
+    db.commit()
+    assert row(db).verified_at is None
+
+
+def test_reenable_after_disable_issues_new_token(web, db, gw, dns):
+    ready(web)
+    put(web)
+    first = token_of(web)
+    web.delete("/api/blog", headers=H)
+    put(web)
+    assert token_of(web) != first
+    second = token_of(web)
+    put(web, description="x")  # обычная правка включенного блога токен не меняет
+    assert token_of(web) == second

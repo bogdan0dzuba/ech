@@ -35,7 +35,7 @@ _TYPE_NAMES = {v: k for k, v in TYPES.items()}
 OWNERSHIP_PREFIX = "_echo-blog."
 OWNERSHIP_VALUE = "echo-blog-verify="
 CNAME_ZONE = "b.echo-ai.tech"  # зона целей CNAME: в ней подстановочная запись `*` на адрес сервера
-_TARGET_LABEL = re.compile(r"^[a-z0-9]{1,63}$")
+_TARGET_LABEL = re.compile(r"[a-z0-9]{1,63}")
 ACME_CA = "letsencrypt.org"
 MAX_NAME = 253
 _MAX_JUMPS = 16
@@ -54,7 +54,7 @@ class DnsError(Exception):
 class Record:
     rtype: str  # A, NS, AAAA, CNAME, TXT, CAA
     value: object  # A/AAAA: адрес строкой; NS и CNAME: имя; TXT: строка; CAA: (флаги, тег, значение)
-    owner: str = field(default="", compare=False)  # чье имя запись (у разобранного ответа всегда есть)
+    owner: str | None = field(default=None, compare=False)  # чье имя запись (у разобранного ответа всегда есть)
 
 
 @dataclass(frozen=True)
@@ -113,7 +113,10 @@ def _read_name(data, pos):
             break
         if pos + length > len(data):
             raise DnsError("bad_reply")
-        labels.append(data[pos:pos + length].decode("ascii", "replace").lower())
+        label = data[pos:pos + length].decode("ascii", "replace").lower()
+        if "." in label:
+            raise DnsError("bad_reply")  # точка внутри метки при склейке в имя стала бы границей другой метки
+        labels.append(label)
         pos += length
         if sum(len(x) + 1 for x in labels) > MAX_NAME + 1:
             raise DnsError("bad_reply")
@@ -296,7 +299,7 @@ def cname_target(token):
 def is_zone_target(value):
     """Цель одна метка внутри нашей зоны (проверка перед доставкой, где токена нет)."""
     label, _, rest = str(value).partition(".")
-    return rest == CNAME_ZONE and bool(_TARGET_LABEL.match(label))
+    return rest == CNAME_ZONE and bool(_TARGET_LABEL.fullmatch(label))
 
 
 def _cname_state(records, host, allowed):
@@ -305,7 +308,7 @@ def _cname_state(records, host, allowed):
     cnames = [r for r in records if r.rtype == "CNAME"]
     if not cnames:
         return None
-    if len(cnames) == 1 and cnames[0].owner in ("", host) and allowed(cnames[0].value):
+    if len(cnames) == 1 and cnames[0].owner == host and allowed(cnames[0].value):
         return "ok"
     return "other"
 
@@ -323,7 +326,7 @@ def _ownership(host, token, resolver):
         return True, "txt"
     cname = _answers(resolver.lookup(host, "CNAME"))
     target = cname_target(token)
-    seen = [r.value for a in cname for r in a.records if r.rtype == "CNAME" and r.owner in ("", host)]
+    seen = [r.value for a in cname for r in a.records if r.rtype == "CNAME" and r.owner == host]
     if target in seen and all(v == target for v in seen):
         return True, "cname"
     return (False if txt and cname else None), None

@@ -183,6 +183,8 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
         _log(db, client.id, user_id, "blog_host_changed", host)
     elif not blog.enabled:
+        # повторное включение это новая заявка: доказательство прежней (в том числе оставленная запись) не годится
+        blog.verify_token = secrets.token_hex(16)
         _log(db, client.id, user_id, "blog_enabled", host)
     blog.enabled = True
     blog.description, blog.metrika_id, blog.indexable = description, counter, indexable
@@ -223,7 +225,14 @@ def allow_check(db: Session, blog: ClientBlog) -> bool:
 def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsCheck:
     """Проверка DNS и владения. Нет ответов резолверов: статус «нет данных» (None), ничего не «подтверждается»."""
     db.refresh(blog)
-    res = blog_dns.check_dns(blog.host, server_ip(), blog.verify_token, resolver)
+    host, token = blog.host, blog.verify_token
+    res = blog_dns.check_dns(host, server_ip(), token, resolver)
+    # Пока шли запросы DNS (секунды), клиент мог сменить имя или выключить блог: тогда токен и имя уже другие, а
+    # результат относится к прежним. Строка блокируется заново, результат пишется только для тех же имени и токена.
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.id == blog.id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:
+        return res
     blog.dns_status = res.status
     blog.dns_problems = res.problems
     blog.dns_checked_at = now()

@@ -427,7 +427,8 @@ def test_cname_is_the_main_path_all_good():
 
 
 def test_cname_ownership_needs_exact_target_of_this_client():
-    for target in (OTHER_TARGET, "a" * 32 + ".b.echo-ai.tech.evil.com", "a" * 31 + ".b.echo-ai.tech", TARGET + "x"):
+    for target in (OTHER_TARGET, "a" * 32 + ".b.echo-ai.tech.evil.com", "a" * 31 + ".b.echo-ai.tech", TARGET + "x",
+                   "x." + TARGET, "x" + TARGET):
         r, _ = resolver(cname_table({(None, HOST, "CNAME"): [rr_cname(target)], (None, HOST, "A"): [rr_cname(target), rr_a(IP)]}))
         res = d.check_dns(HOST, IP, TOKEN, r)
         assert res.ownership is False, target
@@ -564,3 +565,24 @@ def test_cli_accepts_client_with_cname_and_refuses_foreign_cname(monkeypatch, ca
         monkeypatch.setattr(d, "Resolver", lambda servers, r=r: r)
         assert d._main(["check", "--host", HOST, "--ip", IP]) == code
         assert json.loads(capsys.readouterr().out)["status"] == status
+
+
+def test_root_owner_dot_in_label_and_newline_do_not_pass():
+    # запись, чей владелец корень, не запись имени блога
+    r, _ = resolver(cname_table({(None, HOST, "CNAME"): _reply_root_owner}))
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is False
+    # точка внутри метки не становится границей меток
+    q = 0x3333
+    label = b"a" * 32 + b".b"
+    rdata = bytes([len(label)]) + label + b"\x07echo-ai\x04tech\x00"
+    data = reply_owned(q, HOST, "CNAME", [(HOST, 5, rdata)])
+    with pytest.raises(d.DnsError):
+        d.parse_response(data, q, HOST, "CNAME")
+    assert not d.is_zone_target("abc\n.b.echo-ai.tech")
+
+
+def _reply_root_owner(qid):
+    out = struct.pack(">HHHHHH", qid, 0x8180, 1, 1, 0, 0)
+    out += name_bytes(HOST) + struct.pack(">HH", d.TYPES["CNAME"], 1)
+    rdata = name_bytes(TARGET)
+    return out + b"\x00" + struct.pack(">HHIH", 5, 1, 60, len(rdata)) + rdata

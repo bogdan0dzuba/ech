@@ -3,9 +3,10 @@
 Только чтение (право metrika:read; metrika:write не запрашивается, создание счетчика и целей за клиента отложено).
 Для каждого клиента с активным подключением Яндекса и выбранным счетчиком:
 1. токен берется только из подключения этого клиента (connections.access, обновление под блокировкой строки);
-2. читается счетчик (проверка доступа), его цели и итоги за окно PERIOD_DAYS суток, закончившееся PERIOD_GAP_DAYS
-   суток назад (docs/SEO-INTEGRATIONS.md, раздел 7): визиты и сумма достижений всех целей (запросы отчета по 20
-   показателей);
+2. читается счетчик (проверка доступа) и итоги за окно PERIOD_DAYS суток, закончившееся PERIOD_GAP_DAYS суток назад
+   (docs/SEO-INTEGRATIONS.md, раздел 7): все визиты и визиты без роботов (фильтр `ym:s:isRobot=='No'`, Issue #606)
+   и заявки, то есть достижения только тех целей, которые клиент отметил заявками (Issue #603, echo_api.lead_goals);
+   цели читаются только когда что-то отмечено, чтобы проверить, что отмеченные цели еще есть в счетчике;
 3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error.
 
 Правила (решения 6, 78 и 115; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
@@ -17,8 +18,12 @@
 - период обязателен с обоими краями: PERIOD_DAYS суток по московскому времени, последние из них за PERIOD_GAP_DAYS
   суток до сегодняшнего дня (последние дни неполные, отступ как в движке); даты Метрика считает по часовому поясу
   счетчика (не проверено), отступ в трое суток делает разницу поясов и час запуска несущественными;
-- нет данных = None, не ноль: нет целей, цели не поместились в лимит, Метрика не дала число: goal_reaches = None;
-  выборка (sampled) или непонятный ответ: запись числами не делается, статус error с прежними числами и датой;
+- нет данных = None, не ноль: цели заявок не выбраны, отмеченной цели больше нет в счетчике, Метрика не дала число:
+  leads = None (сумма всех целей больше не считается: это были не заявки); Метрика не приняла фильтр роботов:
+  visits_no_robots = None, остальные числа пишутся (фильтр названия измерения по справочнику, на живом счетчике не
+  проверен); выборка (sampled) в основном отчете или непонятный ответ: запись числами не делается, статус error с
+  прежними числами и датой;
+- число заявок несет отпечаток набора целей (leads_set): после смены выбора кабинет не показывает число прежнего набора;
 - сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
   Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
   rate_limited; отказ API Метрики (401, 403) статус подключения не меняет (это делает token_health), а обновление
@@ -43,19 +48,18 @@ from sqlalchemy import and_, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto
+from echo_api import crypto, lead_goals
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.models import Connection, Site, SiteMetric, now
-from echo_api.yandex_api import METRIKA_MAX_METRICS, ApiError
+from echo_api.yandex_api import METRIKA_NO_ROBOTS, ApiError
 
 log = logging.getLogger("echo_api.metrika_collect")
 
 SOURCE = "goals"  # ключ источника в site_metric и ck_site_metric_source (миграция 0022): новой миграции не нужно
 PERIOD_DAYS = 28  # длина окна чисел в сутках (SEO-INTEGRATIONS, раздел 7)
 PERIOD_GAP_DAYS = 3  # сколько суток до сегодняшнего не берем: последний день окна это сегодня минус 3; данные неполные
-MAX_GOALS = 100  # больше целей: сумму достижений не считаем (None), чтобы не показать неполное число
 RUN_DEADLINE = 20 * 60  # секунд на прогон; остальные клиенты первыми в следующем
 LOCK_NS = 35_001  # первый ключ advisory-блокировки (пространство «сборщик Метрики»); второй: клиент и источник
 MSK = timezone(timedelta(hours=3))  # Москва без перехода на летнее время
@@ -103,28 +107,58 @@ def period(moment: datetime | None = None) -> tuple[datetime, datetime]:
     return (datetime.combine(first, dtime.min, MSK), datetime.combine(last, dtime(23, 59, 59), MSK))
 
 
-def fetch(api, token: str, counter: int, first: datetime, last: datetime, budget: Budget | None = None) -> dict:
-    """Числа счетчика за период: {"visits", "goal_reaches"}; None = Метрика не дала число или его нельзя считать
-    полным. Любой сбой Яндекса поднимается как ApiError (код как у YandexApi). budget: перед каждым запросом
-    проверяется время клиента (ClientTimeout, Issue #523): до семи запросов по 20 с у клиента с сотней целей."""
+def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_ids=(),
+          budget: Budget | None = None) -> dict:
+    """Числа счетчика за период: {"visits", "visits_no_robots", "leads", "leads_set"}; None = Метрика не дала число,
+    его нельзя считать полным или так посчитать нельзя. Любой сбой Яндекса поднимается как ApiError (код как у
+    YandexApi). lead_ids: цели-заявки клиента (lead_goals.chosen): пусто = заявок нет (None) и список целей не читается;
+    цель, которой больше нет в счетчике, дает leads = None (неполную сумму не показываем). budget: перед каждым запросом
+    проверяется время клиента (ClientTimeout, Issue #523): не больше четырех запросов."""
     check = budget.check if budget is not None else (lambda: None)
+    ids = lead_goals.normalize(list(lead_ids)) or []
     check()
     api.metrika_counter(token, counter)  # доступ к счетчику (not_found, token_rejected раньше, чем отчеты)
-    check()
-    goals = api.metrika_goals(token, counter)
-    goal_ids = list(dict.fromkeys(g["id"] for g in goals))  # повтор номера в ответе не должен удвоить сумму
-    count_goals = 0 < len(goal_ids) <= MAX_GOALS
-    metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in goal_ids] if count_goals else [])
-    values = []
-    for n in range(0, len(metrics), METRIKA_MAX_METRICS):
+    count_goals = False
+    if ids:
         check()
-        got = api.metrika_totals(token, counter, metrics[n:n + METRIKA_MAX_METRICS], first.date(), last.date())
-        if got["sampled"]:
-            raise ApiError("bad_response")  # числа по выборке не выдаем за точные
-        values.extend(got["values"])
+        present = {g["id"] for g in api.metrika_goals(token, counter)}
+        count_goals = all(i in present for i in ids)
+        if not count_goals:
+            log.info("метрика: отмеченных целей-заявок в счетчике больше нет (%d из %d)", len(ids) - len(
+                [i for i in ids if i in present]), len(ids))
+    metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in ids] if count_goals else [])
+    check()
+    got = api.metrika_totals(token, counter, metrics, first.date(), last.date())  # до 20 показателей: один запрос
+    if got["sampled"]:
+        raise ApiError("bad_response")  # числа по выборке не выдаем за точные
+    values = got["values"]
     reaches = values[1:]
-    total = None if not count_goals or any(v is None for v in reaches) else sum(reaches)
-    return {"visits": values[0], "goal_reaches": total}
+    leads = None if not count_goals or any(v is None for v in reaches) else sum(reaches)
+    # визиты без роботов: отдельный запрос с фильтром. Метрика не приняла фильтр (bad_response) или ответила выборкой:
+    # этого числа нет, остальные числа это не отменяет. Сбои доступа, лимит и недоступность поднимаются как всегда
+    check()
+    robots_free = None
+    try:
+        filtered = api.metrika_totals(token, counter, ["ym:s:visits"], first.date(), last.date(),
+                                      filters=METRIKA_NO_ROBOTS)
+        if not filtered["sampled"]:
+            robots_free = filtered["values"][0]
+    except ApiError as e:
+        if e.code != "bad_response":
+            raise
+    if robots_free is not None:
+        try:
+            # границы каталога: иначе record отказал бы всему прогону из-за одного числа
+            robots_free = sh._number(robots_free, True, 0, 10**12)
+        except sh.MetricError:
+            robots_free = None
+    if robots_free is not None and values[0] is not None and robots_free > values[0]:
+        robots_free = None  # без роботов больше, чем всех: ответ противоречив, этого числа не показываем
+        log.info("метрика: визитов без роботов больше всех визитов, число отброшено")
+    if robots_free is None:
+        log.info("метрика: визитов без роботов нет (фильтр не принят или Метрика не дала число)")
+    return {"visits": values[0], "visits_no_robots": robots_free, "leads": leads,
+            "leads_set": lead_goals.fingerprint(ids) if leads is not None else None}
 
 
 def _fail(db: Session, client_id, subject: str, code: str, started: datetime) -> None:
@@ -154,6 +188,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             db.rollback()
             return "needs_action"  # кабинет показывает «нужно действие»; к Яндексу не ходим (как token_health)
         counter, subject = site.metrika_counter_id, sh.subject_of(SOURCE, site)
+        picked = lead_goals.chosen(site)  # цели-заявки клиента на этот прогон; смена выбора учтется следующим
         try:
             try:
                 token, _ = conns.access(db, conn, gateway)
@@ -161,7 +196,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 db.rollback()  # на время запросов к Яндексу транзакции нет
             first, last = period(started)
             try:
-                numbers = fetch(api, token, counter, first, last, budget)
+                numbers = fetch(api, token, counter, first, last, picked, budget)
             except ApiError as e:
                 _fail(db, client_id, subject, ERROR_MAP.get(e.code, "error"), started)
                 log.info("метрика клиента %s: сбой %s%s", client_id, e.code,
@@ -205,8 +240,9 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
 def collect_client(factory, gateway, api, client_id, budget: Budget | None = None) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
-    Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period:
-    это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе timeout)."""
+    Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
+    bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
+    timeout)."""
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"
@@ -259,7 +295,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
 # оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
-                 "client_timeout")
+                 "bad_filter", "client_timeout")
 
 
 def failed(counts: Counter) -> bool:

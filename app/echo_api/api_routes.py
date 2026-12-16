@@ -15,6 +15,7 @@ from echo_api import (
     connections,
     crypto,
     google_oauth,
+    lead_goals,
     mfa,
     projects,
     repo_access,
@@ -146,6 +147,8 @@ def _site_view(site, db=None):
         "webmaster_host_id": site.webmaster_host_id,
         "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
         "ga4_property_id": site.ga4_property_id,
+        # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
+        "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
@@ -445,6 +448,7 @@ def put_site(
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine
+    lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
     db.commit()

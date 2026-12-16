@@ -1,0 +1,121 @@
+import { useState } from "react";
+import { useApi } from "../api/context";
+import type { LeadGoalsList } from "../api/types";
+import { useMe, useSession } from "../auth/session";
+import { leadGoalsErrorText } from "../errors";
+import { isOwner } from "../roles";
+import { Badge, Banner, toast } from "../ui/kit";
+
+/**
+ * Заявки на сайте: какие цели Метрики считать заявками (Issue #603). Пока ничего не отмечено, кабинет пишет «цели заявок не
+ * выбраны», а не сумму всех целей и не ноль. Список целей запрашивается у Яндекса по кнопке, не при открытии страницы.
+ * Меняет выбор только владелец; смена счетчика в «Подключениях» сбрасывает выбор.
+ */
+export function LeadGoalsCard() {
+  const api = useApi();
+  const me = useMe();
+  const { refresh } = useSession();
+  const owner = isOwner(me);
+  const site = me.site;
+  const saved = site?.lead_goal_ids ?? [];
+  const [list, setList] = useState<LeadGoalsList | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!site || !site.metrika_counter_id) return null;
+
+  async function open() {
+    setBusy(true);
+    setError(null);
+    try {
+      const got = await api.listLeadGoals();
+      setList(got);
+      setPicked(new Set(got.goals.filter((g) => g.chosen).map((g) => g.id)));
+    } catch (e) {
+      setError(leadGoalsErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(counterId: string, ids: string[]) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.chooseLeadGoals(counterId, ids);
+      await refresh();
+      setList(null);
+      toast(ids.length ? "Цели заявок сохранены. Число заявок появится после ближайшего сбора данных" : "Выбор целей снят");
+    } catch (e) {
+      setError(leadGoalsErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggle(id: string, max: number) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < max) next.add(id);
+      return next;
+    });
+  }
+
+  return (
+    <section className="card stack" aria-labelledby="lead-h">
+      <div className="panel-title">
+        <h2 id="lead-h">Заявки на сайте</h2>
+        <Badge tone={saved.length ? "ok" : "warn"}>{saved.length ? `Целей отмечено: ${saved.length}` : "Цели не выбраны"}</Badge>
+      </div>
+      <p className="small muted">
+        Заявкой считается достижение цели Метрики, которую вы отметите, например отправка формы или звонок. Клик по номеру без звонка, прокрутка и просмотр страницы обычно заявками не бывают, поэтому мы не складываем все цели подряд.
+      </p>
+      <p className="small muted">
+        Отмечайте по одной цели на одно действие: если одну и ту же заявку засчитывают две отмеченные цели, в кабинете она посчитается дважды.
+      </p>
+      {saved.length === 0 && !list && <p className="small">Пока цели заявок не выбраны, число заявок в кабинете не показывается.</p>}
+      {error && <Banner kind="crit">{error}</Banner>}
+      {!owner && <Banner kind="info">Цели заявок выбирает только владелец клиента.</Banner>}
+      {owner && !list && (
+        <div className="row">
+          <button className="btn" onClick={() => void open()} disabled={busy}>
+            {busy ? "Читаем цели в Метрике…" : saved.length ? "Изменить цели" : "Выбрать цели"}
+          </button>
+        </div>
+      )}
+      {owner && list && (
+        <div className="stack">
+          {list.goals.length === 0 && <p className="small">В счетчике {list.counter_id} нет целей. Создайте цель в Метрике (например, «отправка формы») и вернитесь сюда.</p>}
+          {list.missing.length > 0 && (
+            <Banner kind="warn">
+              Цели с номерами {list.missing.join(", ")} в счетчике больше нет: заявки по ним не считаются. Сохраните выбор заново.
+            </Banner>
+          )}
+          {list.goals.length > 0 && (
+            <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+              <legend className="small muted">Отметьте цели, которые считаются заявкой (не больше {list.max})</legend>
+              {list.goals.map((g) => (
+                <label key={g.id} className="row small">
+                  <input type="checkbox" checked={picked.has(g.id)} onChange={() => toggle(g.id, list.max)} disabled={busy} />
+                  <span>
+                    {g.name || `Цель ${g.id}`} <span className="faint">(номер {g.id}{g.type ? `, тип: ${g.type}` : ""})</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          <div className="row">
+            <button className="btn primary" onClick={() => void save(list.counter_id, [...picked])} disabled={busy}>
+              {busy ? "Сохраняем…" : picked.size ? "Сохранить выбор" : "Снять выбор"}
+            </button>
+            <button className="btn ghost" onClick={() => setList(null)} disabled={busy}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

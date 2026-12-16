@@ -28,6 +28,7 @@ METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
 METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # единственный фильтр отчета, который мы передаем (Issue #606, B5.26)
 METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS})
+METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете по дням: догрузка просит не больше metric_days.DAYS_MAX
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
@@ -464,6 +465,54 @@ class YandexApi:
                 raise ApiError("bad_response")
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
+
+    def metrika_daily(self, token, counter_id, metrics, date_from, date_to, filters=None):
+        """GET /stat/v1/data с группировкой ym:s:date: те же показатели, что у metrika_totals, по дням
+        date_from..date_to (догрузка и числа одного дня, Issue #643). Возвращает
+        {"days": {"YYYY-MM-DD": [число или None по каждому показателю]}, "sampled": bool}. Дня без визитов Метрика
+        строкой не присылает (по справочнику, не проверено): такого дня в ответе нет, и вызывающий нулем его не
+        считает. Проверки аргументов те же, что у metrika_totals; строк не больше METRIKA_DAILY_LIMIT (диапазон
+        длиннее отклоняется до запроса, bad_period)."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to or (date_to - date_from).days + 1 > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_period")
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        params = {"ids": cid, "metrics": ",".join(metrics), "dimensions": "ym:s:date", "date1": date_from.isoformat(),
+                  "date2": date_to.isoformat(), "accuracy": "full", "limit": METRIKA_DAILY_LIMIT, "sort": "ym:s:date"}
+        if filters is not None:
+            params["filters"] = filters
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        rows = data.get("data")
+        if not isinstance(rows, list) or len(rows) > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_response")
+        days = {}
+        for row in rows:
+            try:
+                name = row["dimensions"][0]["name"]
+                values = row["metrics"]
+            except (KeyError, TypeError, IndexError):
+                raise ApiError("bad_response") from None
+            if not (isinstance(name, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", name)) \
+                    or not date_from.isoformat() <= name <= date_to.isoformat() or name in days \
+                    or not isinstance(values, list) or len(values) != len(metrics):
+                raise ApiError("bad_response")
+            for v in values:
+                if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                      or (isinstance(v, float) and not math.isfinite(v))
+                                      or abs(v) > METRIKA_MAX_VALUE):
+                    raise ApiError("bad_response")
+            days[name] = list(values)
+        return {"days": days, "sampled": data.get("sampled") is True}
 
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
     def forget_tokens(self):

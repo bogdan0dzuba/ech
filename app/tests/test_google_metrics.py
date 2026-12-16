@@ -630,6 +630,7 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
     monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 118)
     monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.metric_days.run", lambda *a, **k: Counter())  # числа дня (#643)
     monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: Counter())  # результаты статей (#453)
     assert token_health.main() == 0 and ran == [1]
     sent = []

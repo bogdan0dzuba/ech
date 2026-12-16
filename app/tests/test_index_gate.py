@@ -1,4 +1,4 @@
-"""Калитка выпуска по индексации (Issue #609, B7.16, решение 146 предв.): расчет по состоянию статей в поиске
+"""Калитка выпуска по индексации (Issue #609, B7.16, решение 147): расчет по состоянию статей в поиске
 Яндекса, оповещение команде, админка. Публикатор не останавливается: паузу ставит человек (решение 35)."""
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -136,7 +136,8 @@ def test_missing_or_stale_state_is_no_data_not_absence(db, cid):
         article(db, cid, 80 + n, 16, "not_in_search", checked=AT - timedelta(days=8))  # устаревшее
     enable(db, cid)
     g = gate(db, cid)
-    assert (g.state, g.reason, g.sample, g.no_data) == ("insufficient", "few_pages", 15, 15)
+    # окно = 20 новейших зрелых: 15 без данных (16 дней) и 5 в поиске; вывода нет, причина «нет данных»
+    assert (g.state, g.reason, g.sample, g.no_data) == ("insufficient", "no_data", 5, 15)
     assert g.alert_pending is False
 
 
@@ -220,7 +221,12 @@ def test_custom_thresholds(db, cid):
     enable(db, cid, min_share=50, min_pages=10)
     assert (gate(db, cid).state, gate(db, cid).sample) == ("closed", 10)
     enable(db, cid, min_share=40, min_pages=10)
+    assert gate(db, cid).state == "closed"  # закрытая открывается только с запасом: 40 < 40 + 10
+    enable(db, cid, min_share=30, min_pages=10)
     assert gate(db, cid).state == "open"
+    ig.configure(db, cid, enabled=False, min_share=40, min_pages=10, user_id=None)
+    enable(db, cid, min_share=40, min_pages=10)
+    assert gate(db, cid).state == "open"  # заново включенная: обычный порог
 
 
 def test_other_client_pages_are_not_counted(db, cid, gw, web):
@@ -248,6 +254,9 @@ def test_busy_lock_skips(db, cid):
 
 
 def test_verdict_integer_boundaries():
+    assert ig.verdict(20, 13, 60, 20, was_closed=True) == "closed"  # 65% < 70%: закрытая не открывается
+    assert ig.verdict(20, 14, 60, 20, was_closed=True) == "open"
+    assert ig.verdict(20, 19, 95, 20, was_closed=True) == "closed" and ig.verdict(20, 20, 95, 20, True) == "open"
     assert ig.verdict(19, 0, 60, 20) == "insufficient"
     assert ig.verdict(20, 11, 60, 20) == "closed" and ig.verdict(20, 12, 60, 20) == "open"
     assert ig.verdict(30, 17, 60, 20) == "closed" and ig.verdict(30, 18, 60, 20) == "open"  # выборка больше порога
@@ -298,7 +307,7 @@ def test_admin_disable_resets_state_and_pending_alert(admin, db, cid):
 
 @pytest.mark.parametrize("payload", [
     {"enabled": True, "min_share": 0}, {"enabled": True, "min_share": 101}, {"enabled": True, "min_pages": 4},
-    {"enabled": True, "min_pages": 201}, {"enabled": "yes"}, {"enabled": True, "min_share": 60.5},
+    {"enabled": True, "min_pages": 101}, {"enabled": "yes"}, {"enabled": True, "min_share": 60.5},
     {"enabled": True, "min_share": "60"}, {"enabled": True, "auto_pause": True}, {}])
 def test_admin_rejects_bad_settings(admin, db, cid, payload):
     r = admin.put(url(cid), json=payload, headers=H)
@@ -365,3 +374,51 @@ def test_held_client_is_not_evaluated_and_alert_waits(db, cid):
     db.commit()
     run(sent)
     assert len(sent.texts) == 1 and gate(db, cid).alert_pending is False
+
+
+def test_old_indexed_pages_do_not_hide_new_ones_without_data(db, cid):
+    """Приемка PR 678, Б1: 20 старых статей в поиске и 20 более новых без данных не дают «открыта»."""
+    many(db, cid, 20, 20, age=60)
+    for n in range(20):
+        article(db, cid, 600 + n, 15 + n % 5, state=None)
+    enable(db, cid)
+    g = gate(db, cid)
+    assert (g.state, g.reason, g.sample, g.no_data) == ("insufficient", "no_data", 0, 20)
+    assert ig.view(db, cid)["share"] is None
+
+
+def test_retry_after_data_loss_reports_numbers_of_the_close(db, cid):
+    """Приемка PR 678, Б2: Telegram не принял, на следующий день данных нет; повтор пишет числа закрытия."""
+    many(db, cid, 20, 5)
+    enable(db, cid)
+    run(Sent(ok=False))
+    db.execute(text("UPDATE article_result SET fetched_at = :t"), {"t": AT - timedelta(days=30)})
+    db.commit()
+    sent = Sent()
+    run(sent, at=AT + timedelta(days=1))
+    g = gate(db, cid)
+    assert g.state == "insufficient" and g.sample == 0
+    assert len(sent.texts) == 1 and "5 из 20" in sent.texts[0] and "0 из 0" not in sent.texts[0]
+    assert g.alert_at.astimezone(UTC).strftime("расчет %d.%m %H:%M UTC") in sent.texts[0]  # время расчета закрытия
+
+
+def test_no_flapping_alerts_at_the_threshold(db, cid):
+    """Приемка PR 678, Ж1: 11 и 12 из 20 попеременно при пороге 60% не шлют оповещение каждый день."""
+    many(db, cid, 20, 11)
+    enable(db, cid)
+    sent = Sent()
+    run(sent)
+    assert len(sent.texts) == 1
+    for day, found in enumerate((12, 11, 12, 13), start=1):
+        db.execute(text("UPDATE article_result SET state = CASE WHEN publication_id IN (SELECT publication_id FROM "
+                        "article_result ORDER BY publication_id LIMIT :n) THEN 'in_search' ELSE 'not_in_search' END"),
+                   {"n": found})
+        db.commit()
+        run(sent, at=AT + timedelta(hours=day))
+        assert gate(db, cid).state == "closed"
+    assert len(sent.texts) == 1
+    db.execute(text("UPDATE article_result SET state = CASE WHEN publication_id IN (SELECT publication_id FROM "
+                    "article_result ORDER BY publication_id LIMIT 14) THEN 'in_search' ELSE 'not_in_search' END"))
+    db.commit()
+    run(sent, at=AT + timedelta(hours=6))
+    assert gate(db, cid).state == "open" and len(sent.texts) == 2 and "порог открытия 70%" in sent.texts[1]

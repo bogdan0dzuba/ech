@@ -1,21 +1,23 @@
-"""Калитка выпуска статей по индексации (Issue #609, B7.16, решение 146 предв.; кандидат К3 кейса Лиды,
+"""Калитка выпуска статей по индексации (Issue #609, B7.16, решение 147; кандидат К3 кейса Лиды,
 docs/LIDA-ANALYTICS-CASE.md, раздел 2.3).
 
 Что это: суточная проверка, успевает ли Яндекс брать в поиск статьи, которые мы выпускаем клиенту. Если среди последних
 вышедших на сайт статей старше 14 дней в поиске меньше заданной доли, калитка закрывается: команде уходит оповещение в
-Telegram (как оповещения публикатора, решение 93), в админке у клиента отметка «калитка закрыта». Публикатор эту
+Telegram (как оповещения публикатора, решение 95), в админке у клиента отметка «калитка закрыта». Публикатор эту
 проверку не читает и выпуск сам не останавливает: паузу ставит человек существующей паузой клиента (решение 35),
 админка подсказывает готовую причину для клиента (PAUSE_REASON). Автоматическая пауза возможна только отдельным
 решением, меняющим решение 35.
 
 Как считается (docs/INDEX-GATE.md):
-- выборка: не больше min_pages последних вышедших на сайт статей (не снятых) старше MIN_AGE_DAYS дней, у которых есть
-  свежее состояние в поиске Яндекса (article_result, источник yandex_index, проверено не раньше FRESH_DAYS дней назад,
-  подключение Яндекса активно). Статьи без свежего состояния в выборку не входят и считаются отдельно (no_data): нет
-  данных это не «не в поиске»;
-- доля = в поиске / выборка; выборка меньше min_pages: «мало данных» (insufficient), вывода нет, калитка не меняется
-  (если была закрыта, остается закрытой до расчета с полной выборкой);
-- закрыта: доля < min_share процентов; открыта: доля >= min_share;
+- окно: ровно min_pages последних вышедших на сайт статей (не снятых) старше MIN_AGE_DAYS дней; в глубь истории окно
+  не уходит, иначе старые проиндексированные статьи скрыли бы, что новые не берутся (приемка PR 678, Б1);
+- у каждой статьи окна нужно свежее состояние в поиске Яндекса (article_result, источник yandex_index, проверено не
+  раньше FRESH_DAYS дней назад, подключение Яндекса активно). Статья без него это «нет данных», не «не в поиске»: она
+  считается в no_data, и вывода нет;
+- вывода нет («мало данных», insufficient: few_pages, если зрелых статей меньше min_pages; no_data, если в окне есть
+  статьи без данных; no_yandex): калитка не меняется (закрытая остается закрытой до полного расчета);
+- закрывается: доля в поиске < min_share процентов; закрытая открывается только при доле >= min_share + REOPEN_MARGIN
+  (запас от дребезга: одна статья, выпавшая и вернувшаяся в поиск, не дает оповещений каждый день);
 - Google не участвует: показы страницы доказывают, что она в поиске, но их отсутствие не доказывает обратного
   (echo_api.article_results). Состояние в индексе Google по адресу даст URL Inspection (#355), тогда Google войдет
   отдельной строкой; Яндекс и Google не складываются (AGENTS.md, «Отчеты клиентам»).
@@ -49,15 +51,16 @@ FRESH_DAYS = 7  # состояние в поиске старше этого н�
 DEFAULT_SHARE = 60  # процентов в поиске (кейс Лиды)
 DEFAULT_PAGES = 20  # статей в выборке (кейс Лиды)
 SHARE_RANGE = (1, 100)
-PAGES_RANGE = (5, 200)  # верх: столько статей читает article_results.site_pages
+PAGES_RANGE = (5, 100)  # верх с запасом: site_pages читает 200 новейших, младше 14 дней при пределе 2 в сутки до 28
+REOPEN_MARGIN = 10  # процентных пунктов сверх порога, чтобы закрытая калитка открылась
 # готовая причина паузы для клиента; перенос по правилу владельца B14.3 (остаток на конец срока выходит после срока)
 PAUSE_REASON = ("Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли "
                 "из-за паузы, не пропадают: они переносятся на следующий месяц.")
 CLOSED_TEXT = ("Echo AI, калитка индексации клиента %s закрыта: в поиске Яндекса %d из %d последних статей старше %d "
-               "дней (%d%%, порог %d%%). Выпуск не остановлен: решите, ставить ли паузу (Админка, Клиенты, пауза "
-               "публикаций). %s")
+               "дней (%d%%, порог %d%%, расчет %s UTC). Выпуск не остановлен: решите, ставить ли паузу (Админка, "
+               "Клиенты, пауза публикаций). %s")
 REOPENED_TEXT = ("Echo AI, калитка индексации клиента %s открыта: в поиске Яндекса %d из %d последних статей старше %d "
-                 "дней (%d%%, порог %d%%). %s")
+                 "дней (%d%%, порог открытия %d%%, расчет %s UTC). %s")
 
 
 def thresholds(gate: IndexGate | None) -> tuple[int, int]:
@@ -76,31 +79,31 @@ def measure(db: Session, client_id, today: date, at: datetime, pages: int) -> di
     yandex = conns.get(db, client_id)
     if yandex is None or yandex.status != "active":
         return {"sample": 0, "in_search": 0, "no_data": 0, "reason": "no_yandex"}
-    matured = [(pid, day) for pid, _url, day in ar.site_pages(db, client_id)
-               if (today - day).days >= MIN_AGE_DAYS]
+    window = [pid for pid, _url, day in ar.site_pages(db, client_id)
+              if (today - day).days >= MIN_AGE_DAYS][:pages]  # site_pages: новые первыми
     states = {r.publication_id: r for r in db.scalars(
         select(ArticleResult).where(ArticleResult.client_id == client_id, ArticleResult.source == ar.SOURCE_INDEX,
                                     ArticleResult.status == "ok"))}
     fresh_from = at - timedelta(days=FRESH_DAYS)
     sample = in_search = no_data = 0
-    for pid, _day in matured:  # site_pages: новые первыми
-        if sample >= pages:
-            break  # выборка набрана: более старые статьи не смотрим
+    for pid in window:
         row = states.get(pid)
         if row is None or row.fetched_at is None or _aware(row.fetched_at) < fresh_from:
-            no_data += 1  # среди более новых, чем последняя статья выборки
+            no_data += 1  # нет данных не значит «не в поиске»: такая статья лишает окно вывода
             continue
         sample += 1
         in_search += row.state == "in_search"
-    reason = None if sample >= pages else "few_pages"
+    reason = "few_pages" if len(window) < pages else ("no_data" if no_data else None)
     return {"sample": sample, "in_search": in_search, "no_data": no_data, "reason": reason}
 
 
-def verdict(sample: int, in_search: int, share: int, pages: int) -> str:
-    """open, closed или insufficient. Сравнение в целых числах: in_search * 100 < share * sample."""
+def verdict(sample: int, in_search: int, share: int, pages: int, was_closed: bool = False) -> str:
+    """open, closed или insufficient. Сравнение в целых числах: in_search * 100 < порог * sample. Закрытая калитка
+    открывается только при доле не ниже share + REOPEN_MARGIN (не выше 100%)."""
     if sample < pages or sample <= 0:
         return "insufficient"
-    return "closed" if in_search * 100 < share * sample else "open"
+    bar = min(100, share + REOPEN_MARGIN) if was_closed else share
+    return "closed" if in_search * 100 < bar * sample else "open"
 
 
 def evaluate(db: Session, client_id, today: date | None = None, at: datetime | None = None) -> IndexGate | None:
@@ -114,8 +117,8 @@ def evaluate(db: Session, client_id, today: date | None = None, at: datetime | N
         return None
     share, pages = thresholds(gate)
     got = measure(db, client_id, today, at, pages)
-    state = verdict(got["sample"], got["in_search"], share, pages)
-    gate.state, gate.reason = state, (got["reason"] if state == "insufficient" else None)
+    state = verdict(got["sample"], got["in_search"], share, pages, gate.closed_since is not None)
+    gate.state, gate.reason = state, (got["reason"] or "few_pages" if state == "insufficient" else None)
     gate.sample, gate.in_search, gate.no_data = got["sample"], got["in_search"], got["no_data"]
     gate.evaluated_at = at
     if state == "closed" and gate.closed_since is None:
@@ -131,18 +134,24 @@ def evaluate(db: Session, client_id, today: date | None = None, at: datetime | N
 
 
 def _raise(gate: IndexGate, kind: str) -> None:
+    """Поставить оповещение с числами расчета перехода: повтор после сбоя Telegram пишет их, а не числа более позднего
+    расчета, где данных уже могло не быть (приемка PR 678, Б2)."""
     gate.alert_pending, gate.alert_kind, gate.alert_tries = True, kind, 0
+    gate.alert_sample, gate.alert_in_search, gate.alert_at = gate.sample, gate.in_search, gate.evaluated_at
 
 
 def alert_text(gate: IndexGate, slug: str, paused: bool) -> str:
+    """Текст по числам расчета перехода (alert_*), не по последнему расчету."""
     share, _pages = thresholds(gate)
-    pct = 0 if not gate.sample else (gate.in_search or 0) * 100 // gate.sample
+    sample, found = gate.alert_sample or 0, gate.alert_in_search or 0
+    pct = found * 100 // sample if sample else 0
+    when = _aware(gate.alert_at).astimezone(UTC).strftime("%d.%m %H:%M") if gate.alert_at else "?"
     if gate.alert_kind == "closed":
         tail = "Выпуск клиента уже на паузе." if paused else "Выпуск клиента идет."
-        return CLOSED_TEXT % (slug, gate.in_search or 0, gate.sample or 0, MIN_AGE_DAYS, pct, share, tail)
+        return CLOSED_TEXT % (slug, found, sample, MIN_AGE_DAYS, pct, share, when, tail)
     tail = ("Выпуск клиента на паузе: снимите ее, если причина была в индексации." if paused
             else "Выпуск клиента идет.")
-    return REOPENED_TEXT % (slug, gate.in_search or 0, gate.sample or 0, MIN_AGE_DAYS, pct, share, tail)
+    return REOPENED_TEXT % (slug, found, sample, MIN_AGE_DAYS, pct, min(100, share + REOPEN_MARGIN), when, tail)
 
 
 def send_alerts(factory, send: Callable[[str], bool], counts: Counter) -> None:
@@ -238,7 +247,7 @@ def view(db: Session, client_id) -> dict:
                    "min_pages": gate.min_pages if gate is not None else None},
         "defaults": {"min_share": DEFAULT_SHARE, "min_pages": DEFAULT_PAGES},
         "limits": {"min_share": list(SHARE_RANGE), "min_pages": list(PAGES_RANGE)},
-        "min_age_days": MIN_AGE_DAYS, "fresh_days": FRESH_DAYS,
+        "min_age_days": MIN_AGE_DAYS, "fresh_days": FRESH_DAYS, "reopen_margin": REOPEN_MARGIN,
         "source": ar.ORIGIN[ar.SOURCE_INDEX],
         # итог только у включенной: у выключенной прежний итог не показываем как текущий
         "state": gate.state if enabled else None,
@@ -273,6 +282,7 @@ def configure(db: Session, client_id, *, enabled: bool, min_share: int | None, m
     if not enabled:
         gate.state = gate.reason = gate.sample = gate.in_search = gate.no_data = None
         gate.evaluated_at = gate.closed_since = gate.alert_kind = None
+        gate.alert_sample = gate.alert_in_search = gate.alert_at = None
         gate.alert_pending, gate.alert_tries = False, 0
     db.flush()
     if enabled:

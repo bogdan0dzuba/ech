@@ -69,7 +69,7 @@ function ProbeResults() {
     <>
       {data.systems.length === 0 ? (
         <p className="small muted">
-          Замеров еще не было. {data.next_planned ? `Первый: около ${fmtDate(data.next_planned)}.` : "Результаты появятся здесь после первого замера."}
+          Замеров еще не было. Результаты появятся здесь после первого замера.
         </p>
       ) : (
         <>

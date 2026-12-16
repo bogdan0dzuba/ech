@@ -1787,7 +1787,7 @@ export interface Api {
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
-  /** GET /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only; 409 service_hold). */
+  /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;

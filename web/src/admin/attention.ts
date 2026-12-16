@@ -23,7 +23,7 @@ export const ARTICLE_STATUS: Record<AdminAttentionArticle["status"], { label: st
   rejected: { label: "Отказ", tone: "crit" },
 };
 
-export const CONFIRM_NOT_PUBLISHED = "Я проверил сайт: статьи там нет. Повтор создаст пост";
+export const CONFIRM_NOT_PUBLISHED = "Я проверил площадку: статьи там нет. Повтор создаст пост";
 export const CONFIRM_RETRY = "Прошлая попытка могла выйти. Я проверил площадку: поста нет";
 export const PII_NOTE = "В комментарии найдены персональные данные: автору он не выгрузится";
 

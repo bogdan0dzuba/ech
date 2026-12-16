@@ -17,7 +17,8 @@
   на площадке без автосверки публикатор отправит пост сразу, без поиска прежнего (publisher._publish_claimed).
 
 Адрес «вышло» проверяется как у ручной публикации: только https без логина и управляющих знаков, на сайте клиента для
-канала `site`, на площадке канала для остальных; адрес канала без известной площадки (tg) принимается только https.
+канала `site`, на площадке канала для остальных (DECISION_HOSTS: площадки ручной публикации и t.me); канал без списка
+площадок адрес не принимает.
 
 Выгрузка правок для автора (`revisions_text`): комментарии клиента к правкам и отказам одним файлом Markdown. Автор это
 тред модели вне России, поэтому комментарий с находками проверки ПДн (модуль pii) не выгружается: вместо него пометка,
@@ -39,6 +40,9 @@ PUB_FILTER = or_(Publication.status.in_(("unknown", "failed")),
                  and_(Publication.status == "awaiting", Publication.needs_human.is_(True)))
 ARTICLE_STATUSES = ("revision_requested", "rejected")
 OUTCOMES = {"unknown": ("published", "not_published", "failed"), "awaiting": ("published", "failed")}
+# площадки каналов для адреса «вышло»: правила ручной публикации (content.CHANNEL_HOSTS) и Telegram; канал без списка
+# площадок адрес не принимает (список расширяется решением, не вводом человека)
+DECISION_HOSTS = {**content.CHANNEL_HOSTS, "tg": ("t.me", "telegram.me")}
 MAX_ROWS = 200
 
 
@@ -137,9 +141,8 @@ def check_url(db: Session, client_id, channel: str, url) -> str:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if not site_url or not host_belongs(url, site_url):
             raise DecisionError("foreign_host", 400, "адрес статьи не на сайте клиента")
-    elif channel in content.CHANNEL_HOSTS:
-        if not any(host_belongs(url, "https://" + h) for h in content.CHANNEL_HOSTS[channel]):
-            raise DecisionError("foreign_host", 400, "адрес поста не на площадке этого канала")
+    elif not any(host_belongs(url, "https://" + h) for h in DECISION_HOSTS.get(channel, ())):
+        raise DecisionError("foreign_host", 400, "адрес поста не на площадке этого канала")
     return url
 
 
@@ -148,7 +151,8 @@ def decide(db: Session, client_id, publication_id, outcome: str, *, user_id, rol
     """Решение человека по `unknown` или `awaiting`. Возвращает новый статус строки. Коммит делает вызывающий."""
     pub = _row(db, client_id, publication_id)
     allowed = OUTCOMES.get(pub.status)
-    if allowed is None:
+    # `awaiting` без needs_human публикатор ведет сам (PR открыт, слежение идет): решать его рано, в списке его нет
+    if allowed is None or (pub.status == "awaiting" and not pub.needs_human):
         raise DecisionError("not_waiting")
     if outcome not in allowed:
         raise DecisionError("bad_outcome", 400)

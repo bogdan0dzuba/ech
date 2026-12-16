@@ -89,7 +89,7 @@ describe("экран «Ждет решения»", () => {
     expect(go.disabled).toBe(true);
     await userEvent.click(go);
     expect(decidePublication).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByLabelText(/Я проверил сайт: статьи там нет/));
+    await userEvent.click(screen.getByLabelText(/Я проверил площадку: статьи там нет/));
     await userEvent.click(go);
     await waitFor(() => expect(decidePublication).toHaveBeenCalledWith("c1", "p1", "not_published", undefined, true));
   });

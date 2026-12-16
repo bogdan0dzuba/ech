@@ -195,7 +195,7 @@ SUPER_ONLY = {
     ("/api/admin/publisher/guard", "GET"), ("/api/admin/publisher/guard/hold", "POST"),
     ("/api/admin/publisher/guard/release", "POST"),
     # выгрузка комментариев клиента автору статей (модель вне России): как выгрузка брифа, только super_admin (#621)
-    ("/api/admin/publications/{client_id}/revisions.md", "GET"),
+    ("/api/admin/publications/{client_id}/revisions.md", "POST"),
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),

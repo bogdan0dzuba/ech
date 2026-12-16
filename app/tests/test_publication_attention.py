@@ -124,6 +124,17 @@ def test_failed_outcome_and_awaiting(db, web, monkeypatch):
                     "url='https://github.com/o/r/pull/1' WHERE article_id=:a"), {"a": aid2})
     db.commit()
     p2 = pub(db, aid2)
+    # приемка С2: awaiting без needs_human ведет публикатор (PR открыт): ни в списке, ни в решениях
+    db.execute(text("UPDATE publication SET needs_human=false WHERE id=:p"), {"p": p2.id})
+    db.commit()
+    listed = a.get("/api/admin/publications/attention", headers=H).json()["publications"]
+    assert str(p2.id) not in {x["id"] for x in listed}
+    r = a.post(url(cid, p2.id, "decision"), json={"outcome": "published", "url": "https://kuhni.ru/vtoraya/"},
+               headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_waiting"})
+    assert pub(db, aid2).status == "awaiting"
+    db.execute(text("UPDATE publication SET needs_human=true WHERE id=:p"), {"p": p2.id})
+    db.commit()
     r = a.post(url(cid, p2.id, "decision"), json={"outcome": "not_published", "confirmed": True}, headers=H)
     assert (r.status_code, r.json()) == (400, {"error": "bad_outcome"})
     r = a.post(url(cid, p2.id, "decision"), json={"outcome": "published", "url": "https://www.kuhni.ru/blog/vtoraya/"},
@@ -195,7 +206,7 @@ def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
     assert arts["pravki"]["status"] == "revision_requested" and "таблицу размеров" in arts["pravki"]["comment"]
     assert arts["otkaz"]["status"] == "rejected" and arts["pdn"]["comment_pii"]
     assert body["counts"]["revision_requested"] == 2 and body["counts"]["rejected"] == 1
-    r = a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
     assert 'filename="revisions-kuhni.md"' in r.headers["content-disposition"]
     md = r.text
@@ -214,11 +225,11 @@ def test_export_refused_under_service_hold(db, web, monkeypatch):
     a = admin(web, monkeypatch)
     db.execute(text("UPDATE client SET status='suspended' WHERE id=:c"), {"c": cid})
     db.commit()
-    r = a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
-    assert a.get("/api/admin/publications/00000000-0000-0000-0000-000000000000/revisions.md",
-                 headers=H).status_code == 404
-    assert a.get("/api/admin/publications/bad/revisions.md", headers=H).status_code == 404
+    assert a.post("/api/admin/publications/00000000-0000-0000-0000-000000000000/revisions.md",
+                  headers=H).status_code == 404
+    assert a.post("/api/admin/publications/bad/revisions.md", headers=H).status_code == 404
 
 
 # ---------- права, свежий вход, чужой клиент ----------
@@ -259,6 +270,10 @@ def test_rights_fresh_login_and_foreign_client(db, web, gw, monkeypatch):
     r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert pub(db, aid).status == "unknown"
+    # выгрузка правок модели вне России: тоже только свежий вход (как бриф, приемка С3)
+    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H).status_code == 405
 
 
 # ---------- команды без админки ----------
@@ -303,3 +318,24 @@ def test_counts_skip_withdrawn_and_resolved_rows(db):
     assert attention.counts(db) == {"unknown": 0, "unknown_needs_human": 0, "failed": 0, "awaiting_needs_human": 0,
                                     "revision_requested": 0, "rejected": 0}
     assert db.scalar(select(Publication.status).where(Publication.article_id == aid)) == "published"
+
+
+def test_published_url_must_be_on_channel_platform(db):
+    """Приемка С1: адрес «вышло» канала проверяется по площадке канала; канал без списка площадок адрес не принимает."""
+    cid = make_client(db)
+    for channel, good, bad in (("tg", "https://t.me/kuhni/15", "https://evil.example/phish"),
+                               ("vk", "https://vk.com/wall-1_2", "https://t.me/kuhni/15"),
+                               ("site", "https://www.kuhni.ru/a/", "https://kuhni.ru.evil.example/a/")):
+        assert attention.check_url(db, cid, channel, good) == good
+        try:
+            attention.check_url(db, cid, channel, bad)
+        except attention.DecisionError as e:
+            assert e.code == "foreign_host", (channel, bad)
+        else:
+            raise AssertionError((channel, bad))
+    try:
+        attention.check_url(db, cid, "fax", "https://t.me/x")
+    except attention.DecisionError as e:
+        assert e.code == "foreign_host"
+    else:
+        raise AssertionError("канал без площадок принял адрес")

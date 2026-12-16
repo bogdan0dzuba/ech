@@ -1632,7 +1632,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       );
       return { status: str(r.status) };
     },
-    downloadRevisions: async (clientId: string) => (await raw("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
+    downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
       normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
     decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>

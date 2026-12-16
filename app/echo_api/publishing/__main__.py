@@ -90,7 +90,7 @@ def attention_cmd() -> int:
     for name, n in cnt.items():
         print("attention_%s %d" % (name, n))
     for p in pubs:
-        age = "нет данных"
+        age = "-"  # вывод только ASCII: echo-ctl пропускает в публичный журнал только белый список знаков
         if p["updated_at"]:
             age = "%d" % max(0, (now - datetime.fromisoformat(p["updated_at"])).total_seconds() // 3600)
         print("publication %s client %s channel %s status %s needs_human %s maybe_posted %s reason %s age_h %s actions %s"

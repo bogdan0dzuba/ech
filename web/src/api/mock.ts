@@ -1439,7 +1439,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { status: "queued" };
     },
     async downloadRevisions(clientId: string): Promise<Blob> {
-      needSuper();
+      needFresh();
       await delay(120);
       const list = demoAttentionArticles.filter((a) => a.client_id === clientId);
       return new Blob([list.map((a) => `## ${a.title}\n\n${a.comment_pii.length ? "(комментарий не выгружен: персональные данные)" : a.comment}\n`).join("\n")], { type: "text/markdown" });

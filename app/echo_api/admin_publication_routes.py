@@ -2,8 +2,9 @@
 
 Список публикаций `unknown`, `failed`, `awaiting` с `needs_human` и статей на правках и с отказом по всем клиентам;
 решения человека по публикациям поверх publishing/content (через publishing/attention); выгрузка правок клиента для
-автора статей (только super_admin: комментарий клиента уходит модели вне России, как облачный бриф в выгрузке плана;
-находки ПДн отсекает attention.revisions_text, но отсутствие находки не доказывает отсутствие ПДн). Решения меняют
+автора статей (POST, только super_admin со свежим входом, как выгрузка брифа: комментарий клиента уходит модели вне
+России; находки ПДн отсекает attention.revisions_text, но отсутствие находки не доказывает отсутствие ПДн; журнала
+копий brief_export у выгрузки нет, отличие записано в решении 150). Решения меняют
 очередь публикатора клиента, поэтому только со свежим входом (10 минут, как изменения остальных разделов, ADMIN.md,
 правило 5). Журнал клиента: publication_resolved и publication_retry (пишет content); журнал платформы:
 publication.decision, publication.retry, publication.revisions_export, без адресов и текстов. Ответы не кэшируются.
@@ -17,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access
-from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client, now
 from echo_api.publishing import attention
@@ -99,8 +100,8 @@ def retry(client_id: str, publication_id: str, body: RetryIn, admin: Admin = Dep
     return reply({"status": status})
 
 
-@router.get("/{client_id}/revisions.md")
-def revisions(client_id: str, admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+@router.post("/{client_id}/revisions.md")
+def revisions(client_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
     cid = _uuid(client_id)
     client = db.scalar(select(Client).where(Client.id == cid)) if cid is not None else None
     if client is None:

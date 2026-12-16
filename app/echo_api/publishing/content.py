@@ -34,9 +34,11 @@ def _started(pub) -> bool:
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 # каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
 MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
-# автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. Столько же ставит остановка
-# автослияния (статью сняли или изменили в main, пока PR открыт): дальше PR сливает только владелец сайта
+# автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. MERGE_STOPPED (больше любого счета)
+# ставит остановка автослияния импортом (статью сняли или изменили в main, пока публикация начата): дальше PR сливает
+# только владелец сайта. Счет отказов обнуляет новый захват, а остановку снимает только новый принятый импорт статьи
 MERGE_TRIES = 3
+MERGE_STOPPED = 100
 ROLES = ("client", "admin", "system")
 
 
@@ -155,6 +157,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
     readmitted = art.withdrawn_at is not None
+    if site is not None and (site.merge_tries or 0) >= MERGE_STOPPED and (article_changed or readmitted):
+        site.merge_tries = 0  # новый текст принят (публикация не начата): автослияние снова возможно
     if readmitted:  # новый подтвержденный импорт (в том числе тех же байтов) возвращает право на согласование
         art.withdrawn_at, art.updated_at = None, now
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
@@ -172,10 +176,11 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
 def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -> None:
     """Начатую публикацию импорт не трогает, но автослияние ее PR останавливается: в main статья снята или стала
     другой, а в PR прежний текст. Слить его теперь может только владелец сайта (как без согласия). Слитый или вышедший
-    PR это не меняет. Новый раунд (повтор человеком, новый захват) начинает счет заново."""
-    if site.status not in ("publishing", "awaiting", "unknown") or (site.merge_tries or 0) >= MERGE_TRIES:
+    PR это не меняет. Остановку не снимают ни автоматический повторный захват (после unknown или NotSent PR откроется
+    с прежним текстом), ни повтор человеком: только новый принятый импорт статьи (`import_article`)."""
+    if site.status not in ("publishing", "awaiting", "unknown") or (site.merge_tries or 0) >= MERGE_STOPPED:
         return
-    site.merge_tries = MERGE_TRIES
+    site.merge_tries = MERGE_STOPPED
     if site.status == "awaiting" and site.last_reason in ("awaiting_merge", "auto_merge_wait", "auto_merge_refused"):
         site.last_reason = "auto_merge_stopped"
     site.updated_at = now
@@ -445,7 +450,8 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.status == "failed")
         .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
-                auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False, merge_tries=0,
+                auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
+                merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries), else_=0),
                 last_reason="human:retry", reconcile_first=Publication.maybe_posted, reconcile_errors=0,
                 # владелец сайта закрыл PR без слияния: повтор человеком идет новым раундом, новой веткой (решение 131)
                 repo_round=case((Publication.last_reason.contains("pr_closed"), Publication.repo_round + 1),

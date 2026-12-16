@@ -63,7 +63,7 @@ from .base import (
     fit_target,
 )
 from .channels import blog_target
-from .content import MERGE_TRIES, audit, lock_client
+from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 
@@ -694,7 +694,9 @@ class Publisher:
         if not getattr(adapter, "auto_merge", False) or not hasattr(adapter, "merge"):
             return False, None, {}, None
         tries = pub.merge_tries or 0
-        if tries >= MERGE_TRIES:  # отказались, владелец правил PR, статью сняли: причина остается видна
+        if tries >= MERGE_STOPPED:  # импорт остановил автослияние (статью сняли или изменили), в том числе до этого PR
+            return False, "auto_merge_stopped", {}, None
+        if tries >= MERGE_TRIES:  # отказались, владелец правил PR, у ветки правила: причина остается видна
             keep = pub.last_reason if pub.last_reason in AUTO_MERGE_REASONS else None
             return False, keep, {}, None
         if pub.needs_human:
@@ -880,7 +882,8 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
-                            merge_tries=0, updated_at=now)
+                            merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
+                                             else_=0), updated_at=now)
                 ).rowcount
                 if done != 1:
                     continue

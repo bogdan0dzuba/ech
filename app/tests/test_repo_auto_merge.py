@@ -282,7 +282,7 @@ def test_withdrawn_article_is_not_merged(db):
     db.commit()
     assert r.status == "refused" and r.reason == "draft_article_awaiting"
     p = row(db, aid)
-    assert p.merge_tries == P.MERGE_TRIES and p.last_reason == "auto_merge_stopped"
+    assert p.merge_tries == c.MERGE_STOPPED and p.last_reason == "auto_merge_stopped"
     assert db.scalar(select(AuditLog).where(AuditLog.action == "auto_merge_stopped")) is not None
     env.run(hours=2)
     assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
@@ -309,7 +309,7 @@ def test_stop_between_check_and_merge_is_honoured(db, monkeypatch):
 
     gh.on_request = hook
     env.run(hours=1, minutes=6)
-    assert puts(gh) == 0 and row(db, aid).merge_tries == P.MERGE_TRIES
+    assert puts(gh) == 0 and row(db, aid).merge_tries == c.MERGE_STOPPED
 
 
 def test_consent_switched_off_during_checks_is_honoured(db):
@@ -378,3 +378,78 @@ def test_pr_older_than_14_days_is_stopped_not_merged(db):
     env.run(minutes=31)
     p = row(db, aid)
     assert p.status == "failed" and p.last_reason == "pr_open_14d" and puts(gh) == 0
+
+
+# ---------- приемка «сломай» дельты d953452: С4 ----------
+
+def test_withdrawn_while_unknown_stays_stopped_after_automatic_retry(db):
+    """С4: снятие при unknown, затем сверка «не найдено» и автоповтор без человека: PR откроется с прежним текстом,
+    но автослияние остается остановленным (захват обнуляет только счет отказов)."""
+    cid, gh = setup_client(db)
+    consent(db, cid)
+    aid = new_article(db, cid)
+    gh.fail.append(("POST", r"/pulls$", 502))
+    env = Env(db, gh)
+    env.run()
+    assert row(db, aid).status == "unknown" and not gh.prs
+    r = c.withdraw_article(db, cid, "kak-vybrat", now=env.clock())
+    db.commit()
+    assert r.reason == "draft_article_unknown" and row(db, aid).merge_tries == c.MERGE_STOPPED
+    gh.fail.clear()
+    env.run(minutes=11)
+    env.run(minutes=11)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.external_id == "1" and p.merge_tries == c.MERGE_STOPPED
+    env.run(hours=3)
+    assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
+
+
+def test_withdrawn_while_publishing_stays_stopped_after_new_claim(db):
+    """С4: снятие во время попытки (publishing) и новый захват той же строки (как после NotSent): остановка остается."""
+    cid, gh = setup_client(db)
+    consent(db, cid)
+    aid = new_article(db, cid)
+    env = Env(db, gh)
+    seen = []
+
+    def hook(method, path):
+        if method == "POST" and path.endswith("/pulls") and not seen:
+            seen.append(1)
+            with session_factory()() as s:
+                assert c.withdraw_article(s, cid, "kak-vybrat", now=env.clock()).reason == "draft_article_publishing"
+                s.commit()
+
+    gh.on_request = hook
+    env.run()
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.merge_tries == c.MERGE_STOPPED
+    env.run(hours=2)
+    assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
+    db.execute(text("UPDATE publication SET status = 'pending', attempt_id = NULL, external_id = NULL "
+                    "WHERE article_id = :a"), {"a": aid})
+    db.commit()
+    gh.close(1)
+    env.run(minutes=1)  # новый захват без человека
+    p = row(db, aid)
+    assert p.merge_tries == c.MERGE_STOPPED
+    env.run(hours=3)
+    assert puts(gh) == 0
+
+
+def test_human_retry_keeps_stop_but_new_import_clears_it(db):
+    """Повтор человеком остановку не снимает (в main статья снята); новый принятый импорт снимает."""
+    cid, aid, gh, env = opened(db)
+    c.withdraw_article(db, cid, "kak-vybrat", now=env.clock())
+    db.commit()
+    gh.close(1)
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert p.status == "failed"
+    assert c.retry_failed(db, cid, p.id, user_id=None, role="client", now=env.clock())
+    db.commit()
+    assert row(db, aid).merge_tries == c.MERGE_STOPPED
+    db.execute(text("UPDATE publication SET status = 'failed' WHERE article_id = :a"), {"a": aid})
+    db.commit()
+    r = imp(db, cid, body="v2", now=env.clock())  # новый текст в main (публикация не начата)
+    assert r.status == "updated"
+    assert row(db, aid).merge_tries == 0

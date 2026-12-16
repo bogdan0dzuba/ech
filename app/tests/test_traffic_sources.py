@@ -538,8 +538,8 @@ def test_support_mode_traffic_sources_do_not_carry_google_numbers(web, db, gw, w
 
 
 def test_support_mode_traffic_sources_without_closed_or_foreign_access(web, db, gw, world, monkeypatch):
-    """Маршрут открыт только через сессию поддержки админа: у клиента нет чужого кабинета, обычный участник не
-    получает доступа к другому клиенту, закрытый раздел «Клиенты» обрывает чтение сразу."""
+    """Маршрут открыт только через сессию поддержки админа: обычный участник не получает доступа к другому клиенту,
+    истекшая сессия возвращает админа в собственный кабинет."""
     own, other = _support_setup(web, db, gw, world, monkeypatch)
     gw.info = y.YandexUser("4004", "olga", "Ольга")
     olga = TestClient(app, follow_redirects=False)

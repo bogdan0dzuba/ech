@@ -24,7 +24,8 @@ ADMIN_ROLES = ("admin", "super_admin")
 # (код подтверждения, токены клиента) не входят;
 # /api/site/health и /api/site/plan отдают только состояние, числа и найденное на сайте, без кодов и токенов.
 # /api/site/traffic-sources (Issue #613, #746, решение 149 п. 7): только числа Метрики по дням, Яндекс маршрут не
-# вызывает. Данных Google (Search Console, GA4) в ответе нет: они закрыты hide_google_numbers (решение 110).
+# вызывает. Данных Google (Search Console, GA4) в ответе нет: `report` их не читает. Добавление GA4 в этот ответ требует
+# скрытия для поддержки (решение 110), как `hide_google_numbers` у /api/site/health.
 # /api/site/edit (Issue #365) только состояние: разрешение, предложения, журнал; согласие и откат поддержка не дает.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traffic-sources", "/api/site/plan",
                "/api/site/edit", "/api/brief",

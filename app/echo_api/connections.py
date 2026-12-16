@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.models import ArticleResult, Connection, Site, SiteMetric, now
+from echo_api.models import ArticleResult, Connection, Site, SiteMetric, SiteMetricHistory, now
 
 PROVIDER = "yandex"
 GOOGLE = "google"
@@ -268,12 +268,16 @@ GOOGLE_METRIC_SOURCES = ("google_search", "google_traffic")  # site_health.GOOGL
 
 def erase_google_data(db: Session, client_id) -> None:
     """Стереть данные Google проекта, не фиксируя транзакцию: строки site_metric источников Google (числа и отметки
-    проверки no_rows), выбранный сайт Search Console и ресурс GA4 (Issue #502, решение владельца 15.12.2026).
+    проверки no_rows) и их история по дням (site_metric_history, Issue #602), выбранный сайт Search Console и ресурс
+    GA4 (Issue #502, решение владельца 15.12.2026).
     Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
     пишется) не затрагиваются."""
     db.execute(
         delete(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source.in_(GOOGLE_METRIC_SOURCES))
     )
+    # история чисел Google по дням (Issue #602): те же данные Google клиента, стираются вместе с нынешними
+    db.execute(delete(SiteMetricHistory).where(SiteMetricHistory.client_id == client_id,
+                                               SiteMetricHistory.source.in_(GOOGLE_METRIC_SOURCES)))
     # числа Google по вышедшим статьям (Issue #453): тоже данные Google клиента, строки Яндекса (индексация) остаются
     db.execute(delete(ArticleResult).where(ArticleResult.client_id == client_id,
                                            ArticleResult.source == "google_search"))

@@ -241,6 +241,7 @@ MERGE_RULES = {
     "membership": OWNER_ONLY,
     "site": BLOCK,
     "site_metric": BLOCK,
+    "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
     "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 117)
     "indexnow_submission": BLOCK,  # журнал уведомлений IndexNow по блогу клиента: привязан к имени блога (решение 128)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его

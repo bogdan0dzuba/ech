@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import site_health, site_index
+from echo_api import site_health, site_index, webmaster_queries
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api.models import (
@@ -247,11 +247,12 @@ def build(db: Session, client_id, user_id) -> Strategy:
     reviews = _reviews(db, client_id, site)
     index = page_index(db, client_id, site)
     month = month_cap(db, client_id)[0]
+    yandex = webmaster_queries.by_key(db, client_id)
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
-                      page_index=index, reviews=reviews)
+                      page_index=index, reviews=reviews, yandex=yandex)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -265,6 +266,10 @@ def build(db: Session, client_id, user_id) -> Strategy:
         {"name": "page_index", "status": "ok" if index else "no_data", "at": (index or {}).get("finished_at"),
          "ref": _index_ref(index)},
         {"name": "reviews", "status": "ok", "count": len(reviews), "ref": _review_sha(reviews)},
+        # популярные запросы Вебмастера (Issue #679): как числа «Здоровья сайта», снимок на момент сборки; новый
+        # снимок версию устаревшей не делает (иначе согласование срывалось бы каждые сутки)
+        {"name": "yandex_queries", "status": "ok" if yandex else "no_data",
+         "at": (yandex or {}).get("meta", {}).get("fetched_at")},
     ]
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,

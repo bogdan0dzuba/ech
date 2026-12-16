@@ -150,7 +150,8 @@ def test_withdrawn_declined_and_done_requests_do_not_hold(db):
     cid = make_client(db)
     for status in ("withdrawn", "declined", "done"):
         db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status=status,
-                               created_at=datetime.now(UTC) - timedelta(days=60)))
+                               created_at=datetime.now(UTC) - timedelta(days=60),
+                               executed_at=datetime.now(UTC) if status == "done" else None))
     db.commit()
     assert sh.service_hold(db, cid) is None
     assert not set(db.scalars(select(Client.id).where(sh.hold_clause(sh.LIGHT))))

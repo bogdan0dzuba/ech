@@ -27,12 +27,13 @@
 Запускается из token_health.main после сбора чисел сайта (тот же суточный таймер) и отдельно: `python -m
 echo_api.article_results`. Выбор данных Яндекса делает сборщик Вебмастера (record_index)."""
 import logging
+import os
 import sys
 import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -40,9 +41,20 @@ from echo_api import crypto, service_hold
 from echo_api import google_api as ga
 from echo_api import google_metrics as gm
 from echo_api import google_oauth as go
+from echo_api import site_health as sh
+from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget
-from echo_api.models import Article, ArticleResult, Connection, Publication, Site, now
+from echo_api.models import (
+    Article,
+    ArticleResult,
+    ArticleSearchDay,
+    Connection,
+    Publication,
+    Site,
+    YandexQaDay,
+    now,
+)
 
 log = logging.getLogger("echo_api.article_results")
 
@@ -55,11 +67,22 @@ MAX_PAGES = 200  # статей клиента, которые собираем 
 MAX_CALLS = 40  # вызовов Search Console на клиента за прогон
 SOURCE_GOOGLE = "google_search"
 SOURCE_INDEX = "yandex_index"
+SOURCE_YANDEX = "yandex_search"  # показы и клики Яндекса по адресу статьи (Issue #608, решение 154)
 SPAN_ORDER = ("after7", "before7", "after28", "before28")
+YANDEX_SPANS = ("after7", "after28")  # до выхода у Яндекса нет: строки чужих адресов не храним
+QA_HISTORY_DAYS = 14  # Яндекс отдает две недели: день старше 13 дней перечитать уже нельзя
+QA_RETAIN_DAYS = 59  # дни старше не нужны ни одному отрезку (read_age в базе меньше 60): удаляются
+# Порог окончательности дня (дней от сегодня, UTC): день засчитывается в отрезок, только если последнее полное чтение
+# было в этом возрасте или старше. None = не установлен: отрезки Яндекса не пишутся. Задается PR после живой проверки
+# (docs/research/yandex-query-analytics-2026-12.md, раздел 6: максимум пересмотра за 7 прогонов плюс 1 день, когда
+# есть 7 дней с ненулевыми показами сайта). 14 и больше не принимается: окончательного дня в двух неделях нет.
+FINAL_DAYS: int | None = None
+QA_FLAG = "ECHO_YANDEX_ARTICLE_SEARCH"  # выключатель чтения мониторинга запросов; по умолчанию выключено
 # сбой, общий для клиента: остальные страницы клиента в этот прогон не читаем
 CLIENT_WIDE = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable",
                          "unavailable"})
-ORIGIN = {SOURCE_GOOGLE: "Google Search Console", SOURCE_INDEX: "Яндекс Вебмастер"}
+ORIGIN = {SOURCE_GOOGLE: "Google Search Console", SOURCE_INDEX: "Яндекс Вебмастер",
+          SOURCE_YANDEX: "Яндекс Вебмастер, мониторинг запросов"}
 
 
 def spans(published: date) -> dict[str, tuple[date, date]]:
@@ -117,6 +140,216 @@ def record_index(db: Session, client_id, subject: str, host: str, present: set, 
         written += 1
     db.commit()
     return written
+
+
+# ---------- Яндекс: показы и клики по адресу статьи по дням (Issue #608, решение 154) ----------
+
+def yandex_enabled() -> bool:
+    """Читать ли мониторинг запросов Вебмастера. Выключено по умолчанию: включает координатор после живой проверки
+    прав на сайте (B5.5) отдельным шагом."""
+    return os.getenv(QA_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def final_days() -> int | None:
+    """Порог окончательности дня или None, если он не установлен или не годится (14 и больше, не целое)."""
+    value = FINAL_DAYS
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value < QA_HISTORY_DAYS:
+        return None
+    return value
+
+
+def _merge_days(target: dict, days: dict) -> None:
+    """Сложить дни двух адресов одной страницы (адрес с косой чертой и без): показы и клики суммой, позиция
+    средним с весом показов; позиция без пары у дня с показами = позиции нет."""
+    for day, slot in days.items():
+        have = target.get(day)
+        if have is None:
+            target[day] = dict(slot)
+            continue
+        shows = have["impressions"] + slot["impressions"]
+        weighted = [(v["impressions"], v["position"]) for v in (have, slot) if v["impressions"] > 0]
+        position = None
+        if weighted and all(p is not None for _, p in weighted):
+            position = sum(w * p for w, p in weighted) / sum(w for w, _ in weighted)
+        target[day] = {"impressions": shows, "clicks": have["clicks"] + slot["clicks"], "position": position}
+
+
+def record_search(db: Session, client_id, subject: str, host: str, got: dict, read_at: datetime, key_of) -> Counter:
+    """Записать одно чтение мониторинга запросов по адресам (webmaster_query_analytics_urls). Только полное чтение
+    (complete): иначе отсутствие адреса ничего не доказывает, и ничего не пишется.
+
+    Прочитанным считается окно Яндекса целиком: QA_HISTORY_DAYS дней по дату чтения (UTC) включительно, и при пустом
+    ответе (count=0: у сайта нет показов, честный итог статей no_rows, а не gap; приемка PR 690, С2). Строки с днями
+    вне окна (старше двух недель или позже даты чтения) не пишутся и дни не отмечают (С1: одна старая дата не делает
+    прочитанными нулями дни, которых Яндекс не присылал). Для каждого дня окна одной транзакцией: отметка клиента
+    (YandexQaDay: время и возраст чтения, суммы сайта) и строки наших статей (ArticleSearchDay; прежние строки дня
+    заменяются, адрес без строки за прочитанный день строки не получает). День, который в базе уже прочитан позже
+    (параллельный прогон), не трогается.
+
+    Строка с неверными числами (bad_urls): если это адрес нашей статьи, не пишется ничего (qa_bad_own_row: иначе
+    у статьи были бы ложные «нет строк»); чужая строка в суммы сайта не входит, пересмотры в таком чтении не
+    считаются, прежние полные суммы дня остаются, а новый день получает суммы NULL (С8: иначе следующее чтение
+    засчитало бы ложный пересмотр по заниженным суммам). Левее самого старого дня ответа (или при пустом ответе)
+    день, у которого в базе были показы, не перезаписывается нулями (qa_kept_days, С9: окно Яндекса может быть
+    короче 14 дней). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
+    (решение 133: число клиентов и исходов), подробности (сколько адресов и статей нашлось) только для закрытого
+    журнала службы. Фиксирует транзакцию."""
+    counts, detail = Counter(), Counter()
+    if not got.get("complete"):
+        counts["qa_incomplete"] += 1
+        return counts, detail
+    read_day = read_at.astimezone(UTC).date()
+    window = [read_day - timedelta(days=QA_HISTORY_DAYS - 1 - i) for i in range(QA_HISTORY_DAYS)]
+    inside = {d.isoformat() for d in window}
+    pages = [(pid, url) for pid, url, _day in site_pages(db, client_id) if host and ga.host_of(url) == host]
+    own = {key_of(url) for _, url in pages}
+    bad = got.get("bad_urls") or []
+    if bad:
+        counts["qa_bad_rows"] += 1
+        if any(key_of(url) in own for url in bad):
+            counts["qa_bad_own_row"] += 1
+            return counts, detail
+    totals = {day: [0, 0] for day in window}
+    by_key, outside, oldest = {}, False, None
+    for url, days in got["urls"].items():
+        kept = {}
+        for day_s, slot in days.items():
+            if day_s not in inside:
+                outside = True
+                continue
+            day = date.fromisoformat(day_s)
+            oldest = day if oldest is None or day < oldest else oldest
+            totals[day][0] += slot["impressions"]
+            totals[day][1] += slot["clicks"]
+            kept[day_s] = slot
+        _merge_days(by_key.setdefault(key_of(url), {}), kept)
+    if outside:
+        counts["qa_out_of_window"] += 1
+    existing = {r.day: r for r in db.scalars(select(YandexQaDay).where(
+        YandexQaDay.client_id == client_id, YandexQaDay.day.in_(window)).with_for_update())}
+    write = []
+    for day in window:
+        row = existing.get(day)
+        if row is not None and row.read_at > read_at:
+            continue  # в базе чтение новее
+        same = row is not None and row.subject == subject
+        if same and (oldest is None or day < oldest) and (row.impressions is None or row.impressions or row.clicks):
+            # С9: левее самого старого дня ответа Яндекс, возможно, уже ничего не присылает (окно короче 14 дней):
+            # день, где в базе были показы, нулями не перезаписываем, его итог остается от прошлого чтения
+            counts["qa_kept_days"] += 1
+            continue
+        age = (read_day - day).days
+        shows, clicks = totals[day]
+        if not bad and same and row.impressions is not None and (row.impressions, row.clicks) != (shows, clicks):
+            counts["qa_revised_days"] += 1
+            counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
+        if row is None:
+            row = YandexQaDay(client_id=client_id, day=day)
+            db.add(row)
+        row.subject, row.read_at, row.read_age = subject[:300], read_at, age
+        if not bad:
+            row.impressions, row.clicks = shows, clicks
+        elif not same:  # С8: суммы без неверной строки занижены: не храним, следующее чтение не сравнит с ними
+            row.impressions = row.clicks = None
+        write.append(day)
+    if write:
+        db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id,
+                                                  ArticleSearchDay.day.in_(write)))
+        for pid, url in pages:
+            days = by_key.get(key_of(url))
+            if days is None:
+                continue
+            for day in write:
+                slot = days.get(day.isoformat())
+                if slot is not None:
+                    db.add(ArticleSearchDay(publication_id=pid, day=day, client_id=client_id, subject=subject[:300],
+                                            impressions=slot["impressions"], clicks=slot["clicks"],
+                                            position=slot["position"], read_at=read_at))
+    old = read_day - timedelta(days=QA_RETAIN_DAYS)
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id, ArticleSearchDay.day < old))
+    db.execute(delete(YandexQaDay).where(YandexQaDay.client_id == client_id, YandexQaDay.day < old))
+    db.commit()
+    counts["qa_days_written"] += len(write)
+    if oldest is not None:  # длина окна, которое Яндекс реально присылает (вопрос Н2 исследования): ждем 13
+        counts["qa_oldest_age"] = (read_day - oldest).days
+    nonzero = [day for day in window if totals[day][0] > 0]
+    if nonzero:
+        detail["qa_newest_nonzero_age"] = (read_day - nonzero[-1]).days
+    detail["qa_nonzero_days"] += len(nonzero)
+    detail["qa_articles"] += len(pages)
+    detail["qa_matched"] += sum(1 for _, url in pages if key_of(url) in by_key and by_key[key_of(url)])
+    return counts, detail
+
+
+def _yandex_window(db: Session, client_id, pid, subject: str, span_days: tuple[date, date], today: date,
+                   limit: int):
+    """Итог отрезка Яндекса: ("ok", числа), ("no_rows", None), ("gap", None) или None (решать рано).
+    Каждый день проверяется отдельно: засчитан, если последнее полное чтение того же сайта было в возрасте дня не
+    меньше порога. Незасчитанный день старше двух недель уже не дочитать: отрезок навсегда gap. Последний день
+    отрезка еще не достиг порога: рано."""
+    start, end = span_days
+    if (today - end).days < limit:
+        return None
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    marks = {r.day: r for r in db.scalars(select(YandexQaDay).where(YandexQaDay.client_id == client_id,
+                                                                    YandexQaDay.day.in_(days)))}
+    missing = [d for d in days if d not in marks or marks[d].subject != subject or marks[d].read_age < limit]
+    if missing:
+        if any((today - d).days >= QA_HISTORY_DAYS for d in missing):
+            return "gap", None
+        return None
+    rows = list(db.scalars(select(ArticleSearchDay).where(ArticleSearchDay.publication_id == pid,
+                                                          ArticleSearchDay.day.in_(days),
+                                                          ArticleSearchDay.subject == subject)))
+    if not rows:
+        return "no_rows", None
+    shows = sum(r.impressions for r in rows)
+    clicks = sum(r.clicks for r in rows)
+    weighted = [(r.impressions, r.position) for r in rows if r.impressions > 0]
+    position = None
+    if weighted and all(p is not None for _, p in weighted):
+        position = round(sum(w * p for w, p in weighted) / sum(w for w, _ in weighted), 2)
+    return "ok", {"impressions": shows, "clicks": clicks, "ctr": clicks / shows if shows else None,
+                  "position": position if position is None or position >= 1 else None}
+
+
+def close_spans(db: Session, client_id, subject: str, host: str, today: date) -> Counter:
+    """Записать отрезки after7 и after28 Яндекса, которые уже решены (ok, no_rows или gap), один раз: решенный отрезок
+    того же сайта не пересчитывается. Порог не установлен: ничего не пишется (qa_threshold_unset). Фиксирует."""
+    counts = Counter()
+    limit = final_days()
+    if limit is None:
+        counts["qa_threshold_unset"] += 1
+        return counts
+    done = {(r.publication_id, r.span): r for r in db.scalars(select(ArticleResult).where(
+        ArticleResult.client_id == client_id, ArticleResult.source == SOURCE_YANDEX))}
+    at = now()
+    for pid, url, day in site_pages(db, client_id):
+        if not host or ga.host_of(url) != host:
+            continue
+        win = spans(day)
+        for span in YANDEX_SPANS:
+            prev = done.get((pid, span))
+            if prev is not None and prev.subject == subject:
+                continue  # отрезок решен и не меняется
+            got = _yandex_window(db, client_id, pid, subject, win[span], today, limit)
+            if got is None:
+                continue
+            status, data = got
+            row = prev
+            if row is None:
+                row = ArticleResult(publication_id=pid, source=SOURCE_YANDEX, span=span, client_id=client_id)
+                db.add(row)
+            data = data or {}
+            row.subject, row.state = subject[:300], None
+            row.status, row.error = ("error", "gap") if status == "gap" else (status, None)
+            row.impressions, row.clicks = data.get("impressions"), data.get("clicks")
+            row.ctr, row.position = data.get("ctr"), data.get("position")
+            row.period_from, row.period_to = win[span]
+            row.fetched_at = row.attempted_at = at
+            counts["qa_spans_" + status] += 1
+    db.commit()
+    return counts
 
 
 # ---------- Google: числа страницы по отрезкам ----------
@@ -353,14 +586,57 @@ def _window(row: ArticleResult | None, subject: str | None, span_days: tuple[dat
     return base | {"status": "pending", "ready_on": None}
 
 
+def _yandex_state(site, yandex) -> str:
+    """Можно ли показывать отрезки Яндекса: ok или причина (not_collected: сбор выключен; threshold_unset: порог
+    окончательности дня не установлен; not_connected, action_required, no_site)."""
+    if yandex is None or yandex.status == "revoked":
+        return "not_connected"
+    if yandex.status != "active":
+        return "action_required"
+    if site is None or not site.webmaster_host_id:
+        return "no_site"
+    if not yandex_enabled():
+        return "not_collected"
+    if final_days() is None:
+        return "threshold_unset"
+    return "ok"
+
+
+def _yandex_view(row: ArticleResult | None, subject: str | None, span_days: tuple[date, date], early: bool,
+                 reason: str | None) -> dict:
+    """Отрезок Яндекса для экрана. Статусы: too_early, unavailable (reason), ok, no_rows (Яндекс не прислал адрес ни за
+    один день отрезка), gap (день отрезка не прочитан окончательным, дочитать нельзя: «нет данных»), pending."""
+    start, end = span_days
+    base = {"from": start.isoformat(), "to": end.isoformat(), "impressions": None, "clicks": None, "ctr": None,
+            "position": None, "fetched_at": None, "source": ORIGIN[SOURCE_YANDEX]}
+    if early:
+        return base | {"status": "too_early"}
+    if reason is not None:
+        return base | {"status": "unavailable", "reason": reason}
+    if row is not None and row.subject == subject:
+        if row.status == "ok":
+            return base | {"status": "ok", "fetched_at": row.fetched_at.isoformat(), "impressions": row.impressions,
+                           "clicks": row.clicks, "ctr": _pct(row.ctr),
+                           "position": None if row.position is None else round(row.position, 2)}
+        if row.status == "no_rows":
+            return base | {"status": "no_rows", "fetched_at": row.fetched_at.isoformat()}
+        return base | {"status": "gap", "fetched_at": row.fetched_at.isoformat()}
+    limit = final_days()
+    return base | {"status": "pending", "ready_on": (end + timedelta(days=limit)).isoformat() if limit else None}
+
+
 def build_view(db: Session, client_id, today: date | None = None, hide_google: bool = False) -> dict:
-    """Ответ GET /api/published/results: по каждой вышедшей на сайт статье индексация и четыре отрезка Google.
+    """Ответ GET /api/published/results: по каждой вышедшей на сайт статье индексация, четыре отрезка Google и два
+    отрезка Яндекса (yandex_windows, Issue #608, решение 154; Яндекс и Google не складываются).
 
     hide_google: режим «поддержка», числа Google админу не показываются (решение 110): остаются статус и причина."""
     today = today or now().date()
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     gconn = conns.get(db, client_id, provider=conns.GOOGLE)
     yandex = conns.get(db, client_id)
+    ystate = _yandex_state(site, yandex)
+    ysubject = sh.norm_subject(site.webmaster_host_id) if site is not None and site.webmaster_host_id else None
+    yhost = ga.host_of(wm.origin_of(site.webmaster_host_id) or "") if ysubject else None
     subject = site.gsc_site_url if site is not None else None
     if gconn is None or gconn.status == "revoked":
         google = "not_connected"
@@ -406,10 +682,15 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
                      "from": w["from"], "to": w["to"], "impressions": None, "clicks": None, "ctr": None,
                      "position": None, "fetched_at": None, "source": w["source"]}
             windows[span] = w
+        yreason = None if ystate == "ok" else ystate
+        if yreason is None and ga.host_of(url) != yhost:
+            yreason = "other_site"  # адрес статьи не на сайте Вебмастера: данных Вебмастера по нему нет
+        ywindows = {span: _yandex_view(rows.get((pid, SOURCE_YANDEX, span)), ysubject, win[span], early, yreason)
+                    for span in YANDEX_SPANS}
         items.append({"publication_id": str(pid), "article_id": str(article_of[pid]), "url": url,
                       "published_on": day.isoformat(), "age_days": age, "too_early": early, "indexing": index,
-                      "windows": windows})
-    return {"google": google, "min_age_days": MIN_AGE_DAYS, "items": items}
+                      "windows": windows, "yandex_windows": ywindows})
+    return {"google": google, "yandex": ystate, "min_age_days": MIN_AGE_DAYS, "items": items}
 
 
 def main() -> int:

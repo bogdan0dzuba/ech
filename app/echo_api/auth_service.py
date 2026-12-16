@@ -242,6 +242,9 @@ MERGE_RULES = {
     "site": BLOCK,
     "site_metric": BLOCK,
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
+    # визиты и заявки по источнику визита по дням и итог их сбора (Issue #613): как site_metric_history
+    "site_traffic_day": BLOCK,
+    "site_traffic_state": BLOCK,
     # контрольные вопросы к нейросетям (Issue #658): панель утверждает админ, замеры стоят денег, текст ответа это
     # доказательство; каскад при слиянии стер бы все молча
     "ai_panel": BLOCK,
@@ -250,6 +253,8 @@ MERGE_RULES = {
     "ai_probe_run": BLOCK,
     "ai_probe_answer": BLOCK,
     "ai_probe_spend": BLOCK,
+    # визиты роботов нейросетей на блоге (Issue #611): счет по журналу Caddy, восстановить нельзя (журнал не хранится)
+    "ai_bot_visit": BLOCK,
     "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 117)
     "indexnow_submission": BLOCK,  # журнал уведомлений IndexNow по блогу клиента: привязан к имени блога (решение 128)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его
@@ -267,6 +272,8 @@ MERGE_RULES = {
     "article_variant": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
+    "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
+    "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
@@ -292,6 +299,8 @@ MERGE_RULES = {
     # индекс страниц сайта для стратегии (Issue #624): заново наполняет следующий запуск плана оптимизации
     "site_index": DROP,
     "site_index_page": DROP,
+    # популярные запросы Вебмастера (Issue #679): снимок соберет заново сборщик; уходит вместе с подключением Яндекса
+    "wm_query": DROP,
     "notify_link_code": DROP,
 }
 

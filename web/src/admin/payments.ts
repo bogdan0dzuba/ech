@@ -8,8 +8,10 @@ export const STATUS_LABEL: Record<ClientStatus, string> = {
   active: "Активен",
   suspended: "Приостановлен",
   closed: "Закрыт",
+  deleted: "Данные удалены",
 };
-export const STATUSES = Object.keys(STATUS_LABEL) as ClientStatus[];
+/** Статусы, которые админ выбирает сам: deleted ставит только исполнение удаления (Issue #627). */
+export const STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed"];
 
 /** Сумма в рублях из поля ввода в копейки. «1 500», «1500,5», «1500.50». Больше двух знаков после запятой, минус,
  * буквы: null (не округляем). Считается строками, без чисел с плавающей точкой. */
@@ -111,6 +113,8 @@ export function paymentErrorText(e: unknown): string {
         return "Такого статуса нет.";
       case "status_unchanged":
         return "У клиента уже этот статус.";
+      case "client_deleted":
+        return "Данные клиента удалены по заявке: статус и оплаты больше не меняются, прежние записи хранятся для учета.";
       case "reason_required":
         return "Укажите причину аннулирования.";
       case "invalid_reason":

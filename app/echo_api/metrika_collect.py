@@ -7,7 +7,10 @@
    (docs/SEO-INTEGRATIONS.md, раздел 7): все визиты и визиты без роботов (фильтр `ym:s:isRobot=='No'`, Issue #606)
    и заявки, то есть достижения только тех целей, которые клиент отметил заявками (Issue #603, echo_api.lead_goals);
    цели читаются только когда что-то отмечено, чтобы проверить, что отмеченные цели еще есть в счетчике;
-3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error.
+3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error;
+4. после удачной записи итогов тем же токеном собираются визиты и заявки по источнику визита по дням
+   (echo_api.traffic_sources, Issue #613); их сбой пишется отдельно и итоги не меняет, наша ошибка в них дает исход
+   sources_error.
 
 Правила (решения 6, 78 и 115; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
 номеру до слияния PR 308; AGENTS.md «Честность»):
@@ -50,6 +53,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import crypto, lead_goals, service_hold
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.models import Connection, Site, SiteMetric, now
@@ -211,7 +215,13 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 log.info("метрика клиента %s: числа не приняты (%s)", client_id, e)
                 return "bad_numbers"
             db.rollback()
-            return "ok" if wrote else "superseded"
+            if not wrote:
+                return "superseded"
+            # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
+            # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
+            sliced = ts.refresh(db, api, token, client_id, counter, last.date(),
+                                picked if numbers["leads"] is not None else (), started, budget)
+            return "sources_error" if sliced == "error" else "ok"
         except crypto.KeyUnavailable:
             db.rollback()
             raise
@@ -242,7 +252,8 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
     bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
-    timeout). service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
+    timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613).
+    service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
@@ -297,7 +308,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
 # оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
-                 "bad_filter", "client_timeout")
+                 "bad_filter", "client_timeout", "sources_error")
 
 
 def failed(counts: Counter) -> bool:

@@ -312,6 +312,8 @@ ISOLATION = {
     "wp_credential": ROUTE, "client_blog": ROUTE, "brief": ROUTE, "brief_export": ADMIN, "article": ROUTE,
     "article_variant": ROUTE + " (карточка статьи)", "publication": ROUTE + " (вышедшие, ручная публикация)",
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
+    "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
+    "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
@@ -326,8 +328,13 @@ ISOLATION = {
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
+    # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
+    "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
+    # визиты и заявки по источнику визита (Issue #613): пишет сборщик Метрики, кабинет читает по client_id из current
+    "site_traffic_day": ROUTE + " (traffic-sources); запись: " + WORKER,
+    "site_traffic_state": ROUTE + " (traffic-sources); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
     # админка, замеры пишет служба замеров (#661)
     "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,
@@ -336,6 +343,8 @@ ISOLATION = {
     "ai_probe_run": WORKER + " (служба замеров), в кабинете через панель по client_id",
     "ai_probe_answer": WORKER + " (служба замеров), в кабинете через замер по client_id",
     "ai_probe_spend": WORKER + " (служба замеров), в кабинете не показывается",
+    # роботы нейросетей на блоге (Issue #611): пишет служба echo-ai-bots по имени блога, кабинет читает по client_id
+    "ai_bot_visit": WORKER + " (служба echo-ai-bots); чтение: " + ROUTE,
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",

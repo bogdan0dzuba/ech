@@ -1,0 +1,150 @@
+"""Правила удаления данных клиента по каждой таблице (Issue #627, docs/DATA-DELETION.md, разделы 3 и 5.3, решение 139).
+
+По образцу MERGE_RULES (auth_service.py, решение 50): у КАЖДОЙ таблицы метаданных есть правило, тест
+test_deletion_rules_cover_every_table падает на новой таблице без правила, поэтому таблица с данными клиента не может
+молча остаться после исполнения. Правила:
+
+- delete: строки клиента удаляются (`client_id = id клиента`), в порядке DELETE_ORDER;
+- person: данные человека; удаляются вместе с человеком, если он не состоит в других клиентах (раздел 3, группа А);
+- anonymize: строка остается без сведений о клиенте и человеке (заглушка клиента, журналы-подтверждения);
+- keep_finance: обязательное хранение денег (группа И), строки не трогаются, доступ ограничивает PR 6 плана;
+- keep_proof: подтверждение исполнения (заявка на удаление): остается, свободный текст стирается;
+- not_client_data: служебная таблица без данных клиента (группа К); ссылки на человека в ней обнуляет SET NULL.
+
+Порядок удаления задается явно, а не каскадом: каскад удалил бы журнал действий и входы поддержки раньше выгрузки
+в акт (раздел 5.4), а число строк не совпало бы с сухим прогоном. Тест проверяет, что каждая таблица идет раньше
+таблиц, на которые она ссылается, поэтому ни одна строка не уходит каскадом незамеченной.
+"""
+from dataclasses import dataclass
+
+from echo_api.finance.finance_db import DELETION_RULES_FINANCE
+
+DELETE = "delete"
+PERSON = "person"
+ANONYMIZE = "anonymize"
+KEEP_FINANCE = "keep_finance"
+KEEP_PROOF = "keep_proof"
+NOT_CLIENT_DATA = "not_client_data"
+ACTIONS = (DELETE, PERSON, ANONYMIZE, KEEP_FINANCE, KEEP_PROOF, NOT_CLIENT_DATA)
+
+
+@dataclass(frozen=True)
+class Rule:
+    action: str
+    group: str  # группа раздела 3 docs/DATA-DELETION.md: А-К
+    what: str  # категория данных для акта, без значений
+
+
+DELETION_RULES: dict[str, Rule] = {
+    # А. Человек (аккаунт): удаляется, только если не состоит в других клиентах и не админ (client_delete.persons)
+    "app_user": Rule(PERSON, "А", "аккаунт: почта, логин и id Яндекса, имя, даты входа"),
+    "consent": Rule(PERSON, "А", "согласия на обработку и оферту"),
+    "user_session": Rule(PERSON, "А", "сеансы входа"),
+    "user_totp": Rule(PERSON, "А", "второй фактор входа"),
+    "email_challenge": Rule(PERSON, "А", "коды входа по почте"),
+    "access_grant": Rule(PERSON, "А", "допуск к регистрации по почте или логину"),
+    "membership": Rule(DELETE, "А", "членство людей в клиенте"),
+    "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
+    # Б. Клиент, сайты, стратегия
+    "client": Rule(ANONYMIZE, "Б", "название, slug, пауза, лимиты клиента"),
+    "site": Rule(DELETE, "Б", "сайты клиента"),
+    "client_blog": Rule(DELETE, "Б", "блог на поддомене"),
+    "site_probe": Rule(DELETE, "Б", "проверки сайта"),
+    "site_plan": Rule(DELETE, "Б", "план оптимизации сайта"),
+    "site_baseline": Rule(DELETE, "Б", "исходный срез сайта"),
+    "site_baseline_item": Rule(DELETE, "Б", "показатели исходного среза"),
+    "site_index": Rule(DELETE, "Б", "индекс страниц по карте сайта"),
+    "site_index_page": Rule(DELETE, "Б", "страницы индекса"),
+    "wm_sync": Rule(DELETE, "Б", "отправка карты сайта в Вебмастер"),
+    "wm_query": Rule(DELETE, "Д", "запросы Яндекс Вебмастера клиента (#679)"),
+    "yandex_qa_day": Rule(DELETE, "Д", "дни мониторинга запросов Яндекса клиента (#608)"),
+    "article_search_day": Rule(DELETE, "Д", "показы и клики Яндекса по адресу статьи по дням (#608)"),
+    "site_traffic_day": Rule(DELETE, "Д", "визиты и заявки по источнику визита по дням (#613)"),
+    "site_traffic_state": Rule(DELETE, "Д", "состояние сбора визитов по источнику (#613)"),
+    "indexnow_submission": Rule(DELETE, "Б", "уведомления IndexNow"),
+    "strategy": Rule(DELETE, "Б", "стратегия и план тем"),
+    "strategy_topic_set": Rule(DELETE, "Б", "наборы тем"),
+    "strategy_topic_veto": Rule(DELETE, "Б", "отказы от тем"),
+    "strategy_topic_review": Rule(DELETE, "Б", "решения по темам"),
+    "site_edit": Rule(DELETE, "Б", "правки сайта со снимками текста"),
+    "site_edit_event": Rule(DELETE, "Б", "события правок сайта"),
+    "site_edit_setting": Rule(DELETE, "Б", "настройки правок сайта"),
+    "index_gate": Rule(DELETE, "Б", "калитка выпуска статей по индексации: пороги и итог расчета (#609)"),
+    # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
+    # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
+    "ai_panel": Rule(DELETE, "Б", "панель вопросов к нейросетям"),
+    "ai_panel_question": Rule(DELETE, "Б", "вопросы к нейросетям"),
+    "ai_brand_alias": Rule(DELETE, "Б", "названия бренда для разбора ответов"),
+    "ai_probe_run": Rule(DELETE, "Б", "замеры нейросетей"),
+    "ai_probe_answer": Rule(DELETE, "Б", "ответы нейросетей"),
+    "ai_probe_spend": Rule(DELETE, "Б", "расходы на замеры клиента"),
+    # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
+    # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
+    "service_package": Rule(DELETE, "Б", "пакет услуги: условия и учет статей"),
+    # В. Бриф
+    "brief": Rule(DELETE, "В", "бриф"),
+    "brief_export": Rule(ANONYMIZE, "В", "журнал выгрузок брифа: путь файла со slug"),
+    # Г. Доступы и каналы: внешний отзыв до исполнения (deletion_revoke), строки удаляются здесь
+    "connection": Rule(DELETE, "Г", "подключения Яндекса и Google (токены)"),
+    "wp_credential": Rule(DELETE, "Г", "доступ WordPress"),
+    "repo_access": Rule(DELETE, "Г", "доступ к репозиторию сайта"),
+    "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
+    "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),
+    "notify_message": Rule(DELETE, "Г", "сводки в Telegram"),
+    # Д. Аналитика
+    "site_metric": Rule(DELETE, "Д", "числа Метрики, Вебмастера, Google"),
+    "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
+    "ai_bot_visit": Rule(DELETE, "Д", "визиты роботов нейросетей на блоге: агрегаты без адресов (Issue 611)"),
+    "article_result": Rule(DELETE, "Д", "результаты статей"),
+    "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
+    # Е. Статьи и публикации
+    "article": Rule(DELETE, "Е", "статьи"),
+    "article_variant": Rule(DELETE, "Е", "варианты статей для каналов"),
+    "publication": Rule(DELETE, "Е", "публикации"),
+    # Ж. Журналы и служебное: журнал и входы поддержки сначала выгружаются в акт
+    "audit_log": Rule(DELETE, "Ж", "журнал действий клиента"),
+    "support_session": Rule(DELETE, "Ж", "входы поддержки в кабинет"),
+    "deletion_request": Rule(KEEP_PROOF, "Ж", "заявка на удаление: даты и статус остаются, пометка стирается"),
+    # И. Деньги (обязательное хранение, ссылка на заглушку клиента) и служебные таблицы finance: правила в
+    # finance_db.DELETION_RULES_FINANCE (доступ к схеме finance только через finance_db, docs/ADMIN.md, раздел 3)
+    # К. Служебные таблицы без данных клиента
+    "admin_access": Rule(NOT_CLIENT_DATA, "К", "разделы админов"),
+    "platform_secret": Rule(NOT_CLIENT_DATA, "К", "ключи платформы"),
+    "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
+    "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
+    "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
+    "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
+    "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
+    "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
+    "ai_bot_collector": Rule(NOT_CLIENT_DATA, "К", "состояние службы echo-ai-bots: одна строка на платформу"),
+}
+
+DELETION_RULES.update({name: Rule(*rule) for name, rule in DELETION_RULES_FINANCE.items()})
+# таблицы finance с правилом delete: их строки удаляет finance_db.delete_client_counterparty_rules
+FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINANCE.items() if r[0] == DELETE))
+
+# Порядок удаления строк клиента в схеме public (правила сопоставления в finance удаляет finance_db): таблица
+# раньше таблиц, на которые она ссылается (тест по метаданным).
+# journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
+DELETE_ORDER: tuple[str, ...] = (
+    "ai_bot_visit",
+    "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day", "audit_log",
+    "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
+    "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
+    "site_edit_setting",
+    "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",
+    "site_traffic_day", "site_traffic_state",
+    "strategy",
+    "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_query", "wm_sync", "wp_credential",
+    "yandex_qa_day",
+    "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
+    "ai_panel", "publication", "article_variant", "site", "article",
+)
+
+# Данные человека удаляются в этом порядке; app_user последним (остальные ссылки на него обнуляет SET NULL).
+PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_challenge", "access_grant",
+                                 "app_user")
+
+
+def rule(table: str) -> Rule:
+    return DELETION_RULES[table]

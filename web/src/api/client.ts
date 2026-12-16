@@ -20,6 +20,11 @@ import {
   type FinCategoryPatch,
   type LabelInput,
   type LedgerFilters,
+  type AdminBaseline,
+  type AdminClientBaseline,
+  type BaselineItem,
+  type BaselineListState,
+  type BaselineSource,
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
@@ -29,6 +34,10 @@ import {
   type HealthStatus,
   type LeadGoalsList,
   type SiteHealth,
+  type AiAnswerFlags,
+  type AiRunRow,
+  type AiQuestionAnswers,
+  type AiResults,
   type SiteEditField,
   type SiteEditItem,
   type SiteEditProposal,
@@ -37,6 +46,7 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -644,6 +654,80 @@ export function normalizeAuditConsent(raw: unknown): AuditConsent {
     can_edit: r.can_edit === true,
   };
 }
+const BASELINE_LIST_STATES: BaselineListState[] = ["no_site", "late", "none", "draft", "sealed"];
+/** Неизвестное или пустое состояние среза читается как «нет данных» (unknown), а не как «не нужен»: стоп держит сервер. */
+export function normalizeClientBaseline(raw: unknown): AdminClientBaseline {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const state = BASELINE_LIST_STATES.includes(o.state as BaselineListState) ? (o.state as BaselineListState) : "unknown";
+  return { state, waiting: countOr0(o.waiting) };
+}
+
+const BASELINE_SOURCES: BaselineSource[] = ["indexing", "search", "goals", "speed"];
+const strMap = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) if (typeof x === "string") out[k] = x;
+  return out;
+};
+
+export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
+  const r = asObj(raw);
+  if (r.state !== "none" && r.state !== "draft" && r.state !== "sealed") throw new ApiRequestError("bad_response", 502);
+  const hints: AdminBaseline["hints"] = {};
+  const rh = r.hints && typeof r.hints === "object" ? (r.hints as Record<string, unknown>) : {};
+  for (const s of BASELINE_SOURCES) {
+    if (!rh[s] || typeof rh[s] !== "object") continue;
+    const h = rh[s] as Record<string, unknown>;
+    hints[s] = { title: str(h.title, s), origin: str(h.origin), origin_title: str(h.origin_title), subject: strOrNull(h.subject), record_subject: str(h.record_subject), suggest: strOrNull(h.suggest), metrics: strMap(h.metrics) };
+  }
+  const control = r.control && typeof r.control === "object" ? (r.control as Record<string, unknown>) : {};
+  const items = Array.isArray(r.items) ? r.items : [];
+  return {
+    state: r.state,
+    site_url_now: strOrNull(r.site_url_now),
+    changed: r.changed === true,
+    gate: strOrNull(r.gate),
+    missing: (Array.isArray(r.missing) ? r.missing : []).filter((x): x is BaselineSource => BASELINE_SOURCES.includes(x as BaselineSource)),
+    all_unavailable: r.all_unavailable === true,
+    late: r.late === true,
+    sealed_at: strOrNull(r.sealed_at),
+    created_at: strOrNull(r.created_at),
+    control: { url: strOrNull(control.url), reason: strOrNull(control.reason) },
+    other_site_baselines: countOr0(r.other_site_baselines),
+    waiting: countOr0(r.waiting),
+    items: items
+      .map((x) => asObj(x))
+      .filter((o) => BASELINE_SOURCES.includes(o.source as BaselineSource))
+      .map((o): BaselineItem => {
+        const data: Record<string, number | null> = {};
+        if (o.data && typeof o.data === "object") {
+          for (const [k, v] of Object.entries(o.data)) data[k] = typeof v === "number" && Number.isFinite(v) ? v : null;
+        }
+        return {
+          id: str(o.id),
+          source: o.source as BaselineSource,
+          origin: str(o.origin),
+          status: o.status === "ok" ? "ok" : "unavailable",
+          reason: strOrNull(o.reason),
+          subject: str(o.subject),
+          region: strOrNull(o.region),
+          query: strOrNull(o.query),
+          device: strOrNull(o.device),
+          method: str(o.method),
+          target_version: strOrNull(o.target_version),
+          data: o.data && typeof o.data === "object" ? data : null,
+          period_from: strOrNull(o.period_from),
+          period_to: strOrNull(o.period_to),
+          captured_at: str(o.captured_at),
+          recorded_at: str(o.recorded_at),
+        };
+      }),
+    hints,
+    reasons: strMap(r.reasons),
+    control_reasons: strMap(r.control_reasons),
+    result: r.result,
+  };
+}
+
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
@@ -664,6 +748,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
         yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+        baseline: normalizeClientBaseline(o.baseline),
         publishing_paused: o.publishing_paused
           ? {
               at: str(asObj(o.publishing_paused).at),
@@ -682,7 +767,7 @@ const minor = (v: unknown): number => {
   return v;
 };
 const intOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
-const CLIENT_STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed"];
+const CLIENT_STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed", "deleted"];
 const PAY_STATES: PaymentStateKind[] = ["paid", "expiring", "upcoming", "expired", "no_data"];
 const LINKS: ClientPayment["link"][] = ["none", "ok", "mismatch", "deleted"];
 
@@ -1070,6 +1155,85 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const AI_NOTES = ["small_sample", "not_done", "limit"] as const;
+const AI_ANSWER_STATUSES = ["ok", "partial", "no_answer", "limit"] as const;
+const aiObjs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+const triState = (v: unknown): boolean | null => (v === true ? true : v === false ? false : null);
+/** Доля 0..1 или null («вывода нет»): ничего вне диапазона не показываем. */
+const share = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+const aiKind = (v: unknown): "search" | "model" => (v === "model" ? "model" : "search");
+function aiFlags(a: Record<string, unknown>): AiAnswerFlags {
+  const status = AI_ANSWER_STATUSES.find((s) => s === a.status) ?? "no_answer";
+  const has = status === "ok" || status === "partial";
+  return { system: str(a.system), kind: aiKind(a.kind), status, mentioned: has ? triState(a.mentioned) : null, linked: has ? triState(a.linked) : null };
+}
+
+/** Замеры нейросетей (Issue #610). Неизвестное значение = «нет данных»: доля null, статус ответа no_answer. */
+export function normalizeAiResults(raw: unknown): AiResults {
+  const r = asObj(raw);
+  const version = nonNegOrNull(r.panel_version);
+  return {
+    panel_version: version,
+    next_planned: strOrNull(r.next_planned),
+    systems: aiObjs(r.systems)
+      .filter((s) => typeof s.system === "string" && s.system !== "")
+      .map((s) => ({
+        system: str(s.system),
+        kind: aiKind(s.kind),
+        model: strOrNull(s.model),
+        model_version: strOrNull(s.model_version),
+        region_applied: strOrNull(s.region_applied),
+        history: aiObjs(s.history)
+          .filter((h) => typeof h.planned_for === "string")
+          .map((h) => {
+            const b = h.branded && typeof h.branded === "object" && !Array.isArray(h.branded) ? (h.branded as Record<string, unknown>) : {};
+            const conclusion = h.conclusion === true && share(h.mention_share) !== null && share(h.link_share) !== null;
+            return {
+              planned_for: str(h.planned_for),
+              measured_on: str(h.measured_on, str(h.planned_for)),
+              status: (h.status === "limit" || h.status === "failed" ? h.status : "done") as AiRunRow["status"],
+              panel_version: intOr0(h.panel_version),
+              conclusion,
+              mention_share: conclusion ? share(h.mention_share) : null,
+              link_share: conclusion ? share(h.link_share) : null,
+              note: conclusion ? null : AI_NOTES.find((n) => n === h.note) ?? "not_done",
+              general_total: intOr0(h.general_total),
+              general_answered: intOr0(h.general_answered),
+              branded: { total: intOr0(b.total), answered: intOr0(b.answered), linked: intOr0(b.linked) },
+              series_break: h.series_break === true,
+            };
+          }),
+      }))
+      .filter((s) => s.history.length > 0),
+    questions: aiObjs(r.questions)
+      .filter((q) => typeof q.key === "string" && typeof q.text === "string")
+      .map((q) => ({ key: str(q.key), kind: q.kind === "branded" ? "branded" : "general", text: str(q.text), answers: aiObjs(q.answers).filter((a) => typeof a.system === "string").map(aiFlags) })),
+  };
+}
+
+export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
+  const r = asObj(raw);
+  return {
+    key: str(r.key),
+    text: str(r.text),
+    answers: aiObjs(r.answers)
+      .filter((a) => typeof a.system === "string")
+      .map((a) => {
+        const f = aiFlags(a);
+        const has = f.status === "ok" || f.status === "partial";
+        return {
+          ...f,
+          planned_for: str(a.planned_for),
+          measured_on: str(a.measured_on, str(a.planned_for)),
+          model: strOrNull(a.model),
+          text: has ? strOrNull(a.text) : null,
+          purged: a.purged === true,
+          sources: has && Array.isArray(a.sources) ? a.sources.filter((x): x is string => typeof x === "string" && x !== "") : [],
+        };
+      }),
+  };
+}
+
 const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
 
 /** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
@@ -1332,6 +1496,28 @@ export function normalizePackageHistory(raw: unknown): { items: PackageHistoryIt
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
     .map((i) => ({ title: str(i.title), url: strOrNull(i.url), published_at: str(i.published_at), package: strOrNull(i.package), month: nonNegOrNull(i.month), after_term: i.after_term === true }));
   return { items, total: intOr0(r.total) };
+}
+
+export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQueries {
+  const r = asObj(raw);
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const rows = (Array.isArray(r.rows) ? r.rows : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
+    .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
+  const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    period_from: strOrNull(r.period_from),
+    period_to: strOrNull(r.period_to),
+    fetched_at: strOrNull(r.fetched_at),
+    stale: r.stale === true,
+    total: num(r.total),
+    dropped_pii: num(r.dropped_pii) ?? 0,
+    enabled: r.enabled === true,
+    rows,
+  };
 }
 
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
@@ -1685,6 +1871,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
+    getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
@@ -1845,8 +2033,28 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`)),
+    startClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`, {})),
+    captureClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/capture`, {})),
+    addClientBaselineNoData: async (clientId: string, source: BaselineSource, origin: string, subject: string, reason: string) =>
+      normalizeAdminBaseline(
+        await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/items`, {
+          source,
+          origin,
+          subject,
+          reason,
+          status: "unavailable",
+          method: "manual",
+          captured_at: new Date().toISOString(),
+        }),
+      ),
+    setClientBaselineControl: async (clientId: string, body: { control_url: string } | { control_reason: string }) =>
+      normalizeAdminBaseline(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/control`, body)),
+    sealClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/seal`)),
     getClientStrategyTopics: async (clientId: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
+    getClientWebmasterQueries: async (clientId: string) =>
+      normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

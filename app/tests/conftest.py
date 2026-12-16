@@ -18,10 +18,12 @@ TABLES = (
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
     "strategy_topic_review, strategy_topic_veto, strategy, strategy_topic_set, site_index_page, site_index, "
-    "site_edit_event, site_edit, site_edit_setting, index_gate, article_result, "
-    "site_metric_history, service_package, service_plan, "
+    "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
+    "site_traffic_day, site_traffic_state, "
+    "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
-    "site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, client"
+    "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
+    "client"
 )
 
 
@@ -59,6 +61,72 @@ def _worker_database(config):
     admin.dispose()
     os.environ["DATABASE_URL"] = url.set(database=name).render_as_string(hide_password=False)
     config._echo_worker_db = (url.set(database="postgres"), name)
+
+
+def _shard_spec(spec):
+    """«k/n» -> (k, n), 1 <= k <= n. Ошибка в значении это ошибка запуска, а не «ноль тестов прошло»."""
+    try:
+        k, n = (int(x) for x in spec.split("/"))
+    except ValueError:
+        raise pytest.UsageError("ECHO_TEST_SHARD должна быть вида k/n, а не «%s»" % spec) from None
+    if not 1 <= k <= n:
+        raise pytest.UsageError("ECHO_TEST_SHARD: нужно 1 <= k <= n, а не «%s»" % spec)
+    return k, n
+
+
+def shard_files(counts, n):
+    """Раскладка файлов тестов по n частям: файл целиком в одной части, крупные файлы первыми в самую легкую часть
+    (вес = число тестов в файле). Результат зависит только от собранного набора, поэтому все части и все воркеры
+    xdist считают одну и ту же раскладку, и каждый файл попадает ровно в одну часть."""
+    load = [0] * n
+    owner = {}
+    for f in sorted(counts, key=lambda f: (-counts[f], f)):
+        i = min(range(n), key=lambda j: (load[j], j))
+        owner[f] = i + 1
+        load[i] += counts[f]
+    return owner
+
+
+def _file_of(item):
+    return item.nodeid.split("::", 1)[0]
+
+
+def pytest_collection_modifyitems(config, items):
+    """Часть набора для одной машины CI (ECHO_TEST_SHARD=k/n, .github/workflows/ci.yml, задание backend-part).
+    Без переменной ничего не меняется. Итог части пишет pytest_collection_finish в ECHO_TEST_SHARD_REPORT: итоговое
+    задание backend сверяет, что части вместе покрыли весь набор (scripts/check_test_shards.py)."""
+    spec = os.getenv("ECHO_TEST_SHARD")
+    if not spec:
+        return
+    k, n = _shard_spec(spec)
+    counts = {}
+    for item in items:
+        counts[_file_of(item)] = counts.get(_file_of(item), 0) + 1
+    owner = shard_files(counts, n)
+    keep = [it for it in items if owner[_file_of(it)] == k]
+    drop = [it for it in items if owner[_file_of(it)] != k]
+    if not keep:
+        raise pytest.UsageError("ECHO_TEST_SHARD=%s: части не досталось тестов (всего %d)" % (spec, len(items)))
+    config._echo_shard = (k, n, len(items))
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+
+
+def pytest_collection_finish(session):
+    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а не по раскладке: если что-то
+    еще отберет тесты, сумма частей не сойдется с total, и итог backend будет красным."""
+    shard = getattr(session.config, "_echo_shard", None)
+    report = os.getenv("ECHO_TEST_SHARD_REPORT")
+    if not shard or not report or getattr(session.config, "workerinput", {}).get("workerid", "gw0") != "gw0":
+        return
+    import json
+
+    k, n, total = shard
+    files = {}
+    for item in session.items:
+        files[_file_of(item)] = files.get(_file_of(item), 0) + 1
+    with open(report, "w", encoding="utf-8") as fh:
+        json.dump({"shard": k, "of": n, "total": total, "files": dict(sorted(files.items()))}, fh, ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")

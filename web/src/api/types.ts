@@ -1009,6 +1009,69 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
+  baseline: AdminClientBaseline;
+}
+/** no_site: адреса нет; sealed: срез текущего адреса запечатан (и после первой статьи); late: не запечатан, а сайт уже менялся нашей стороной, срез «до» снять поздно, стоп не ставится; none, draft: срез не снят или не запечатан; unknown: ответ без состояния. */
+export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
+export interface AdminClientBaseline {
+  state: BaselineListState;
+  /** Строки сайта с согласованной статьей, которые можно выпускать сейчас (публикатором или вручную), но держит срез (0, если срез не мешает). */
+  waiting: number;
+}
+export type BaselineSource = "indexing" | "search" | "goals" | "speed";
+export interface BaselineItem {
+  id: string;
+  source: BaselineSource;
+  origin: string;
+  status: "ok" | "unavailable";
+  reason: string | null;
+  subject: string;
+  region: string | null;
+  query: string | null;
+  device: string | null;
+  method: string;
+  target_version: string | null;
+  data: Record<string, number | null> | null;
+  period_from: string | null;
+  period_to: string | null;
+  captured_at: string;
+  recorded_at: string;
+}
+export interface BaselineHint {
+  title: string;
+  origin: string;
+  origin_title: string;
+  /** Объект, выбранный в кабинете (сайт Вебмастера, счетчик, адрес); null: не выбран. */
+  subject: string | null;
+  /** С каким объектом записывать «нет данных». */
+  record_subject: string;
+  /** Предложенная причина «нет данных»; выбирает человек (решение 85). */
+  suggest: string | null;
+  /** Подписи чисел источника из каталога «Здоровья сайта». */
+  metrics: Record<string, string>;
+}
+/** Исходный срез клиента в админке (GET /api/admin/clients/{id}/baseline, решение 85, Issue #625). */
+export interface AdminBaseline {
+  state: "none" | "draft" | "sealed";
+  site_url_now: string | null;
+  changed: boolean;
+  /** null: публикация на сайт может идти; baseline_missing или baseline_unsealed: первая статья стоит. */
+  gate: string | null;
+  missing: BaselineSource[];
+  all_unavailable: boolean;
+  late: boolean;
+  sealed_at: string | null;
+  created_at: string | null;
+  control: { url: string | null; reason: string | null };
+  other_site_baselines: number;
+  waiting: number;
+  items: BaselineItem[];
+  hints: Partial<Record<BaselineSource, BaselineHint>>;
+  reasons: Record<string, string>;
+  control_reasons: Record<string, string>;
+  /** Итог последнего действия: у capture {источник: added или код пропуска}. */
+  result?: unknown;
 }
 export interface PublishingState {
   site: { url: string; engine: string } | null;
@@ -1139,7 +1202,8 @@ export interface AdminClientList {
 }
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
-export type ClientStatus = "trial" | "active" | "suspended" | "closed";
+/** deleted: заглушка после исполнения удаления данных (Issue #627); ставит только исполнение, экран его не меняет. */
+export type ClientStatus = "trial" | "active" | "suspended" | "closed" | "deleted";
 /** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
 export interface PaymentState {
@@ -1477,6 +1541,74 @@ export interface SiteHealth {
   generated_at: string;
   site: string | null;
   sources: HealthSource[];
+}
+
+/**
+ * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
+ * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
+ */
+export type AiRunNote = "small_sample" | "not_done" | "limit";
+export interface AiRunRow {
+  planned_for: string;
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  measured_on: string;
+  status: "done" | "limit" | "failed";
+  panel_version: number;
+  conclusion: boolean;
+  mention_share: number | null;
+  link_share: number | null;
+  note: AiRunNote | null;
+  general_total: number;
+  general_answered: number;
+  branded: { total: number; answered: number; linked: number };
+  /** Версия списка вопросов сменилась: с предыдущим замером не сравнивать. */
+  series_break: boolean;
+}
+export interface AiSystemRow {
+  system: string;
+  kind: "search" | "model";
+  model: string | null;
+  model_version: string | null;
+  region_applied: string | null;
+  /** От новых к старым. */
+  history: AiRunRow[];
+}
+export interface AiAnswerFlags {
+  system: string;
+  kind: "search" | "model";
+  status: "ok" | "partial" | "no_answer" | "limit";
+  /** Название или домен в ответе. null = нет данных (ответа нет или он оборван). */
+  mentioned: boolean | null;
+  linked: boolean | null;
+}
+export interface AiQuestionRow {
+  key: string;
+  kind: "general" | "branded";
+  text: string;
+  answers: AiAnswerFlags[];
+}
+export interface AiResults {
+  /** null = список вопросов еще не утвержден. */
+  panel_version: number | null;
+  /** Около какой даты следующий замер; null, пока расписание не работает (дату не обещаем). */
+  next_planned: string | null;
+  systems: AiSystemRow[];
+  questions: AiQuestionRow[];
+}
+/** GET /api/ai-panel/results/{key}: ответы последнего замера каждой системы на один вопрос. */
+export interface AiAnswer extends AiAnswerFlags {
+  planned_for: string;
+  measured_on: string;
+  model: string | null;
+  /** null: ответа нет или текст удален по сроку хранения (purged). */
+  text: string | null;
+  purged: boolean;
+  sources: string[];
+}
+export interface AiQuestionAnswers {
+  key: string;
+  text: string;
+  answers: AiAnswer[];
 }
 
 /**
@@ -1825,6 +1957,10 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
+  getAiResults(): Promise<AiResults>;
+  /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
+  getAiAnswers(key: string): Promise<AiQuestionAnswers>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
@@ -1960,8 +2096,22 @@ export interface Api {
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
+  getClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline: начать срез (черновик) текущего адреса сайта. 409 exists, already_changed, site_missing. */
+  startClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/capture: копия свежих чисел «Здоровья сайта»; result по источнику added или причина пропуска. */
+  captureClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/items: запись «нет данных» с причиной из закрытого списка. */
+  addClientBaselineNoData(clientId: string, source: BaselineSource, origin: string, subject: string, reason: string): Promise<AdminBaseline>;
+  /** PUT .../baseline/control: контрольная страница того же сайта либо причина ее отсутствия. */
+  setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline>;
+  /** POST .../baseline/seal: печать; после нее срез неизменен. 409 incomplete, control_missing, already_changed. */
+  sealClientBaseline(clientId: string): Promise<AdminBaseline>;
   /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
+  /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
+  getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
@@ -2151,6 +2301,30 @@ export interface PackageHistoryItem {
 }
 
 /** Набор тем стратегии и потолок статей в админке (Issue #452, docs/STRATEGY.md). */
+/** Популярный запрос Яндекс Вебмастера (Issue #679): null у показателя = нет данных, не ноль. */
+export interface WebmasterQueryRow {
+  query: string;
+  shows: number;
+  clicks: number | null;
+  position: number | null;
+}
+
+/** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
+export interface AdminWebmasterQueries {
+  /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
+  status: "ok" | "empty" | "error" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  fetched_at: string | null;
+  stale: boolean;
+  total: number | null;
+  dropped_pii: number;
+  enabled: boolean;
+  rows: WebmasterQueryRow[];
+}
+
 export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;

@@ -2,7 +2,7 @@
 
 Список связей берется из метаданных SQLAlchemy: новая таблица с внешним ключом на client без правила в
 auth_service.MERGE_RULES (или finance_db.MERGE_BLOCKING_TABLES) роняет тест, а не пропадает молча при слиянии."""
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -78,9 +78,11 @@ def test_set_null_and_restrict_links_always_block():
 
 
 def test_only_restorable_tables_are_dropped_with_the_client():
-    """С клиентом удаляется лишь то, что человек восстановит сам: кнопка «Подключить», проба, код, план."""
+    """С клиентом удаляется лишь то, что человек восстановит сам: кнопка «Подключить», проба, код, план; снимок
+    запросов Вебмастера соберет сборщик (Issue #679)."""
     dropped = {t for t, rule in ALL_RULES.items() if rule == svc.DROP}
-    assert dropped == {"connection", "site_probe", "site_plan", "site_index", "site_index_page", "notify_link_code"}
+    assert dropped == {"connection", "site_probe", "site_plan", "site_index", "site_index_page", "notify_link_code",
+                       "wm_query"}
     for table, _, ondelete in client_foreign_keys():
         if table in dropped:
             assert ondelete == "CASCADE", table
@@ -105,7 +107,8 @@ def refused(r, db):
 def test_deletion_request_of_any_status_blocks_drop(web, box, db, status):  # noqa: F811
     """Решение 79: заявка, даже решенная, привязана к клиенту через SET NULL: такого клиента слияние не удаляет."""
     r = _merge_with_other_client(web, box, db, lambda cid: db.add(
-        DeletionRequest(client_id=cid, client_ref=str(cid), status=status)))
+        DeletionRequest(client_id=cid, client_ref=str(cid), status=status,
+                        executed_at=datetime.now(UTC) if status == "done" else None)))
     refused(r, db)
     assert db.scalar(select(DeletionRequest.client_id)) is not None
 

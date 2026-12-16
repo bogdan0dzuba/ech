@@ -3,6 +3,7 @@
 Раздел «clients». Журнал платформы: strategy.topics_import, strategy.month, strategy.topic_review,
 strategy.topic_unreview, strategy.topics_input_export, strategy.generation_export; только id, число тем, хеш и решение,
 без текста тем.
+Популярные запросы Яндекс Вебмастера клиента (Issue #679) там же, только чтение (GET webmaster-queries).
 
 Набор тем загружает только админ: клиент не может положить в свой план непроверенный текст. Набор проверяется целиком
 (strategy.validate_topic_set), неверное поле отклоняет весь набор с кодом, номером темы и полем.
@@ -23,6 +24,7 @@ from echo_api import site_baseline as sb
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
+from echo_api import webmaster_queries as wq
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
@@ -83,6 +85,16 @@ def topics_get(client_id: str, admin: Admin = Depends(require_clients), db: Sess
     if cid is None:
         return _reply({"error": "not_found"}, 404)
     return _reply(_view(db, cid))
+
+
+@router.get("/{client_id}/webmaster-queries")
+def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Популярные запросы Яндекс Вебмастера клиента (Issue #679) на экране «Набор тем»: только просмотр сотрудником.
+    Выгрузки файлом нет: вывод запросов наружу (ech-content, тред на подписке) ждет решения владельца и юриста."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    return _reply(wq.view(db, cid))
 
 
 @router.post("/{client_id}/strategy-topics")

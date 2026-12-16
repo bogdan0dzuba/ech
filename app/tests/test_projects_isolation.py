@@ -343,6 +343,8 @@ ISOLATION = {
     "ai_probe_run": WORKER + " (служба замеров), в кабинете через панель по client_id",
     "ai_probe_answer": WORKER + " (служба замеров), в кабинете через замер по client_id",
     "ai_probe_spend": WORKER + " (служба замеров), в кабинете не показывается",
+    # роботы нейросетей на блоге (Issue #611): пишет служба echo-ai-bots по имени блога, кабинет читает по client_id
+    "ai_bot_visit": WORKER + " (служба echo-ai-bots); чтение: " + ROUTE,
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",

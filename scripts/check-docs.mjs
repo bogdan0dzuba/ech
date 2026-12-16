@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Проверка документов (Issue #218): ссылки, буква «ё», размер AGENTS.md, номера решений. Без сети и нейросети.
-// Запуск: node scripts/check-docs.mjs [корень репозитория]
+// Запуск: node scripts/check-docs.mjs [--base-decisions <файл DECISIONS.md базы>] [корень репозитория]
+// --base-decisions: docs/DECISIONS.md базы (в CI вершина main для PR, прежний коммит для push в main): номер решения,
+// который есть в базе и пропал здесь, ошибка (решение потеряно при разрешении конфликта слияния).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const AGENTS_MAX_BYTES = 24 * 1024;
-// Номера, пропущенные в docs/DECISIONS.md исторически (номер 40 не занимали).
+// Номера, пропущенные в docs/DECISIONS.md исторически (номер 40 не занимали): о них не предупреждаем.
 export const KNOWN_GAPS = new Set([40]);
+// Пропуск номера решения не ошибка (docs/REVIEW-TIERS.md, У2: назначенный номер не меняется, пропуск из-за
+// задержанного PR допустим), а предупреждение: номер может ждать еще не влитый PR. Ошибки только дубль и порядок.
 // Правило о букве «ё» само называет букву в кавычках-«ёлочках»: такое упоминание допустимо.
 const YO_MENTION = /«[ёЁ]»/g;
 
@@ -71,15 +75,31 @@ export function checkAgentsSize(root) {
     : [];
 }
 
-export function checkDecisions(root) {
-  const p = join(root, 'docs', 'DECISIONS.md');
-  if (!existsSync(p)) return [];
-  const errors = [];
+function numbersOf(text) {
   const nums = [];
-  readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
+  text.split('\n').forEach((l, i) => {
     const m = /^(\d+)\.\s/.exec(l);
     if (m) nums.push([Number(m[1]), i + 1]);
   });
+  return nums;
+}
+
+function decisionNumbers(root) {
+  const p = join(root, 'docs', 'DECISIONS.md');
+  if (!existsSync(p)) return [];
+  return numbersOf(readFileSync(p, 'utf8'));
+}
+
+// Номера решений базы, которых нет в этой версии: ошибка. Пропуск номера допустим (У2), а пропажа уже влитого нет.
+export function lostDecisions(root, baseText) {
+  const have = new Set(decisionNumbers(root).map(([n]) => n));
+  const lost = [...new Set(numbersOf(baseText).map(([n]) => n))].filter((n) => !have.has(n)).sort((a, b) => a - b);
+  return lost.map((n) => `docs/DECISIONS.md: решение ${n} есть в базе (main), а здесь пропало: потеряно при слиянии? Верните строку`);
+}
+
+export function checkDecisions(root) {
+  const nums = decisionNumbers(root);
+  const errors = [];
   const seen = new Map();
   for (const [n, line] of nums) {
     if (seen.has(n)) errors.push(`docs/DECISIONS.md:${line}: номер решения ${n} уже занят строкой ${seen.get(n)}`);
@@ -88,13 +108,27 @@ export function checkDecisions(root) {
   let prev = 0;
   for (const [n, line] of nums) {
     if (seen.get(n) !== line) continue;
-    for (let k = prev + 1; k < n; k++) {
-      if (!KNOWN_GAPS.has(k)) errors.push(`docs/DECISIONS.md:${line}: пропущен номер решения ${k} (перед ${n})`);
-    }
     if (n < prev) errors.push(`docs/DECISIONS.md:${line}: номер ${n} идет после ${prev}: нарушен порядок`);
     prev = Math.max(prev, n);
   }
   return errors;
+}
+
+// Пропущенные номера (кроме KNOWN_GAPS): предупреждения, код выхода не меняют.
+export function decisionGaps(root) {
+  const nums = decisionNumbers(root);
+  const first = new Map();
+  for (const [n, line] of nums) if (!first.has(n)) first.set(n, line);
+  const warnings = [];
+  let prev = 0;
+  for (const [n, line] of nums) {
+    if (first.get(n) !== line) continue;
+    for (let k = prev + 1; k < n; k++) {
+      if (!KNOWN_GAPS.has(k)) warnings.push(`docs/DECISIONS.md:${line}: пропущен номер решения ${k} (перед ${n}), ждет PR или освобожден`);
+    }
+    prev = Math.max(prev, n);
+  }
+  return warnings;
 }
 
 export function checkAll(root) {
@@ -108,8 +142,20 @@ export function checkAll(root) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
+  const args = process.argv.slice(2);
+  let baseFile = null;
+  const i = args.indexOf('--base-decisions');
+  if (i !== -1) {
+    baseFile = args[i + 1];
+    if (!baseFile) { console.error('--base-decisions: нужен путь к файлу'); process.exit(2); }
+    args.splice(i, 2);
+  }
+  const root = resolve(args[0] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
   const errors = checkAll(root);
+  // файл базы обязан читаться: без него пропажа решения не ловится, молча не пропускаем
+  if (baseFile !== null) errors.push(...lostDecisions(root, readFileSync(baseFile, 'utf8')));
+  // предупреждения в журнал и аннотацией GitHub (GitHub показывает не больше 10 на шаг, полный список в журнале), без ошибки
+  for (const w of decisionGaps(root)) console.log(`::warning::${w}`);
   if (errors.length) {
     console.error(errors.join('\n'));
     console.error(`Нарушений: ${errors.length}`);

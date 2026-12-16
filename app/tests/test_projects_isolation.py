@@ -312,6 +312,8 @@ ISOLATION = {
     "wp_credential": ROUTE, "client_blog": ROUTE, "brief": ROUTE, "brief_export": ADMIN, "article": ROUTE,
     "article_variant": ROUTE + " (карточка статьи)", "publication": ROUTE + " (вышедшие, ручная публикация)",
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
+    # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
+    "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,

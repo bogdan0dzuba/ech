@@ -440,6 +440,8 @@ def test_yandex_disconnect_hides_index_state_in_view(web, db, genv, ggw):  # noq
 def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypatch):
     from echo_api import token_health
 
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (Issue #609) отдельно
+
     called = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)

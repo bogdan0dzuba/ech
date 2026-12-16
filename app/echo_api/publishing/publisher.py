@@ -95,9 +95,10 @@ LIVE_SLOW = timedelta(hours=1)
 LIVE_ALERT = timedelta(hours=48)  # слит, страницы нет: «возможно, сборка сайта упала», needs_human, проверки раз в 6 часов
 LIVE_RARE = timedelta(hours=6)
 LIVE_MAX = timedelta(days=7)  # слит или без доступа, страницы нет 7 суток: failed
-# автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от открытия PR (окно, чтобы владелец сайта
-# успел посмотреть или закрыть), не больше MERGE_TRIES отказов GitHub на раунд, затем решает человек
-AUTO_MERGE_AFTER = timedelta(hours=1)
+# автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от начала попытки (окно, чтобы владелец сайта
+# успел посмотреть или закрыть). PR открывается в той же попытке, а она идет не дольше 2 минут (контракт адаптера), поэтому
+# запас 5 минут: от открытия PR проходит не меньше часа, как обещано клиенту. Не больше MERGE_TRIES отказов на раунд
+AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
 MERGE_TRIES = 3
 AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_failed")
 OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting") + AUTO_MERGE_REASONS

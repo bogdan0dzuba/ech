@@ -38,7 +38,9 @@ def test_merges_own_pr_after_window_then_publishes(db):
     p = row(db, aid)
     assert p.last_reason == "auto_merge_wait" and gh.merges == []
     assert p.reconcile_after - env.clock() <= timedelta(minutes=30)  # следующая проверка к концу окна, не позже
-    env.run(minutes=30)
+    env.run(minutes=30)  # 61 минута от начала попытки: запас на время самой попытки (PR открыт внутри нее)
+    assert gh.merges == [] and row(db, aid).last_reason == "auto_merge_wait"
+    env.run(minutes=5)
     p = row(db, aid)
     assert p.status == "awaiting" and p.last_reason == "auto_merged" and not p.needs_human
     assert [(n, m) for n, m, _ in gh.merges] == [(1, "merge")]
@@ -117,7 +119,7 @@ def test_copied_mark_with_other_content_is_not_merged(db):
 def test_refusals_counted_then_human(db):
     cid, aid, gh, env = opened(db)
     gh.merge_refuse = 405  # правила ветки или обязательные проверки
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     p = row(db, aid)
     assert p.last_reason == "auto_merge_refused" and p.merge_tries == 1 and not p.needs_human
     env.run(minutes=31)
@@ -140,7 +142,7 @@ def test_refusals_counted_then_human(db):
 def test_forbidden_merge_does_not_break_access(db):
     cid, aid, gh, env = opened(db)
     gh.merge_refuse = 403
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     assert row(db, aid).last_reason == "auto_merge_refused"
     assert db.scalar(select(RepoAccess.status)) == "active"
 
@@ -148,7 +150,7 @@ def test_forbidden_merge_does_not_break_access(db):
 def test_pending_mergeability_is_not_a_refusal_and_conflict_is(db):
     cid, aid, gh, env = opened(db)
     gh.mergeable = None
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     p = row(db, aid)
     assert p.merge_tries == 0 and p.last_reason == "awaiting_merge" and gh.merges == []
     gh.mergeable = False
@@ -164,7 +166,7 @@ def test_squash_only_repository_keeps_mark_in_history(db):
     gh.repo_flags = {"allow_merge_commit": False, "allow_squash_merge": True}
     cid, aid, gh, env = opened(db, gh)
     mark = gh.prs[1]["commits"][-1]["message"].strip().splitlines()[-1]
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     (n, method, body), = gh.merges
     assert method == "squash" and mark in body["commit_message"].splitlines()
     assert blob_sha(gh.branches["main"]["files"][PATH]) == row(db, aid).repo_blob_sha
@@ -174,14 +176,14 @@ def test_no_merge_method_is_refusal(db):
     gh = FakeGitHub()
     gh.repo_flags = {"allow_merge_commit": False, "allow_squash_merge": False, "allow_rebase_merge": False}
     cid, aid, gh, env = opened(db, gh)
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     assert row(db, aid).merge_tries == 1 and gh.merges == []
 
 
 def test_sha_changed_between_read_and_merge_is_refusal(db):
     cid, aid, gh, env = opened(db)
     gh.fail.append(("PUT", r"/pulls/1/merge$", 409))
-    env.run(hours=1, minutes=1)
+    env.run(hours=1, minutes=6)
     p = row(db, aid)
     assert p.last_reason == "auto_merge_refused" and p.merge_tries == 1
 

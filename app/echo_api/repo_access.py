@@ -30,7 +30,7 @@ from echo_api.publishing.repo_format import FormatError, RepoFormat
 PROVIDER = "github"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16.4"
+CONSENT_VERSION = "2026-12-16.5"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
 # согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
 AUTO_MERGE_VERSION = "2026-12-16.1"

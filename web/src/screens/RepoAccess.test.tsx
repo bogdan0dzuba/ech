@@ -291,7 +291,7 @@ describe("проверка при отказе записи", () => {
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, auto_merge: true }), setRepoAutoMerge: set });
     await userEvent.click(await screen.findByRole("button", { name: "Выключить" }));
     expect(set).toHaveBeenCalledWith(false);
-    await screen.findByText(/Следующие запросы будут ждать вашего слияния/);
+    await screen.findByText(/Запросы со статьями будут ждать вашего слияния/);
   });
 
   it("автослияние: страница со старым текстом не включает, а просит обновить; участник только видит", async () => {

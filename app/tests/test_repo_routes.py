@@ -691,6 +691,8 @@ CONSENT_TEXT_SHA = {
     "2026-12-16.3": "df24720458acf00055e01f1360ed6e135a1461fe5d9ba7828d6c5a2a2efab68a",
     # PR 766 (этап 4а): предложение формата читает список файлов, package.json, настройки коллекций и сборки
     "2026-12-16.4": "64618169e8ad4d60f64dec37cda45851f84f5edf0337bbbcdd0b7f2c59c16bc7",
+    # PR 784: без отдельного согласия на автоматическое слияние мы не сливаем
+    "2026-12-16.5": "2ecd7abb9c6bc2c9fc82b960a4cf6ccbedb72882886d08b7d2fde9d34854069c",
 }
 
 
@@ -798,6 +800,8 @@ def test_auto_merge_text_is_pinned_to_its_version():
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[2] / "web" / "src" / "repoAccess.ts"
+    if not src.exists():
+        pytest.skip("нет каталога web")
     m = re.search(r"// auto-merge-text:begin.*?\n(.*?)// auto-merge-text:end", src.read_text(encoding="utf-8"), re.S)
     assert m, "в repoAccess.ts нет блока auto-merge-text"
     sent = re.search(r'export const AUTO_MERGE_VERSION = "([^"]+)"', m.group(1))

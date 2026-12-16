@@ -255,7 +255,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
               )}
               {owner && data.auto_merge && (
                 <div className="row">
-                  <button className="btn ghost" disabled={busy} onClick={() => void act(() => api.setRepoAutoMerge(false), "Автоматическое слияние выключено. Следующие запросы будут ждать вашего слияния.")}>
+                  <button className="btn ghost" disabled={busy} onClick={() => void act(() => api.setRepoAutoMerge(false), "Автоматическое слияние выключено. Запросы со статьями будут ждать вашего слияния.")}>
                     Выключить
                   </button>
                 </div>

@@ -242,7 +242,7 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
     bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
-    timeout). service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален, #627): сбора нет."""
+    timeout). service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:

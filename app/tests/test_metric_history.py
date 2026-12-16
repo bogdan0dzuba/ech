@@ -106,6 +106,22 @@ def test_snapshot_source_day_is_fetch_day(web, db, client):
     assert (row.day, row.period_from, row.period_to, row.grain) == (today() - timedelta(days=1), None, None, "snapshot")
 
 
+def test_snapshot_point_day_ignores_real_observation_date_of_indexing(web, db, client):
+    """Issue #607: у indexing period_to это дата последнего реального наблюдения (застывшая история): точка снимка
+    датируется днем получения, а не этой датой, иначе ежедневные сборы затирали бы одну давнюю точку."""
+    site = db.scalar(select(Site))
+    got = datetime.combine(today() - timedelta(days=1), time(10, 0), sh.MSK)  # вчера: не зависит от часа запуска теста
+    frozen = got - timedelta(days=40)
+    for pages in (50, 77):  # два сбора в один день: остается поздний, день вчерашний
+        numbers = {**INDEXING, "pages_in_search": pages}
+        assert sh.record(db, client, "indexing", sh.subject_of("indexing", site), numbers, period_to=frozen,
+                         fetched_at=got + timedelta(minutes=pages))
+    rows = db.scalars(select(SiteMetricHistory)).all()
+    yesterday = today() - timedelta(days=1)
+    assert [(r.day, r.grain, r.data["pages_in_search"]) for r in rows] == [(yesterday, "snapshot", 77)]
+    assert rows[0].period_to is not None  # дата наблюдения хранится в точке как есть
+
+
 def test_two_runs_same_day_keep_later_one_point(web, db, client):
     end = today() - timedelta(days=4)
     goals(db, client, end, {"visits": 100, "visits_no_robots": 1}, lag=1)

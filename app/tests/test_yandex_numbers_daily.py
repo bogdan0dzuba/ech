@@ -136,6 +136,7 @@ def test_webmaster_run_stops_taking_clients_after_deadline(monkeypatch):
     monkeypatch.setattr(webmaster_collect, "eligible", lambda db, slug=None: [("c1", "h", "u"), ("c2", "h", "u")])
     monkeypatch.setattr(webmaster_collect, "skipped", lambda db, slug=None: Counter())  # базы нет: отбор подменен
     monkeypatch.setattr(webmaster_collect, "ClientRun", FakeRun)
+    monkeypatch.setattr(webmaster_collect.service_hold, "held_in", lambda *a, **k: False)  # базы нет
     counts = webmaster_collect.run(contextlib.nullcontext, None, None, deadline=0.0)
     assert seen == [] and counts["not_checked"] == 2 and webmaster_collect.failed(counts)
     counts = webmaster_collect.run(contextlib.nullcontext, None, None)

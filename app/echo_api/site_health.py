@@ -295,7 +295,9 @@ def _remember(db: Session, values: dict) -> None:
     Два сбора за один день: остается более поздний по fetched_at. Тут же очистка строк этого клиента и источника
     старше HISTORY_DAYS (по индексу уникальности, не больше сотен строк). Сбой здесь не отменяет запись нынешних
     чисел: вызывающий откатывает только точку сохранения истории."""
-    day = history_day(values["period_to"], values["fetched_at"])
+    # у источника без периода (indexing) period_to это дата последнего реального наблюдения (Issue #607), а не день
+    # точки: точка снимка датируется днем получения, иначе застывшая история затирала бы одну давнюю точку
+    day = history_day(values["period_to"] if SOURCES[values["source"]].get("period") else None, values["fetched_at"])
     row = {k: values[k] for k in ("client_id", "source", "subject", "data", "period_from", "period_to", "fetched_at")}
     row.update(day=day, grain=history_grain(values["source"]), origin="observed")
     db.execute(insert(SiteMetricHistory).values(**row).on_conflict_do_update(
@@ -445,6 +447,23 @@ def _source(key: str, title: str, origin: str, status: str, **over) -> dict:
 
 def _old(moment: datetime, days: int) -> bool:
     return now() - _aware(moment) > timedelta(days=days)
+
+
+def data_old(spec: dict, row: SiteMetric) -> bool:
+    """Данные источника устарели: давно не собирали (fetched_at) или сами числа давние (period_to). У источников с
+    периодом (search, goals, Google) period_to это последний день периода; у indexing без периода это дата последнего
+    реального наблюдения (последний ненулевой день истории), а не день запроса: свежий ответ с застывшей историей
+    источник свежим не делает (Issue #607, docs/CABINET.md)."""
+    return _old(row.fetched_at, spec["fresh_days"]) or bool(
+        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+
+
+def history_stalled(spec: dict, row: SiteMetric) -> bool:
+    """Сбор свежий, а последнее реальное наблюдение Вебмастера давнее: история застыла (или сайт выпал из поиска).
+    Только источники Вебмастера без периода (indexing): у остальных period_to это край нашего окна, и давний край
+    значит отставание данных, а не застой (их статус и допуск в срез прежние)."""
+    return (spec["needs"] == "webmaster" and not spec.get("period") and row.period_to is not None
+            and not _old(row.fetched_at, spec["fresh_days"]) and data_old(spec, row))
 
 
 def _probe_source(site: Site | None, db: Session, client_id) -> dict:
@@ -686,8 +705,7 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
     checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
     if not has_data:
         return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
-    old = _old(row.fetched_at, spec["fresh_days"]) or (
-        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+    old = data_old(spec, row)
     # note общий у источника (примечание отдельного замера) и свой у пустого ответа: передаются одним словарем, иначе
     # TypeError «два значения note» превращал источник в error/internal; оба примечания сохраняются
     over = dict(common)
@@ -821,9 +839,15 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
         return _source(key, title, origin, "error", reason=code, **common)
     # устарели и сами сборы, и данные: период, закончившийся давно, не «свежий» даже при недавнем сборе
-    old = _old(row.fetched_at, spec["fresh_days"]) or (
-        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
-    return _source(key, title, origin, "stale" if old else "ok", **common)
+    if history_stalled(spec, row):
+        # Яндекс отвечает, но нового ненулевого наблюдения нет: так выглядит застывшая история (Issue #607). Отличить ее
+        # от сайта, у которого просто нет показов, мы не можем, поэтому пишем оба объяснения и дату
+        stalled = ("В истории Яндекса по этому сайту нет новых данных после %s. Это застывшая история Яндекса или "
+                   "сайт перестал показываться в поиске: отличить одно от другого мы не можем."
+                   % _aware(row.period_to).strftime("%d.%m.%Y"))
+        common["note"] = (common["note"] + " " + stalled) if common.get("note") else stalled
+        return _source(key, title, origin, "stale", reason="history_stalled", **common)
+    return _source(key, title, origin, "stale" if data_old(spec, row) else "ok", **common)
 
 
 def hide_google_numbers(source: dict) -> dict:

@@ -26,27 +26,15 @@ from echo_api.admin_routes import Admin, require_admin, require_section, require
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 from echo_api.models import AuditLog, BriefExport, Client, DeletionRequest, now
+from echo_api.service_hold import DECISION_DAY, RESPONSE_WORKING_DAYS, due_on, processes, reason_for
 
 WORD = "удалить"
-RESPONSE_WORKING_DAYS = 10  # срок ответа на обращение о персональных данных, рабочих дней (как у отзыва согласия, #202)
 BACKUP_RETENTION_DAYS = 56  # docs/BACKUP.md, «Хранение»: копии старше 56 дней удаляются (prune)
 ACTIVE = ("new", "approved")
 STATUSES = ("new", "approved", "done", "declined", "withdrawn")
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_NOTE = 500
 MAX_REQUESTS_PER_DAY = 3  # подач в сутки на клиента: цикл «подать, отозвать» не плодит строки и записи журнала
-
-
-def due_on(created: datetime, days: int = RESPONSE_WORKING_DAYS) -> date:
-    """Срок ответа: created + days рабочих дней (пн-пт, праздники не учитываются: срок с запасом не в пользу оператора,
-    окончательный срок сверяют вручную). Дата по UTC."""
-    cur = created.astimezone(UTC).date()
-    left = days
-    while left:
-        cur += timedelta(days=1)
-        if cur.weekday() < 5:
-            left -= 1
-    return cur
 
 
 def overdue(row: DeletionRequest, today: date | None = None) -> bool:
@@ -187,10 +175,22 @@ def brief_copies(db: Session, refs) -> dict:
     return dict(db.execute(query).all())
 
 
-def admin_view(row: DeletionRequest, client_name: str | None, today: date, copies: dict | None = None) -> dict:
+def admin_view(row: DeletionRequest, client_name: str | None, today: date, copies: dict | None = None,
+               client_status: str | None = None, at: datetime | None = None) -> dict:
+    """Строка заявки для админки. Для действующей заявки: когда наступает `deletion_overdue` (первый день после срока
+    ответа), срок решения (18-й день от подачи) и что у клиента стоит и еще работает (`hold`, docs/DATA-DELETION.md,
+    раздел 4.1). Названия процессов закрытые коды, подписи на экране."""
+    active = row.status in ACTIVE and row.client_id is not None
+    created = row.created_at.astimezone(UTC).date()
+    hold = None
+    if active:
+        hold = processes(reason_for(client_status, [(row.status, row.created_at)], at))
     return {"id": str(row.id), "client_id": str(row.client_id) if row.client_id else None, "client_name": client_name,
             "client_ref": row.client_ref, "status": row.status, "created_at": row.created_at.isoformat(),
             "due_on": due_on(row.created_at).isoformat(), "overdue": overdue(row, today),
+            "overdue_from": (due_on(row.created_at) + timedelta(days=1)).isoformat() if row.status == "new" else None,
+            "decision_due_on": (created + timedelta(days=DECISION_DAY)).isoformat() if active else None,
+            "hold": hold,
             "decided_at": row.decided_at.isoformat() if row.decided_at else None, "note": row.note,
             "brief_copies": (copies or {}).get(row.client_ref, 0)}
 
@@ -205,18 +205,19 @@ def admin_list(
 ):
     if status is not None and status not in STATUSES:
         raise HTTPException(422, "bad_status")
-    query = select(DeletionRequest, Client.name).outerjoin(Client, Client.id == DeletionRequest.client_id)
+    query = (select(DeletionRequest, Client.name, Client.status)
+             .outerjoin(Client, Client.id == DeletionRequest.client_id))
     if status:
         query = query.where(DeletionRequest.status == status)
     rows = db.execute(query.order_by(DeletionRequest.created_at.desc(), DeletionRequest.id)
                       .limit(limit).offset(offset)).all()
     counts = dict(db.execute(select(DeletionRequest.status, func.count()).group_by(DeletionRequest.status)).all())
     today = datetime.now(UTC).date()
-    copies = brief_copies(db, [r.client_ref for r, _ in rows])
+    copies = brief_copies(db, [r.client_ref for r, _, _ in rows])
     return JSONResponse({"counts": {s: counts.get(s, 0) for s in STATUSES},
                          "response_working_days": RESPONSE_WORKING_DAYS,
                          "can_decide": admin.user.platform_role == "super_admin",  # решение принимает только суперадмин
-                         "items": [admin_view(r, name, today, copies) for r, name in rows]}, headers=NO_STORE)
+                         "items": [admin_view(r, name, today, copies, st) for r, name, st in rows]}, headers=NO_STORE)
 
 
 class DecisionIn(BaseModel):
@@ -242,8 +243,12 @@ def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: s
     db.add(AuditLog(client_id=row.client_id, actor_user_id=admin.user.id, actor_role="admin",
                     action=f"deletion.{new_status}", object_id=str(row.id), detail={}))
     db.commit()
-    name = db.scalar(select(Client.name).where(Client.id == row.client_id))
-    return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref])),
+    return _decided_reply(db, row)
+
+
+def _decided_reply(db: Session, row: DeletionRequest) -> JSONResponse:
+    name, status = db.execute(select(Client.name, Client.status).where(Client.id == row.client_id)).one()
+    return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref]), status),
                         headers=NO_STORE)
 
 
@@ -259,3 +264,30 @@ def decline(request_id: str, body: DecisionIn, admin: Admin = Depends(require_su
             db: Session = Depends(get_db)):
     """Отказ с обязательной причиной: ее видит клиент."""
     return _decide(db, admin, request_id, "declined", clean_note(body.note, required=True))
+
+
+@admin_router.post("/deletion-requests/{request_id}/reopen")
+def reopen(request_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    """Возврат одобренной заявки в рассмотрение (docs/DATA-DELETION.md, раздел 4.2): снимает остановку
+    `deletion_approved`, пока исполнения не было. Только суперадмин со свежим входом; в журнале платформы и в журнале
+    клиента. Отозванные при одобрении доступы не возвращаются (отзыва в этом коде еще нет, PR 2): клиент подключает их
+    заново. Срок ответа считается от подачи, поэтому давняя заявка сразу снова `deletion_overdue`."""
+    try:
+        rid = uuid.UUID(request_id)
+    except ValueError:
+        raise HTTPException(404, "not_found") from None
+    row = db.scalar(select(DeletionRequest).where(DeletionRequest.id == rid).with_for_update())
+    if row is None:
+        raise HTTPException(404, "not_found")
+    if row.status != "approved":
+        db.rollback()
+        raise HTTPException(409, "bad_transition")
+    if row.client_id is None:
+        db.rollback()
+        raise HTTPException(409, "client_gone")
+    row.status, row.decided_by, row.decided_at, row.note = "new", None, None, None
+    access.audit(db, admin.user, "deletion.reopen", row.id, client_id=str(row.client_id))
+    db.add(AuditLog(client_id=row.client_id, actor_user_id=admin.user.id, actor_role="admin",
+                    action="deletion.reopen", object_id=str(row.id), detail={}))
+    db.commit()
+    return _decided_reply(db, row)

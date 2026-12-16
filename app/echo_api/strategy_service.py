@@ -33,6 +33,7 @@ from echo_api.models import (
     StrategyTopicVeto,
     now,
 )
+from echo_api.service_package import month_cap
 
 log = logging.getLogger("echo_api.strategy")
 
@@ -245,7 +246,7 @@ def build(db: Session, client_id, user_id) -> Strategy:
     vetoes = _vetoes(db, client_id, site)
     reviews = _reviews(db, client_id, site)
     index = page_index(db, client_id, site)
-    month = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
+    month = month_cap(db, client_id)[0]
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
@@ -294,7 +295,7 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     at = {i.get("name"): i for i in row.inputs or [] if isinstance(i, dict)}
     if cloud_brief_sha(db, row.client_id) != (row.result or {}).get("brief_sha"):
         out.append("brief_changed")
-    month = db.scalar(select(Client.strategy_month_articles).where(Client.id == row.client_id))
+    month = month_cap(db, row.client_id)[0]
     if month != (at.get("month_articles") or {}).get("value"):
         out.append("month_changed")
     if _plan_row(db, row.client_id, site)["finished_at"] != (at.get("site_plan") or {}).get("at"):

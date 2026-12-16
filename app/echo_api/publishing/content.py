@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
+from echo_api import service_hold
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
 from echo_api.models import now as utcnow
 
@@ -490,6 +491,13 @@ def client_paused(db: Session, client_id) -> bool:
     return client is None or client.publishing_paused_at is not None
 
 
+def require_serving(db: Session, client_id, now: datetime | None = None) -> None:
+    """Остановка клиента по заявке на удаление или статусу (service_hold, #627): ручная публикация закрыта так же, как
+    ручной паузой: ни взять строку, ни выдать текст, ни отметить «Вышло»."""
+    if service_hold.service_hold(db, client_id, now) is not None:
+        raise ManualError("service_hold", "работа с клиентом остановлена")
+
+
 def _manual_row(db: Session, client_id, publication_id):
     pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                               Publication.channel.in_(MANUAL_ROW_CHANNELS))
@@ -537,6 +545,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
         raise ManualError("not_manual", "строка публикуется автоматически")
     if client_paused(db, client_id):
         raise ManualError("paused", "публикации клиента на паузе")
+    require_serving(db, client_id)
     if pub.status != "pending":
         raise ManualError("not_pending", "строка уже не ждет публикации")
     article_ready(art)
@@ -592,6 +601,7 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
         raise ManualError("not_site", "каналы MAX, ВКонтакте, Одноклассники и Дзен ручные всегда")
     if client_paused(db, client_id):
         raise ManualError("paused", "публикации клиента на паузе")
+    require_serving(db, client_id)
     if pub.mode == "manual":
         return False
     article_ready(art)

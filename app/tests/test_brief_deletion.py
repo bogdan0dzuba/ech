@@ -155,3 +155,19 @@ def test_request_submitted_during_export_waits_for_it(web, db, gw, monkeypatch):
     assert r.status_code == 200
     assert seen["finished_during_export"] is False and seen["status"] == 201
     assert_closed(admin, cid, sha)
+
+
+def test_suspended_and_closed_close_export_but_not_approve(web, db, gw, monkeypatch):
+    """Матрица 4.1 (решение 139 (1)): при suspended и closed выгрузка облачного брифа стоит (service_hold)."""
+    from echo_api.models import Client
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    sha = ready(admin, petr, cid)
+    assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
+    for status in ("suspended", "closed"):
+        db.get(Client, cid).status = status
+        db.commit()
+        r = admin.post(url(cid, "/export"), json=exp(sha), headers=H)
+        assert (r.status_code, r.json()) == (409, {"error": "service_hold"}), status
+    db.get(Client, cid).status = "active"
+    db.commit()
+    assert admin.post(url(cid, "/export"), json=exp(sha), headers=H).status_code == 200

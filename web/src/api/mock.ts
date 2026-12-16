@@ -86,6 +86,11 @@ import {
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type PackageHistoryItem,
+  type PackageInfo,
+  type PackageMonth,
+  type PackageView,
+  type ServicePlan,
   type GenerationInputPreview,
   type StrategyState,
   type StrategyTopic,
@@ -121,9 +126,10 @@ let pausedAt: PublishingState["paused"] = null;
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
+const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -631,6 +637,8 @@ let demoAdminStrategy: AdminStrategyTopics = {
   site: "https://ventprom.example",
   topic_set: null,
   month_articles: null,
+  month_articles_source: "none",
+  month_articles_manual: null,
   brief_sha: "d".repeat(64),
   review: {
     version: 1,
@@ -1039,6 +1047,56 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
   ];
+  // Тарифы и пакет услуги (Issue #601): в демо один пакет на клиента, счетчики условные (на месяц по одной статье меньше оплаченного).
+  let demoPlans: ServicePlan[] = [
+    { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, active: true },
+    { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, active: true },
+  ];
+  const demoPackages: Record<string, PackageInfo[]> = {};
+  const addMonths = (iso: string, n: number): string => {
+    const d = new Date(iso + "T00:00:00Z");
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + n);
+    const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(day, last));
+    return d.toISOString().slice(0, 10);
+  };
+  const demoPackageView = (clientId: string, admin: boolean): PackageView => {
+    const list = demoPackages[clientId] ?? [];
+    const open = list.find((p) => !p.closed) ?? null;
+    const view: PackageView = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: admin ? list.filter((p) => p.closed) : [], plans: admin ? demoPlans : [] };
+    if (!open) return view;
+    const today = new Date().toISOString().slice(0, 10);
+    const months: PackageMonth[] = [];
+    let carried = open.opening_balance;
+    let cum = 0;
+    for (let n = 1; n <= open.term_months; n++) {
+      const from = addMonths(open.started_on, n - 1);
+      const next = addMonths(open.started_on, n);
+      const state = today < from ? "future" : today < next ? "current" : "past";
+      const to = new Date(new Date(next + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10);
+      const known = state !== "future";
+      const row: PackageMonth = { n, from, to, state, paid: open.articles_per_month, carried_in: known ? carried : null, due: known ? open.articles_per_month + carried : null, prepared: null, approved: null, published: null, shortfall: null, carried_out: null };
+      if (state !== "future") {
+        const published = Math.max(0, open.articles_per_month - 1);
+        cum += published;
+        const shortfall = Math.max(0, open.opening_balance + n * open.articles_per_month - cum);
+        Object.assign(row, { prepared: open.articles_per_month, approved: published, published, shortfall, carried_out: state === "past" ? shortfall : null });
+        carried = shortfall;
+      }
+      months.push(row);
+    }
+    const obligation = open.opening_balance + open.term_months * open.articles_per_month;
+    const started = today >= open.started_on;
+    return {
+      ...view,
+      package: admin ? open : { ...open, plan_id: undefined },
+      ends_on: new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10),
+      months,
+      totals: { paid: open.term_months * open.articles_per_month, opening_balance: open.opening_balance, obligation, published: started ? cum : null, published_in_term: started ? cum : null, remaining: started ? Math.max(0, obligation - cum) : null },
+    };
+  };
   const needSuper = () => {
     need();
     if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
@@ -1344,7 +1402,32 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (demoAdminDeletions[i].status !== "new") throw new ApiRequestError("bad_transition", 409);
       if (decision === "decline" && !note.trim()) throw new ApiRequestError("reason_required", 400);
       await delay(120);
-      demoAdminDeletions[i] = { ...demoAdminDeletions[i], status: decision === "approve" ? "approved" : "declined", decided_at: NOW, note: note.trim() || null };
+      const approved = decision === "approve";
+      demoAdminDeletions[i] = {
+        ...demoAdminDeletions[i],
+        status: approved ? "approved" : "declined",
+        decided_at: NOW,
+        note: note.trim() || null,
+        overdue_from: null,
+        decision_due_on: approved ? demoAdminDeletions[i].decision_due_on : null,
+        hold: approved ? { reason: "deletion_approved", level: "full", stopped: [...ALL_HOLD], running: [] } : null,
+      };
+      return demoAdminDeletions[i];
+    },
+    async reopenDeletion(id: string): Promise<AdminDeletion> {
+      needFresh();
+      const i = demoAdminDeletions.findIndex((d) => d.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      if (demoAdminDeletions[i].status !== "approved") throw new ApiRequestError("bad_transition", 409);
+      await delay(120);
+      demoAdminDeletions[i] = {
+        ...demoAdminDeletions[i],
+        status: "new",
+        decided_at: null,
+        note: null,
+        overdue_from: "2026-12-26",
+        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] },
+      };
       return demoAdminDeletions[i];
     },
     async startSupport(): Promise<void> {
@@ -1580,6 +1663,62 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return state.site && !state.plan ? startSitePlan() : readSitePlan();
+    },
+    // Тарифы и пакет услуги (Issue #601).
+    async getPackage(): Promise<PackageView> {
+      need();
+      await delay(100);
+      return demoPackageView("c2", false);
+    },
+    async getPackageHistory(): Promise<{ items: PackageHistoryItem[]; total: number }> {
+      need();
+      await delay(100);
+      return { items: [], total: 0 };
+    },
+    async listTariffs(): Promise<ServicePlan[]> {
+      needAdmin();
+      await delay(80);
+      return demoPlans;
+    },
+    async createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]> {
+      needAdmin();
+      await delay(80);
+      if (demoPlans.some((p) => p.title === body.title.trim())) throw new ApiRequestError("title_taken", 409);
+      demoPlans = [...demoPlans, { id: "p" + (demoPlans.length + 1), title: body.title.trim(), articles_per_month: body.articles_per_month, term_months: body.term_months, active: true }];
+      return demoPlans;
+    },
+    async updateTariff(id: string, body: Partial<ServicePlan>): Promise<ServicePlan[]> {
+      needAdmin();
+      await delay(80);
+      if (!demoPlans.some((p) => p.id === id)) throw new ApiRequestError("not_found", 404);
+      demoPlans = demoPlans.map((p) => (p.id === id ? { ...p, ...body } : p));
+      return demoPlans;
+    },
+    async getClientPackage(clientId: string): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      return demoPackageView(clientId, true);
+    },
+    async assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView> {
+      needAdmin();
+      await delay(100);
+      const plan = demoPlans.find((p) => p.id === body.plan_id);
+      if (!plan) throw new ApiRequestError("plan_not_found", 404);
+      if (!plan.active) throw new ApiRequestError("plan_inactive", 409);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(body.started_on)) throw new ApiRequestError("bad_start", 422);
+      const left = body.carry_over ? demoPackageView(clientId, true).totals?.remaining ?? 0 : 0;
+      const list = (demoPackages[clientId] ?? []).map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "replaced", closed_at: new Date().toISOString() }));
+      const carried = left;
+      demoPackages[clientId] = [...list, { id: "k" + (list.length + 1), title: plan.title, articles_per_month: plan.articles_per_month, term_months: plan.term_months, started_on: body.started_on, opening_balance: Math.min(carried, 2160), closed: false, closed_reason: null, plan_id: plan.id }];
+      return demoPackageView(clientId, true);
+    },
+    async endClientPackage(clientId: string): Promise<PackageView> {
+      needAdmin();
+      await delay(100);
+      const list = demoPackages[clientId] ?? [];
+      if (!list.some((p) => !p.closed)) throw new ApiRequestError("no_package", 404);
+      demoPackages[clientId] = list.map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "ended", closed_at: new Date().toISOString() }));
+      return demoPackageView(clientId, true);
     },
     async getStrategy(): Promise<StrategyState> {
       need();
@@ -2273,7 +2412,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value };
+      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value, month_articles_manual: value, month_articles_source: value === null ? "none" : "manual" };
       return demoAdminStrategy;
     },
     async renameClientSlug(clientId: string, slug: string) {

@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { AdminDeletion } from "../api/types";
 import { DELETION_STATUS } from "../screens/deletion";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { deletionAdminErrorText } from "./deletion";
+import { deletionAdminErrorText, HOLD_REASON, holdList } from "./deletion";
 import { ActionError } from "./Totp";
 import { BriefExportsByRef } from "./BriefExports";
 
@@ -20,6 +20,7 @@ export function DeletionRequests() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiesFor, setCopiesFor] = useState<string | null>(null);
+  const [reopening, setReopening] = useState<string | null>(null);
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем заявки на удаление" />;
   if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)}</Banner>;
@@ -41,6 +42,20 @@ export function DeletionRequests() {
     }
   }
 
+  async function reopen(d: AdminDeletion) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.reopenDeletion(d.id);
+      setReopening(null);
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(deletionAdminErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="card stack" aria-labelledby="delreq-h">
       <div className="panel-title">
@@ -48,7 +63,7 @@ export function DeletionRequests() {
         <Badge tone={counts.new ? "warn" : undefined}>Новых: {counts.new}</Badge>
       </div>
       <p className="small muted">
-        Клиент просит удалить аккаунт и данные (152-ФЗ). Ответить нужно за {response_working_days} рабочих дней, праздники в счете не учтены. Одобрение только отмечает заявку: данные не удаляются, удаление выполняется отдельным шагом по разрешению владельца.
+        Клиент просит удалить аккаунт и данные (152-ФЗ). Ответить нужно за {response_working_days} рабочих дней, праздники в счете не учтены. Пока заявка действует, у клиента останавливаются процессы (ниже: что стоит и что еще работает); кнопка «Снять паузу» эту остановку не снимает. Одобрение только отмечает заявку: данные не удаляются, удаление выполняется отдельным шагом по разрешению владельца.
         {!canDecide && " Решение принимает суперадмин."}
       </p>
       <ActionError error={error} onReauthDone={() => setError(null)} />
@@ -79,6 +94,20 @@ export function DeletionRequests() {
                     <td>
                       <Badge tone={st.tone}>{st.label}</Badge>
                       {d.note && <span className="xs muted"> {d.note}</span>}
+                      {d.hold && d.hold.reason && (
+                        <div className="xs" data-testid={`hold-${d.id}`}>
+                          <div>
+                            <strong>Остановка:</strong> {HOLD_REASON[d.hold.reason] ?? d.hold.reason}
+                            {d.hold.level === "full" ? " (полная)" : " (частичная)"}
+                          </div>
+                          <div className="muted">Стоит: {holdList(d.hold.stopped)}.</div>
+                          <div className="muted">Еще работает: {holdList(d.hold.running)}.</div>
+                          {d.status === "new" && d.overdue_from && !d.overdue && (
+                            <div className="muted">Остановка станет полной с {fmtDate(d.overdue_from)}, если решения не будет.</div>
+                          )}
+                          {d.decision_due_on && <div className="muted">Решение нужно не позже {fmtDate(d.decision_due_on)}.</div>}
+                        </div>
+                      )}
                       {d.brief_copies > 0 && (
                         <div className="xs">
                           <Badge tone="warn">Копии брифа вне России: {d.brief_copies}</Badge> исполнение не закончено, пока копии не удалены у получателя и не отмечены в журнале выгрузки{" "}
@@ -99,6 +128,24 @@ export function DeletionRequests() {
                           <button className="btn sm" disabled={busy} onClick={() => { setAsking({ id: d.id, kind: "decline" }); setNote(""); setError(null); }}>
                             Отклонить
                           </button>
+                        </span>
+                      )}
+                      {d.status === "approved" && canDecide && reopening !== d.id && (
+                        <button className="btn sm" disabled={busy} onClick={() => { setReopening(d.id); setError(null); }}>
+                          Вернуть в рассмотрение
+                        </button>
+                      )}
+                      {d.status === "approved" && canDecide && reopening === d.id && (
+                        <span className="stack">
+                          <span className="xs">
+                            Остановка станет прежней (по сроку заявки), одобрение снимется. Доступы, отозванные при одобрении, не возвращаются: клиент подключит их заново.
+                          </span>
+                          <span className="row">
+                            <button className="btn primary sm" disabled={busy} onClick={() => void reopen(d)}>
+                              {busy ? "Возвращаем…" : "Да, вернуть"}
+                            </button>
+                            <button className="btn ghost sm" disabled={busy} onClick={() => setReopening(null)}>Отмена</button>
+                          </span>
                         </span>
                       )}
                       {d.status === "new" && canDecide && asking?.id === d.id && (

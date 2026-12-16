@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 const me: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -21,6 +22,7 @@ function Ready() {
 }
 async function show(meOver: Me = me) {
   const api = {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(meOver),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
@@ -36,6 +38,8 @@ async function show(meOver: Me = me) {
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: /Здравствуйте/ });
+  // Пока идут ответы (бриф, доступ, блог), Главная не решает, показывать ли карточку запуска (не мигает): ждем решения.
+  await waitFor(() => expect(document.querySelector('[data-launch="loading"]')).toBeNull());
 }
 
 describe("обзор и пропущенные подключения (Issue #437)", () => {

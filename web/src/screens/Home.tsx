@@ -5,13 +5,19 @@ import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, type SetupStep } from "../setup";
 import { connectionsSummary, serviceViews, STATE_LABEL as CONN_LABEL, useSkipped } from "../connections";
-import { type ArticlesLoad, blockedArticles, headline, needFromYou, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText } from "../errors";
-import { googleConnectErrorText, googleOffers } from "../google";
+import { googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { googleReturnText, pathWithReturn, returnProvider, takeReturn, yandexReturnNotice } from "../connectReturn";
-import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
+import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
+import { isOwner } from "../roles";
+import { launchMode, launchProgress, siteHost } from "../home";
 import FirstDiagnostics from "./FirstDiagnostics";
+import PackageBlock from "./home/PackageBlock";
+import Results from "./home/Results";
+import TopArticles from "./home/TopArticles";
+import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
   done: { label: "Готово", tone: "ok" },
@@ -81,101 +87,126 @@ export default function Home() {
   const pending = briefLoading || (Boolean(me.site) && (isWp ? wordpress.status === "loading" : blogRaw.status === "loading"));
   const need = needFromYou(steps, articles, pending);
   const sum = connectionsSummary(me, views);
-  const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
-  const blocked = blockedArticles(articles).length;
+  const mode = launchMode(steps, pending);
+  const progress = launchProgress(steps);
+  const head = headline(steps, articles, pending);
+  const host = siteHost(me.site?.url);
+  const support = Boolean(me.support);
+  const googleOn = googleVisible(me);
+  const summaryLine = (
+    <p className="small muted" data-testid="conn-summary">
+      Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
+    </p>
+  );
   return (
     <>
-      <PageHead title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`} sub={headline(steps, articles, pending)} />
+      <PageHead
+        title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
+        sub={
+          mode === "line" && host ? (
+            <>
+              <span>Сайт {host}.</span> <span>{head}</span>
+            </>
+          ) : (
+            head
+          )
+        }
+      />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      {need && need !== "loading" && (
-        <section className="card stack" aria-labelledby="need-h" data-need={need.kind}>
-          <div className="panel-title">
-            <h2 id="need-h">Нужно от вас</h2>
-          </div>
-          <div className="list-item" style={{ cursor: "default" }}>
-            <div className="grow">
-              <div className="title">
-                {need.title}
-                {need.kind === "step" && (
-                  <>
-                    {" "}
-                    <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
-                  </>
-                )}
-              </div>
-              <div className="small muted">{need.note}</div>
+      <div className="stack-lg home">
+        {need && need !== "loading" && (
+          <section className="card stack" aria-labelledby="need-h" data-need={need.kind}>
+            <div className="panel-title">
+              <h2 id="need-h">Нужно от вас</h2>
             </div>
-            <div className="row" style={{ flexShrink: 0 }}>
-              <Link className="btn" to={need.link}>
-                {need.linkText}
-              </Link>
-            </div>
-          </div>
-        </section>
-      )}
-      <section className="card stack" aria-labelledby="steps-h">
-        <div className="panel-title">
-          <h2 id="steps-h">Запуск</h2>
-        </div>
-        <p className="small muted" data-testid="conn-summary">
-          Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
-        </p>
-        <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-          {steps.map((s, i) => {
-            const label = badgeOf(s);
-            const link = STEP_LINKS[s.id];
-            return (
-              <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
-                <span className="mono faint" aria-hidden="true">{i + 1}</span>
-                <div className="grow">
-                  <div className="title">
-                    {s.title}
-                    {s.optional && (
-                      <>
-                        {" "}
-                        <Badge plain>По желанию</Badge>
-                      </>
-                    )}
-                  </div>
-                  <div className="small muted">{s.note}</div>
-                </div>
-                <div className="row" style={{ flexShrink: 0 }}>
-                  <Badge tone={label.tone}>{label.label}</Badge>
-                  {link && s.state !== "done" && s.state !== "not_offered" && (
-                    <Link className="btn sm" to={link}>
-                      Открыть
-                    </Link>
+            <div className="list-item" style={{ cursor: "default" }}>
+              <div className="grow">
+                <div className="title">
+                  {need.title}
+                  {need.kind === "step" && (
+                    <>
+                      {" "}
+                      <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
+                    </>
                   )}
                 </div>
-              </li>
-            );
-          })}
-        </ol>
-        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-        <div className="row">
-          <Link className="btn sm" to="/connect">
-            Все подключения
-          </Link>
+                <div className="small muted">{need.note}</div>
+              </div>
+              <div className="row" style={{ flexShrink: 0 }}>
+                <Link className="btn" to={need.link}>
+                  {need.linkText}
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
+        {mode === "card" ? (
+          <>
+            <section className="card stack" aria-labelledby="steps-h" data-launch="card">
+              <div className="panel-title" style={{ marginBottom: 0 }}>
+                <h2 id="steps-h">Запуск</h2>
+                <span className="small muted" data-testid="launch-progress">
+                  выполнено {progress.done} из {progress.total}
+                </span>
+              </div>
+              {summaryLine}
+              <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {steps.map((s, i) => {
+                  const label = badgeOf(s);
+                  const link = STEP_LINKS[s.id];
+                  return (
+                    <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
+                      <span className="mono faint" aria-hidden="true">{i + 1}</span>
+                      <div className="grow">
+                        <div className="title">
+                          {s.title}
+                          {s.optional && (
+                            <>
+                              {" "}
+                              <Badge plain>По желанию</Badge>
+                            </>
+                          )}
+                        </div>
+                        <div className="small muted">{s.note}</div>
+                      </div>
+                      <div className="row" style={{ flexShrink: 0 }}>
+                        <Badge tone={label.tone}>{label.label}</Badge>
+                        {link && s.state !== "done" && s.state !== "not_offered" && (
+                          <Link className="btn sm" to={link}>
+                            Открыть
+                          </Link>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+              <div className="row">
+                <Link className="btn sm" to="/connect">
+                  Все подключения
+                </Link>
+              </div>
+            </section>
+            <FirstDiagnostics me={me} />
+          </>
+        ) : (
+          // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка; шаги по желанию ее не держат.
+          <div className="row-between home-conn" data-launch={mode}>
+            {mode === "loading" ? <Skeleton h={14} w="40%" /> : summaryLine}
+            <Link className="small" to="/connect">
+              Все подключения
+            </Link>
+          </div>
+        )}
+        <PackageBlock articles={articles} />
+        <Results google={googleOn} site={Boolean(me.site)} />
+        <TopArticles articles={articles} support={support} />
+        <div className="home-pair">
+          <PlanBlock owner={isOwner(me)} />
+          <AiBlock support={support} />
         </div>
-      </section>
-      <FirstDiagnostics me={me} />
-      <section className="card stack" aria-labelledby="art-h">
-        <div className="panel-title">
-          <h2 id="art-h">Статьи</h2>
-        </div>
-        <div className="row-between">
-          <p className="small muted">
-            {waiting === null
-              ? articles.status === "failed"
-                ? "Нет данных: не удалось загрузить статьи."
-                : "Загружаем…"
-              : `${waiting > 0 ? `Ждут вашего решения: ${waiting}.` : "Статей, которые ждут вашего решения, нет."}${blocked > 0 ? ` Утверждены, но не выйдут: ${blocked}.` : ""}`}
-          </p>
-          <Link className="btn sm" to="/articles">
-            Открыть статьи
-          </Link>
-        </div>
-      </section>
+      </div>
     </>
   );
 }

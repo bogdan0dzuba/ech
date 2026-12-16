@@ -18,7 +18,7 @@ export interface ChartSeries {
   points: ChartPoint[];
 }
 
-const W = 640;
+const WIDTH = 640;
 const PAD = { l: 44, r: 12, t: 10, b: 26 };
 
 const fmt = (n: number) => n.toLocaleString("ru-RU");
@@ -48,7 +48,12 @@ export function segments(points: ChartPoint[]): { i: number; y: number }[][] {
   return out;
 }
 
-export function LineChart({ series, height = 200, ariaLabel, yLabel }: { series: ChartSeries[]; height?: number; ariaLabel: string; yLabel?: string }) {
+/**
+ * width: ширина системы координат (по умолчанию 640). График тянется на ширину контейнера, поэтому на узком экране
+ * стоит передать ширину контейнера: подписи осей останутся читаемого размера, а не сожмутся вдвое.
+ */
+export function LineChart({ series, height = 200, ariaLabel, yLabel, width = WIDTH }: { series: ChartSeries[]; height?: number; ariaLabel: string; yLabel?: string; width?: number }) {
+  const W = Math.max(200, width);
   const id = useId();
   const n = Math.max(0, ...series.map((s) => s.points.length));
   const values = series.flatMap((s) => s.points.map((p) => p.y)).filter((v): v is number => v !== null && Number.isFinite(v));
@@ -106,7 +111,9 @@ export function LineChart({ series, height = 200, ariaLabel, yLabel }: { series:
         {yLabel && <span>{yLabel}</span>}
         {empty && <span>Нет данных за этот период.</span>}
       </figcaption>
-      <table className="sr-only">
+      {/* Обертка, а не класс на таблице: у таблицы width 1px не действует, и скрытая таблица раздувала страницу вширь и вниз. */}
+      <div className="sr-only">
+      <table>
         <caption>{ariaLabel}</caption>
         <thead>
           <tr>
@@ -130,6 +137,7 @@ export function LineChart({ series, height = 200, ariaLabel, yLabel }: { series:
           ))}
         </tbody>
       </table>
+      </div>
     </figure>
   );
 }

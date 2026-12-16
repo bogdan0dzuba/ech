@@ -280,6 +280,10 @@ class Site(Base):
             "('NONE', 'IN_PROGRESS', 'VERIFIED', 'VERIFICATION_FAILED', 'INTERNAL_ERROR')",
             name="ck_site_wm_state",
         ),
+        CheckConstraint("blog_place IS NULL OR blog_place IN ('path', 'subdomain', 'none')", name="ck_site_blog_place"),
+        # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
+        CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
+                        name="ck_site_blog_url_path"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -302,6 +306,12 @@ class Site(Base):
     # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
     lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     lead_goals_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # где у клиента выходят статьи, по его ответу в шаге «Как будут выходить статьи» (решение 768, миграция 0069):
+    # path = раздел основного сайта (blog_url, например https://lida-ai.ru/blog/), subdomain = блог на поддомене,
+    # который ведем мы (ClientBlog), none = блога нет. NULL = клиент еще не ответил: поддомен по умолчанию
+    # не предлагается
+    blog_place: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    blog_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

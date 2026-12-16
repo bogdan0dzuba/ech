@@ -86,3 +86,21 @@ describe("канал «репозиторий сайта»: статусы и п
     expect(publishBlockLink(noAccess)).toBe("/connect?step=access");
   });
 });
+
+describe("ответ «где выходят статьи» и площадка (решение 768)", () => {
+  it("спор ответа с подключенным каналом: статья ждет, текст называет, что отключить, кнопка на шаг «Доступ»", () => {
+    const blog = { ready: false, kind: "blog", reason: "place_conflict" } as const;
+    const repo = { ready: false, kind: "repo", reason: "place_conflict" } as const;
+    expect(publishBlocked("scheduled", blog)).toBe(true);
+    expect(articleBadge("scheduled", repo).label).toBe("Ждет доступа к сайту");
+    expect(publishBlockText(blog)).toMatch(/в разделе сайта, а блог на поддомене еще включен/);
+    expect(publishBlockText(repo)).toMatch(/на поддомене, а доступ к репозиторию сайта еще подключен/);
+    expect(publishBlockLink(repo)).toBe("/connect?step=access");
+  });
+  it("раздел сайта, куда ставит клиент: не блок доступа; без ответа: просим ответить", () => {
+    const manual = { ready: false, kind: "blog", reason: "manual_section" } as const;
+    expect(publishBlocked("scheduled", manual)).toBe(false);
+    expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
+    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Ответьте на шаге «Как будут выходить статьи»/);
+  });
+});

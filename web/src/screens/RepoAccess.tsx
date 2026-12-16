@@ -155,6 +155,11 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
 
       {data && (
         <>
+          {has && hideWhenNone && (me.site?.blog_place === "subdomain" || me.site?.blog_place === "none") && (
+            <Banner kind="warn">
+              Вы ответили, что статьи выходят на поддомене, а доступ к репозиторию сайта еще подключен. Пока он подключен, статьи ждут, чтобы одна статья не вышла на двух адресах. Отключите доступ ниже или поменяйте ответ на «В разделе моего сайта».
+            </Banner>
+          )}
           {has && (
             <dl className="stack small" style={{ margin: 0 }}>
               <div><dt className="muted">Репозиторий</dt><dd style={{ margin: 0 }}>{data.repo ?? "нет данных"}</dd></div>
@@ -231,7 +236,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {showForm && (
             <div className="stack">
               {!has && siteUrl && (
-                <CopyForAi text={repoAiTask({ repo: repo.trim() || null, siteUrl })}>
+                <CopyForAi text={repoAiTask({ repo: repo.trim() || null, siteUrl, blogUrl: me.site?.blog_place === "path" ? me.site.blog_url : null })}>
                   Объяснит по шагам, как создать токен на GitHub. Самого токена в задании нет, и ИИ его не получает: вы вставляете его только сюда.
                 </CopyForAi>
               )}

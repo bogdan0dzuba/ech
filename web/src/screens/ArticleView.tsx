@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
@@ -164,7 +164,7 @@ export default function ArticleView() {
           <p>
             {isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
-                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Ответить, где выходят статьи" : a.publish_target.reason === "place_conflict" ? "Открыть «Как будут выходить статьи»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
             ) : (
               "Подключить доступ может владелец проекта."
@@ -175,6 +175,11 @@ export default function ArticleView() {
       {formatPending(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
+        </Banner>
+      )}
+      {manualSection(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-manual-section>Статья утверждена. Сами класть статьи в раздел вашего сайта мы пока не умеем: поставьте ее на сайт по блоку «Публикация статьи» ниже и укажите адрес страницы: мы сверим, что он на вашем сайте, и отметим статью вышедшей.</p>
         </Banner>
       )}
       {a.site_state && articleSiteNote(a.site_state) && (

@@ -9,12 +9,15 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
 from echo_api import service_hold
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
+from echo_api.models import Site
+from echo_api.publishing.live import place_conflict
 
 router = APIRouter(prefix="/api/repo-access")
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -54,6 +57,10 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
     if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # заявка на удаление, закрытый клиент (#627)
         db.rollback()
         return _error("service_hold", 409)
+    place = db.scalar(select(Site.blog_place).where(Site.client_id == cur.client.id))
+    if place_conflict(place, "repo"):  # ответ «На поддомене» или «Блога пока нет» (решение 768): сначала поменять ответ
+        db.rollback()
+        return _error("place_blog", 409)
     try:
         ra.connect(db, checker, cur.client.id, cur.user.id, body.repo, body.token, consent=body.consent,
                    consent_version=body.consent_version)

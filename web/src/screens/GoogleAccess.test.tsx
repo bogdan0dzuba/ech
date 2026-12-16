@@ -342,7 +342,7 @@ describe("шаг мастера «Google»", () => {
     await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Дальше/ }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalled());
     expect(save.mock.calls[0][0]).toMatchObject({ ga4_property_id: "424242" });
-    await screen.findByText(/Этот ресурс не подходит: он относится к другому сайту или его нет/);
+    await screen.findByText(/Этот ресурс не подходит: он относится к другому сайту или его нет среди ресурсов/);
     expect(next).not.toHaveBeenCalled();
   });
 
@@ -405,6 +405,39 @@ describe("шаг мастера «Google»", () => {
     await userEvent.type(input, "x");
     expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByRole("button", { name: "Все верно" })).toBeTruthy();
+  });
+
+  it("введенный номер, а после «Проверить снова» поля номера больше нет: номер не уходит на сервер (вторая приемка PR 732, О1)", async () => {
+    const ga = (fits: boolean | null) => discover({ analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "Иной", streams: fits === null ? null : [{ measurement_id: "G-2", uri: "https://other.example" }], suggested: false, fits, in_other_project: null, selected: false }] } });
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(ga(null)).mockResolvedValue(ga(false));
+    const api = await show(step(), withConn(), { discoverGoogle });
+    await userEvent.type(await screen.findByLabelText(/Номер нужного ресурса/), "777");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
+    await waitFor(() => expect(screen.queryByLabelText(/Номер нужного ресурса/)).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Все верно|Дальше/ }));
+    await waitFor(() => expect(next).toHaveBeenCalled());
+    expect(api.saveGoogleSite.mock.calls.map((c) => JSON.stringify(c[0])).join()).not.toContain("777");
+  });
+
+  it("клиент снял непроверенный ресурс и вернулся на шаг: устаревший флаг selected не возвращает его предвыбором (вторая приемка PR 732, О2)", async () => {
+    const d = discover({ search_console: { status: "ok", items: [] }, analytics: { status: "ok", items: [
+      { property_id: "1025", name: "Наш", account: "A", streams: null, suggested: false, fits: null, in_other_project: null, selected: true },
+      { property_id: "1026", name: "Второй", account: "A", streams: null, suggested: false, fits: null, in_other_project: null, selected: false },
+    ] } });
+    // сохраненного выбора в проекте уже нет (me.site.ga4_property_id = null), а ответ поиска из памяти страницы еще помнит selected
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    const r = (await screen.findByRole("radio", { name: /Наш/ })) as HTMLInputElement;
+    expect(r.checked).toBe(false);
+    expect(screen.queryByRole("button", { name: "Все верно" })).toBeNull();
+  });
+
+  it("выдан только Search Console, сервер предлагает только GA4: под GA4 нет совета «подключите заново», сказано «только вместо Search Console» (Issue #561)", async () => {
+    const d = discover({ analytics: { status: "not_granted", items: [] } });
+    const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["ga4"] });
+    await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/Доступ к GA4 вы не выдали/);
+    expect(screen.getAllByText(/только вместо Search Console/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/подключите Google заново и отметьте/)).toBeNull();
   });
 
   it("пробелы вокруг номера отбрасываются", async () => {

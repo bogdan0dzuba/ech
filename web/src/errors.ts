@@ -157,7 +157,7 @@ export function errorText(e: unknown): string {
     if (e.code === "host_mismatch") return "Выбранный сайт Вебмастера не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.";
     if (e.code === "site_changed") return "Данные сайта изменились, обновите страницу и повторите.";
     // Привязка ресурса аналитики (Issue #494): сервер сверяет ресурс с сайтом клиента и с другими проектами этого же аккаунта.
-    if (e.code === "resource_mismatch") return "Этот ресурс не подходит: он относится к другому сайту или его нет на вашем доступе Google. Проверьте номер или выберите подходящий из списка.";
+    if (e.code === "resource_mismatch") return "Этот ресурс относится к другому сайту. Выберите подходящий из списка.";
     if (e.code === "resource_in_other_project") return "Этот ресурс уже подключен к другому вашему сайту. Выберите другой ресурс или сначала отключите его в том проекте.";
     if (e.code === "resource_unverifiable") return "Не удалось проверить принадлежность, попробуйте через минуту.";
     // Постоянная причина (Issue #494): у подключения Google нет права на Analytics, повтор через минуту не поможет.
@@ -206,6 +206,8 @@ const GOOGLE_ERRORS: Record<string, string> = {
   host_mismatch: "Выбранный сайт Search Console не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.",
   bad_gsc_site: "Этот адрес сайта Search Console не подходит. Выберите сайт из списка.",
   bad_property: "Этот номер ресурса GA4 не подходит. Выберите ресурс из списка.",
+  // Ресурс чужого сайта или ресурса нет у клиента (опечатка в номере): сервер отвечает одним кодом (Issue #704)
+  resource_mismatch: "Этот ресурс не подходит: он относится к другому сайту или его нет среди ресурсов вашего аккаунта Google. Проверьте номер или выберите подходящий из списка.",
 };
 export function googleErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(GOOGLE_ERRORS, e.code)) return GOOGLE_ERRORS[e.code];

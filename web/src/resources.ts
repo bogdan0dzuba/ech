@@ -73,7 +73,7 @@ export function splitResources<T extends ResourceFlags>(items: readonly T[], isS
     else list.push(x);
   }
   // Выбранный раньше непроверенный ресурс при checkUncheckedOnSave уже прошел проверку сервера при сохранении: он остается выбранным и выбираемым.
-  const trusted = (x: T) => opts.checkUncheckedOnSave === true && resourceKind(x) === "unchecked" && (x.selected === true || isSaved(x));
+  const trusted = (x: T) => opts.checkUncheckedOnSave === true && resourceKind(x) === "unchecked" && isSaved(x);
   const pickable = list.filter((x) => (isFit(x) || trusted(x)) && canPick(x));
   return { list, pickable, hidden, stale, tryable, sole: pickable.length === 1 ? pickable[0] : null };
 }

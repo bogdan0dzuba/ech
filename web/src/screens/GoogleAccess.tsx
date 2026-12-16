@@ -344,7 +344,7 @@ function PickBlock<T extends ResourceFlags>({
   // Введенный вручную номер и сохраненное значение исключения.
   const shown = new Set([...splitNow.pickable, ...splitNow.tryable].map(id));
   useEffect(() => {
-    if (result.status === "ok" && value !== null && value !== saved && value !== manualId && !shown.has(value)) onPick(undefined);
+    if (result.status === "ok" && value !== null && value !== saved && !(splitNow.tryable.length > 0 && value === manualId) && !shown.has(value)) onPick(undefined);
   });
   const savedRow = saved && result.status !== "ok" && (
     <div className="row-between">

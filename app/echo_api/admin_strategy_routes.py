@@ -62,6 +62,8 @@ def _client_id(db: Session, raw: str):
 def _view(db: Session, cid) -> dict:
     out = svc.topic_set_view(db, cid)
     out["month_articles"], out["month_articles_source"] = month_cap(db, cid)
+    # ручное значение отдельно: пока пакет действует, поле ввода админа держит его, а не потолок пакета
+    out["month_articles_manual"] = db.scalar(select(Client.strategy_month_articles).where(Client.id == cid))
     out["brief_sha"] = svc.cloud_brief_sha(db, cid)
     out["review"] = svc.review_view(db, cid)
     return out

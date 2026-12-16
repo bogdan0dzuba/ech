@@ -105,6 +105,12 @@ export function PackageCard() {
         {p ? <Badge tone="ok">Назначен</Badge> : <Badge tone="warn">Не назначен</Badge>}
       </div>
       {!p && <p className="small">Тариф еще не назначен. Его назначает администратор Echo AI, учет статей начнется с даты начала работы.</p>}
+      {!p && (
+        <>
+          <h3>Выполненные работы</h3>
+          <History />
+        </>
+      )}
       {p && v.totals && (
         <>
           <p className="small">

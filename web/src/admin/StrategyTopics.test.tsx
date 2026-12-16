@@ -26,6 +26,7 @@ const view = (over: Partial<AdminStrategyTopics> = {}): AdminStrategyTopics => (
   topic_set: null,
   month_articles: null,
   month_articles_source: "none",
+  month_articles_manual: null,
   brief_sha: "a".repeat(64),
   review: { version: null, stale: [], topics: [], pages: null },
   ...over,
@@ -71,6 +72,14 @@ describe("Набор тем стратегии (админка)", () => {
     fireEvent.change(await screen.findByLabelText(/Набор тем в JSON/), { target: { value: "{}" } });
     fireEvent.click(screen.getByRole("button", { name: "Загрузить набор" }));
     expect(await screen.findByText(/спрос не принимается.*тема 1, поле demand/)).toBeTruthy();
+  });
+
+  it("пока действует пакет услуги, поле держит ручное значение, а не потолок пакета", async () => {
+    const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_articles_manual: 5 })) });
+    const input = (await screen.findByLabelText(/Потолок статей в месяц/)) as HTMLInputElement;
+    expect(input.value).toBe("5");
+    expect(screen.getByText(/действует потолок открытого пакета услуги \(12\); ручное значение \(5\)/)).toBeTruthy();
+    expect(api.setClientStrategyMonth).not.toHaveBeenCalled();
   });
 
   it("потолок: целое 1-60 или пусто", async () => {

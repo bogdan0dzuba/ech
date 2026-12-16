@@ -5,13 +5,13 @@
 - service_package: пакет клиента с копией условий тарифа на момент назначения, датой начала работы и остатком,
   перенесенным из прежнего пакета; не больше одного открытого пакета на клиента (частичный уникальный индекс).
 Счетчики по месяцам в базе не хранятся: их считает приложение по статьям и публикациям.
-Номер 0053 предварительный (после 0052 PR 668); перед слиянием `down_revision` сверяется с головой main
+Номер 0054 предварительный (после 0053 PR 665); перед слиянием `down_revision` сверяется с головой main
 (docs/COORDINATION.md, раздел 6).
 Откат релиза (код без таблиц): строки остаются в базе. Откат миграции (downgrade): таблицы удаляются, потолок плана
 месяца возвращается к ручному `client.strategy_month_articles`, назначенные тарифы и пакеты теряются.
 
-Revision ID: 0053
-Revises: 0052
+Revision ID: 0054
+Revises: 0053
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -19,8 +19,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0053'
-down_revision: Union[str, Sequence[str], None] = '0052'
+revision: str = '0054'
+down_revision: Union[str, Sequence[str], None] = '0053'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

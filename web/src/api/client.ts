@@ -1219,7 +1219,7 @@ export function normalizePackageView(raw: unknown): PackageView {
     totals: t && nonNegOrNull(t.paid) !== null && nonNegOrNull(t.obligation) !== null
       ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), remaining: nonNegOrNull(t.remaining) }
       : null,
-    after_term: a ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,
+    after_term: a && nonNegOrNull(a.remaining) !== null ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,
     pipeline: p ? { waiting_client: intOr0(p.waiting_client), revision: intOr0(p.revision), awaiting_site_merge: intOr0(p.awaiting_site_merge), publish_problem: intOr0(p.publish_problem), queued: intOr0(p.queued) } : null,
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
@@ -1245,6 +1245,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
       ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
       : null,
     month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
+    month_articles_manual: typeof r.month_articles_manual === "number" && Number.isInteger(r.month_articles_manual) && r.month_articles_manual >= 1 && r.month_articles_manual <= 60 ? r.month_articles_manual : null,
     month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "manual" ? r.month_articles_source : "none",
     brief_sha: str(r.brief_sha),
     review: adminReview(r.review),

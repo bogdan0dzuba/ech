@@ -84,7 +84,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить набор тем" hint={strategyTopicsErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
-  const monthValue = month ?? (v.month_articles === null ? "" : String(v.month_articles));
+  const manual = v.month_articles_manual;
+  const monthValue = month ?? (manual === null ? "" : String(manual));
 
   async function run(fn: () => Promise<AdminStrategyTopics>, ok: string) {
     setBusy(true);
@@ -185,7 +186,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
           Потолок статей в месяц (по договору; это потолок, а не цель)
         </label>
         {v.month_articles_source === "package" && (
-          <span className="small muted">Сейчас действует потолок открытого пакета услуги ({v.month_articles}); ручное значение вступит в силу, когда пакета не будет.</span>
+          <span className="small muted">Сейчас действует потолок открытого пакета услуги ({v.month_articles}); ручное значение ({manual ?? "не задано"}) вступит в силу, когда пакета не будет.</span>
         )}
         <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
         <button className="btn sm" disabled={busy} onClick={saveMonth}>

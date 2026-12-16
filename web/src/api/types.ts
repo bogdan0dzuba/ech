@@ -2070,6 +2070,8 @@ export interface AdminStrategyTopics {
   month_articles: number | null;
   /** Откуда потолок: открытый пакет услуги (Issue #601), ручное значение или не задан. */
   month_articles_source: "package" | "manual" | "none";
+  /** Ручное значение потолка: отдельно от действующего, пока открыт пакет услуги. */
+  month_articles_manual: number | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */

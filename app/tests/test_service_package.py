@@ -597,3 +597,54 @@ def test_month_cap_ignores_package_that_has_not_started(db):
     db.commit()
     make_pkg(db, client, started=sp.today() + timedelta(days=30), apm=30)
     assert sp.month_cap(db, client.id) == (7, "manual")
+
+
+def test_package_that_has_not_started_can_be_replaced_by_any_valid_date(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 10, 12)
+    first, _ = sp.assign(db, client.id, None, plan.id, date(2027, 1, 1), at=date(2026, 12, 16))
+    other = plan_of(db, 3, 3, "Другой")
+    new, carried = sp.assign(db, client.id, None, other.id, date(2026, 12, 16), at=date(2026, 12, 16))
+    assert carried == 120  # не начавшийся пакет статей не засчитал: переносится все его обязательство
+    with pytest.raises(sp.PackageError) as e:  # пакет уже начался: будущая дата замены запрещена
+        sp.assign(db, client.id, None, other.id, date(2027, 1, 10), carry_over=False, at=date(2026, 12, 16))
+    assert e.value.code == "bad_start_replace"
+    new2, carried2 = sp.assign(db, client.id, None, other.id, date(2026, 12, 16), carry_over=False,
+                               at=date(2026, 12, 16))
+    assert (new2.opening_balance, carried2) == (0, 0)
+    db.refresh(new)
+    assert new.closed_reason == "replaced"
+
+
+def test_history_pages_are_stable_with_equal_publication_time(db):
+    client, _ = make_client(db)
+    for _ in range(5):
+        publish(db, client, date(2026, 11, 3))
+    seen = []
+    for offset in range(5):
+        seen += [i["title"] for i in sp.history(db, client.id, limit=1, offset=offset)["items"]]
+    assert len(set(seen)) == 5
+
+
+def test_no_articles_reason_stays_next_to_pause(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    client.publishing_paused_at = at(date(2026, 10, 20))
+    client.publishing_paused_role = "client"
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["no_articles_prepared", "publishing_paused_client"]
+
+
+def test_admin_strategy_view_keeps_manual_cap_next_to_package_cap(web, db, gw, monkeypatch):
+    from test_strategy_api import admin_import, setup_site, t, topics_body
+
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = boss_of(gw, monkeypatch)
+    assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"))).status_code == 201
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    pid = str(plan_of(db, 12, 3).id)
+    assert b.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": sp.today().isoformat()},
+                 headers=H).status_code == 201
+    v = b.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    assert (v["month_articles"], v["month_articles_source"], v["month_articles_manual"]) == (12, "package", 5)

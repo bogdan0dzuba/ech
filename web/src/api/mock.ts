@@ -637,6 +637,7 @@ let demoAdminStrategy: AdminStrategyTopics = {
   topic_set: null,
   month_articles: null,
   month_articles_source: "none",
+  month_articles_manual: null,
   brief_sha: "d".repeat(64),
   review: {
     version: 1,
@@ -2385,7 +2386,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value, month_articles_source: value === null ? "none" : "manual" };
+      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value, month_articles_manual: value, month_articles_source: value === null ? "none" : "manual" };
       return demoAdminStrategy;
     },
     async renameClientSlug(clientId: string, slug: string) {

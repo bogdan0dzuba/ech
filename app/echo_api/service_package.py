@@ -265,8 +265,8 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
     if started and owed and (behind or (after is not None and after["remaining"] > 0)):
         reasons = [name for key, name in REASONS if pipe[key] > 0]
         reasons += _stoppers(db, pkg.client_id, pipe["queued"])
-        if not reasons and not facts["any_article"]:
-            reasons = ["no_articles_prepared"]
+        if not facts["any_article"]:  # статей нет вовсе: это тоже факт, рядом с паузой или отсутствием площадки
+            reasons.insert(0, "no_articles_prepared")
     return {"package": package_row(pkg, admin), "ends_on": (ends_on - timedelta(days=1)).isoformat(), "months": months,
             "totals": {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
                        "published": _count(facts["published"], pkg.started_on, None) if started else None,
@@ -337,9 +337,10 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     carried = 0
     old = open_package(db, client_id, lock=True)
     if old is not None:
-        # дата начала при замене: от начала прежнего пакета до сегодня. Позже: статьи между заменой и датой начала не
-        # принадлежали бы ни одному пакету; раньше: статьи до начала прежнего пакета уже вычтены из его остатка
-        if started_on > at or started_on < old.started_on:
+        # дата начала при замене начавшегося пакета: от начала прежнего пакета до сегодня. Позже: статьи между заменой
+        # и датой начала не принадлежали бы ни одному пакету; раньше: статьи до начала прежнего пакета уже вычтены из
+        # его остатка. Пакет, который еще не начался, статей не считал: его можно заменить любой допустимой датой
+        if old.started_on <= at and (started_on > at or started_on < old.started_on):
             raise PackageError("bad_start_replace")
         if carry_over:
             carried = remaining_of(db, old, at, until=started_on)
@@ -368,13 +369,14 @@ def end(db: Session, client_id) -> ServicePackage:
 
 def history(db: Session, client_id, limit: int = 50, offset: int = 0) -> dict:
     """История выполненных работ: вышедшие на сайт статьи (канал site) от новых к старым, с месяцем пакета, в
-    котором статья вышла (по пакету, чей срок покрывает дату; нет пакета на эту дату: None)."""
+    котором статья вышла (по пакету, который действовал на эту дату: от начала до закрытия; после его срока статья
+    помечается after_term; нет пакета на эту дату: None)."""
     rows = db.execute(
         select(Article.title, Publication.url, Publication.published_at)
         .join(Article, Article.id == Publication.article_id)
         .where(Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published",
                Publication.published_at.is_not(None), Article.withdrawn_at.is_(None))
-        .order_by(Publication.published_at.desc()).limit(limit).offset(offset)).all()
+        .order_by(Publication.published_at.desc(), Publication.id).limit(limit).offset(offset)).all()
     total = db.scalar(select(func.count()).select_from(Publication).join(Article, Article.id == Publication.article_id)
                       .where(Publication.client_id == client_id, Publication.channel == "site",
                              Publication.status == "published", Publication.published_at.is_not(None),

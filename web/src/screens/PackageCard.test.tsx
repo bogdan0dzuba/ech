@@ -40,7 +40,9 @@ describe("Тариф и статьи в «Настройках»", () => {
   it("без тарифа пишет «не назначен» и не показывает числа", async () => {
     show({ getPackage: vi.fn().mockResolvedValue(normalizePackageView({})) });
     expect(await screen.findByText("Не назначен")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("table", { name: "Пакет по месяцам" })).toBeNull();
+    // вышедшие статьи видны и без тарифа (после снятия тарифа история не пропадает)
+    expect(await screen.findByText(/Как выбрать кухню/)).toBeTruthy();
   });
 
   it("показывает условия, итог, месяцы, перенос и причину; ожидание слияния не названо вышедшим", async () => {
@@ -93,8 +95,8 @@ describe("Тариф и статьи в «Настройках»", () => {
   it("причины паузы и отсутствия площадки названы", async () => {
     show({ getPackage: vi.fn().mockResolvedValue({ ...withPackage, reasons: ["publishing_paused", "publishing_paused_client", "revision_requested", "no_publish_target"] }) });
     expect(await screen.findByText(/приостановлен командой Echo AI/)).toBeTruthy();
-    expect(screen.getByText(/по вашему решению/)).toBeTruthy();
-    expect(screen.getByText(/вернулась на доработку/)).toBeTruthy();
+    expect(screen.getByText(/приостановлен с вашей стороны/)).toBeTruthy();
+    expect(screen.getByText(/вернулась на доработку по вашей просьбе/)).toBeTruthy();
     expect(screen.getByText(/доступ к сайту не подключен или с ним есть проблема/)).toBeTruthy();
   });
 

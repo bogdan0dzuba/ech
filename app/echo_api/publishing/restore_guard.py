@@ -265,8 +265,10 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
         names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
         hint = ("; без ech-content можно, только если его импортов в базе нет: в базе есть"
                 if "ext" in missing and without_ext else "")
-        raise GuardError("сначала полный импорт после включения запрета и не раньше часа назад: " + ", ".join(names[s] for s in missing)
-                         + hint + " (docs/BACKUP.md)")
+        raise GuardError("сначала полный импорт после включения запрета и не раньше часа назад: "
+                         + ", ".join(names[s] for s in missing) + hint
+                         + ". После восстановления базы или отката снимка диска сначала restore-hold, даже если запрет"
+                         " уже действует, затем импорт (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
     # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)

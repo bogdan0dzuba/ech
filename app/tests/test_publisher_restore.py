@@ -890,7 +890,7 @@ def test_import_older_than_an_hour_is_not_counted(db):
     imported(db, t + timedelta(minutes=1))
     assert rg.missing_imports(db, t, t + timedelta(minutes=61)) == []
     assert rg.missing_imports(db, t, t + timedelta(minutes=62)) == ["release", "ext"]
-    with pytest.raises(rg.GuardError, match="не раньше часа назад"):
+    with pytest.raises(rg.GuardError, match="часа назад.*сначала restore-hold, даже если запрет уже действует"):
         rg.release(db, t + timedelta(hours=2), user_id=None, note="проверено по BACKUP.md", confirmed=True)
 
 

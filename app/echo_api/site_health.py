@@ -239,7 +239,7 @@ def _not_newer(moment: datetime):
     return func.greatest(SiteMetric.attempted_at, SiteMetric.fetched_at) <= moment
 
 
-# История по дням (Issue #602, решение 135 предв.): строка site_metric_history на клиента, источник, объект и день.
+# История по дням (Issue #602, решение 136 предв.): строка site_metric_history на клиента, источник, объект и день.
 MSK = timezone(timedelta(hours=3))  # день ряда по Москве, как окно Метрики (metrika_collect.MSK)
 # срок хранения истории: «с начала сотрудничества» (решение владельца 16.12) и догрузка прошлых данных (Search Console
 # до 16 месяцев) плюс срок услуги; около 7 строк в сутки на клиента

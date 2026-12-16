@@ -127,7 +127,8 @@ export function periodNotes(p: MetricPeriods): SourceNote {
 /** Окно 28 дней в ряде: точка это сумма за 28 дней на дату сбора, а не число одного дня. */
 export const WINDOW_NOTE = "Сумма за 28 дней на каждую дату сбора (точка ряда это окно 28 дней, не один день); пропуск рвет линию";
 
-const COLORS = { yandex: "var(--accent)", google: "#d9531e", visits: "var(--ok, #2e7d32)" };
+// цвета как на Главной: Яндекс красный, Google синий
+const COLORS = { yandex: "var(--yandex-dot)", google: "var(--accent)", visits: "var(--ok)" };
 
 /** Все даты рядов по порядку без повторов: чтобы линии разных источников делили одну ось. */
 export function unionDays(list: (MetricSeries | null | undefined)[]): string[] {

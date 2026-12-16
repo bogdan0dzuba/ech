@@ -475,7 +475,7 @@ export function topicForLocation(pathname: string, search: string): TopicId {
   if (p === "/brief") return "brief";
   if (p === "/strategy") return "strategy";
   if (p === "/articles" || p.startsWith("/articles/")) return "articles";
-  if (p === "/published" || p === "/health" || p === "/ai") return "results";
+  if (p === "/published" || p === "/health" || p === "/ai" || p === "/analytics") return "results";
   if (p === "/plan" || p === "/edit") return "sitework";
   if (p.startsWith("/guides/")) {
     const g = p.slice("/guides/".length);

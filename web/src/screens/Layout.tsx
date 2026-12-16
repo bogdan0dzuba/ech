@@ -54,26 +54,34 @@ export interface NavItem {
   also?: string[];
 }
 
-/** Разделы клиента. «Настройки» (/settings, там же «Уведомления» из меню аккаунта) стоят последним пунктом. */
+/**
+ * Меню клиента: шесть разделов кабинета услуги (решение 134, docs/SERVICE-CABINET.md, раздел 2). Вкладки раздела
+ * подсвечивают его пункт (also): «Статьи» это и план месяца, и вышедшие; «Настройки» это и анкета о компании, и уведомления.
+ */
 export const CLIENT_NAV: NavItem[] = [
-  { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
-  { to: "/articles", label: "Статьи", icon: ICONS.blog },
-  { to: "/connect", label: "Подключения", icon: ICONS.plug },
-  { to: "/published", label: "Вышедшие", icon: ICONS.log },
-  { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
+  { to: "/", label: "Главная", icon: ICONS.overview, end: true },
+  { to: "/analytics", label: "Аналитика", icon: ICONS.chart },
   { to: "/ai", label: "Нейросети", icon: ICONS.ai },
-  { to: "/plan", label: "План оптимизации", icon: ICONS.log },
-  { to: "/strategy", label: "Стратегия", icon: ICONS.chart },
-  { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
-  { to: "/brief", label: "О компании", icon: ICONS.brief },
-  { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
-  { to: "/settings", label: "Настройки", icon: ICONS.set, also: ["/notifications"] },
+  { to: "/articles", label: "Статьи", icon: ICONS.blog, also: ["/published", "/strategy"] },
+  { to: "/connect", label: "Подключения", icon: ICONS.plug },
+  { to: "/settings", label: "Настройки", icon: ICONS.set, also: ["/notifications", "/brief"] },
 ];
 
-/** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
-const SOON_NAV: { label: string; icon: ReactElement }[] = [
-  { label: "Аналитика", icon: ICONS.chart },
+/** Быстрые разделы на телефоне: остальные в «Меню». */
+const MOBILE_NAV = ["/", "/analytics", "/articles", "/connect"];
+
+/**
+ * «Работа по сайту»: технические экраны клиента для нашей команды (решение 134, раздел 3). Видят админ и режим
+ * поддержки; клиенту экраны остаются по прямой ссылке (ничего не удаляется), но в меню их нет: числа ушли в «Аналитику»,
+ * разрешение править сайт в «Настройки».
+ */
+export const WORK_NAV: NavItem[] = [
+  { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
+  { to: "/plan", label: "План оптимизации", icon: ICONS.log },
+  { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
+  { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];
+const WORK_TITLE = "Работа по сайту · для команды";
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
@@ -116,13 +124,20 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           </NavLink>
         );
       })}
-      {SOON_NAV.map((it) => (
-        <div key={it.label} className="nav-soon">
-          {it.icon}
-          {it.label}
-          <span className="soon">скоро</span>
+      {(isAdmin(me.platform_role) || me.support) && (
+        <div className="adm" role="group" aria-label={WORK_TITLE} data-group="work">
+          <div className="nav-head">
+            {ICONS.diag}
+            {WORK_TITLE}
+          </div>
+          {WORK_NAV.map((it) => (
+            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
+              {it.icon}
+              {it.label}
+            </NavLink>
+          ))}
         </div>
-      ))}
+      )}
       {/* у админа без разделов в блоке остается «Защита входа» (Issue #64): иначе экран кода и замены приложения не найти */}
       {isAdmin(me.platform_role) && adminItems.length > 0 && (
         <div className="adm" role="group" aria-label={ADMIN_TITLE}>
@@ -328,7 +343,7 @@ export default function Layout() {
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
-  const mobile = CLIENT_NAV.slice(0, 3);
+  const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">
       <aside className="side">

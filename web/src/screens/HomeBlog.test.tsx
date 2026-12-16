@@ -53,12 +53,14 @@ function steps() {
 describe("«Обзор»: шаг публикации у сайта не на WordPress", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("запрашивает блог и показывает его состояние словами", async () => {
+  it("запрашивает блог; готовый блог в карточке запуска не повторяется", async () => {
     // Бриф не заполнен: карточка запуска со шагами на месте (у запущенного клиента вместо нее одна строка, B14.11).
     const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }), {});
-    await waitFor(() => expect(screen.getByText("Блог blog.ventprom.example, домен подтвержден")).toBeTruthy());
+    // готовый блог: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), бриф остался
+    await waitFor(() => expect(document.querySelector('[data-step="brief"]')).toBeTruthy());
     expect(api.getBlog).toHaveBeenCalled();
-    expect(screen.getByText("Блог для публикации статей")).toBeTruthy();
+    expect(document.querySelector('[data-step="access"]')).toBeNull();
+    expect(screen.queryByText("Блог blog.ventprom.example, домен подтвержден")).toBeNull();
   });
 
   it("блог не подключен: шаг «осталось», а не «нет данных»", async () => {

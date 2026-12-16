@@ -19,8 +19,8 @@ export default function Articles() {
   const q = useAsync(() => api.listArticles(), [api]);
   const [filter, setFilter] = useState<Filter>("review");
 
-  if (q.status === "loading") return (<><PageHead title="Статьи" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
-  if (q.status === "error") return (<><PageHead title="Статьи" /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
+  if (q.status === "loading") return (<><PageHead title="Статьи на согласовании и в работе" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
+  if (q.status === "error") return (<><PageHead title="Статьи на согласовании и в работе" /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
 
   const items = q.data;
   const f = FILTERS.find((x) => x.id === filter)!;
@@ -28,7 +28,7 @@ export default function Articles() {
   const waiting = items.filter((a) => a.status === "in_review").length;
   return (
     <>
-      <PageHead title="Статьи" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
+      <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
       <div className="tabs" role="tablist" aria-label="Фильтр статей">
         {FILTERS.map((x) => {
           const n = items.filter((a) => x.match(a.status)).length;

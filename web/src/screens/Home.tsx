@@ -151,12 +151,13 @@ export default function Home() {
               </div>
               {summaryLine}
               <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {steps.map((s, i) => {
+                {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
+                    шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
+                {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
                   const label = badgeOf(s);
                   const link = STEP_LINKS[s.id];
                   return (
                     <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
-                      <span className="mono faint" aria-hidden="true">{i + 1}</span>
                       <div className="grow">
                         <div className="title">
                           {s.title}

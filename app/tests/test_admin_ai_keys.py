@@ -201,7 +201,11 @@ PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/
             ("/api/admin/finance/accounts/{account_id}", "POST"),
             ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
             ("/api/admin/finance/transactions/label", "POST"),
-            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
+            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET"),
+            # справочник тарифов и пакет услуги клиента: тоже «finance» (Issue #601)
+            ("/api/admin/tariffs", "GET"), ("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH"),
+            ("/api/admin/clients/{client_id}/package", "GET"), ("/api/admin/clients/{client_id}/package", "PUT"),
+            ("/api/admin/clients/{client_id}/package/end", "POST")}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):

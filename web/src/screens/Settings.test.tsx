@@ -35,6 +35,8 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
   const api = {
     me: vi.fn().mockResolvedValue(me),
     authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
+    getPackage: vi.fn().mockResolvedValue({ package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans: [] }),
+    getPackageHistory: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     linkYandex: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?link=1"),
     startAccountEmail: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),

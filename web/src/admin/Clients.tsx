@@ -3,6 +3,7 @@ import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import BriefPublicPanel from "./BriefPublic";
+import ServicePackagePanel from "./ServicePackage";
 import StrategyTopicsPanel from "./StrategyTopics";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { DeletionRequests } from "./DeletionRequests";
@@ -29,6 +30,7 @@ export default function Clients() {
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
   const [briefFor, setBriefFor] = useState<{ id: string; name: string } | null>(null);
+  const [packageFor, setPackageFor] = useState<{ id: string; name: string } | null>(null);
   const [strategyFor, setStrategyFor] = useState<{ id: string; name: string } | null>(null);
   async function setPause(id: string, pause: boolean) {
     setPauseBusy(id);
@@ -93,6 +95,7 @@ export default function Clients() {
                 <th>Кабинет</th>
                 <th>Облачный бриф</th>
                 <th>Стратегия</th>
+                <th>Тариф</th>
               </tr>
             </thead>
             <tbody>
@@ -160,6 +163,11 @@ export default function Clients() {
                         Набор тем
                       </button>
                     </td>
+                    <td>
+                      <button className="btn sm" onClick={() => setPackageFor({ id: c.id, name: c.name })}>
+                        Тариф
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
@@ -168,6 +176,7 @@ export default function Clients() {
         </div>
       )}
       {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
+      {packageFor && <ServicePackagePanel key={packageFor.id} clientId={packageFor.id} name={packageFor.name} onClose={() => setPackageFor(null)} />}
       {strategyFor && <StrategyTopicsPanel key={strategyFor.id} clientId={strategyFor.id} name={strategyFor.name} onClose={() => setStrategyFor(null)} />}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>

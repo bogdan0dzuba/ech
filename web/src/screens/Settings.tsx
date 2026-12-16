@@ -15,6 +15,7 @@ import { BlogCard } from "./BlogCard";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
+import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
 import { WordPressAccess } from "./WordPressAccess";
 
@@ -254,6 +255,7 @@ export default function Settings() {
         )}
       </section>
       <LeadGoalsCard />
+      <PackageCard />
       <GoogleCard />
       {me.site?.engine === "wordpress" && <WordPressAccess compact />}
       <DeletionCard />

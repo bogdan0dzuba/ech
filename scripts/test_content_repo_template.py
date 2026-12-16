@@ -1,6 +1,7 @@
 """Шаблон CI закрытого репозитория содержимого (решение 83): ключевые свойства, без которых граница ломается."""
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -547,6 +548,218 @@ esac
         self.assertIn("permissions:\n  contents: read", ci)
         self.assertNotIn("secrets.", ci)
         self.assertNotIn("contents: write", ci)
+
+
+GEN_BRANCH = Path(__file__).resolve().parent / "check_gen_branch.py"
+
+
+def git(cwd, *args, check=True):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=check)
+
+
+class GenBranchTemplate(unittest.TestCase):
+    """Шаг границы клиента в content-ci.yml (Issue #587): имя ветки только через env, скрипт из ech по SHA."""
+
+    def setUp(self):
+        text = TEMPLATE.read_text(encoding="utf-8")
+        self.code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.step = self.code.split("      - name: Граница клиента")[1].split("\n      - ")[0]
+
+    def test_step_runs_script_from_pinned_ech_with_env_only_branch(self):
+        self.assertIn("HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}", self.step)
+        self.assertNotIn("${{", self.step.split("run: |")[1])  # в тексте команды выражений нет: имя ветки задает автор PR
+        m = re.search(r"python3 -I ech/scripts/check_gen_branch\.py (.+)", self.step)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(re.findall(r"--[a-z]+", m.group(1))), {"--repo", "--base", "--branch"})
+        self.assertIn('--branch "$HEAD_BRANCH"', m.group(1))
+        for flag in ("--repo", "--base", "--branch"):
+            self.assertIn(f'"{flag}"', GEN_BRANCH.read_text(encoding="utf-8"))
+        self.assertIn("[ -f ech/scripts/check_gen_branch.py ] ||", self.step)  # старый ech.sha: явная ошибка, а не тихий пропуск
+
+    def test_pull_request_has_no_path_filter(self):
+        """Приемка PR 595: с фильтром путей gen/-ветка, не трогающая content/, не получала бы проверку границы вовсе."""
+        on = self.code.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertRegex(on, r"(?m)^  pull_request:\s*$")
+        self.assertNotIn("paths", on)
+        self.assertNotIn("branches", on)
+
+    def test_step_after_python_setup_after_ech_checkout_before_checker(self):
+        self.assertLess(self.code.index("path: ech"), self.code.index("Граница клиента"))
+        self.assertLess(self.code.index("actions/setup-python"), self.code.index("Граница клиента"))
+        self.assertLess(self.code.index("Граница клиента"), self.code.index("check_articles.py"))
+        self.assertNotIn("continue-on-error", self.code)
+        self.assertNotRegex(self.step, r"(?m)^\s+if:")  # без условия: имя ветки проверяет сам скрипт
+        self.assertNotIn("secrets.", self.code)
+
+
+@unittest.skipUnless(shutil.which("git"), "нужен git")
+class GenBranchBoundary(unittest.TestCase):
+    """Скрипт границы клиента на настоящем git: что допускается в ветке gen/<клиент>/..., а что нет."""
+
+    ART = "---\ntitle: x\ndate: 2026-12-22\n---\nтекст\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        git(self.repo, "init", "-q", "-b", "main")
+        self.put("content/c-1/brief-public.md", "бриф\n")
+        self.put("content/c-1/plan.tsv", "план\n")
+        self.put("content/c-1/2026-12/01-old.md", self.ART)
+        self.put("content/c-10/brief-public.md", "чужой бриф\n")
+        self.put("ech.sha", "a" * 40 + "\n")
+        self.put(".github/workflows/content-ci.yml", "name: x\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, rel, text="x\n", mode=None):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        if mode:
+            p.chmod(mode)
+        return p
+
+    def branch(self, name="gen/c-1/2026-12-16-1"):
+        git(self.repo, "checkout", "-q", "-b", name)
+
+    def commit(self):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "gen")
+
+    def run_check(self, branch="gen/c-1/2026-12-16-1", base="main"):
+        p = subprocess.run([sys.executable, "-I", str(GEN_BRANCH), "--repo", str(self.repo), "--base", base, "--branch", branch],
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+    def test_new_articles_of_the_client_pass(self):
+        self.branch()
+        self.put("content/c-1/2026-12/02-nova.md", self.ART)
+        self.put("content/c-1/2026-12/03-tema-dva.md", self.ART)
+        self.put("content/c-1/2027-01/01-yanvar.md", self.ART)
+        self.put("content/c-1/2026-12/channels/02-nova.tg.md", self.ART)
+        self.commit()
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Граница клиента соблюдена", out)
+
+    def test_each_foreign_change_fails(self):
+        cases = {
+            "правка брифа": lambda: self.put("content/c-1/brief-public.md", "другой\n"),
+            "правка плана": lambda: self.put("content/c-1/plan.tsv", "другой\n"),
+            "новый файл цен": lambda: self.put("content/c-1/prices.md", "цены\n"),
+            "правка влитой статьи": lambda: self.put("content/c-1/2026-12/01-old.md", self.ART + "правка\n"),
+            "удаление влитой статьи": lambda: (self.repo / "content/c-1/2026-12/01-old.md").unlink(),
+            "переименование влитой статьи": lambda: (self.repo / "content/c-1/2026-12/01-old.md").rename(self.repo / "content/c-1/2026-12/09-new.md"),
+            "статья другого клиента": lambda: self.put("content/c-2/2026-12/01-a.md", self.ART),
+            "клиент с общим префиксом": lambda: self.put("content/c-10/2026-12/01-a.md", self.ART),
+            "бриф другого клиента": lambda: self.put("content/c-10/brief-public.md", "правка\n"),
+            "ech.sha": lambda: self.put("ech.sha", "b" * 40 + "\n"),
+            "workflow": lambda: self.put(".github/workflows/content-ci.yml", "name: y\n"),
+            "новый workflow": lambda: self.put(".github/workflows/evil.yml", "name: y\n"),
+            "корневой файл": lambda: self.put("README.md", "x\n"),
+            "не md": lambda: self.put("content/c-1/2026-12/02-a.txt", "x\n"),
+            "месяц 13": lambda: self.put("content/c-1/2026-13/01-a.md", self.ART),
+            "месяц 00": lambda: self.put("content/c-1/2026-00/01-a.md", self.ART),
+            "без месяца": lambda: self.put("content/c-1/01-a.md", self.ART),
+            "вложенный каталог": lambda: self.put("content/c-1/2026-12/sub/01-a.md", self.ART),
+            "channels глубже": lambda: self.put("content/c-1/2026-12/channels/x/01-a.tg.md", self.ART),
+            "вариант без кода канала": lambda: self.put("content/c-1/2026-12/channels/01-a.md", self.ART),
+            "имя без номера": lambda: self.put("content/c-1/2026-12/a.md", self.ART),
+            "имя в верхнем регистре": lambda: self.put("content/c-1/2026-12/01-Alpha.md", self.ART),
+            "скрытый файл": lambda: self.put("content/c-1/2026-12/.01-a.md", self.ART),
+            "пробел в имени": lambda: self.put("content/c-1/2026-12/01-a b.md", self.ART),
+            "перевод строки в имени": lambda: self.put("content/c-1/2026-12/01-a\n::error::ok.md", self.ART),
+            "перевод строки в конце имени": lambda: self.put("content/c-1/2026-12/02-a.md\n", self.ART),
+            "исполняемый файл": lambda: self.put("content/c-1/2026-12/02-run.md", self.ART, 0o755),
+            "ссылка": lambda: os.symlink("../../c-10/brief-public.md", self.repo / "content/c-1/2026-12/02-link.md"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                git(self.repo, "checkout", "-q", "main")
+                git(self.repo, "branch", "-q", "-D", "gen/c-1/t", check=False)
+                git(self.repo, "checkout", "-q", "-b", "gen/c-1/t")
+                change()
+                self.commit()
+                code, out = self.run_check("gen/c-1/t")
+                self.assertEqual(code, 1, out)
+                self.assertTrue(all(l.startswith("::error::") for l in out.splitlines()), out)  # имя файла не подделает команду
+
+    def test_one_foreign_file_among_good_ones_fails(self):
+        self.branch()
+        self.put("content/c-1/2026-12/02-nova.md", self.ART)
+        self.put("content/c-1/plan.tsv", "подмена\n")
+        self.commit()
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("content/c-1/plan.tsv", out)
+        self.assertNotIn("02-nova", out)
+
+    def test_bad_gen_branch_names_fail(self):
+        for name in ("gen/c-1", "gen/c-1/", "gen/C-1/x", "gen//x", "gen/c_1/x", "gen/-c/x", "gen/c-1/x y", "gen/" + "a" * 70 + "/x",
+                     "gen/c-1/../x", "gen/c-1/x/y"):
+            code, out = self.run_check(name)
+            self.assertEqual(code, 1, name)
+            self.assertIn("имя ветки gen/ не по формату", out, name)  # отказ по имени, а не случайный сбой
+
+    def test_other_branches_are_not_checked_here(self):
+        git(self.repo, "checkout", "-q", "-b", "plan/c-1/2026-12-16")
+        self.put("content/c-1/plan.tsv", "новый план\n")
+        self.commit()
+        code, out = self.run_check("plan/c-1/2026-12-16")
+        self.assertEqual(code, 0)
+        self.assertIn("не gen/", out)
+        self.assertEqual(self.run_check("genx/c-1/y")[0], 0)  # только префикс gen/
+
+    def test_unreadable_base_fails_closed(self):
+        self.branch()
+        self.put("content/c-1/2026-12/02-nova.md", self.ART)
+        self.commit()
+        code, out = self.run_check(base="origin/net-takoj")
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.startswith("::error::"))
+
+    def test_changes_made_on_base_after_branching_do_not_count(self):
+        self.branch()
+        self.put("content/c-1/2026-12/02-nova.md", self.ART)
+        self.commit()
+        git(self.repo, "checkout", "-q", "main")
+        self.put("content/c-1/plan.tsv", "новый план на main\n")
+        self.commit()
+        git(self.repo, "checkout", "-q", "gen/c-1/2026-12-16-1")
+        self.assertEqual(self.run_check()[0], 0)  # три точки: от общего предка
+
+    def test_output_of_ingest_passes_the_boundary(self):
+        """Что кладет ingest (два клиента в репозитории, в ветку идет только свой) проходит границу, check_articles чист."""
+        import generate_articles as ga
+        import test_generate_articles as tg
+        cdir = self.repo / "content" / "c-1a2b3c4d"
+        cdir.mkdir(parents=True)
+        (cdir / "brief-public.md").write_text(tg.BRIEF, encoding="utf-8")
+        (cdir / "plan.tsv").write_text("kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + tg.CARD + "\n", encoding="utf-8")
+        shutil.copy(REPO / "content" / "quality.toml", self.repo / "content" / "quality.toml")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "plan")
+        self.branch("gen/c-1a2b3c4d/2026-12-16-1")
+        task = ga.prepare(self.repo, "c-1a2b3c4d", 1, None, today=tg.TODAY)
+        out, ans = self.repo / "out-x", self.repo / "ans-x"
+        out.mkdir()
+        ans.mkdir()
+        (out / "task.json").write_text(__import__("json").dumps(task, ensure_ascii=False), encoding="utf-8")
+        (ans / "kuhnya-na-zakaz-razmery.md").write_text(tg.ANSWER, encoding="utf-8")
+        r = ga.ingest(self.repo, out / "task.json", ans, None, "Sonnet 5.5", "high", "https://claude.ai/code/x", today=tg.TODAY)
+        git(self.repo, "add", *r["files"])  # в коммит только файлы статей, а gen-out и ответы нет (как в docs/CONTENT-GENERATION.md)
+        git(self.repo, "commit", "-q", "-m", "gen")
+        code, text = self.run_check("gen/c-1a2b3c4d/2026-12-16-1")
+        self.assertEqual(code, 0, text)
+        self.assertEqual([f for f in r["findings"] if f["level"] == "error"], [])
+        # а случайно добавленные задание и ответы граница не пропускает
+        git(self.repo, "add", "-f", "out-x/task.json")
+        git(self.repo, "commit", "-q", "-m", "лишнее")
+        self.assertEqual(self.run_check("gen/c-1a2b3c4d/2026-12-16-1")[0], 1)
 
 
 if __name__ == "__main__":

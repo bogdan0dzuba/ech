@@ -177,16 +177,15 @@ export function checkPrChanges(root, { base, pr, git = (args) => execFileSync('g
   let status;
   let before;
   let after;
-  const show = (rev) => {
-    try { return git(['show', `${rev}:docs/DECISIONS.md`]); } catch { return ''; }
-  };
+  const show = (rev) => git(['show', `${rev}:docs/DECISIONS.md`]);
   try {
     status = git(['diff', '--name-status', '--no-renames', base, 'HEAD', '--', 'docs']);
+    // сбой чтения файла в базе или в HEAD это ошибка, а не пустой набор: иначе пропажа решений не ловилась бы
+    before = new Set(numbersOf(show(base)).map(([n]) => n));
+    after = new Set(numbersOf(show('HEAD')).map(([n]) => n));
   } catch (e) {
     return [`не удалось сравнить с базой ${base}: ${String(e.message ?? e).split('\n')[0]} (в CI нужен fetch-depth: 2)`];
   }
-  before = new Set(numbersOf(show(base)).map(([n]) => n));
-  after = new Set(numbersOf(show('HEAD')).map(([n]) => n));
   const added = [];
   for (const l of status.split('\n').filter(Boolean)) {
     const [st, path] = l.split('\t');

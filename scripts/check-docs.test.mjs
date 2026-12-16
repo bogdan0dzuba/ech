@@ -268,3 +268,20 @@ test('запуск: --base-decisions проверяет пропажу, без �
   assert.notEqual(run('--base-decisions', join(root, 'нет-файла.md'), root).status, 0);
   assert.equal(run('--base-decisions').status, 2);
 });
+
+test('граница старой нумерации 165: 164 и 165 в DECISIONS.md допустимы (PR 727 и 735), 166 нет', () => {
+  assert.equal(LEGACY_MAX, 165);
+  assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': OLD + '164. a\n165. b\n' })), []);
+  assert.match(checkAll(repo({ 'docs/DECISIONS.md': OLD + '164. a\n165. b\n166. c\n' })).join('\n'), /решение 166 записано в общий файл/);
+  assert.match(checkAll(repo(file(165, '165. a\n'))).join('\n'), /историческая нумерация/);
+  assert.deepEqual(checkAll(repo(file(166, '166. a\n'))), []);
+});
+
+test('PR: сбой чтения DECISIONS.md в базе или в HEAD это ошибка, а не пустой набор', () => {
+  const g = gitRepo({}, {});
+  const git = (args) => {
+    if (args[0] === 'show') throw new Error('fatal: path does not exist');
+    return execFileSync('git', args, { cwd: g.root, encoding: 'utf8' });
+  };
+  assert.match(checkPrChanges(g.root, { base: g.base, pr: 745, git })[0], /не удалось сравнить с базой.*path does not exist/);
+});

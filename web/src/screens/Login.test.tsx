@@ -61,15 +61,11 @@ describe("экран входа", () => {
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
   });
 
-  it("сплит: слева блок бренда с текстом и тремя пунктами, справа форма", async () => {
+  it("сплит: слева блок бренда с одной фразой без списка, справа форма", async () => {
     await setup();
     const brand = within(screen.getByRole("region", { name: /О кабинете/ }));
     expect(brand.getByText("Кабинет вашего сайта: статьи, бриф и подключения в одном месте")).toBeTruthy();
-    expect(brand.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Статьи по вашему брифу, вы утверждаете каждую",
-      "Метрика и Вебмастер через Яндекс ID, только чтение",
-      "Видно, что опубликовано и что ждет решения",
-    ]);
+    expect(brand.queryAllByRole("listitem")).toEqual([]);
     // кнопка Яндекс ID с красным кружком «Я», кружок скрыт от чтения с экрана
     const ya = screen.getByRole("button", { name: "Войти через Яндекс ID" });
     expect(ya.querySelector(".ya")?.getAttribute("aria-hidden")).toBe("true");
@@ -120,8 +116,7 @@ describe("экран входа", () => {
     await setup();
     await screen.findByRole("button", { name: "Получить код" });
     expect(screen.getByText("или по почте")).toBeTruthy();
-    expect(screen.getByText(/Метрику и Вебмастер подключают через Яндекс ID/)).toBeTruthy();
-    expect(screen.getByText(/Уже регистрировались\? Входите тем же способом/)).toBeTruthy();
+    expect(screen.getByText("Входите тем же способом, что и в первый раз: иначе получится второй аккаунт.")).toBeTruthy();
     expect(screen.getByText(/По почте просим только адрес/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("Почту и телефон не запрашиваем");
     expect(document.body.textContent).not.toMatch(/[ёЁ]/);

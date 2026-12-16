@@ -20,6 +20,19 @@ const me = (role: "owner" | "member"): Me => ({
   client: { id: "c", name: "А", slug: "a" }, platform_role: "client", membership_role: role, admin_sections: [], connections: [], site: { url: "https://a.ru", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
 });
 
+/** Записи шага 2 (без запасного варианта). */
+const mainRecords = () => [...document.querySelectorAll("[data-record]")].filter((e) => !e.closest("[data-spare]")).map((e) => e.getAttribute("data-record"));
+
+/**
+ * Текст карточки, который видит человек без раскрытия: без блока специалиста, запасного варианта, полей записей (там значения
+ * и названия полей панели как есть) и текста задания для ИИ. Название раздела панели в кавычках («DNS») допустимо.
+ */
+function plainText() {
+  const card = document.querySelector("section")!.cloneNode(true) as HTMLElement;
+  card.querySelectorAll("details, [data-record], [data-ai-task] pre").forEach((e) => e.remove());
+  return (card.textContent ?? "").replace(/«DNS[^»]*»/g, "");
+}
+
 function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <BlogCard /> : null;
@@ -56,9 +69,12 @@ describe("Блог на поддомене", () => {
     const check = vi.fn().mockResolvedValue({ ...saved, dns: { status: null, problems: [], checked_at: "2026-12-14T10:00:00+00:00" } });
     await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: check });
     fireEvent.click(await screen.findByText("Проверить запись"));
-    expect(await screen.findByText(/Проверка не получила ответа/)).toBeTruthy();
-    expect(screen.queryByText("в порядке")).toBeNull();
-    expect(screen.getAllByText("нет данных").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Проверка не получила ответа/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText("найдена")).toBeNull();
+    expect(screen.queryByText("не найдена")).toBeNull();
+    expect(screen.queryByText(/Найдено:/)).toBeNull();
+    // у каждой записи свое «нет данных»
+    for (const key of ["a", "txt"]) expect(document.querySelector(`[data-record="${key}"]`)!.textContent).toContain("нет данных");
   });
 
   it("проблемы DNS словами, подтвержденный домен, ошибки запросов", async () => {
@@ -66,9 +82,14 @@ describe("Блог на поддомене", () => {
     const check = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429)).mockResolvedValueOnce({ ...bad, state: "ready", ownership: { verified: true, verified_at: "2026-12-14T10:00:00+00:00" } });
     await open({ getBlog: vi.fn().mockResolvedValue(bad), checkBlog: check });
     expect(await screen.findByText(/для специалиста: запись AAAA/)).toBeTruthy();
+    // замечание про лишнюю запись стоит у строки адреса, а не общим списком
+    expect(document.querySelector('[data-record="a"]')!.textContent).toContain("мешает другая запись");
+    expect(document.querySelector('[data-record="a"]')!.textContent).toContain("для специалиста: запись AAAA");
+    expect(document.querySelector('[data-record="txt"]')!.textContent).toContain("не найдена");
     expect(screen.getByText(/не разрешает выпуск защищенного соединения/)).toBeTruthy();
     expect(screen.getByText(/код: zzz/)).toBeTruthy();
-    expect(screen.getByText("нужная запись не найдена")).toBeTruthy();
+    expect(screen.getByText("Найдено: 0 из 2")).toBeTruthy();
+    expect(document.querySelector("[data-trouble]")!.textContent).toContain("Если не получилось");
     fireEvent.click(screen.getByText("Проверить запись"));
     expect(await screen.findByText(/Проверку уже запускали/)).toBeTruthy();
     fireEvent.click(screen.getByText("Проверить запись"));
@@ -78,14 +99,10 @@ describe("Блог на поддомене", () => {
 
   it("основной текст без технических слов: DNS, CAA, резолвер только в блоке «Подробнее для специалиста»", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue(saved) });
-    expect(await screen.findByText("Что сделать, три шага")).toBeTruthy();
-    const details = document.querySelector("details");
-    expect(details?.textContent).toContain("Подробнее для специалиста");
-    // Все, что видно без раскрытия: карточка без блока специалиста и без самой таблицы записей (в ней значения копируются как есть).
-    const card = document.querySelector("section")!.cloneNode(true) as HTMLElement;
-    card.querySelector("details")?.remove();
-    card.querySelector("table")?.remove();
-    expect(card.textContent).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
+    expect(await screen.findByText("Откройте настройки домена")).toBeTruthy();
+    expect(screen.getByText("Добавьте 2 записи")).toBeTruthy();
+    expect(screen.getByText("Проверьте")).toBeTruthy();
+    expect(plainText()).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
   });
 
   it("ошибка имени понятным текстом, настройки не теряются", async () => {
@@ -136,25 +153,21 @@ describe("Блог одной записью (решение 129)", () => {
   it("основной путь: в таблице одна запись, две записи только в блоке для специалиста", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue(withCname) });
     expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
-    expect(screen.getByText(/Добавьте запись из таблицы ниже/)).toBeTruthy();
-    const main = document.querySelector("section table")!;
-    expect(main.querySelectorAll("tbody tr")).toHaveLength(1);
-    const details = document.querySelector("details")!;
-    expect(details.textContent).toContain("вместо нее добавьте две записи: A и TXT");
-    expect(details.querySelectorAll("tbody tr")).toHaveLength(2);
-    // видимый текст без технических слов
-    const card = document.querySelector("section")!.cloneNode(true) as HTMLElement;
-    card.querySelector("details")?.remove();
-    card.querySelector("table")?.remove();
-    expect(card.textContent).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
+    expect(screen.getByText("Добавьте одну запись")).toBeTruthy();
+    expect(mainRecords()).toEqual(["cname"]);
+    const spare = document.querySelector("[data-spare]")!;
+    expect(spare.textContent).toContain("Вместо нее добавьте две записи ниже");
+    expect([...spare.querySelectorAll("[data-record]")].map((e) => e.getAttribute("data-record"))).toEqual(["a", "txt"]);
+    expect(plainText()).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
   });
 
   it("запасной путь без флага: две записи, как раньше", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue(saved) });
     expect(await screen.findByText("159.194.252.11")).toBeTruthy();
     expect(screen.queryByText(TOKEN + ".b.echo-ai.tech.")).toBeNull();
-    expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(2);
-    expect(screen.getByText(/Добавьте две записи из таблицы ниже/)).toBeTruthy();
+    expect(mainRecords()).toEqual(["a", "txt"]);
+    expect(screen.getByText("Добавьте 2 записи")).toBeTruthy();
+    expect(document.querySelector("[data-spare]")).toBeNull();
   });
 
   it("подтвержденному блогу показывается то, чем он подтвержден", async () => {
@@ -169,8 +182,9 @@ describe("Блог одной записью (решение 129)", () => {
           </SessionProvider>
         </ApiProvider>,
       );
-      await waitFor(() => expect(document.querySelector("section table")).toBeTruthy());
-      expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(rows);
+      await waitFor(() => expect(document.querySelector("[data-record]")).toBeTruthy());
+      expect(mainRecords()).toHaveLength(rows);
+      expect(document.querySelector("[data-ai-task]")).toBeNull(); // домен подтвержден: задание для ИИ не нужно
       unmount();
     }
   });
@@ -179,7 +193,7 @@ describe("Блог одной записью (решение 129)", () => {
     const off: BlogView = { ...withCname, state: "ready", primary_records: "a_txt", ownership: { verified: true, verified_at: "2026-12-16T10:00:00+00:00", method: "cname" } };
     await open({ getBlog: vi.fn().mockResolvedValue(off) });
     expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
-    expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(mainRecords()).toEqual(["cname"]);
   });
 
   it("неполадки нашей стороны говорят «ничего менять не нужно»", async () => {
@@ -208,5 +222,86 @@ describe("разбор ответа блога", () => {
     expect("extra" in v).toBe(false);
     expect(normalizeBlog({}).records).toBeNull();
     expect(() => normalizeBlog(null)).toThrow();
+  });
+});
+
+const cfProbe = {
+  url: "https://a.ru", checked_at: "2026-12-16T10:00:00Z", status: "ok", reason: null, engine: "tilda",
+  counters: { status: "found", ids: [] }, ga4: { status: "not_in_html", ids: [] }, verification: { google: false, yandex: false },
+  domain: { provider: "cloudflare", ns: [], zone: "a.ru", legacy: false, reason: null, domain_connect: { status: "not_found", value: null } },
+  blog: { status: "none", url: null, via: null },
+};
+
+describe("инструкция для человека и задание для ИИ (Issue #669)", () => {
+  it("поля как в панели: тип, короткое имя и полное, значение; у Cloudflare прокси выключить", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue(saved), getProbe: vi.fn().mockResolvedValue(cfProbe) });
+    await waitFor(() => expect(document.querySelector("[data-provider='cloudflare']")).toBeTruthy());
+    const a = document.querySelector('[data-record="a"]') as HTMLElement;
+    expect(a.textContent).toContain("Тип");
+    expect(a.querySelector(".dns-val .mono")!.textContent).toBe("blog");
+    expect(a.textContent).toContain("сама дописывает «.a.ru»");
+    expect(a.textContent).toContain("blog.a.ru");
+    expect(a.textContent).toContain("Прокси");
+    expect(a.textContent).toContain("«DNS only»");
+    const txt = document.querySelector('[data-record="txt"]') as HTMLElement;
+    expect(txt.querySelector(".dns-val .mono")!.textContent).toBe("_echo-blog.blog");
+    expect(txt.textContent).not.toContain("Прокси"); // у текстовой записи прокси нет
+    // каждое значение копируется отдельно: короткое имя, полное имя, значение
+    expect(screen.getByRole("button", { name: "Копировать имя записи A" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Копировать полное имя записи A" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Копировать значение записи TXT" })).toBeTruthy();
+  });
+
+  it("без пробы провайдера: общий текст шага 1, без строки про прокси", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue(saved) });
+    expect(await screen.findByText(/Найдите раздел с записями домена/)).toBeTruthy();
+    expect(document.querySelector('[data-record="a"]')!.textContent).not.toContain("Прокси");
+  });
+
+  it("«Скопировать для ИИ» копирует задание с точными значениями и без лишнего", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await open({ getBlog: vi.fn().mockResolvedValue(saved), getProbe: vi.fn().mockResolvedValue(cfProbe) });
+    await waitFor(() => expect(document.querySelector("[data-provider='cloudflare']")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+    const text = writeText.mock.calls[0][0] as string;
+    expect(text).toContain("Значение: 159.194.252.11");
+    expect(text).toContain("Значение: echo-blog-verify=" + "0".repeat(32));
+    expect(text).toContain("в панели Cloudflare");
+    // имя и логин пользователя, название клиента в задание не попадают
+    expect(text).not.toContain("Иван");
+    expect(text).not.toMatch(/\bi\b@|yandex_login/);
+    // показанный текст совпадает со скопированным
+    expect(document.querySelector("[data-ai-task] pre")!.textContent).toBe(text);
+  });
+
+  it("буфер недоступен: текст задания раскрывается, чтобы выделить вручную", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
+    await open({ getBlog: vi.fn().mockResolvedValue(saved) });
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать для ИИ" }));
+    await waitFor(() => expect((document.querySelector("[data-ai-task] details") as HTMLDetailsElement).open).toBe(true));
+  });
+
+  it("неверное значение и «не найдена» у своих строк; блок «Если не получилось» только после проверки", async () => {
+    const bad: BlogView = { ...saved, state: "blocked", dns: { status: "problem", problems: ["a_wrong"], checked_at: "2026-12-16T10:00:00+00:00" } };
+    const { unmount } = render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me("owner")), getBlog: vi.fn().mockResolvedValue(saved) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter>
+            <Ready />
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await waitFor(() => expect(document.querySelector("[data-record]")).toBeTruthy());
+    expect(document.querySelector("[data-trouble]")).toBeNull();
+    expect(document.querySelector('[data-record="a"]')!.textContent).toContain("еще не проверяли");
+    unmount();
+    await open({ getBlog: vi.fn().mockResolvedValue(bad) });
+    await waitFor(() => expect(document.querySelector("[data-trouble]")).toBeTruthy());
+    expect(document.querySelector('[data-record="a"]')!.textContent).toContain("неверное значение");
+    expect(document.querySelector('[data-record="txt"]')!.textContent).toContain("не найдена");
+    expect(document.querySelector("[data-trouble]")!.textContent).toContain("Скопировать для ИИ");
   });
 });

@@ -43,6 +43,23 @@ describe("Подтверждение прав в Вебмастере", () => {
     expect(await screen.findByText("Сайт подтвержден")).toBeTruthy();
   });
 
+  it("«Скопировать для ИИ» копирует задание для выбранного способа; подтвержденному не показывается", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    open({ webmasterStatus: vi.fn().mockResolvedValue(added) });
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать для ИИ" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain('<meta name="yandex-verification" content="U1" />');
+    fireEvent.click(screen.getByLabelText("Запись у компании, где управляется домен"));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText.mock.calls[1][0]).toContain("Значение: yandex-verification: U1");
+    expect(writeText.mock.calls[1][0]).toContain("dig +short TXT a.ru @1.1.1.1");
+    // способ без кода от Яндекса: задания нет
+    fireEvent.click(screen.getByLabelText("Файл в корне сайта (HTML-файл)"));
+    expect(screen.queryByRole("button", { name: "Скопировать для ИИ" })).toBeNull();
+  });
+
   it("отказ Яндекса показан словами, ошибка запроса понятным текстом", async () => {
     const check = vi.fn().mockRejectedValue(new ApiRequestError("webmaster_rate_limited", 429));
     open({ webmasterStatus: vi.fn().mockResolvedValue({ ...added, state: "failed", fail_text: "Яндекс не нашел метатег на главной странице" }), webmasterCheck: check });

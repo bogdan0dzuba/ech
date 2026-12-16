@@ -196,6 +196,50 @@ export const scenarios = {
     check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
   },
 
+  // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать для ИИ».
+  async blogDnsGuide({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1");
+    await page.locator("#site-url").fill("https://nocounter.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    await page.getByRole("button", { name: "Подключить блог" }).click();
+    await page.getByText("Откройте настройки домена").waitFor();
+    check(await page.getByText("Добавьте одну запись").isVisible(), "шаг 2 называет число записей");
+    check(await page.getByText("Проверьте", { exact: true }).isVisible(), "есть шаг проверки");
+    const rec = page.locator('[data-record="cname"]').first();
+    check((await rec.locator(".dns-val .mono").first().innerText()) === "blog", "короткое имя записи первым");
+    check(await rec.getByText("blog.nocounter.example", { exact: true }).isVisible(), "полное имя записи рядом");
+    check(await rec.getByText("еще не проверяли").isVisible(), "состояние у записи до проверки");
+    await noOverflow("записи домена");
+    await noYo("записи домена");
+    await shot("blog-dns-steps");
+    // Задание для ИИ: текст виден по раскрытию и совпадает с тем, что копирует кнопка (буфер в браузере проверки может быть недоступен).
+    await page.getByText("Показать текст задания").click();
+    const task = await page.locator("[data-ai-task] pre").innerText();
+    check(task.includes("Задание: добавить записи домена для блога на поддомене blog.nocounter.example"), "задание называет поддомен");
+    check(task.includes("Значение: 0123456789abcdef0123456789abcdef.b.echo-ai.tech."), "задание с точным значением");
+    check(task.includes("Нельзя:") && task.includes("dig +short CNAME blog.nocounter.example @1.1.1.1"), "задание: что не менять и как проверить");
+    await page.getByRole("button", { name: "Скопировать для ИИ" }).click();
+    await page.getByText(/Задание скопировано|выделите его вручную/).first().waitFor();
+    await noOverflow("задание для ИИ");
+    await shot("blog-dns-ai");
+    // Первая проверка в демо «не находит» запись, вторая находит.
+    await page.getByRole("button", { name: "Проверить запись" }).click();
+    await rec.getByText("не найдена").waitFor();
+    check(await page.getByText("Найдено: 0 из 1").isVisible(), "итог проверки числом");
+    check(await page.getByText("Если не получилось").isVisible(), "после неудачной проверки есть что делать");
+    await noOverflow("запись не найдена");
+    await shot("blog-dns-missing");
+    await page.getByRole("button", { name: "Проверить запись" }).click();
+    await rec.getByText("найдена", { exact: true }).waitFor();
+    check(await page.locator(".badge", { hasText: "Домен подтвержден" }).isVisible(), "домен подтвержден");
+    check((await page.locator("[data-ai-task]").count()) === 0, "после подтверждения задание для ИИ не показывается");
+  },
+
   async connectEmpty({ page, check, go, start }) {
     await start("empty", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("https://nocounter.example");

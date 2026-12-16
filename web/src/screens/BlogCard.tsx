@@ -4,10 +4,14 @@ import type { BlogRecord, BlogView, SiteProbe } from "../api/types";
 import { blogErrorText } from "../errors";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
-import { Badge, Banner, fmtDate, toast } from "../ui/kit";
+import { Badge, Banner, fmtDate, plural, toast } from "../ui/kit";
 import { platformOf, providerAccess, type ProviderAccess } from "../found";
 import { probeIsFor } from "../wizard";
-import { CopyButton, ProviderGuide } from "./ProviderGuide";
+import { ProviderGuide } from "./ProviderGuide";
+import { PROVIDERS } from "../providers";
+import { blogAiTask, guideRecords, ROW_PROBLEMS, rowHint, rowState, zoneFor } from "../dnsGuide";
+import { CopyForAi } from "./CopyForAi";
+import { DnsRecordCard } from "./DnsRecordCard";
 
 const STATE: Record<BlogView["state"], { label: string; tone?: "ok" | "warn" | "crit" }> = {
   not_configured: { label: "Не подключен" },
@@ -34,20 +38,6 @@ const ISSUE: Record<string, string> = {
   no_site: "Адрес сайта не сохранен. Сохраните его на первом шаге.",
 };
 
-function RecordRow({ rec }: { rec: { type: string; name: string; value: string } }) {
-  return (
-    <tr>
-      <td className="mono small">{rec.type}</td>
-      <td className="mono small" style={{ overflowWrap: "anywhere" }}>
-        <span>{rec.name}</span> <CopyButton value={rec.name} what={`имя записи ${rec.type}`} />
-      </td>
-      <td className="mono small" style={{ overflowWrap: "anywhere" }}>
-        <span>{rec.value}</span> <CopyButton value={rec.value} what={`значение записи ${rec.type}`} />
-      </td>
-    </tr>
-  );
-}
-
 /** Что клиент должен добавить: одна запись (основной путь) или две (запасной путь и блоги, подтвержденные записью TXT). */
 function wantedRows(view: BlogView) {
   const rec = view.records;
@@ -57,6 +47,134 @@ function wantedRows(view: BlogView) {
   // независимо от того, включен ли основной путь для новых.
   if (view.ownership.verified) return cname && view.ownership.method === "cname" ? { rows: [cname], spare: false } : { rows: [rec.a, rec.txt], spare: false };
   return view.primary_records === "cname" && cname ? { rows: [cname], spare: true } : { rows: [rec.a, rec.txt], spare: false };
+}
+
+function StepHead({ n, children }: { n: number; children: string }) {
+  return (
+    <div className="step-head">
+      <span className="step-num" aria-hidden="true">
+        {n}
+      </span>
+      <b>{children}</b>
+    </div>
+  );
+}
+
+/**
+ * Три шага с записями домена (Issue #669): где открыть, что добавить (поля как в панели, короткое и полное имя, состояние
+ * у каждой записи), как проверить и что делать, если не вышло. Сверху блок «Скопировать для ИИ» с тем же содержимым
+ * текстом-заданием. Значения только из ответа API; проверка DNS только по кнопке.
+ */
+function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; access: ProviderAccess; owner: boolean; busy: string | null; onCheck: () => void }) {
+  const wanted = wantedRows(view);
+  const zone = zoneFor(view.host, access.kind === "provider" ? access.zone : null, view.site_url);
+  const rows = guideRecords(wanted.rows, zone);
+  const spare = wanted.spare && view.records ? guideRecords([view.records.a, view.records.txt], zone) : null;
+  const cloudflare = access.kind === "provider" && access.provider === "cloudflare";
+  const states = rows.map((r) => rowState(view, r.key));
+  const found = states.filter((s) => s === "found").length;
+  const ready = view.state === "ready";
+  const checked = Boolean(view.dns.checked_at);
+  const other = view.dns.problems.filter((p) => !ROW_PROBLEMS.has(p));
+  const trouble = checked && !ready && (states.some((s) => s !== "found") || other.length > 0);
+  const n = rows.length;
+  const aiText = blogAiTask({ host: view.host ?? rows[0]?.full ?? "", zone, rows, spare, provider: access.kind === "provider" ? PROVIDERS[access.provider].name : null });
+
+  return (
+    <div className="stack">
+      {!ready && <CopyForAi text={aiText} />}
+      <ol className="steps">
+        <li className="step">
+          <StepHead n={1}>Откройте настройки домена</StepHead>
+          <ProviderGuide
+            access={access}
+            recordCount={n}
+            fallback={
+              <p className="small" style={{ margin: 0 }}>
+                Зайдите в личный кабинет компании, где настроен ваш домен: часто это там, где вы его покупали, или хостинг сайта. Найдите раздел с записями домена (обычно он называется «DNS», «Управление зоной» или «Записи») и нажмите «Добавить запись».
+              </p>
+            }
+          />
+        </li>
+        <li className="step">
+          <StepHead n={2}>{n === 1 ? "Добавьте одну запись" : `Добавьте ${plural(n, "запись", "записи", "записей")}`}</StepHead>
+          <p className="small muted" style={{ margin: 0 }}>
+            Заполните поля так же, как они названы в панели: «Тип», «Имя», «Значение». Значения переносите кнопкой «Копировать». Остальные записи домена не меняйте: сайт и почта продолжат работать как раньше.
+          </p>
+          {rows.map((r, i) => (
+            <DnsRecordCard key={r.key} rec={r} n={i + 1} total={n} zone={zone} state={states[i]} hint={rowHint(states[i], r, zone, view.dns.problems)} cloudflare={cloudflare} />
+          ))}
+          {spare && (
+            <details className="small" data-spare>
+              <summary>Панель не дает добавить такую запись? Запасной вариант</summary>
+              <div className="stack" style={{ marginTop: 10 }}>
+                <p style={{ margin: 0 }}>Вместо нее добавьте две записи ниже. Тогда первую запись не добавляйте: у имени блога не должно быть других записей.</p>
+                {spare.map((r, i) => (
+                  <DnsRecordCard key={r.key} rec={r} n={i + 1} total={spare.length} zone={zone} cloudflare={cloudflare} />
+                ))}
+              </div>
+            </details>
+          )}
+        </li>
+        <li className="step">
+          <StepHead n={3}>Проверьте</StepHead>
+          {!ready && (
+            <p className="small muted" style={{ margin: 0 }}>
+              Нажмите «Проверить запись». У каждой записи выше появится отметка: «найдена», «не найдена» или что исправить. Когда {n === 1 ? "запись найдена" : "все записи найдены"}, вверху карточки появится «Домен подтвержден». Изменения доходят от нескольких минут до суток.
+            </p>
+          )}
+          <div className="row">
+            <button className="btn primary" disabled={busy !== null || !owner} onClick={onCheck}>
+              {busy === "check" ? "Проверяем запись…" : "Проверить запись"}
+            </button>
+            <span className="small muted">{checked ? `Проверено: ${fmtDate(view.dns.checked_at)}` : "Еще не проверяли"}</span>
+            {checked && view.dns.status !== null && (
+              <Badge tone={found === n ? "ok" : "warn"}>
+                Найдено: {found} из {n}
+              </Badge>
+            )}
+          </div>
+          {checked && view.dns.status === null && (
+            <Banner kind="warn">Проверка не получила ответа. Это не значит, что записи неверны: повторите через пару минут. Изменения доходят от нескольких минут до суток.</Banner>
+          )}
+          {other.map((p) => (
+            <Banner key={p} kind="warn">
+              {PROBLEM[p] ?? `Замечание по записям домена (код: ${p}).`}
+            </Banner>
+          ))}
+          {ready && (
+            <Banner kind="info">
+              Домен подтвержден. Страницы блога по адресу https://{view.host}/ выкладываем мы, по мере выхода согласованных вами статей; отдельных действий от вас не нужно. Добавьте на основной сайт ссылку «Блог».
+            </Banner>
+          )}
+          {trouble && (
+            <div className="stack small" data-trouble>
+              <b>Если не получилось</b>
+              <ul className="stack" style={{ margin: 0, paddingLeft: 18 }}>
+                <li>Подождите 15-30 минут и нажмите «Проверить запись» снова: изменения доходят до суток.</li>
+                <li>Сверьте имя. Если панель сама дописывает ваш домен в конце, вводите короткое имя, иначе домен окажется в имени дважды.</li>
+                <li>Значение вставляйте целиком кнопкой «Копировать», без пробелов в начале и в конце.</li>
+                {(cloudflare || access.kind !== "provider") && <li>Если домен в Cloudflare: облако у записи адреса должно быть серым, а не оранжевым.</li>}
+                <li>Не выходит: нажмите «Скопировать для ИИ» вверху и отправьте задание ИИ-ассистенту или тому, кто ведет ваш сайт. Или напишите нам.</li>
+              </ul>
+            </div>
+          )}
+        </li>
+      </ol>
+      <details className="small muted">
+        <summary>Подробнее для специалиста</summary>
+        {n === 1 ? (
+          <p>
+            Запись CNAME ведет имя блога на наше имя, в котором есть ваш личный код: она же доказывает, что домен ваш (чужой код мы не принимаем, без своего блог и сертификат не подключаются). Значение пишется с точкой в конце; если панель просит без точки, уберите ее. Других записей у этого имени быть не должно, а записи CAA вашего домена должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
+          </p>
+        ) : (
+          <p>
+            Запись A ведет имя блога на наш сервер. Запись TXT доказывает, что домен ваш: без нее мы блог не подключаем и сертификат не выпускаем. У этого имени не должно быть других записей (AAAA, CNAME), записи CAA должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Проверка смотрит ответы публичных резолверов 1.1.1.1 и 8.8.8.8. Подробнее: инструкция «Создайте поддомен для блога».
+          </p>
+        )}
+      </details>
+    </div>
+  );
 }
 
 /**
@@ -124,9 +242,6 @@ export function BlogCard() {
   const platform = view?.site_url ? platformOf(view.site_url) : null;
   const access: ProviderAccess = platform ? { kind: "platform", platform } : view?.site_url && probeIsFor(probe, view.site_url) ? providerAccess(probe) : providerAccess(null);
 
-  const wanted = wantedRows(view ?? ({ records: null } as unknown as BlogView));
-  const one = wanted.rows.length === 1;
-
   const save = () => run("save", () => api.saveBlog({ host, description, metrika_id: counter.trim() || null, indexable }), "Настройки блога сохранены");
 
   return (
@@ -152,99 +267,7 @@ export function BlogCard() {
           {access.kind === "platform" && <ProviderGuide access={access} />}
 
           {view.configured && view.enabled && view.records && access.kind !== "platform" && (
-            <div className="stack">
-              <b>{access.kind === "provider" ? "Что сделать" : "Что сделать, три шага"}</b>
-              <ProviderGuide
-                access={access}
-                recordCount={wanted.rows.length}
-                fallback={
-                  <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-                    <li>Откройте управление вашим доменом там, где вы его оформили или продлеваете.</li>
-                    <li>{one ? "Добавьте запись из таблицы ниже." : "Добавьте две записи из таблицы ниже."} Значения копируйте целиком, остальное в домене не меняйте.</li>
-                    <li>Вернитесь сюда и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.</li>
-                  </ol>
-                }
-              />
-              {access.kind === "provider" && <p className="small" style={{ margin: 0 }}>Значения для записей в таблице ниже, у каждого есть кнопка «Копировать». Потом вернитесь сюда и нажмите «Проверить запись».</p>}
-              <div style={{ overflowX: "auto" }}>
-                <table className="small" style={{ width: "100%" }}>
-                  <thead>
-                    <tr>
-                      <th align="left">Тип</th>
-                      <th align="left">Имя</th>
-                      <th align="left">Значение</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {wanted.rows.map((r) => (
-                      <RecordRow key={r.type} rec={r} />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <details className="small muted">
-                <summary>Подробнее для специалиста</summary>
-                {one ? (
-                  <p>
-                    Запись CNAME ведет имя блога на наше имя, в котором есть ваш личный код: она же доказывает, что домен ваш (чужой код мы не принимаем, без своего блог и сертификат не подключаются). Значение пишется с точкой в конце; если панель просит без точки, уберите ее. Других записей у этого имени быть не должно, а записи CAA вашего домена должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
-                  </p>
-                ) : (
-                  <p>
-                    Запись A ведет имя блога на наш сервер. Запись TXT доказывает, что домен ваш: без нее мы блог не подключаем и сертификат не выпускаем. У этого имени не должно быть других записей (AAAA, CNAME), записи CAA должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
-                  </p>
-                )}
-                {wanted.spare && view.records && (
-                  <>
-                    <p>
-                      Если у вашего домена нельзя добавить запись CNAME к этому имени, вместо нее добавьте две записи: A и TXT (тогда запись CNAME не нужна, у имени не должно быть записей CNAME и AAAA).
-                    </p>
-                    <div style={{ overflowX: "auto" }}>
-                      <table className="small" style={{ width: "100%" }}>
-                        <tbody>
-                          <RecordRow rec={view.records.a} />
-                          <RecordRow rec={view.records.txt} />
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
-              </details>
-              <div className="row">
-                <button className="btn primary" disabled={busy !== null || !owner} onClick={() => void run("check", () => api.checkBlog())}>
-                  {busy === "check" ? "Проверяем запись…" : "Проверить запись"}
-                </button>
-                <span className="small muted">
-                  {view.dns.checked_at ? `Проверено: ${fmtDate(view.dns.checked_at)}` : "Еще не проверяли"}
-                </span>
-              </div>
-              <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-                <li>
-                  Подтверждение, что домен ваш:{" "}
-                  {view.ownership.verified ? (
-                    <Badge tone="ok">подтверждено {fmtDate(view.ownership.verified_at)}</Badge>
-                  ) : view.dns.checked_at ? (
-                    <Badge tone="warn">нужная запись не найдена</Badge>
-                  ) : (
-                    <Badge plain>нет данных</Badge>
-                  )}
-                </li>
-                <li>
-                  Адрес блога:{" "}
-                  {view.dns.status === "ok" ? <Badge tone="ok">в порядке</Badge> : view.dns.status === "problem" ? <Badge tone="crit">есть замечания</Badge> : <Badge plain>нет данных</Badge>}
-                </li>
-              </ul>
-              {view.dns.checked_at && view.dns.status === null && (
-                <Banner kind="warn">Проверка не получила ответа. Это не значит, что записи неверны: повторите через пару минут. Изменения доходят от нескольких минут до суток.</Banner>
-              )}
-              {view.dns.problems.map((p) => (
-                <Banner key={p} kind="warn">{PROBLEM[p] ?? `Замечание по записям домена (код: ${p}).`}</Banner>
-              ))}
-              {view.state === "ready" && (
-                <Banner kind="info">
-                  Домен подтвержден. Страницы блога по адресу https://{view.host}/ выкладываем мы, по мере выхода согласованных вами статей; отдельных действий от вас не нужно. Добавьте на основной сайт ссылку «Блог».
-                </Banner>
-              )}
-            </div>
+            <DnsSteps view={view} access={access} owner={owner} busy={busy} onCheck={() => void run("check", () => api.checkBlog())} />
           )}
 
           {view.state === "disabled" && <Banner kind="info">Блог выключен: имя поддомена освобождено, подтверждение домена снято. Чтобы подключить блог снова, сохраните настройки и подтвердите домен заново.</Banner>}

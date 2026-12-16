@@ -58,7 +58,7 @@ function googleSteps(me: Me): SetupStep[] {
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "По желанию: подключите Google" };
-    if (right === false) return { ...base, state: "todo", note: "Доступ к этому сервису не выдан: подключите Google заново и отметьте это право" };
+    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан: подключите Google заново и отметьте ${offers.gsc && offers.ga4 ? "оба права" : "это право"}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
     return chosen ? { ...base, state: "done", note: chosenNote } : { ...base, state: "todo", note: "Выберите в мастере подключения" };

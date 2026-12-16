@@ -93,12 +93,12 @@ function TopicTable({ topics, owner, act, label }: { topics: StrategyTopic[]; ow
       <table className="t" aria-label={label}>
         <thead>
           <tr>
-            <th>Запрос и намерение</th>
-            <th>Свой актив</th>
-            <th>Ближайшая своя страница</th>
-            <th>Спрос</th>
-            <th>Решение</th>
-            <th>Приоритет и почему</th>
+            <th>Что ищут люди и зачем</th>
+            <th>Чем статья будет полезна</th>
+            <th>Похожая страница на вашем сайте</th>
+            <th>Сколько ищут</th>
+            <th>Что предлагаем</th>
+            <th>Насколько важно и почему</th>
             <th />
           </tr>
         </thead>
@@ -185,6 +185,9 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
               {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
               {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
             </p>
+            <p className="small muted">
+              Это темы статей на ближайший месяц. Проверьте, что они про ваши услуги: лишнюю тему можно убрать кнопкой «Отклонить» в конце строки, остальное согласуйте кнопкой под таблицей. Каждую статью вы увидите в разделе «Статьи» и решите сами: без вашего согласия ничего не публикуется. На телефоне таблицу можно листать вбок.
+            </p>
             <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" />
           </>
         )}
@@ -206,7 +209,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
       </section>
       <details className="card">
         <summary>
-          Все темы по кластерам ({r.topics.length})
+          Все темы по группам ({r.topics.length})
           {r.pages.status !== "ok" && <span className="muted"> · список страниц сайта {r.pages.status === "partial" ? "неполный" : "не получен"}</span>}
         </summary>
         <div className="stack" style={{ marginTop: 12 }}>

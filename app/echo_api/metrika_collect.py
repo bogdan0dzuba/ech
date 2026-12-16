@@ -146,6 +146,9 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
     except ApiError as e:
         if e.code != "bad_response":
             raise
+    if robots_free is not None and values[0] is not None and robots_free > values[0]:
+        robots_free = None  # без роботов больше, чем всех: ответ противоречив, этого числа не показываем
+        log.info("метрика: визитов без роботов больше всех визитов, число отброшено")
     if robots_free is None:
         log.info("метрика: визитов без роботов нет (фильтр не принят или Метрика не дала число)")
     return {"visits": values[0], "visits_no_robots": robots_free, "leads": leads,

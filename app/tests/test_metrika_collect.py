@@ -764,6 +764,21 @@ def test_slow_client_stops_between_requests_at_the_limit_and_keeps_old_numbers(d
     assert view(db, cid)["status"] == "error" and view(db, cid)["reason"] == "timeout"
 
 
+@pytest.mark.parametrize("limit,calls", [(50, 1), (150, 2), (250, 3)])
+def test_every_request_of_one_run_checks_the_client_time_first(db, gw, world, limit, calls):
+    """Каждый из четырех запросов (счетчик, цели, отчет, визиты без роботов) начинается только если время клиента не
+    вышло: при пределе 50, 150 и 250 секунд (запрос «занимает» 100) прогон останавливается перед вторым, третьим и
+    четвертым запросом."""
+    from echo_api import collect_budget as cb
+
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], visits=10, reaches={1: 1})
+    clock = SlowClock()
+    slow_world(world, clock, 100)
+    out = metrika_collect.collect_client(session_factory(), gw, world.api(), cid, cb.Budget(limit, clock=clock))
+    assert out == "client_timeout" and len(world.calls) == calls
+
+
 def test_run_gives_every_client_its_own_limit_and_keeps_going(db, gw, world, monkeypatch):
     from echo_api import collect_budget as cb
 

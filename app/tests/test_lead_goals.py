@@ -1,4 +1,4 @@
-"""Цели Метрики как заявки (Issue #603, B14.7, решение 134 предв.): выбор клиента, сброс при смене счетчика, показ."""
+"""Цели Метрики как заявки (Issue #603, B14.7, решение 137 предв.): выбор клиента, сброс при смене счетчика, показ."""
 import threading
 from datetime import timedelta
 
@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select
-from test_metrika_collect import World, collect, items, shown, view
+from test_metrika_collect import World, collect, items, row, shown, view
 
 from echo_api import lead_goals, numbers_summary
 from echo_api import site_health as sh
@@ -268,7 +268,7 @@ def test_collect_during_choice_change_cannot_leave_old_leads_visible(db, gw, web
 
 
 def test_not_chosen_text_and_legacy_goal_reaches_row(db, web, world):
-    """Строка старого вида (сумма всех целей, до решения 134) читается без ошибки, но суммой не показывается."""
+    """Строка старого вида (сумма всех целей, до решения 137) читается без ошибки, но суммой не показывается."""
     cid = setup_client(db, web, world)
     site = site_of(db, cid)
     got = now()
@@ -332,3 +332,58 @@ def test_me_does_not_show_choice_made_for_another_counter(web, db, world):
     site.lead_goals_counter = 444  # колонки остались от прежнего счетчика (ручная правка, откат релиза)
     db.commit()
     assert web.get("/api/me").json()["site"]["lead_goal_ids"] == []
+
+
+def test_more_visits_without_robots_than_all_visits_is_dropped_by_collector_and_refused_by_record(db, gw, web, world):
+    cid = setup_client(db, web, world)
+    world.counters[555]["human"] = 400  # без роботов больше, чем всех (300): ответ противоречив
+    assert collect(gw, world, cid) == "ok"
+    assert row(db, cid).data["visits_no_robots"] is None and row(db, cid).data["visits"] == 300
+    got = now()
+    with pytest.raises(sh.MetricError):
+        sh.record(db, cid, "goals", "555", {"visits": 10, "visits_no_robots": 11},
+                  period_from=got - timedelta(days=31), period_to=got - timedelta(days=4))
+
+
+def test_baseline_capture_of_goals_has_no_legacy_key_and_no_hidden_leads(db, web, world):
+    cid = setup_client(db, web, world)
+    site = site_of(db, cid)
+    got = now()
+    db.execute(sh.SiteMetric.__table__.insert().values(
+        client_id=cid, source="goals", subject="555", status="ok", data={"visits": 480, "goal_reaches": 9},
+        period_from=got - timedelta(days=31), period_to=got - timedelta(days=4), fetched_at=got, attempted_at=got))
+    db.commit()
+    # строка старого вида: сумма всех целей в срез не идет, ошибки нет
+    assert sh.goals_for_capture(site, {"visits": 480, "goal_reaches": 9}) == {"visits": 480, "leads": None}
+    # заявки по тому же набору целей: идут вместе с отпечатком набора
+    lead_goals.save(site, [1, 2])
+    fp = lead_goals.fingerprint([1, 2])
+    data = {"visits": 5, "visits_no_robots": 4, "leads": 3, "leads_set": fp}
+    assert sh.goals_for_capture(site, data) == data
+    # число посчитано по другому набору: кабинет его скрывает, срез не копирует
+    other = dict(data, leads_set=fp + 1)
+    assert sh.goals_for_capture(site, other) == {"visits": 5, "visits_no_robots": 4, "leads": None}
+    lead_goals.save(site, [])
+    assert sh.goals_for_capture(site, data) == {"visits": 5, "visits_no_robots": 4, "leads": None}
+
+
+def test_choose_locks_the_site_row_before_writing(web, db, world):
+    from sqlalchemy import event
+
+    from echo_api.database import session_factory
+
+    setup_client(db, web, world)
+    seen = []
+
+    def spy(conn, cursor, statement, *a):
+        seen.append(statement)
+
+    engine = session_factory().kw["bind"]
+    event.listen(engine, "before_cursor_execute", spy)
+    try:
+        assert choose(web, "555", [1]).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", spy)
+    locks = [i for i, st in enumerate(seen) if "FROM site " in st and "FOR UPDATE" in st]
+    writes = [i for i, st in enumerate(seen) if st.lstrip().upper().startswith("UPDATE SITE ")]
+    assert locks and writes and locks[0] < writes[0]  # строка сайта заблокирована до записи выбора

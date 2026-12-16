@@ -4,6 +4,8 @@
 Ошибки одной формы {"error": код}.
 Токены и тела ответов Яндекса в ответы и журналы не попадают; номера целей в журнал не идут.
 """
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
@@ -21,7 +23,8 @@ router = APIRouter(prefix="/api/site/lead-goals")
 
 
 class ChooseBody(BaseModel):
-    counter_id: StrictInt | StrictStr  # счетчик, для которого выбраны цели (его показал список): защита от гонки
+    # счетчик, для которого выбраны цели (его показал список): защита от смены счетчика, пока шел выбор
+    counter_id: StrictInt | Annotated[StrictStr, Field(max_length=20)]
     goal_ids: list[StrictInt | StrictStr] = Field(max_length=2 * lead_goals.MAX_CHOSEN)
 
 

@@ -186,7 +186,7 @@ const LEAD_GOALS_ERRORS: Record<string, string> = {
   counter_not_selected: "Сначала выберите счетчик Метрики в «Подключениях».",
   bad_goals: "Отмечено слишком много целей или список целей испорчен. Обновите страницу.",
   site_changed: "Счетчик или сайт изменились, пока вы выбирали. Обновите список целей и отметьте заново.",
-  rate_limited: "Список целей запрашивали несколько секунд назад. Подождите 15 секунд и повторите.",
+  rate_limited: "Яндекс запрашивали несколько секунд назад (список целей или поиск счетчиков). Подождите 15 секунд и повторите.",
 };
 export function leadGoalsErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(LEAD_GOALS_ERRORS, e.code)) return LEAD_GOALS_ERRORS[e.code];

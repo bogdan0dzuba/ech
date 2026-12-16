@@ -79,7 +79,7 @@ SOURCES = {
             # счетчике Лиды решает, нужна ли вторая строка; None = Метрика не приняла фильтр или не дала число
             ("visits_no_robots", "Визиты на сайт без роботов (все источники трафика)", "шт.", True, 0, 10**12),
             ("visits", "Визиты на сайт с роботами (все источники трафика)", "шт.", True, 0, 10**12),
-            # заявки: достижения целей, которые клиент отметил заявками (Issue #603, B14.7, решение 134 предв.)
+            # заявки: достижения целей, которые клиент отметил заявками (Issue #603, B14.7, решение 137 предв.)
             ("leads", "Заявки (достижения целей, отмеченных заявками)", "шт.", True, 0, 10**12),
             # служебный отпечаток набора целей, по которому посчитаны заявки (lead_goals.fingerprint): в ответ не идет
             ("leads_set", "Набор целей-заявок (служебный)", "", True, 0, 2**32),
@@ -126,9 +126,10 @@ SOURCES = {
 }
 # показатели, которые в ответ кабинета не идут (служебные), и прежние ключи, которые читаются, но не показываются
 INTERNAL_METRICS = {"goals": frozenset({"leads_set"})}
-LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма достижений ВСЕХ целей до решения 134: это не заявки
+LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма достижений ВСЕХ целей до решения 137: это не заявки
 LEADS_NOT_CHOSEN = "Цели заявок не выбраны"
-LEADS_NO_DATA = "Нет данных по выбранным целям. Если вы недавно меняли цели, число появится после ближайшего сбора"
+LEADS_NO_DATA = ("Нет данных по выбранным целям. Если вы недавно меняли цели, число появится после ближайшего сбора; "
+                 "если цель удалили в Метрике, выберите цели заново в «Настройках»")
 MAX_ERROR = 32
 # Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
 # кусок токена, кода подтверждения, секрета приложения) превращается в «error».
@@ -236,6 +237,10 @@ def _check_consistency(source: str, c: dict) -> None:
             raise MetricError("inconsistent")
         if pages is not None and found is not None and pages < found:
             raise MetricError("inconsistent")
+    if source == "goals":
+        humans, visits = num("visits_no_robots"), num("visits")
+        if humans is not None and visits is not None and humans > visits:
+            raise MetricError("inconsistent")  # без роботов визитов не больше, чем всех
     if source in ("search", "google_search"):
         shows, clicks, pos = num("impressions"), num("clicks"), num("avg_position")
         if shows is not None and clicks is not None and clicks > shows:
@@ -568,6 +573,18 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
         row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
     return _source(key, title, origin, "stale" if old else "ok", **common,
                    note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
+
+
+def goals_for_capture(site: Site, data: dict) -> dict:
+    """Числа источника goals для исходного среза (решение 85): без прежнего goal_reaches и без заявок, которых кабинет
+    не показывает (цели не выбраны или число посчитано по другому набору). Заявки вместе с отпечатком набора целей
+    остаются, чтобы «до» и «после» сравнивались только при том же наборе."""
+    stored = {k: v for k, v in (data or {}).items() if k not in LEGACY_METRICS["goals"]}
+    shown, _ = _lead_numbers(site, stored)
+    if shown.get("leads") is None:
+        shown.pop("leads_set", None)
+        shown["leads"] = None
+    return {k: v for k, v in shown.items() if v is not None or k == "leads"}
 
 
 def _lead_numbers(site: Site, data: dict) -> tuple[dict, dict]:

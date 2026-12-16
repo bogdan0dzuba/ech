@@ -117,7 +117,7 @@ jobs:
           docker rm "$cid" >/dev/null
           shellcheck -S warning ops/test-caddy-log.sh
           CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-log.sh
-      - name: Предел размера тела запроса к API на настоящем Caddy (A2-02, решение 136)
+      - name: Предел размера тела запроса к API на настоящем Caddy (A2-02, решение 135)
         run: |
           shellcheck -S warning ops/test-caddy-body.sh
           CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-body.sh

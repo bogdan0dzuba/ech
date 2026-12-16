@@ -161,28 +161,32 @@ def check(
         _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     view = _save(db, site, url, host_id, host_id, result)
-    # Подтверждение не значит, что данные читаются: сборщик читает сайт другим вызовом (решение 132). Кнопка делает тот
-    # же
-    # вызов и запоминает отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора.
+    # Кнопка делает два первых чтения сборщика (права по списку сайтов, затем сводка сайта, решение 132) и запоминает
+    # отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора. Поиск и диагностику
+    # читает только суточный сбор.
     view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
     return view
 
 
 def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str) -> str:
-    """Тот же вызов, что в сборщике (`webmaster_collect.rights`): список сайтов, право hostinfo, в аккаунте клиента
-    ничего не создает. ok: Яндекс отдал сайт, подтвержден; refused: отказ (403, сайта нет или подтверждение отрицает),
-    он записан в источники Вебмастера, и кабинет покажет «нет доступа к данным»; unknown: Яндекс не ответил, формат не
-    тот, лимит или отвергнутый токен (токен решает ежедневная проверка): ничего не пишем, прежнее состояние остается."""
+    """Два первых чтения сборщика: проверка прав по списку сайтов (`webmaster_collect.rights`) и сводка сайта
+    (`webmaster_summary`, первое чтение источника indexing). Право hostinfo, в аккаунте клиента ничего не создается.
+    ok: список подтверждает сайт и Яндекс отдал сводку (остальные источники, поиск и диагностику, читает только суточный
+    сбор); refused: отказ (403, сайта нет в Вебмастере, список отрицает подтверждение), он записан в источники
+    Вебмастера, и кабинет покажет «нет доступа к данным»; unknown: Яндекс не ответил, формат не тот, лимит или
+    отвергнутый токен (токен решает ежедневная проверка): ничего не пишем, прежнее состояние остается."""
     try:
         verified = api.webmaster_host_verified(token, host_id)
+        if verified is None:
+            return "unknown"
+        if verified:
+            api.webmaster_summary(token, host_id)
     except ApiError as e:
         code = _READ_REFUSED.get(e.code)
         if code is None:
             return "unknown"
         _remember_refusal(db, site, host_id, code)
         return "refused"
-    if verified is None:
-        return "unknown"
     if not verified:
         _remember_refusal(db, site, host_id, "forbidden")
         return "refused"

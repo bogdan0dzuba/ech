@@ -100,9 +100,11 @@ def _sitemap_address(value):
 class ApiError(RuntimeError):
     """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов.
     retry_after: секунд до повтора, только у rate_limited.
-    detail: у отказа 403 вызова Вебмастера (forbidden) короткая метка для диагностики, только строчные буквы и «_» до
-    24 знаков: настоящий код ошибки Яндекса из белого списка (access_forbidden) или nocode, у вызова номера пользователя
-    с приставкой u_. Тела ответов и значения в нее не попадают; сборщик выводит ее счетчиком в итог (Issue #758)."""
+    detail: закрытая подробность для диагностики, без тел ответов и значений; None, если подробности нет. Два вида:
+    у Метрики http_bad_request, http_other, shape (Issue #759); у отказа 403 вызова Вебмастера (forbidden) метка кода
+    ошибки Яндекса из белого списка, строчными буквами и «_» до 24 знаков (access_forbidden, nocode без кода, у вызова
+    номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
+    в итог (ClientRun._detail)."""
 
     def __init__(self, code, retry_after=None, detail=None):
         super().__init__(code)
@@ -425,7 +427,11 @@ class YandexApi:
         status, data = self.request("GET", url, self._auth(token))
         if 200 <= status < 300:
             return data
-        raise ApiError({401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status, "bad_response"))
+        known = {401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status)
+        if known is not None:
+            raise ApiError(known)
+        # 400 (Метрика не приняла сам запрос) и прочие 4xx различаются только в диагностике (Issue #759)
+        raise ApiError("bad_response", detail="http_bad_request" if status == 400 else "http_other")
 
     def metrika_counter(self, token, counter_id):
         """GET /management/v1/counter/{id}: {"id", "name", "site"} счетчика клиента. Чужой или удаленный: not_found
@@ -510,7 +516,7 @@ class YandexApi:
         return {"values": clean, "sampled": data.get("sampled") is True}
 
     def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
-                      limit=METRIKA_TABLE_LIMIT):
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True):
         """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
@@ -541,6 +547,12 @@ class YandexApi:
         params = {"ids": cid, "dimensions": ",".join(dimensions), "metrics": ",".join(metrics),
                   "date1": date_from.isoformat(), "date2": date_to.isoformat(), "accuracy": "full",
                   "offset": offset, "limit": limit}
+        if include_undefined:
+            # по справочнику API отчетов Метрики параметр включает строки с неопределенным значением ПЕРВОЙ группировки
+            # (визит без ссылающейся страницы: ее вызывающий ставит первой); без него таких строк в ответе нет, а итог
+            # отчета их содержит, и сумма строк не сходится с итогом (Issue #759). Живой проверки нет: подтвердит
+            # `echo-ctl numbers` после выката
+            params["include_undefined"] = "true"
         if filters is not None:
             params["filters"] = filters
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
@@ -561,7 +573,7 @@ class YandexApi:
                 rows.append({"dims": [_metrika_dim(d) for d in dims],
                              "values": _metrika_numbers(r["metrics"], len(metrics))})
         except (KeyError, TypeError, ValueError, AttributeError):
-            raise ApiError("bad_response") from None
+            raise ApiError("bad_response", detail="shape") from None  # форма ответа не та (Issue #759)
         return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
 
     def metrika_daily(self, token, counter_id, metrics, date_from, date_to, filters=None):

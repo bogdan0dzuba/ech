@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import Client, Connection, Site, SiteMetric, SiteTrafficDay, SiteTrafficState, WmSync, now
@@ -103,10 +104,11 @@ def _connection(conn: Connection | None) -> dict:
 def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> tuple[str, str, str]:
     """Признаки разреза по источнику визита (Issue #613) без значений, для живой сверки на счетчике Лиды:
     sources= ok (сумма визитов разреза за окно источника goals равна его визитам без роботов: группировки не теряют
-    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error (последний сбор
-    разреза не удался), - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из
-    справочника), engines (переходы из поиска без ссылающегося домена), both; ai_ads= yes (были рекламные переходы с
-    домена нейросети: ссылки ChatGPT с utm_source могут попадать в «Рекламу»), no, -."""
+    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error:<код>
+    (последний сбор разреза не удался; код: подробность из traffic_sources.DETAILS, иначе код сбоя из ERROR_CODES),
+    - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из справочника), engines
+    (переходы из поиска без ссылающегося домена), both; ai_ads= yes (были рекламные переходы с домена нейросети:
+    ссылки ChatGPT с utm_source могут попадать в «Рекламу»), no, -."""
     state = db.get(SiteTrafficState, client_id)
     subject = sh.subject_of("goals", site) if site is not None else None
     if state is None or subject is None or state.subject != subject:
@@ -115,7 +117,9 @@ def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | 
         (state.unknown_sources > 0, state.unknown_engines > 0)]
     ai_ads = "yes" if state.ai_ads > 0 else "no"
     if state.status != "ok":
-        return "error", unknown, ai_ads
+        # причина сбоя из закрытого списка (подробность, иначе основной код): без значений и текстов (Issue #759)
+        code, detail = ts.unpack(state.error)
+        return "error:" + (detail or code or "error"), unknown, ai_ads
     data = (row.data if row is not None and row.subject == subject else None) or {}
     humans = data.get("visits_no_robots") if isinstance(data, dict) else None
     if humans is None or row.period_from is None or row.period_to is None:

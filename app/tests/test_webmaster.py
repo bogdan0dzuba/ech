@@ -341,7 +341,8 @@ class FakeWebmaster:
         self.error = {}  # имя метода -> код ошибки ApiError
         self.already_added = False
         self.on_add = None
-        self.read_result = True  # ответ GET .../hosts/{id}/ (поле verified); ошибка: self.error["read"]
+        self.read_result = True  # ответ списка сайтов (verified нашего сайта); ошибка: self.error["read"]
+        # сводка сайта после списка (как первое чтение сборщика); ошибка: self.error["summary"]
 
     def _go(self, name, token):
         self.calls.append(name)
@@ -365,6 +366,10 @@ class FakeWebmaster:
     def webmaster_host_verified(self, token, host_id):
         self._go("read", token)
         return self.read_result
+
+    def webmaster_summary(self, token, host_id):
+        self._go("summary", token)
+        return {"searchable_pages": 5, "excluded_pages": 0}
 
     def webmaster_start_verification(self, token, host_id, method):
         self._go("start:" + method, token)
@@ -501,7 +506,7 @@ def test_check_reads_the_site_and_confirms(web, db, gw, fake):
     verified_site(web, db, fake)
     body = web.post("/api/site/webmaster/check", headers=H).json()
     assert body["state"] == "verified" and body["read"] == "ok"
-    assert fake.calls == ["get", "read"]  # подтверждение, затем то же чтение, что у сборщика
+    assert fake.calls == ["get", "read", "summary"]  # подтверждение, список сайтов, сводка: как первые чтения сборщика
     assert rights_of(web) == "ok" and refusals(db) == []
 
 
@@ -515,6 +520,35 @@ def test_check_read_refusal_is_remembered_like_the_collector_does(web, db, gw, f
     # отказ записан в три источника Вебмастера (как сборщик) и главнее подтверждения, пока его не снимет новая проверка
     assert refusals(db) == [(source, "error", code, HOST) for source in ("diagnostics", "indexing", "search")]
     assert rights_of(web) == ("needs_confirm" if code == "forbidden" else "host_missing")
+
+
+@pytest.mark.parametrize("failure, code", [(ApiError("forbidden", detail="access_forbidden"), "forbidden"),
+                                           (ApiError("host_not_found"), "not_found")])
+def test_check_summary_refusal_is_remembered_although_the_list_confirms(web, db, gw, fake, failure, code):
+    """Список подтверждает сайт, а сводку Яндекс не отдает (первое чтение сборщика): кнопка не обещает «читается»."""
+    verified_site(web, db, fake)
+    fake.error["summary"] = failure
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["state"] == "verified" and body["read"] == "refused"
+    assert fake.calls == ["get", "read", "summary"]
+    assert refusals(db) == [(source, "error", code, HOST) for source in ("diagnostics", "indexing", "search")]
+    assert rights_of(web) == ("needs_confirm" if code == "forbidden" else "host_missing")
+
+
+@pytest.mark.parametrize("failure", [ApiError("unavailable"), ApiError("rate_limited", 30), ApiError("token_rejected"),
+                                     ApiError("bad_response")])
+def test_check_summary_failure_other_than_refusal_writes_nothing(web, db, gw, fake, failure):
+    verified_site(web, db, fake)
+    fake.error["summary"] = failure
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "unknown"
+    assert refusals(db) == [] and rights_of(web) == "ok"
+
+
+def test_check_list_refusal_does_not_call_the_summary(web, db, gw, fake):
+    verified_site(web, db, fake)
+    fake.read_result = False
+    web.post("/api/site/webmaster/check", headers=H)
+    assert fake.calls == ["get", "read"]
 
 
 def test_check_verified_flag_false_is_a_refusal(web, db, gw, fake):

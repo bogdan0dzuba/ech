@@ -29,6 +29,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
         ok) printf '%s\n' "$OK_OUT" ;;
         crash) echo "Traceback: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; return 1 ;;
         leak) echo "postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; printf '%s\n' "$OK_OUT" ;;
+        srcerr) printf '%s\n' "$OK_OUT" "  metrika/goals: status=ok reason=- values=2/2 data=2026-12-15 period=2026-11-15..2026-12-14 attempt=2026-12-16T19:33Z result=ok robots=differ leads=not_chosen sources=error:totals_mismatch unknown=no ai_ads=no" ;;
         cyrillic) printf '%s\n' "$OK_OUT" "client 2: Секретное Имя" ;;
         url) printf '%s\n' "$OK_OUT" "  note: https://example.ru/page" ;;
         mail) printf '%s\n' "$OK_OUT" "  login ivan@example.ru" ;;
@@ -59,6 +60,9 @@ MODE=crash; try numbers_summary
 [[ "$(cat "$LOG")" != *TOPSECRET* && "$(cat "$LOG")" == *'postgresql+psycopg://***'* ]] || fail "журнал сервера: пароль базы или нет записи: $(cat "$LOG")"
 MODE=leak; : > "$LOG"; try numbers_summary
 [[ $rc -eq 0 && "$(cat "$T/e")" != *TOPSECRET* && "$(cat "$T/o")" != *TOPSECRET* && "$(cat "$LOG")" != *TOPSECRET* ]] || fail "пароль базы в сообщении успешной сводки"
+# 2a. причина сбоя разреза по источнику визита (Issue #759): sources=error:<код из закрытого списка> проходит белый список знаков целиком
+MODE=srcerr; try numbers_summary
+[[ $rc -eq 0 && "$(cat "$T/o")" == *'sources=error:totals_mismatch unknown=no ai_ads=no' ]] || fail "причина сбоя разреза не напечатана (rc=$rc): $(cat "$T/o" "$T/e")"
 # 3. недопустимый вывод не печатается ни частично: кириллица, адрес, почта, кавычки, не тот заголовок, пусто, слишком много, слишком длинная строка
 for m in cyrillic url mail quote nohead text empty big long; do
   MODE=$m; try numbers_summary

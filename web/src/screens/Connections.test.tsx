@@ -476,7 +476,7 @@ describe("шаг «Вебмастер» при неподтвержденных 
     expect(screen.queryByText(/Чаще всего|Права доступа/)).toBeNull();
     expect(screen.getByRole("button", { name: "Подключить Яндекс заново" })).toBeTruthy();
     // последний шаг: «Проверить права» читает сайт так же, как ежедневный сбор, результат на экране (Issue #758)
-    expect(screen.getByText(/кнопка читает сайт у Яндекса так же, как ежедневный сбор, и покажет результат на этом экране/)).toBeTruthy();
+    expect(screen.getByText(/кнопка проверит подтверждение сайта и прочитает сводку сайта у Яндекса, как начало ежедневного сбора/)).toBeTruthy();
     // общей желтой плашки рядом с этим выводом нет (один вывод)
     expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
     expect(screen.queryByText(/Проверить права можно кнопкой ниже/)).toBeNull();
@@ -520,12 +520,12 @@ describe("шаг «Вебмастер» при неподтвержденных 
     const check = vi.fn().mockResolvedValueOnce({ ...status, state: "verified", read: "refused" }).mockResolvedValueOnce({ ...status, state: "verified", read: "ok" });
     await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
-    expect(await screen.findByText(/сайт подтвержден, но Яндекс по-прежнему не дает читать его данные/)).toBeTruthy();
+    expect(await screen.findByText(/Яндекс снова отказал в чтении сайта/)).toBeTruthy();
     // сервер все еще говорит needs_confirm: плашка с шагами на месте
     expect(screen.getByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Проверить права" }));
-    expect(await screen.findByText(/сайт подтвержден, и Яндекс отдает его данные. Числа появятся при ближайшем ежедневном сборе/)).toBeTruthy();
-    expect(screen.queryByText(/по-прежнему не дает читать его данные/)).toBeNull();
+    expect(await screen.findByText(/сайт подтвержден, и Яндекс отдал сводку по сайту. Остальные числа соберет/)).toBeTruthy();
+    expect(screen.queryByText(/снова отказал в чтении сайта/)).toBeNull();
   });
 
   it("после «подтвержден» сервер дает права ok: плашка «не дает читать» уходит, итог остается", async () => {

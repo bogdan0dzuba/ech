@@ -238,17 +238,23 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
 
 def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
     """Видимое клиенту состояние согласованного плана (Issue #548): `waiting` (план согласован, архив для генерации
-    еще не выгружен) или `handed` (админ выгрузил архив именно этого плана, `handed_at`). Выгрузка пишется в журнал
-    платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту не показывается, наружу идет
-    только состояние и дата. Не согласован план или он другой версии: None."""
+    еще не выгружен) или `handed` (админ выгрузил архив именно этого плана, `handed_at` = дата последней такой
+    выгрузки). Выгрузка пишется в журнал платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту
+    не показывается, наружу идет только состояние и дата. None, когда передавать нечего или нельзя: план не согласован,
+    после согласования сменились адрес сайта или облачный бриф (нужна новая версия и согласование: об этом говорит
+    плашка устаревания), собственный клиент Echo AI (его статьи идут через публичный `content/`, выгрузки нет)."""
     if row.approved_sha is None or row.approved_sha != row.plan_sha:
         return None
-    rows = db.scalars(select(PlatformAuditLog).where(
-        PlatformAuditLog.action == "strategy.generation_export",
-        PlatformAuditLog.object_id == str(client_id)).order_by(PlatformAuditLog.created_at.desc()).limit(50)).all()
-    for r in rows:
-        if (r.detail or {}).get("plan_sha") == row.plan_sha:
-            return {"state": "handed", "handed_at": _iso(r.created_at)}
+    if approved_plan(db, client_id)["status"] != "ok":
+        return None
+    slug = db.scalar(select(Client.slug).where(Client.id == client_id))
+    if slug in brief_mod.PUBLIC_REPO_CLIENTS:
+        return None
+    last = db.scalar(select(PlatformAuditLog.created_at).where(
+        PlatformAuditLog.action == "strategy.generation_export", PlatformAuditLog.object_id == str(client_id),
+        PlatformAuditLog.detail["plan_sha"].as_string() == row.plan_sha).order_by(PlatformAuditLog.created_at.desc()).limit(1))
+    if last is not None:
+        return {"state": "handed", "handed_at": _iso(last)}
     return {"state": "waiting", "handed_at": None}
 
 

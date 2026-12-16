@@ -190,7 +190,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         )}
         {s.approved ? (
           <Banner kind="info">
-            <span data-generation={s.generation?.state ?? "waiting"}>
+            <span data-generation={s.generation?.state ?? "none"}>
               План версии {s.version} согласован {fmtDate(s.approved_at)}. {generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
             </span>
           </Banner>

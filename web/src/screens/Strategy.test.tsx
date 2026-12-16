@@ -144,6 +144,13 @@ describe("Стратегия продвижения", () => {
     expect((await screen.findByText(/План передан в подготовку статей/)).textContent).toMatch(/согласуете каждую перед выходом/);
   });
 
+  it("согласованный план без состояния передачи: только факт согласования, без обещаний", async () => {
+    const base = state();
+    show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: null } }) });
+    const note = await screen.findByText(/согласован 15\.12\.2026/);
+    expect(note.textContent).not.toMatch(/ждет передачи|передан|ничего не нужно/);
+  });
+
   it("нормализация: «передан» только по явному ответу, иначе ждет", () => {
     const raw = (g: unknown) => ({ ...state(), strategy: { ...state().strategy!, approved: true, generation: g } });
     expect(normalizeStrategy(raw({ state: "handed", handed_at: "2026-12-16T09:00:00Z" })).strategy?.generation?.state).toBe("handed");

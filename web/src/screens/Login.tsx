@@ -96,6 +96,9 @@ export default function Login() {
             )}
           </div>
           {error && <Banner kind="crit">{error}</Banner>}
+          {!error && state.status === "anon" && state.reason === "expired" && (
+            <Banner kind="warn">Сеанс закончился. Войдите снова. То, что вы не успели сохранить, не сохранилось.</Banner>
+          )}
           {startError && <Banner kind="crit">{startError}</Banner>}
           <label className="check-row">
             <input

@@ -9,9 +9,9 @@ beforeEach(() => {
 });
 
 describe("возврат после повторного входа (решение 112)", () => {
-  it("адрес только внутри админки, без чужих хостов и лишних знаков", () => {
-    for (const ok of ["/admin", "/admin/team", "/admin/team/", "/admin/ai-keys"]) expect(safeReturnPath(ok)).toBe(ok);
-    for (const bad of ["//evil.example/admin", "https://evil.example", "/admin/../etc", "/admin/team?x=1", "/admin/team#h", "/settings", "javascript:alert(1)", "/admin\\team", "/admin/" + "a".repeat(250), ""])
+  it("адрес только из экранов кабинета, без чужих хостов, строки запроса и лишних знаков", () => {
+    for (const ok of ["/admin", "/admin/team", "/admin/team/", "/admin/ai-keys", "/brief", "/settings", "/articles/42", "/guides/wordpress", "/connect"]) expect(safeReturnPath(ok)).toBe(ok);
+    for (const bad of ["//evil.example/admin", "https://evil.example", "/admin/../etc", "/admin/team?x=1", "/admin/team#h", "/login", "/auth/yandex", "/", "/api/me", "/briefcase", "/brief/../login", "javascript:alert(1)", "/admin\\team", "/admin/" + "a".repeat(250), ""])
       expect(safeReturnPath(bad)).toBeNull();
   });
 

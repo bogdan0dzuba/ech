@@ -1,4 +1,4 @@
-"""Роботы нейросетей: запись агрегатов, состояние службы, срок хранения и вид для кабинета (Issue #611, docs/AI-BOTS.md).
+"""Роботы нейросетей: запись агрегатов, состояние службы, срок хранения, вид для кабинета (Issue #611, docs/AI-BOTS.md).
 
 В базе только агрегаты без адресов и строк агента (ai_bot_visit) и одна строка состояния службы (ai_bot_collector).
 Срок хранения агрегатов 400 дней (решение 147 предв.): очищает прогон echo-audit-retention.
@@ -37,7 +37,7 @@ def known_paths(db: Session, pairs: set) -> dict:
 
 
 def save(db: Session, rows: dict, at: datetime) -> int:
-    """rows: (client_id, day, family, class, path, status) -> число; прибавляет к уже записанному. Возвращает число строк."""
+    """rows: (клиент, день, семейство, класс, путь, статус) -> число; прибавляет к записанному. Итог: число строк."""
     for (cid, day, family, cls, path, status), n in sorted(rows.items(), key=lambda kv: tuple(map(str, kv[0]))):
         stmt = insert(AiBotVisit).values(client_id=cid, day=day, family=family, bot_class=cls, path=path,
                                          verification=status, hits=n, updated_at=at)

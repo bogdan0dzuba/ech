@@ -13,7 +13,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 from test_strategy_api import client_of
 
-from echo_api import ai_bots, ai_bots_service, ai_bots_store, audit_retention
+from echo_api import ai_bots, ai_bots_service, audit_retention
 from echo_api.database import session_factory
 from echo_api.models import AiBotCollector, AiBotVisit, Client, ClientBlog, now
 
@@ -136,7 +136,8 @@ def test_parse_entry_304_head_port_nul_and_proxy():
 
 def test_verify_statuses():
     r = ranges(openai_gptbot=["203.0.113.0/24"])
-    gpt, meta, yandex = ai_bots.FAMILIES["GPTBot"], ai_bots.FAMILIES["Meta-ExternalAgent"], ai_bots.FAMILIES["YandexBot"]
+    f = ai_bots.FAMILIES
+    gpt, meta, yandex = f["GPTBot"], f["Meta-ExternalAgent"], f["YandexBot"]
     assert ai_bots.verify(gpt, GPT_IP, False, r, TS) == ai_bots.CONFIRMED
     assert ai_bots.verify(gpt, FAKE_IP, False, r, TS) == ai_bots.FAKE
     assert ai_bots.verify(gpt, "2001:db8::1", False, r, TS) == ai_bots.FAKE  # IPv6 вне опубликованных

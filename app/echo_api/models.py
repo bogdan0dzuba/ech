@@ -1716,8 +1716,7 @@ class AiProbeSpend(Base):
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
-<<<<<<< HEAD
-# Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 147 предв., docs/AI-BOTS.md). Только агрегаты:
+# Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 147 предв., docs/AI-BOTS.md). Агрегаты:
 # адреса и строки агента в базу не попадают. Пишет служба echo-ai-bots, кабинет читает по client_id. Срок 400 дней.
 AI_BOT_CLASS = "bot_class IN ('search', 'ai_training', 'ai_search', 'ai_user')"
 AI_BOT_STATUS = "verification IN ('confirmed', 'unconfirmed', 'no_ranges', 'fake')"
@@ -1742,7 +1741,7 @@ class AiBotVisit(Base):
 
 
 class AiBotCollector(Base):
-    """Состояние службы echo-ai-bots, одна строка (id = 1): без нее и при давней записи кабинет пишет «нет данных», а не 0.
+    """Состояние службы echo-ai-bots, одна строка (id = 1): без нее кабинет пишет «нет данных», а не 0.
     ranges: источник -> {ok, loaded_at, prefixes}; адресов роботов нет."""
     __tablename__ = "ai_bot_collector"
     __table_args__ = (CheckConstraint("id = 1", name="ck_ai_bot_collector_single"),)
@@ -1753,7 +1752,8 @@ class AiBotCollector(Base):
     received: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     dropped: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     unknown_host: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
-=======
+
+
 class ServicePlan(Base):
     """Справочник тарифов (Issue #601, B14.5, решение 145 предв., миграция 0054): сколько статей в месяц и на сколько
     месяцев. Это условия услуги, не цена: цен в кабинете клиента нет. Тариф не удаляется (active = false): на него
@@ -1809,4 +1809,3 @@ class ServicePackage(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     closed_at: Mapped[datetime | None] = _ts(nullable=True)
     closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
->>>>>>> origin/main

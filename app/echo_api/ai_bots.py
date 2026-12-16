@@ -31,7 +31,8 @@ CLASS_LABELS = {
 }
 # Статусы проверки адреса (Issue #611, пункт 1).
 CONFIRMED = "confirmed"  # адрес в опубликованных диапазонах издателя или обратная запись DNS подтверждена прямой
-UNCONFIRMED = "unconfirmed"  # проверить не удалось: диапазоны не загружены или устарели, DNS не ответил, запрос через посредника
+# проверить не удалось: диапазоны не загружены или устарели, DNS не ответил, запрос через посредника
+UNCONFIRMED = "unconfirmed"
 NO_RANGES = "no_ranges"  # издатель не публикует ни диапазонов, ни способа проверки
 FAKE = "fake"  # диапазоны загружены свежими (или DNS ответил), а адрес им не принадлежит: строка агента подделана
 STATUSES = (CONFIRMED, UNCONFIRMED, NO_RANGES, FAKE)
@@ -44,8 +45,8 @@ STATUS_LABELS = {
 
 # Опубликованные диапазоны (формат Google: {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}).
 # Адреса сверены 16.12.2026 по справкам издателей через вторичный источник: сами страницы недоступны из среды агента.
-# Устаревший или неверный адрес не ломает подсчет: робот этого источника получает «не подтвержден», сбой загрузки виден в
-# состоянии службы (ai_bot_collector.ranges) и в журнале службы.
+# Устаревший или неверный адрес не ломает подсчет: робот этого источника получает «не подтвержден», сбой загрузки
+# виден в состоянии службы (ai_bot_collector.ranges) и в журнале службы.
 SOURCES = {
     "google": "https://developers.google.com/static/crawling/ipranges/common-crawlers.json",
     "bing": "https://www.bing.com/toolbox/bingbot.json",
@@ -74,7 +75,8 @@ class Bot:
     publisher: str = ""
 
 
-# Порядок важен: первое совпадение. Названия семейств не пересекаются по подстроке (Claude-SearchBot не содержит ClaudeBot).
+# Порядок важен: первое совпадение. Названия семейств не пересекаются по подстроке
+# (Claude-SearchBot не содержит ClaudeBot).
 CATALOG: tuple[Bot, ...] = (
     Bot("ChatGPT-User", ("chatgpt-user",), "ai_user", source="openai_user", publisher="OpenAI"),
     Bot("OAI-SearchBot", ("oai-searchbot",), "ai_search", source="openai_search", publisher="OpenAI"),

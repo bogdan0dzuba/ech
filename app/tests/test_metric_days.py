@@ -419,3 +419,46 @@ def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatc
     assert token_health.main() == 0 and order[-1] == "d" and sent == []  # лимит сервиса не сбой: завтра заново
     monkeypatch.setattr(md, "run", lambda *a, **k: Counter(client_failed=1))
     assert token_health.main() == 1 and len(sent) == 1
+
+
+class FakeGoogleDays:
+    def __init__(self):
+        self.calls = []
+        self.reject_once = False
+
+    def _hit(self, kind, token, first, last):
+        self.calls.append((kind, token, first, last))
+        if self.reject_once:
+            self.reject_once = False
+            raise ga.ApiError("token_rejected")
+
+    def gsc_daily(self, token, site_url, first, last):
+        self._hit("gsc", token, first, last)
+        return {first: {"impressions": 20, "clicks": 2, "ctr": 0.1, "avg_position": 3.0}}
+
+    def gsc_generative_daily(self, token, site_url, first, last):
+        self._hit("gen", token, first, last)
+        raise ga.ApiError("unavailable")  # разрез по дате генеративного поиска не принят: чисел нет, остальное идет
+
+    def ga4_daily(self, token, prop, first, last):
+        self._hit("ga4", token, first, last)
+        return {last: {"sessions": 9, "users": 8}}
+
+
+def test_google_days_backfill_with_one_token_refresh_and_failed_source_isolated(web, db, gw, genv, ggw):  # noqa: F811
+    sign_in(web)
+    connect(web, None, ggw)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url="sc-domain:example.ru",
+                ga4_property_id="111"))
+    db.commit()
+    api = FakeGoogleDays()
+    api.reject_once = True
+    counts = md.collect_client(session_factory(), cid, None, (ggw, api), Budget(60))
+    assert counts["ok"] == 2 and counts["error_unavailable"] == 1 and ggw.refreshed == 1
+    gsc = days_rows(db, cid, "google_search")
+    assert len(gsc) == md.DEPTH_DAYS and sum(1 for r in gsc.values() if r.data) == 1
+    assert {r.origin for r in gsc.values()} == {"backfilled"}
+    assert days_rows(db, cid, "google_genai") == {}
+    assert days_rows(db, cid, "google_traffic")[today() - timedelta(days=1)].data == {"sessions": 9, "users": 8}
+    assert all(c[1] != "ya29.G-ACCESS-SECRET" for c in api.calls[1:])  # после 401 новый токен

@@ -1,0 +1,53 @@
+name: Ворота приемки
+# Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8. Ставит на head SHA PR проверку «Приемка» (check run): зеленая,
+# когда на этом SHA набраны вердикты приемки по уровню (scripts/review_gate.py). Сам ничего не сливает.
+#
+# Безопасность запуска:
+# - События workflow_run и issue_comment выполняют определение workflow из main, а не из PR: PR не может переписать ворота
+#   (pull_request_target не используется, его запрещает scripts/check_workflow_secrets.py).
+# - Код PR не скачивается и не выполняется: скрипт берется из main (checkout ветки по умолчанию), данные PR только из API.
+# - Текст комментария и имя ветки в командную строку и в скрипт не подставляются: из события берутся только номер PR и SHA.
+# - Секретов нет, только GITHUB_TOKEN с правами на чтение комментариев и запись проверки.
+on:
+  # CI PR завершен: на новый head ставится проверка (до этого у head ее нет, обязательная проверка в ожидании)
+  workflow_run:
+    workflows: ["Проверка приложения"]
+    types: [completed]
+  # Вердикт, правка или удаление комментария: пересчет
+  issue_comment:
+    types: [created, edited, deleted]
+  # Ручной пересчет одного PR или всех открытых (пустой вход)
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Номер PR (пусто: все открытые PR в main)'
+        required: false
+        default: ''
+permissions: {}
+# Один расчет на PR за раз, ожидающий заменяется новым (каждый расчет читает состояние заново, поэтому потеря
+# промежуточного запуска безопасна). Без отмены идущего: запись результата не прерывается.
+concurrency:
+  group: review-gate-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || github.event.inputs.pr || 'all' }}
+  cancel-in-progress: false
+jobs:
+  gate:
+    name: Ворота приемки (расчет)
+    # комментарий только к PR; от CI только запусков PR (запуски main ворота не касаются)
+    if: ${{ (github.event_name != 'issue_comment' || github.event.issue.pull_request) && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Расчет и запись проверки «Приемка»
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_PR: ${{ github.event.inputs.pr }}
+        run: python3 -I scripts/review_gate.py

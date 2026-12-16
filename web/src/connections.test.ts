@@ -48,7 +48,7 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it.each([
-    ["needs_confirm", "action_required", /Нужно подтвердить права на сайт в Вебмастере/],
+    ["needs_confirm", "action_required", /Нет доступа к данным сайта в Вебмастере/],
     ["host_missing", "action_required", /нет в Вебмастере/],
     ["checking", "in_progress", /проверяет права/],
     ["unavailable", "no_data", /не ответил/],

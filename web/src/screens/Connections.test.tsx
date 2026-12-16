@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, Connection, DiscoverResponse, Me, SiteInput } from "../api/types";
+import { ApiRequestError, type Api, type Connection, type DiscoverResponse, type Me, type SiteInput } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Connect from "./Connect";
 
@@ -177,7 +177,7 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     expect(card("webmaster").getAttribute("data-state")).toBe("action_required");
     expect(within(card("webmaster")).queryByText("Подключено")).toBeNull();
-    expect(within(card("webmaster")).getByText(/Нужно подтвердить права на сайт в Вебмастере/)).toBeTruthy();
+    expect(within(card("webmaster")).getByText(/Нет доступа к данным сайта в Вебмастере/)).toBeTruthy();
     expect(within(card("webmaster")).getByRole("link", { name: "Исправить" }).getAttribute("href")).toBe("/connect?step=webmaster&guided=1");
     expect(screen.getByText("Нужно действие: 1")).toBeTruthy();
     expect(card("webmaster").classList.contains("is-open")).toBe(true); // первый с проблемой
@@ -461,19 +461,59 @@ describe("шаг «Вебмастер» при неподтвержденных 
   beforeEach(() => window.localStorage.clear());
   const wm = { ...site, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
 
-  it("плашка и кнопка «Проверить права» есть, даже если в списке Яндекса сайт отмечен подтвержденным", async () => {
-    const status = { site: "https://ventprom.example", host_id: "https:ventprom.example:443", host_url: "https://ventprom.example", host_mismatch: false, state: "failed", method: null, fail_reason: null, fail_text: null, checked_at: null, instructions: null };
-    const check = vi.fn().mockResolvedValue({ ...status, state: "verified" });
-    await show({ ...baseMe, site: { ...wm, webmaster_rights: "needs_confirm" } }, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
-    expect(await screen.findByText(/Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта\. Проверить права можно кнопкой ниже/)).toBeTruthy();
+  const status = { site: "https://ventprom.example", host_id: "https:ventprom.example:443", host_url: "https://ventprom.example", host_mismatch: false, state: null, method: null, fail_reason: null, fail_text: null, checked_at: null, instructions: null };
+  const refused = { ...baseMe, site: { ...wm, webmaster_rights: "needs_confirm" as const } };
+
+  it("сайт подтвержден, а Яндекс не дает читать данные: один вывод, шаги, без противоречащих плашек", async () => {
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: vi.fn() });
+    expect(await screen.findByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
+    expect(screen.getByText(/«Настройки» и откройте «Права доступа»/)).toBeTruthy();
+    expect(screen.getByText(/владелец или у него полный доступ/)).toBeTruthy();
+    // синей плашки «подтвержден» и «Нет данных» рядом нет
+    expect(screen.queryByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeNull();
+    expect(await screen.findByText("Еще не проверяли")).toBeTruthy();
+    expect(screen.queryByText("Нет данных")).toBeNull();
+    // главное действие «Проверить права», «Сохранить» (в мастере «Дальше») второстепенное
+    expect((await screen.findByRole("button", { name: "Проверить права" })).className).toContain("primary");
+    expect(screen.getByRole("button", { name: "Сохранить" }).className).not.toContain("primary");
+  });
+
+  it("«Проверить права»: Яндекс снова отказал, результат на экране словами про права доступа", async () => {
+    const check = vi.fn().mockRejectedValue(new ApiRequestError("webmaster_forbidden", 403));
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(await screen.findByText(/Проверили только что: Яндекс по-прежнему не дает читать данные сайта/)).toBeTruthy();
+    expect(screen.queryByText(/разрешение добавить сайт/)).toBeNull();
     expect(check).toHaveBeenCalledOnce();
+  });
+
+  it("«Проверить права»: Яндекс подтвердил, результат остается на экране после перечитывания", async () => {
+    const check = vi.fn().mockResolvedValue({ ...status, state: "verified" });
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(await screen.findByText(/Проверили только что: Яндекс подтвердил права на сайт/)).toBeTruthy();
+    expect(check).toHaveBeenCalledOnce();
+  });
+
+  it("список Яндекса не нашел сайт среди подтвержденных: плашка списка одна, без второго «нет доступа»", async () => {
+    const unverified = { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: false, suggested: true, fits: true, selected: false }] };
+    await show(refused, "/connect?step=webmaster", { discover: vi.fn().mockResolvedValue({ ...discover, webmaster: unverified }), webmasterStatus: vi.fn().mockResolvedValue(status) });
+    expect(await screen.findByText(/но он еще не подтвержден, поэтому читать данные мы не сможем/)).toBeTruthy();
+    expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
+  });
+
+  it("список сайтов не загрузился: кнопка «Проверить права» все равно есть", async () => {
+    await show(refused, "/connect?step=webmaster", { discover: vi.fn().mockRejectedValue(new Error("сбой")), webmasterStatus: vi.fn().mockResolvedValue(status) });
+    expect(await screen.findByRole("button", { name: "Проверить права" })).toBeTruthy();
+    expect(screen.getByText(/Нет доступа к данным сайта в Вебмастере/)).toBeTruthy();
   });
 
   it("права в порядке: лишней плашки и кнопки нет", async () => {
     await show({ ...baseMe, site: { ...wm, webmaster_rights: "ok" } }, "/connect?step=webmaster");
     await screen.findByText("Сайты в Вебмастере");
     expect(screen.queryByText(/Проверить права можно кнопкой ниже/)).toBeNull();
+    expect(screen.queryByText(/Яндекс не дает нам читать его данные/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Проверить права" })).toBeNull();
   });
 });

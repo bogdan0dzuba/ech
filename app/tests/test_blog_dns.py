@@ -372,7 +372,7 @@ def test_overlong_name_is_dns_error_not_crash():
     assert all(isinstance(x, d.DnsError) and x.code == "bad_name" for x in got.values())
 
 
-# ---- путь CNAME (Issue #497, решение 128) ----
+# ---- путь CNAME (Issue #497, решение 129) ----
 
 TARGET = d.cname_target(TOKEN)
 OTHER_TARGET = d.cname_target("c" * 32)

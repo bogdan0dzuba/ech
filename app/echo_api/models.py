@@ -326,11 +326,14 @@ class ClientBlog(Base):
     indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     verify_token: Mapped[str] = mapped_column(String(32))
     verified_at: Mapped[datetime | None] = _ts(nullable=True)
-    # путь подтверждения (txt или cname); пусто у подтвержденных до решения 128
+    # путь подтверждения (txt или cname); пусто у подтвержденных до решения 129
     verify_method: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    # ключ IndexNow этого имени (Issue #39, решение 128, миграция 0046): по протоколу публичный, файл {ключ}.txt лежит в
+    # корне блога; NULL = еще не выдан (выдает запись настроек и уведомитель). Смена имени блога меняет ключ.
+    indexnow_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -677,6 +680,37 @@ class WmSync(Base):
     attempted_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя попытка отправки: не чаще раза в сутки
     retry_after_at: Mapped[datetime | None] = _ts(nullable=True)  # до этого времени Яндекс просил не обращаться (429)
     updated_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
+
+
+class IndexnowSubmission(Base):
+    """Журнал уведомлений IndexNow по блогам (Issue #39, решение 128, миграция 0046): одна строка на версию страницы
+    (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв),
+    поэтому вторая попытка с той же версией невозможна; итог пишет только владелец резерва (ticket).
+
+    Статусы: reserved (запрос мог уйти, итог не записан: автоповтора нет), received (200), key_pending (202),
+    rate_limited (429), invalid (400, 422), invalid_key (403), unknown (сбой сети и прочие коды: автоповтора нет).
+    Повторяются только key_pending и rate_limited, не больше MAX_ATTEMPTS попыток и не раньше next_try_at.
+    Данных клиента, кроме публичного адреса страницы блога, здесь нет; ключ не хранится."""
+
+    __tablename__ = "indexnow_submission"
+    __table_args__ = (
+        UniqueConstraint("client_id", "host", "url", "sha256", name="uq_indexnow_version"),
+        CheckConstraint("status IN ('reserved', 'received', 'key_pending', 'rate_limited', 'invalid', 'invalid_key',"
+                        " 'unknown')", name="ck_indexnow_status"),
+        Index("ix_indexnow_host_reserved", "client_id", "host", "reserved_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    url: Mapped[str] = mapped_column(String(500))
+    sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="reserved")
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=1, server_default=text("1"))
+    http_status: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    ticket: Mapped[str] = mapped_column(String(32))
+    reserved_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    next_try_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class SiteBaseline(Base):

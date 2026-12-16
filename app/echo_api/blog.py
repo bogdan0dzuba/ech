@@ -49,7 +49,7 @@ def server_ip() -> str:
 
 
 def cname_enabled() -> bool:
-    """Показывать клиенту основной путь «одна запись CNAME» (решение 128). Выключено, пока в нашей зоне нет
+    """Показывать клиенту основной путь «одна запись CNAME» (решение 129). Выключено, пока в нашей зоне нет
     подстановочной записи `*.b.echo-ai.tech` и ее не проверили вживую: без нее запись клиента не получит адрес.
     Проверка DNS принимает CNAME независимо от флага, флаг меняет только то, что показывает кабинет."""
     return os.getenv("ECHO_BLOG_CNAME", "").strip().lower() in ("1", "true", "yes", "on")
@@ -146,6 +146,11 @@ def _verified_elsewhere(db: Session, host: str, client_id) -> bool:
     ) is not None
 
 
+def new_indexnow_key() -> str:
+    """Ключ IndexNow имени блога (Issue #39): 32 hex-знака, по протоколу публичный (файл {ключ}.txt в корне блога)."""
+    return secrets.token_hex(16)
+
+
 def _log(db: Session, client_id, user_id, action: str, host: str):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action,
                     detail={"host": host}))
@@ -166,12 +171,14 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update())
     stamp = now()
     if blog is None:
-        blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16))
+        blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16),
+                          indexnow_key=new_indexnow_key())
         db.add(blog)
         _log(db, client.id, user_id, "blog_created", host)
     elif blog.host != host:
         blog.host = host
         blog.verify_token = secrets.token_hex(16)  # прежний токен относился к другому имени
+        blog.indexnow_key = new_indexnow_key()  # ключ IndexNow выдается на имя: новому имени новый ключ
         blog.verified_at = blog.verify_method = None
         blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
         _log(db, client.id, user_id, "blog_host_changed", host)
@@ -334,6 +341,8 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         "indexable": blog.indexable,
+        # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
+        "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",
         "approved": blog_export_map(db, client.id, blog.host),
         "ip": server_ip(),
     }, 0

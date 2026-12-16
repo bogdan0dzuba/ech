@@ -318,6 +318,7 @@ ISOLATION = {
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
     "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
+    "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
 }

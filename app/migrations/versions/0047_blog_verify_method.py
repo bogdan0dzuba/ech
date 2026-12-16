@@ -1,12 +1,13 @@
-"""Путь подтверждения владения доменом блога: txt или cname (Issue #497, решение 128).
+"""Путь подтверждения владения доменом блога: txt или cname (Issue #497, решение 129).
 
 Только расширяющая: одна новая необязательная колонка client_blog.verify_method. У уже подтвержденных блогов она
-остается пустой (подтверждены записью TXT до решения 128, кабинет показывает им прежние две записи). Номер миграции и
-родитель предварительные: перед слиянием `down_revision` ставится на голову main (docs/COORDINATION.md, раздел 6).
+остается пустой (подтверждены записью TXT до решения 129, кабинет показывает им прежние две записи). Номер 0047:
+0046 занял PR #543 (IndexNow, влит); перед слиянием `down_revision` ставится на голову main
+(docs/COORDINATION.md, раздел 6).
 Откат удаляет колонку: данные о пути подтверждения теряются, подтверждение владения (verified_at) остается.
 
-Revision ID: 0046
-Revises: 0045
+Revision ID: 0047
+Revises: 0046
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -14,8 +15,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0046'
-down_revision: Union[str, Sequence[str], None] = '0045'
+revision: str = '0047'
+down_revision: Union[str, Sequence[str], None] = '0046'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

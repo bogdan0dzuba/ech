@@ -25,7 +25,7 @@ class FakeResolver:
 
     def __init__(self, a=(IP,), aaaa=(), cname=False, txt=None, caa=(), down=False, cname_to=None):
         self.a, self.aaaa, self.cname, self.txt, self.caa, self.down = list(a), list(aaaa), cname, txt, list(caa), down
-        self.cname_to = cname_to  # цель CNAME имени блога (путь «одна запись», решение 128)
+        self.cname_to = cname_to  # цель CNAME имени блога (путь «одна запись», решение 129)
         self.asked = []
 
     def lookup(self, name, rtype):
@@ -447,7 +447,7 @@ def test_export_ready_has_only_public_fields(db):
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
         "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
-        "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
+        "indexnow_key": "", "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
     }
     text_ = json.dumps(data, ensure_ascii=False)
     assert "verify_token" not in text_ and "a" * 32 not in text_ and "@" not in text_
@@ -552,7 +552,7 @@ def test_server_ip_override_only_valid_ipv4(monkeypatch):
     assert b.resolvers() == d.DEFAULT_RESOLVERS
 
 
-# ---- путь CNAME: одна запись вместо двух (Issue #497, решение 128) ----
+# ---- путь CNAME: одна запись вместо двух (Issue #497, решение 129) ----
 
 
 def token_of(web):

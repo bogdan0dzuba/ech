@@ -26,6 +26,9 @@ select = ["E", "F", "I"]
 "tests/test_site_plan*.py" = ["E501"]
 # стратегия продвижения (Issue #452): длинные русские причины решений по темам
 "echo_api/strategy*.py" = ["E501"]
+# IndexNow (Issue #39, решение 128): длинные русские строки документации и пояснений
+"echo_api/indexnow*.py" = ["E501"]
+"tests/test_indexnow*.py" = ["E501"]
 "tests/test_strategy*.py" = ["E501"]
 # безопасная правка сайта клиента (Issue #365): длинные русские тексты ответов и пояснений
 "echo_api/site_edit*.py" = ["E501"]

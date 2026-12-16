@@ -132,7 +132,7 @@ const withCname: BlogView = {
   records: { cname: { type: "CNAME", name: "blog.a.ru", value: TOKEN + ".b.echo-ai.tech." }, ...saved.records! },
 };
 
-describe("Блог одной записью (решение 128)", () => {
+describe("Блог одной записью (решение 129)", () => {
   it("основной путь: в таблице одна запись, две записи только в блоке для специалиста", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue(withCname) });
     expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();

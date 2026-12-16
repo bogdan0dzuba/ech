@@ -130,9 +130,9 @@ describe("блок «Первая диагностика»", () => {
     expect(autoSitePlan).not.toHaveBeenCalled();
   });
 
-  it("сайта нет: «нет данных» и ссылка на «Подключения»", async () => {
+  it("сайта нет: просьба указать сайт и ссылка на «Подключения»", async () => {
     show("owner", { getSitePlan: vi.fn().mockResolvedValue(state({ site: null })) });
-    await screen.findByText(/Нет данных: сайт не сохранен/);
+    await screen.findByText("Сначала укажите сайт.");
     expect(screen.getByRole("link", { name: "Указать сайт" }).getAttribute("href")).toBe("/connect?step=site");
   });
 

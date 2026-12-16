@@ -1067,7 +1067,7 @@ def test_health_shows_collected_data_and_new_sources(web, db, gw):
     body = web.get("/api/site/health").json()
     keys = [s["key"] for s in body["sources"]]
     assert keys == ["probe", "connection", "webmaster", "sitemap", "indexing", "search", "diagnostics", "goals",
-                    "google_search", "google_traffic", "speed"]
+                    "google_search", "google_genai", "google_traffic", "speed"]
     by = {s["key"]: s for s in body["sources"]}
     assert by["sitemap"]["status"] == "ok" and by["sitemap"]["origin"] == "Яндекс Вебмастер"
     assert by["indexing"]["items"][2]["value"] == 1 and by["indexing"]["note"]

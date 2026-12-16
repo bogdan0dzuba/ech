@@ -3,7 +3,7 @@ import type { Tone } from "../ui/kit";
 
 /** Подписи статусов страницы «Здоровье сайта». Тон: зеленый только у «в порядке», серый у «нет данных». */
 /** Блок Google на странице отдельный: числа Google и Яндекса не складываются (AGENTS.md, «Отчеты клиентам»). Ключи как у сервера. */
-export const GOOGLE_SOURCE_KEYS = ["google_search", "google_traffic"];
+export const GOOGLE_SOURCE_KEYS = ["google_search", "google_genai", "google_traffic"];
 export const isGoogleSource = (key: string): boolean => GOOGLE_SOURCE_KEYS.includes(key);
 
 export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }> = {

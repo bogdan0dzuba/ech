@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Issue 323: echo-ctl blog-export (функция blog_export, выгрузка по всем клиентам): только текущий релиз, строго одна строка JSON,
+# Issue 323: echo-ctl blog-export (функция blog_export, выгрузка по всем клиентам) и blog-articles SLUG (та же функция со SLUG,
+# тексты статей одного блога, Issue #620): только текущий релиз, строго одна строка JSON,
 # ошибки python только в журнал сервера (канал SSH уходит в публичный журнал Actions), сбой mktemp в контексте `|| rc=$?`,
 # временные файлы не остаются. Root не нужен: python и релиз заменены заглушками.
 set -Eeuo pipefail
@@ -33,6 +34,15 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
         text) echo 'Traceback (most recent call last)' ;;
         empty) : ;;
         big) printf '{"x":"%s"}\n' "$(head -c 9000000 /dev/zero | tr '\0' a)" ;;
+      esac ;;
+    "-m echo_api.blog articles "*)
+      case "$MODE" in
+        ok) echo '{"client_id":"kuhni","items":[],"schema":1,"skipped":0,"state":"ready"}' ;;
+        three) echo '{"reason":"disabled","schema":1,"state":"not_ready"}'; return 3 ;;
+        crash) echo "Traceback: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; return 1 ;;
+        two) printf '{"a":1}\n{"b":2}\n' ;;
+        nine) printf '{"x":"%s"}\n' "$(head -c 9000000 /dev/zero | tr '\0' a)" ;;
+        huge) printf '{"x":"%s"}\n' "$(head -c 68000000 /dev/zero | tr '\0' a)" ;;
       esac ;;
   esac
 }
@@ -79,7 +89,33 @@ mv "$VENVS/vid" "$VENVS/vid.off"; try blog_export; [[ $rc -ne 0 && ! -s "$T/o" ]
 rm "$ROOT/current"; try blog_export; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет текущего релиза: принято"
 # 8. временные каталоги не остаются
 [[ "$(find /var/tmp -maxdepth 1 -name 'echo-blog.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "остался временный каталог в /var/tmp"
+# 8а. blog-articles SLUG: модуль статей одного клиента; код 3 (блог не готов) отдается вместе с JSON; предел 64 МБ, не 8
+ln -sfn "$ROOT/releases/$SHA" "$ROOT/current"   # п. 7 убрал текущий релиз
+: > "$T/calls"; MODE=ok
+out=$(blog_export kuhni) || fail "статьи: код $?"
+[[ "$out" == '{"client_id":"kuhni","items":[],"schema":1,"skipped":0,"state":"ready"}' ]] || fail "статьи: вывод изменен: $out"
+grep -q 'py: -m echo_api.blog articles kuhni$' "$T/calls" || fail "модуль статей не вызван с именем клиента"
+MODE=three; try blog_export kuhni
+[[ $rc -eq 3 && "$(cat "$T/o")" == '{"reason":"disabled","schema":1,"state":"not_ready"}' ]] || fail "статьи: код 3 не передан (rc=$rc)"
+MODE=nine; try blog_export kuhni; [[ $rc -eq 0 && -s "$T/o" ]] || fail "статьи: 9 МБ не приняты (предел у статей 64 МБ)"
+for m in crash two huge; do
+  MODE=$m; : > "$LOG"; try blog_export kuhni
+  [[ $rc -ne 0 && $rc -ne 3 && ! -s "$T/o" ]] || fail "статьи: режим $m принят (rc=$rc)"
+  [[ "$(cat "$T/e")" != *TOPSECRET* && "$(cat "$LOG")" != *TOPSECRET* ]] || fail "статьи: пароль базы в канале или журнале"
+done
+: > "$T/calls"; MODE=ok
+for bad in 'Kuhni' '../x' 'a;id' '-kuhni' '' "$(printf 'a%.0s' {1..64})"; do
+  try blog_export "$bad"
+  [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "статьи: неверное имя «$bad» принято"
+done
+[[ "$(grep -c 'articles' "$T/calls" || true)" == 0 ]] || fail "python вызван с неверным именем клиента"
+# у выгрузки всех клиентов код 3 по-прежнему отказ (проверено в п. 2), а у статей это ответ
+[[ "$(find /var/tmp -maxdepth 1 -name 'echo-blog.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "статьи: остался временный каталог"
 # 9. ветка в echo-ctl: аргументы и код
 grep -qE '^  blog-export\)' "$here/echo-ctl" && grep -q 'blog-export без аргументов' "$here/echo-ctl" || fail "в echo-ctl нет ветки blog-export"
 sed -n '/^  blog-export)/,/exit "\$rc" ;;/p' "$here/echo-ctl" | grep -q 'blog_export || rc=\$?' || fail "вызов blog_export не в контексте || rc=\$?, как в echo-ctl (тест выше его моделирует)"
-echo "OK: blog-export"
+grep -qE '^  blog-articles\)' "$here/echo-ctl" && grep -q 'blog-articles SLUG: тексты статей' "$here/echo-ctl" || fail "в echo-ctl нет ветки blog-articles"
+branch=$(sed -n '/^  blog-articles)/,/exit "\$rc" ;;/p' "$here/echo-ctl")
+grep -q 'blog_export "\$2" || rc=\$?' <<<"$branch" || fail "вызов blog_export SLUG не в контексте || rc=\$?"
+grep -q '\[\[ \$# -eq 2 \]\]' <<<"$branch" || fail "blog-articles: нет проверки числа аргументов"
+echo "OK: blog-export, blog-articles"

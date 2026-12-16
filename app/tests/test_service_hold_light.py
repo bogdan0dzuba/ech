@@ -139,10 +139,11 @@ def test_indexnow_other_blog_is_still_notified(db):
     other_blog.indexnow_key = KEY
     db.commit()
     from test_publisher import FakeClock, new_article, publisher
-    from test_publishing_blog import live
+    from test_publishing_blog import confirm, live
 
     new_article(db, other, slug="kak-vybrat")
     publisher(live(), FakeClock(datetime.now(UTC))).run_once()
+    confirm(db)
     hold(db, cid, "closed")
     site = Site_(pages={"https://blog.sosed.ru/kak-vybrat/": Resp()})
     site.pages["https://blog.sosed.ru/%s.txt" % KEY] = Resp(200, KEY)

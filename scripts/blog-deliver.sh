@@ -5,35 +5,34 @@
 # Журнал Actions публичного репозитория видят все (решение 83): здесь не печатаются ни имя клиента, ни slug, ни адрес сайта,
 # ни имя поддомена, ни номер счетчика, ни вывод DNS-проверки и генератора, ни ответ сервера. Печатаются порядковый номер
 # клиента в выгрузке, фиксированные слова и счетчики. Весь вывод подпроцессов уходит в файлы рабочего каталога.
-# Исключение, которое разрешает docs/CONTENT-REPO.md (раздел 3): SHA импортированного коммита ech-content виден в заголовке шага (env).
 #
 # Вход (переменные окружения):
 #   EXPORT       файл JSON: ответ `echo-ctl blog-export` (схема 2: настройки блогов ВСЕХ клиентов и карты согласованных хешей)
-#   CONTENT_SHA  коммит ech-content, импортированный на сервер последним (отметка `echo-ctl content-ext-prepare`, Issue #348);
-#                пусто: внешних статей на сервере нет, доставляться нечему, но снятие лишнего все равно выполняется
 #   BLOG_RECONCILE_FORCE  1 разрешает снять больше половины блогов за один запуск (ручной запуск); по умолчанию 0
 #   SSH_OPTS     параметры ssh (проверка ключа сервера обязательна, их задает workflow); хост ssh: echo
-# Необязательно (для тестов): REPO_ROOT, BLOGS_ROOT (по умолчанию /var/lib/echo-blogs), EXT_ROOT (по умолчанию
-# /opt/echo/content-ext), BLOG_DNS_CHECK (команда проверки DNS), BLOG_VERIFY_SLEEP.
+# Необязательно (для тестов): REPO_ROOT, BLOGS_ROOT (по умолчанию /var/lib/echo-blogs), BLOG_CTL (команда echo-ctl на сервере,
+# по умолчанию sudo -n /opt/echo/bin/echo-ctl), BLOG_DNS_CHECK (команда проверки DNS), BLOG_VERIFY_SLEEP.
 #
-# Статьи берутся с сервера из каталога импортированного снимка /opt/echo/content-ext/<CONTENT_SHA>/content/<клиент>: тот же
-# коммит ech-content, что импортирован в базу (карта согласованных хешей из той же базы), без ключа закрытого репозитория на раннере.
+# Статьи берутся из базы сервера (Issue #620, A12-02, A10-03): `echo-ctl blog-articles <клиент>` отдает html статей, переданных
+# в блог (тот же html, что клиент видел в карточке и что уходит в WordPress), с хешами из той же базы, что карта согласования.
+# Файл в репозитории содержимого блог больше не читает: правка или удаление файла после выхода страницу не снимает.
 # Для каждого готового блога: DNS -> статьи с сервера -> сборка генератором -> проверка состава -> загрузка архива и смена каталога
-# sites/<клиент> -> привязка имени hosts/<имя> командой ln -sT -> проверка https://<имя>/sitemap.xml.
+# sites/<клиент> -> привязка имени hosts/<имя> командой ln -sT -> проверка https://<имя>/sitemap.xml. «Вышла» статье ставит не
+# доставка, а публикатор на сервере после живой проверки адреса статьи (состояние awaiting до нее).
+# Неисправная запись выгрузки (генератор ее не принял) пропускается, остальные статьи клиента выходят; запуск краснеет.
 # Сначала снятие привязок и каталогов, которые доставка сделала раньше, но которых нет среди готовых блогов
 # (выключен, домен не подтвержден, сменился адрес сайта или имя, клиент удален), затем установка готовых.
-# Коды выхода: 0 порядок, 1 есть ошибки или занятое имя. Нет данных DNS и нет статей это не ошибка: следующий запуск повторит.
+# Коды выхода: 0 порядок, 1 есть ошибки, неисправные статьи или занятое имя. Нет данных DNS и нет статей это не ошибка: следующий запуск повторит.
 set -Eeuo pipefail
 umask 022
 export LC_ALL=C
 
 die() { echo "ОШИБКА: $*" >&2; exit 1; }
-EXPORT=${EXPORT:-}; CONTENT_SHA=${CONTENT_SHA:-}
+EXPORT=${EXPORT:-}
 [[ -f "$EXPORT" && ! -L "$EXPORT" ]] || die "EXPORT: нет файла выгрузки"
-[[ -z "$CONTENT_SHA" || "$CONTENT_SHA" =~ ^[0-9a-f]{40}$ ]] || die "CONTENT_SHA: не коммит из 40 hex"
 REPO=${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 BLOGS=${BLOGS_ROOT:-/var/lib/echo-blogs}
-EXT=${EXT_ROOT:-/opt/echo/content-ext}
+CTL=${BLOG_CTL:-sudo -n /opt/echo/bin/echo-ctl}
 DNS_CHECK=${BLOG_DNS_CHECK:-"python3 -I $REPO/app/echo_api/blog_dns.py check"}
 WORK=$(mktemp -d) || die "не удалось создать рабочий каталог"
 [[ -n "$WORK" && -d "$WORK" && ! -L "$WORK" ]] || die "рабочий каталог не создан"
@@ -189,7 +188,7 @@ REMOTE_EOF
 run_remote() { local rc=0; remote bash -s -- "$BLOGS" "$@" <<<"$REMOTE" >"$WORK/remote.out" 2>/dev/null || rc=$?; return "$rc"; }
 remote_word() { tail -n 1 "$WORK/remote.out" 2>/dev/null || true; }
 
-EMPTIES=() A_EMPTY_HELD=0 A_MISMATCH=0
+EMPTIES=() A_EMPTY_HELD=0 A_MISMATCH=0 A_BROKEN=0
 A_DELIVERED=0 A_SAME=0 A_NOTHING=0 A_DNS_BAD=0 A_DNS_NODATA=0 A_NO_CONTENT=0 A_TAKEN=0 A_ERRORS=0
 fin() { echo "клиент $1: $2"; }
 
@@ -242,33 +241,29 @@ while IFS=$'\t' read -r idx slug host ip n_approved; do
     *) A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка проверки DNS (код $dns_rc)"; continue ;;
   esac
 
-  # 2. Статьи с сервера: тот же импортированный коммит ech-content, что в базе. Состав проверяется до распаковки.
-  if [[ -z "$CONTENT_SHA" ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "на сервере нет импортированных статей внешних клиентов"; continue; fi
-  src="$WORK/src-$idx"; mkdir -p "$src"
+  # 2. Статьи с сервера: html из базы (echo-ctl blog-articles, Issue #620). Код 3: блог перестал быть готовым между выгрузками.
   src_rc=0
-  # shellcheck disable=SC2029  # CONTENT_SHA и slug проверены выше, раскрытие на стороне раннера нужно
-  remote "tar -C '$EXT/$CONTENT_SHA' -cf - 'content/$slug'" >"$WORK/src.tar" 2>/dev/null </dev/null || src_rc=$?
-  if [[ $src_rc -ne 0 || ! -s "$WORK/src.tar" ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "статей этого клиента на сервере нет"; continue; fi
-  (( $(stat -c %s "$WORK/src.tar") <= 104857600 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи слишком велики"; continue; }
-  if tar -tvf "$WORK/src.tar" 2>/dev/null | cut -c1 | grep -qv '^[-d]' || tar -tf "$WORK/src.tar" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/' \
-     || ! tar -xf "$WORK/src.tar" -C "$src" --no-same-owner --no-same-permissions 2>/dev/null \
-     || [[ -n "$(find "$src" ! -type f ! -type d -print -quit)" ]]; then
-    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: в статьях с сервера недопустимые файлы"; continue
-  fi
-  rm -f -- "$WORK/src.tar"
+  # shellcheck disable=SC2029  # slug проверен выше, раскрытие на стороне раннера нужно
+  remote "$CTL blog-articles $slug" >"$WORK/posts.json" 2>/dev/null </dev/null || src_rc=$?
+  if [[ $src_rc -eq 3 ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "блог перестал быть готовым к доставке, повторится"; continue; fi
+  if [[ $src_rc -ne 0 || ! -s "$WORK/posts.json" ]]; then A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи с сервера не получены (код $src_rc)"; continue; fi
+  (( $(stat -c %s "$WORK/posts.json") <= 67108864 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи слишком велики"; continue; }
 
-  # 3. Сборка генератором. Согласование по хешу делает сам генератор: чужая или измененная статья пропускается.
+  # 3. Сборка генератором. Согласование по хешу делает сам генератор: статья, сменившаяся между выгрузками, пропускается;
+  # неисправная запись пропускается со счетчиком, остальные статьи клиента выходят.
   out="$WORK/out-$idx"
-  if ! node "$REPO/site/client-blog.mjs" --config "$WORK/cfg-$idx.json" --articles "$src/content/$slug" --out "$out" >"$WORK/gen.out" 2>&1; then
+  if ! node "$REPO/site/client-blog.mjs" --config "$WORK/cfg-$idx.json" --posts "$WORK/posts.json" --out "$out" >"$WORK/gen.out" 2>&1; then
     A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: генератор остановился"; continue
   fi
-  articles=0
-  if [[ "$(<"$WORK/gen.out")" =~ статей\ ([0-9]+) ]]; then articles=${BASH_REMATCH[1]}; fi
+  rm -f -- "$WORK/posts.json"
+  articles=0 broken=0
+  if [[ "$(<"$WORK/gen.out")" =~ статей\ ([0-9]+),\ неисправных\ ([0-9]+) ]]; then articles=${BASH_REMATCH[1]}; broken=${BASH_REMATCH[2]}; fi
   skipped=$(grep -c '^пропущена ' "$WORK/gen.out" || true)
+  if [[ "$broken" != 0 ]]; then A_BROKEN=$((A_BROKEN+broken)); fin "$idx" "неисправных статей в выгрузке: $broken (пропущены, нужна проверка)"; fi
   # Статей не осталось. Блог, который доставка еще не выкладывала, не выкладывается: нечего показывать. У уже выложенного
   # пустая страница вместо старых встает ТОЛЬКО когда карта согласованных статей в выгрузке пуста (все сняты или не
-  # согласованы, решение 128). Карта не пуста, а генератор статей не нашел (хеш на сервере расходится, файла нет в снимке):
-  # это несход базы и сервера, страницы остаются как были (ничего не затираем), в итог идет счетчик. Выкладка пустых отложена
+  # согласованы, решение 128). Карта не пуста, а генератор статей не собрал (статья сменилась между выгрузками, хеш html в
+  # базе не сошелся, запись неисправна): это несход, страницы остаются как были (ничего не затираем), в итог идет счетчик. Выкладка пустых отложена
   # до конца прохода: предохранитель, как у снятия лишнего.
   if [[ "$articles" == 0 ]]; then
     was_rc=0; run_remote was "$slug" || was_rc=$?
@@ -304,5 +299,5 @@ if (( ${#EMPTIES[@]} > 0 )); then
   fi
 fi
 
-echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, имя занято $A_TAKEN, ошибок $A_ERRORS"
-[[ $((A_TAKEN + A_ERRORS)) -eq 0 ]] || exit 1
+echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, блог не готов на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, неисправных статей $A_BROKEN, имя занято $A_TAKEN, ошибок $A_ERRORS"
+[[ $((A_TAKEN + A_ERRORS + A_BROKEN)) -eq 0 ]] || exit 1

@@ -100,7 +100,11 @@ class _Blocks(HTMLParser):
             self._href_at = len(self._buf)
         elif tag == "img":
             alt = " ".join((dict(attrs).get("alt") or "").split())
-            self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
+            # адрес картинки клиент видит в карточке (Issue #620, A10-03): картинка с чужого хоста уходит на сайт и в блог
+            # как <img src>, ее содержимое можно сменить после согласования, а хост видит посетителей сайта клиента
+            src = _SPACES.sub("", dict(attrs).get("src") or "")[:200]
+            where = f", адрес {src}" if src else ""
+            self._buf.append(f" [изображение: {alt}{where}] " if alt else f" [изображение без описания{where}] ")
         elif tag == "br":
             self._buf.append(" ")
 

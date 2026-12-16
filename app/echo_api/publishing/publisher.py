@@ -28,6 +28,10 @@
    `follow` `published` не получает ни на каком пути, кроме итога живой проверки шага «проверка ожидающих»
    (`follow_client`): он идет для строк `awaiting` с наступившим сроком, и при паузе, и при запрете после
    восстановления (только чтение GitHub и сайта), и без доступа (тогда проверяется только адрес).
+2в. Блог на поддомене (Issue #620, A12-02, решение 146 предв.): итог публикации тоже `awaiting` (строка в выгрузке блога,
+   страницы еще нет). «Вышла» ставит только живая проверка адреса статьи на поддомене (`_follow_blog`: ответ 200, заголовок
+   и первый абзац статьи); через 48 часов без страницы одно оповещение и needs_human, строка ждет дальше и остается в
+   выгрузке (сама в failed не уходит: страница может выйти после починки доставки).
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
 """
 import sys
@@ -106,6 +110,7 @@ AWAITING_ALERTS = {
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
     "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
+    "blog_not_live_48h": "статья передана в блог 48 часов назад, страницы на поддомене нет: проверьте доставку блогов",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 
 
@@ -181,6 +186,11 @@ def _reason(exc: BaseException) -> str:
 
 def _awaiting(post) -> bool:
     return getattr(post, "remote_status", "") == AWAITING
+
+
+def _blog_row(pub) -> bool:
+    """Строка блога на поддомене (назначение `blog:хост`, решение 120): «вышла» дает только живая проверка адреса."""
+    return (pub.target or "").startswith("blog:")
 
 
 def _follows(adapter) -> bool:
@@ -610,7 +620,9 @@ class Publisher:
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title, body=art.html,
                             published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
             try:
-                if adapter is None:
+                if _blog_row(pub):  # блог: подтверждение только живой страницей (Issue #620), адаптер не нужен
+                    self._follow_blog(pub, art, now, report)
+                elif adapter is None:
                     self._follow_address_only(pub, art, now, report)
                 else:
                     self._follow_one(pub, art, adapter, item, now, report)
@@ -639,6 +651,28 @@ class Publisher:
             return self._live(pub.url or "", title, fragment)
         except Exception:  # проверка не удалась: «нет данных»
             return live_page.NOT_READY
+
+    def _follow_blog(self, pub, art, now, report) -> None:
+        """Строка блога на поддомене в выгрузке (Issue #620, A12-02): страницу собирает доставка из html этой статьи в базе.
+        Живая страница с заголовком и первым абзацем статьи: published с хешем отправленного html. Нет страницы 48 часов:
+        одно оповещение и needs_human; строка остается awaiting и в выгрузке (failed не ставится: страница выйдет после
+        починки доставки, решает человек через resolve_awaiting). Проверки: первые 2 часа раз в 15 минут, затем раз в час,
+        после 7 суток раз в 6 часов."""
+        live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        if live == live_page.OK:
+            self._awaiting_to(pub, now, report, "published", "blog_live", published_at=now,
+                              published_sha256=pub.attempt_sha256, needs_human=False, reconcile_after=None,
+                              reconcile_errors=0)
+            return
+        age = now - (pub.attempt_started_at or now)
+        step = LIVE_FAST if age < LIVE_FAST_FOR else (LIVE_SLOW if age < LIVE_MAX else LIVE_RARE)
+        if age >= LIVE_ALERT and not pub.needs_human:
+            self._awaiting_to(pub, now, report, "awaiting", "blog_not_live_48h", needs_human=True,
+                              reconcile_after=now + step)
+            return
+        self._set_awaiting(pub, now, reconcile_after=now + step,
+                           last_reason=pub.last_reason if pub.needs_human else "blog_export")
+        report.add("follow_blog_" + live)
 
     def _follow_address_only(self, pub, art, now, report) -> None:
         live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
@@ -958,6 +992,10 @@ class Publisher:
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         if not getattr(post, "url", ""):
             return self._outcome(c, "unknown", report, last_reason="published_without_url")
+        if _awaiting(post) and getattr(adapter, "confirms_by_page", False):  # блог (Issue #620): в выгрузке, страницы нет
+            return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+                                 last_reason="blog_export", reconcile_first=False, maybe_posted=True,
+                                 reconcile_after=self._clock() + LIVE_FAST)
         if _awaiting(post):  # PR открыт: страницы еще нет, «вышло» ставит только проверка ожидающих (решение 131)
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  repo_blob_sha=post.revision or None, last_reason="awaiting_merge",
@@ -1122,23 +1160,35 @@ class Publisher:
         report.add("alert_sent")
 
 
-def blog_export_map(db: Session, client_id, host: str) -> dict[str, str]:
-    """Карта slug -> sha256 файла для генератора блога на поддомене (#105): только вышедшие через публикатор статьи.
-    Генератор публикует статью, только если sha256 файла совпал (правка после согласования не уходит). Импорт не меняет
-    хеш вышедшей статьи, поэтому content_sha256 здесь и есть вышедшая версия.
+BLOG_EXPORTED = ("published", "awaiting")  # строки блога в выгрузке: вышедшие и ждущие живой проверки (Issue #620)
 
-    `host` обязателен (решение 120): в карту попадают только строки, которые публикатор записал в ЭТОТ блог клиента
-    (`target` равен `fit_target(blog_target(host))`, режим `auto`). Статьи, вышедшие через WordPress (`wordpress:...`), отмеченные
+
+def blog_export_rows(db: Session, client_id, host: str, *, published_only: bool = False) -> list[tuple[Article, Publication]]:
+    """Статьи блога на поддомене в выгрузке (#105, решения 90, 120; Issue #620): строки публикатора этого блога в состоянии
+    `published` или `awaiting` (передана в блог, живая проверка страницы еще не прошла) с согласованной текущей версией.
+    Импорт не меняет хеш начатой статьи, поэтому content_sha256 и html здесь и есть переданная версия.
+
+    `host` обязателен (решение 120): только строки, которые публикатор записал в ЭТОТ блог клиента (`target` равен
+    `fit_target(blog_target(host))`, режим `auto`). Статьи, вышедшие через WordPress (`wordpress:...`), отмеченные
     человеком вручную (режим `manual`, назначения нет), записанные в блог под другим именем (смена имени) и чужие клиенты
-    в карту не попадают: дублей страниц на поддомене нет. Нет данных о хосте: пустая карта."""
+    не попадают: дублей страниц на поддомене нет. Снятая статья (решение 84) уходит: страница блога снимется. Нет данных
+    о хосте: пусто. Порядок по slug. `published_only`: только строки с подтвержденной живой страницей (IndexNow)."""
     if not host or not host.strip():
-        return {}
-    rows = db.execute(
-        select(Article.slug, Article.content_sha256)
+        return []
+    return [tuple(r) for r in db.execute(
+        select(Article, Publication)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                Publication.mode == "auto", Publication.target == fit_target(blog_target(host)),
-               Publication.status == "published", Article.approved_sha256 == Article.content_sha256,
-               Article.withdrawn_at.is_(None))  # снятая статья (решение 84) из карты уходит: страница блога снимется
-    ).all()
-    return {slug: sha for slug, sha in rows}
+               Publication.status.in_(("published",) if published_only else BLOG_EXPORTED),
+               Article.approved_sha256 == Article.content_sha256,
+               Article.withdrawn_at.is_(None))
+        .order_by(Article.slug)
+    ).all()]
+
+
+def blog_export_map(db: Session, client_id, host: str, *, published_only: bool = False) -> dict[str, str]:
+    """Карта slug -> sha256 файла статьи блога на поддомене (строки `blog_export_rows`). Генератор берет из выгрузки текстов
+    (`echo_api.blog articles`) только статьи, чей хеш совпал с картой: выгрузки читаются двумя запросами, и статья,
+    сменившаяся между ними, в блог не попадает."""
+    return {art.slug: art.content_sha256 for art, _ in blog_export_rows(db, client_id, host, published_only=published_only)}

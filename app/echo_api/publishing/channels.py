@@ -9,8 +9,10 @@
   (таблица publication вместо PublicationStore), текст варианта с подставленной ссылкой собирает публикатор,
   прослойка проверяет пределы и ссылку статьи с токеном и шлет ровно этот текст. unknown решает человек.
 - BlogChannel: блог на поддомене (#105, решение 43) раздает Echo AI сам. «Опубликовать» значит включить согласованную
-  версию в выгрузку блога (blog_export_map в publisher.py); запись файлов и проверку адреса делает доставка. Строка
-  получает назначение `blog:хост` (blog_target), по нему выгрузка отличает блог от WordPress и ручных отметок (решение 120).
+  версию в выгрузку блога (blog_export_rows в publisher.py); запись файлов делает доставка (blog-deliver.yml), страницу
+  собирает из html статьи в базе. Итог публикации `awaiting`, а не `published` (Issue #620, A12-02, решение 146 предв.):
+  «вышла» ставит только живая проверка адреса статьи публикатором (`Publisher._follow_blog`). Строка получает назначение
+  `blog:хост` (blog_target), по нему выгрузка отличает блог от WordPress и ручных отметок (решение 120).
 """
 import re
 import sys
@@ -30,6 +32,9 @@ from .base import (
     Rejected,
     Unknown,
 )
+
+
+BLOG_AWAITING = "awaiting"  # то же слово, что github_repo.AWAITING: публикатор переводит строку в awaiting
 
 
 def wordpress_target(site_url: str) -> str:
@@ -312,6 +317,7 @@ class BlogChannel:
     platform = "blog"
     channel = "site"
     auto_reconcile = True  # публикация это запись в базе: после обрыва повтор безопасен (путь файла = slug)
+    confirms_by_page = True  # «вышла» только по живой проверке адреса (Issue #620): публикатор держит строку в awaiting
 
     def __init__(self, host: str):
         host = host.strip().lower()
@@ -327,8 +333,9 @@ class BlogChannel:
         return ""
 
     def publish(self, item: Outgoing) -> Published:
+        # строка уходит в выгрузку блога (awaiting); страницы еще нет: «вышла» после живой проверки адреса (Issue #620)
         return Published(external_id=item.slug, url="https://%s/%s/" % (self._host, item.slug),
-                         remote_status="export")
+                         remote_status=BLOG_AWAITING)
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return Reconciled(NOT_FOUND)  # внешних записей нет: повтор только снова включит статью в выгрузку

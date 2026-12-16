@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Проверка документов (Issue #218): ссылки, буква «ё», размер AGENTS.md, номера решений. Без сети и нейросети.
-// Запуск: node scripts/check-docs.mjs [корень репозитория]
+// Запуск: node scripts/check-docs.mjs [--base-decisions <файл DECISIONS.md базы>] [корень репозитория]
+// --base-decisions: docs/DECISIONS.md базы (в CI вершина main для PR, прежний коммит для push в main): номер решения,
+// который есть в базе и пропал здесь, ошибка (решение потеряно при разрешении конфликта слияния, PR 727).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -111,6 +113,13 @@ function decisionFiles(root) {
   return existsSync(dir) ? readdirSync(dir).sort() : [];
 }
 
+// Номера решений базы, которых нет в этой версии DECISIONS.md: ошибка (пропуск номера допустим, пропажа влитого нет).
+export function lostDecisions(root, baseText) {
+  const have = new Set(legacyNumbers(root).map(([n]) => n));
+  const lost = [...new Set(numbersOf(baseText).map(([n]) => n))].filter((n) => !have.has(n)).sort((a, b) => a - b);
+  return lost.map((n) => `docs/DECISIONS.md: решение ${n} есть в базе (main), а здесь пропало: потеряно при слиянии? Верните строку`);
+}
+
 export function checkDecisions(root) {
   const errors = [];
   const seen = new Map();
@@ -216,8 +225,15 @@ export function checkAll(root) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // Неизвестный аргумент и корень без AGENTS.md и docs/ это ошибка запуска (код 2): пустой набор файлов не должен давать «нарушений нет».
   const args = process.argv.slice(2);
+  let baseFile = null;
+  const bi = args.indexOf('--base-decisions');
+  if (bi !== -1) {
+    baseFile = args[bi + 1];
+    if (!baseFile || baseFile.startsWith('-')) { console.error('--base-decisions: нужен путь к файлу'); process.exit(2); }
+    args.splice(bi, 2);
+  }
   if (args.length > 1 || args.some((a) => a.startsWith('-'))) {
-    console.error(`Неизвестные аргументы: ${args.join(' ')}. Запуск: node scripts/check-docs.mjs [корень репозитория]`);
+    console.error(`Неизвестные аргументы: ${args.join(' ')}. Запуск: node scripts/check-docs.mjs [--base-decisions <файл>] [корень репозитория]`);
     process.exit(2);
   }
   const root = resolve(args[0] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -226,6 +242,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(2);
   }
   const errors = checkAll(root);
+  // файл базы обязан читаться: без него пропажа решения не ловится, молча не пропускаем
+  if (baseFile !== null) errors.push(...lostDecisions(root, readFileSync(baseFile, 'utf8')));
   // В CI на pull_request заданы ECHO_PR_NUMBER и ECHO_DOCS_BASE (первый родитель слияния): проверяется номер решения PR.
   const pr = process.env.ECHO_PR_NUMBER;
   const base = process.env.ECHO_DOCS_BASE;

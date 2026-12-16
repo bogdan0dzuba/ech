@@ -243,7 +243,9 @@ jobs:
           ECHO_DOCS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           node --test scripts/check-docs.test.mjs
-          node scripts/check-docs.mjs
+          # решение из базы (HEAD^1: у PR вершина main, у push в main прежний коммит), пропавшее здесь, ошибка (PR 727)
+          git show HEAD^1:docs/DECISIONS.md > "$RUNNER_TEMP/base-decisions.md"
+          node scripts/check-docs.mjs --base-decisions "$RUNNER_TEMP/base-decisions.md"
   # Доставка блога клиента на поддомене (Issue #323): scripts/blog-deliver.sh с настоящим генератором и заглушками ssh, curl, DNS.
   # Проверка DNS запускается обычным python3 без зависимостей (так ее запускает workflow blog-deliver.yml).
   blog-delivery:

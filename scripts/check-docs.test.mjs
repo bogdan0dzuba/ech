@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, checkPrChanges, decisionGaps, AGENTS_MAX_BYTES, LEGACY_MAX } from './check-docs.mjs';
+import { checkAll, checkPrChanges, decisionGaps, lostDecisions, AGENTS_MAX_BYTES, LEGACY_MAX } from './check-docs.mjs';
 
 const DECISIONS = '# Принятые решения\n\n1. a\n2. b\n3. c\n';
 
@@ -184,7 +184,7 @@ const run = (...args) => spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8'
 test('запуск: чистый корень код 0, неизвестный аргумент и не корень код 2', () => {
   const root = repo({});
   assert.equal(run(root).status, 0);
-  const flag = run('--base-decisions', join(root, 'docs', 'DECISIONS.md'));
+  const flag = run('--unknown', join(root, 'docs', 'DECISIONS.md'));
   assert.equal(flag.status, 2);
   assert.match(flag.stderr, /Неизвестные аргументы/);
   assert.equal(run(root, root).status, 2);
@@ -244,4 +244,27 @@ test('файл решения: пустые строки перед номеро
   assert.match(checkAll(repo(file(745, '\n745. a\n')))[0], /без пустых строк перед ней/);
   assert.match(checkAll(repo(file(745, '745. a\n746. b\n')))[0], /строка начинается с номера и точки/);
   assert.deepEqual(checkAll(repo(file(745, '745. a\n\nвторой абзац (1) и (2)\n\n'))), []);
+});
+
+test('решение из базы пропало: ошибка; новый номер и пропуск: нет (PR 727)', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' });
+  assert.deepEqual(lostDecisions(root, '1. a\n2. b\n3. c\n'), [
+    'docs/DECISIONS.md: решение 3 есть в базе (main), а здесь пропало: потеряно при слиянии? Верните строку',
+  ]);
+  assert.deepEqual(lostDecisions(root, '1. a\n2. b\n'), []);
+  assert.deepEqual(lostDecisions(root, ''), []);
+});
+
+test('запуск: --base-decisions проверяет пропажу, без файла и без пути код 2', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' });
+  const baseOk = join(root, 'base-ok.md');
+  writeFileSync(baseOk, '1. a\n2. b\n');
+  assert.equal(run('--base-decisions', baseOk, root).status, 0);
+  const baseLost = join(root, 'base-lost.md');
+  writeFileSync(baseLost, '1. a\n2. b\n3. c\n');
+  const lost = run('--base-decisions', baseLost, root);
+  assert.equal(lost.status, 1);
+  assert.match(lost.stderr, /решение 3 есть в базе \(main\), а здесь пропало/);
+  assert.notEqual(run('--base-decisions', join(root, 'нет-файла.md'), root).status, 0);
+  assert.equal(run('--base-decisions').status, 2);
 });

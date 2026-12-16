@@ -4,6 +4,7 @@
 на живом аккаунте: формы, которые собирает код, описаны в yandex_api.py и в тестах test_webmaster_sitemap_api.py."""
 import hashlib
 import logging
+import re
 import threading
 from datetime import timedelta
 
@@ -493,8 +494,25 @@ def test_run_counts_why_a_client_with_a_site_is_not_collected(web, db, gw):
     db.commit()
     counts = collect(gw, api)
     assert counts["skip_no_connection"] == 1 and counts["clients"] == 0 and not wc.failed(counts)
+    db.execute(text("DELETE FROM connection WHERE client_id = :c"), {"c": cid})  # клиент без подключения Яндекса вовсе
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_connection"] == 1 and counts["clients"] == 0
     assert collect(gw, api, only_slug="no-such-client") == {}  # чужой фильтр пропусков не добавляет
-    assert all(isinstance(k, str) and k.replace("_", "").isalpha() and k == k.lower() for k in counts)
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts)  # ключи для белого списка echo-ctl (решение 133)
+
+
+def test_counter_keys_of_all_collectors_fit_the_public_log_whitelist():
+    """Решение 133: echo-ctl token-health-run печатает только ключи `[a-z_]{1,40}`; ключ с цифрой или дефисом пропал бы
+    из публичного журнала с пометкой «не по белому списку». Ключи берутся из литералов в коде сборщиков."""
+    import pathlib
+
+    base = pathlib.Path(wc.__file__).parent
+    found = set()
+    for name in ("metrika_collect", "webmaster_collect", "google_metrics", "article_results"):
+        found |= set(re.findall(r'(?:counts|out)\["([^"]+)"\]', (base / (name + ".py")).read_text(encoding="utf-8")))
+    assert {"clients", "rights_verified", "skip_no_host"} <= found
+    assert [k for k in found if not re.fullmatch(r"[a-z_]{1,40}", k)] == []
 
 
 def test_already_verified_rights_cost_no_extra_call(web, db, gw):

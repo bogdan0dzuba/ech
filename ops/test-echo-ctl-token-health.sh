@@ -69,11 +69,20 @@ grep -qxF 'token-health-run: итог webmaster (числа): клиентов �
 grep -qF 'строки «итог metrika (числа)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Метрики"
 for bad in 'итог webmaster (числа): rights_verified=1; rm -rf /' 'итог webmaster (числа): client-secret=1' 'итог webmaster (числа): rights_verified=x' \
            'итог webmaster (числа): rights_verified=1,skip_no_host=1' 'итог webmaster (числа): clients=1 evil' 'ERROR итог webmaster (числа): clients=1' \
-           ' итог webmaster (числа): clients=1' 'итог webmaster (числа): https://secret.example=1' 'итог webmaster (числа): клиентов нет!'; do
+           ' итог webmaster (числа): clients=1' 'итог webmaster (числа): https://secret.example=1' 'итог webmaster (числа): клиентов нет!' \
+           'итог webmaster (числа): Lida=1' 'итог webmaster (числа): lida ivanova=1' 'итог webmaster (числа): id79161234567=1' 'итог webmaster (числа): =1' \
+           'итог webmaster (числа): clients=-1' 'итог webmaster (числа): clients=1234567890' $'итог webmaster (числа): clients=1\r' 'итог webmaster (числа): clients=1,' \
+           "итог webmaster (числа): $(printf 'x%.0s' {1..41})=1" "итог webmaster (числа): $(printf 'a=1, %.0s' {1..41})a=1"; do
   JOURNAL=$bad; run >/dev/null
-  grep -q 'token-health-run: .*итог webmaster' "$T/log" && ! grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" && fail "мусорная строка Вебмастера прошла в журнал: $bad"
-  grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Вебмастера: $bad"
+  grep -q '^token-health-run: итог webmaster' "$T/log" && fail "мусорная строка Вебмастера прошла в журнал: $bad"
+  grep -qF 'итог webmaster (числа)' "$T/log" && grep -qE 'не по белому списку|в журнале службы нет' "$T/log" || fail "нет пометки о непрошедшей строке Вебмастера: $bad"
 done
+JOURNAL=$'итог: ok=1\nитог metrika (числа): клиентов нет'; run >/dev/null
+grep -qxF 'token-health-run: итог metrika (числа): клиентов нет' "$T/log" || fail "нет «клиентов нет» у Метрики"
+JOURNAL=$'итог webmaster (числа): clients=1\nитог webmaster (числа): clients=1 evil'; run >/dev/null
+grep -qxF 'token-health-run: итог webmaster (числа): clients=1' "$T/log" || fail "хорошая строка пропала из-за плохой после нее"
+JOURNAL='итог webmaster (числа): clients=1 evil'; run >/dev/null
+grep -qF 'не по белому списку' "$T/log" || fail "нет пометки «не по белому списку»"
 JOURNAL=$'итог webmaster (числа): clients=1\nитог webmaster (числа): clients=2'; run >/dev/null
 grep -qxF 'token-health-run: итог webmaster (числа): clients=2' "$T/log" || fail "берется не последняя строка Вебмастера"
 JOURNAL=''

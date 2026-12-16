@@ -6,7 +6,7 @@ import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api }
 import { DeletionRequests } from "./DeletionRequests";
 
 const row = (over: Partial<AdminDeletion> = {}): AdminDeletion => ({
-  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, ...over,
+  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: null, ...over,
 });
 const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => ({
   can_decide,
@@ -98,6 +98,61 @@ describe("заявки на удаление данных в админке", ()
     await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ overdue: true, client_name: null, client_id: null })])) });
     const tr = screen.getByText("клиента уже нет").closest("tr")!;
     expect(within(tr).getByText("Просрочено")).toBeTruthy();
+  });
+
+  it("у действующей заявки видно, что стоит и что еще работает, и когда остановка станет полной", async () => {
+    const hold = { reason: "deletion_request", level: "light" as const, stopped: ["publisher" as const, "import" as const], running: ["metrika" as const, "notify" as const] };
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ hold })])) });
+    const box = screen.getByTestId("hold-d1");
+    expect(box.textContent).toContain("заявка на удаление ждет решения (частичная)");
+    expect(box.textContent).toContain("Стоит: публикация статей, импорт статей.");
+    expect(box.textContent).toContain("Еще работает: сбор Метрики, сводки в Telegram.");
+    expect(box.textContent).toMatch(/Остановка станет полной с .*26/);
+    expect(box.textContent).toMatch(/Решение нужно не позже .*29/);
+  });
+
+  it("просроченная и одобренная заявки: остановка полная, ничего не работает, срок «станет полной» не показан", async () => {
+    const hold = { reason: "deletion_approved", level: "full" as const, stopped: ["publisher" as const], running: [] };
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ status: "approved", overdue: true, hold })])) });
+    const box = screen.getByTestId("hold-d1");
+    expect(box.textContent).toContain("заявка одобрена, исполнения еще не было (полная)");
+    expect(box.textContent).toContain("Еще работает: ничего.");
+    expect(box.textContent).not.toContain("станет полной");
+  });
+
+  it("у завершенной заявки блока остановки нет, неизвестная причина показана кодом", async () => {
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ id: "d2", status: "declined", hold: null }), row({ id: "d3", hold: { reason: "new_code", level: "light", stopped: [], running: [] } })])) });
+    expect(screen.queryByTestId("hold-d2")).toBeNull();
+    expect(screen.getByTestId("hold-d3").textContent).toContain("new_code");
+  });
+
+  it("одобренную заявку суперадмин возвращает в рассмотрение с подтверждением; админ кнопки не видит", async () => {
+    const reopenDeletion = vi.fn().mockResolvedValue(row({ status: "new" }));
+    const approved = row({ status: "approved", hold: { reason: "deletion_approved", level: "full", stopped: [], running: [] } });
+    const api = await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([approved])), reopenDeletion });
+    await userEvent.click(screen.getByRole("button", { name: "Вернуть в рассмотрение" }));
+    expect(reopenDeletion).not.toHaveBeenCalled();
+    expect(screen.getByText(/Доступы, отозванные при одобрении, не возвращаются/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, вернуть" }));
+    await waitFor(() => expect(reopenDeletion).toHaveBeenCalledWith("d1"));
+    await waitFor(() => expect(api.listDeletionRequests).toHaveBeenCalledTimes(2));
+  });
+
+  it("возврат: отмена ничего не отправляет, ошибка устаревшего входа по-русски, админу кнопки нет", async () => {
+    const reopenDeletion = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    const approved = row({ status: "approved" });
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([approved])), reopenDeletion });
+    await userEvent.click(screen.getByRole("button", { name: "Вернуть в рассмотрение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(reopenDeletion).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Вернуть в рассмотрение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, вернуть" }));
+    expect(await screen.findByText("Для изменений подтвердите вход кодом из приложения.")).toBeTruthy();
+  });
+
+  it("админ без роли суперадмина кнопку возврата не видит", async () => {
+    await show("admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ status: "approved" })], false)) });
+    expect(screen.queryByRole("button", { name: "Вернуть в рассмотрение" })).toBeNull();
   });
 
   it("список не загрузился: понятная ошибка", async () => {

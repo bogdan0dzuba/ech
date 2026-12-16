@@ -76,6 +76,8 @@ import {
   type AdminClientList,
   type AdminDeletion,
   type AdminDeletionList,
+  type HoldProcess,
+  type DeletionHold,
   type DeletionState,
   type DeletionStatus,
   type ClientPayment,
@@ -853,6 +855,24 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     note: strOrNull(r.note),
     client_ref: strOrNull(r.client_ref),
     brief_copies: countOr0(r.brief_copies),
+    overdue_from: strOrNull(r.overdue_from),
+    decision_due_on: strOrNull(r.decision_due_on),
+    hold: normalizeHold(r.hold),
+  };
+}
+
+const HOLD_PROCESSES: readonly HoldProcess[] = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"];
+const holdProcesses = (v: unknown): HoldProcess[] => (Array.isArray(v) ? v.filter((x): x is HoldProcess => HOLD_PROCESSES.includes(x as HoldProcess)) : []);
+
+/** Блок остановки у действующей заявки. Неизвестные коды процессов отбрасываются: на экран идут только подписи из закрытого списка. */
+export function normalizeHold(raw: unknown): DeletionHold | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    reason: strOrNull(r.reason),
+    level: r.level === "light" || r.level === "full" ? r.level : null,
+    stopped: holdProcesses(r.stopped),
+    running: holdProcesses(r.running),
   };
 }
 
@@ -1420,6 +1440,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
     decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>
       normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/${decision}`, { note })),
+    reopenDeletion: async (id: string) =>
+      normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/reopen`)),
     startSupport: async (clientId: string, reason: string) => {
       await call("POST", "/api/support/start", { client_id: clientId, reason });
     },

@@ -1019,6 +1019,16 @@ export interface DeletionState {
   /** Срок хранения резервных копий, дней (docs/BACKUP.md). */
   backup_retention_days: number;
 }
+/** Процессы, которые останавливает service_hold (Issue #627, docs/DATA-DELETION.md, раздел 4.1). Закрытый список кодов. */
+export type HoldProcess = "publisher" | "site_edit" | "indexnow" | "generation" | "import" | "metrika" | "webmaster" | "google" | "article_results" | "token_health" | "notify";
+/** Что у клиента стоит и что еще работает по заявке. reason null и level null: клиент обслуживается. */
+export interface DeletionHold {
+  reason: string | null;
+  /** light: стоят публикатор, правки сайта, IndexNow, генерация, импорт; full: стоят и сборщики, токены, сводки. */
+  level: "light" | "full" | null;
+  stopped: HoldProcess[];
+  running: HoldProcess[];
+}
 /** Строка списка заявок для админов (раздел clients). Логинов и почт нет; название клиента может совпадать с именем человека. */
 export interface AdminDeletion {
   id: string;
@@ -1034,6 +1044,12 @@ export interface AdminDeletion {
   client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
   brief_copies: number;
+  /** С какой даты заявка без решения считается просроченной и остановка становится полной; только у заявки в статусе new. */
+  overdue_from: string | null;
+  /** Не позже какой даты суперадмин должен принять решение (18-й день от подачи); только у действующей заявки. */
+  decision_due_on: string | null;
+  /** Остановка процессов клиента; только у действующей заявки (new, approved). */
+  hold: DeletionHold | null;
 }
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
@@ -1693,6 +1709,8 @@ export interface Api {
   listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
+  /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин со свежим входом): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
+  reopenDeletion(id: string): Promise<AdminDeletion>;
   /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */

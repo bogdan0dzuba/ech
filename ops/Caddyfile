@@ -10,6 +10,9 @@
 	servers {
 		timeouts {
 			read_header 10s
+			# Срок на чтение тела запроса (A2-02): без него медленная отправка держит соединение и память службы без конца.
+			# 60 с хватает выписке банка (до 10 МиБ) на медленной связи; до этого срок тела не ограничивался.
+			read_body 60s
 			idle 2m
 		}
 	}
@@ -89,13 +92,36 @@ app.echo-ai.tech {
 	}
 }
 
-api.echo-ai.tech {
-	import security
-	header X-Robots-Tag "noindex, nofollow"
-	# echo-api (FastAPI) слушает только локальный адрес. Пока службы нет, ответ 502.
+# echo-api (FastAPI) слушает только локальный адрес. Пока службы нет, ответ 502.
+(api_proxy) {
 	reverse_proxy 127.0.0.1:8000 {
 		health_uri /health
 		health_interval 10s
+	}
+}
+
+api.echo-ai.tech {
+	import security
+	header X-Robots-Tag "noindex, nofollow"
+	# Предел размера тела запроса (A2-02): FastAPI читает тело в память целиком до проверки входа, без предела один запрос
+	# без входа выводил службу за MemoryMax. Больше предела: ответ 413 до службы (по Content-Length сразу, без длины по мере
+	# чтения). Предел 1 МиБ у всех маршрутов (самое большое законное JSON-тело кабинета на порядок меньше), 12 МиБ только у
+	# загрузки выписки банка. Те же числа и тот же перечень во втором рубеже: app/echo_api/body_limit.py.
+	@statement {
+		method POST
+		path /api/admin/finance/imports
+	}
+	handle @statement {
+		request_body {
+			max_size 12MiB
+		}
+		import api_proxy
+	}
+	handle {
+		request_body {
+			max_size 1MiB
+		}
+		import api_proxy
 	}
 }
 

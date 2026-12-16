@@ -104,6 +104,15 @@ def test_same_ipv6_network_shares_one_counter_and_next_network_does_not():
     assert fire(layer, scope(ip="198.51.100.5"))[0] == 429
 
 
+def test_rotating_64_networks_inside_one_48_hits_the_network_limit():
+    layer, _, _ = make(limits=(3, 2, 7))  # лимит /48 = 2 * NET_FACTOR = 16 запросов на ступень
+    results = [fire(layer, scope(ip="2001:db8:7:%x::1" % i))[0] for i in range(20)]  # каждый раз новая /64 той же /48
+    assert results == [200] * 2 * sl.NET_FACTOR + [429] * 4
+    assert fire(layer, scope(ip="2001:db8:8::1"))[0] == 200  # другая /48 не затронута
+    assert sl.network48("203.0.113.9") is None and sl.network48("") is None
+    assert sl.network48("2001:db8:7:5::") == "2001:db8:7::"
+
+
 def test_requests_without_address_share_one_bucket_and_do_not_crash():
     layer, _, _ = make(limits=(3, 2, 7))
     assert [fire(layer, scope(ip=None))[0] for _ in range(3)] == [200, 200, 429]
@@ -251,7 +260,8 @@ def test_log_has_no_addresses_or_cookies_and_is_rare(caplog):
         fire(layer, scope(ip="203.0.113.77"))
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "203.0.113" not in text and "secret" not in text and "echo_session" not in text
-    assert len([r for r in caplog.records if r.name == "echo_api.source_limit"]) <= 2
+    mine = [r for r in caplog.records if r.name == "echo_api.source_limit"]
+    assert 1 <= len(mine) <= 2  # первый отказ виден сразу, дальше раз в минуту
 
 
 # ------------------------------------------------------------------ приложение целиком

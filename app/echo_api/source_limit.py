@@ -12,6 +12,8 @@
   в базе: слой лишь не дает дойти до базы тем, кто гонит запросы сотнями.
 - `anon`: остальные запросы без проверенной сессии: 300 в минуту (кабинет шлет десятки запросов при открытии
   страницы, 300 это запас на несколько человек за одним адресом).
+- Для источника IPv6 дополнительно счетчик сети /48 с лимитом в 8 раз выше (NET_FACTOR): одна /48 это 65 536 сетей /64,
+  без него смена /64 давала бы новые лимиты.
 - `user`: запросы с проверенной сессией: 1500 в минуту. Счетчики свои: поток анонимных запросов с того же адреса
   не лишает вошедших места (общий офисный адрес).
 `/health` и запросы не http (lifespan) не считаются: проверку здоровья Caddy и выката ограничитель не трогает.
@@ -47,6 +49,7 @@ WINDOW = 60
 LIMIT_ANON_OPEN = 120
 LIMIT_ANON = 300
 LIMIT_USER = 1500
+NET_FACTOR = 8             # лимит сети IPv6 /48 в числе лимитов одной /64
 MAX_KEYS = 50_000          # пар (источник, ступень) в памяти: ~200 байт каждая
 KNOWN_TTL = 600            # секунд приоритета после последней проверки сессии
 KNOWN_MAX = 20_000
@@ -71,6 +74,14 @@ def source_key(ip) -> str:
 def scope_source(scope) -> str:
     client = scope.get("client")
     return source_key(client[0]) if client else ""
+
+
+def network48(key: str) -> str | None:
+    """Сеть /48 для источника IPv6 (ключ из source_key) или None: у IPv4 и общей корзины второго уровня нет. Одна /48
+    это 65 536 сетей /64: без второго уровня смена /64 давала бы новые лимиты (так же у лимита аудита, решение 59)."""
+    if ":" not in key:
+        return None
+    return str(ipaddress.ip_network("%s/48" % key, strict=False).network_address)
 
 
 class Sessions:
@@ -175,7 +186,7 @@ class RateLimit:
         self.counters = counters if counters is not None else shared_counters
         self.limit_anon_open, self.limit_anon, self.limit_user = limits
         self.clock = clock
-        self._rejected, self._since = 0, clock()
+        self._rejected, self._since = 0, None
 
     def tier(self, scope) -> tuple[str, int]:
         if session_kind(scope):
@@ -190,7 +201,12 @@ class RateLimit:
             await self.app(scope, receive, send)
             return
         tier, limit = self.tier(scope)
-        wait = self.counters.hit((scope_source(scope), tier), limit)
+        source = scope_source(scope)
+        wait = self.counters.hit((source, tier), limit)
+        net = network48(source)
+        if wait is None and net is not None:
+            # свой ключ ступени: адрес сети /48 совпадает с адресом первой /64 внутри нее
+            wait = self.counters.hit((net, "net48:" + tier), limit * NET_FACTOR)
         if wait is None:
             await self.app(scope, receive, send)
             return
@@ -204,6 +220,6 @@ class RateLimit:
     def _note_rejected(self) -> None:
         self._rejected += 1
         now = self.clock()
-        if now - self._since >= 60:
-            log.warning("ограничитель запросов: отказов за минуту: %d", self._rejected)  # без адресов и cookie
+        if self._since is None or now - self._since >= 60:  # первый отказ виден сразу, дальше не чаще раза в минуту
+            log.warning("ограничитель запросов: отказов: %d", self._rejected)  # без адресов и cookie
             self._rejected, self._since = 0, now

@@ -669,6 +669,25 @@ def test_gzip_bomb_is_rejected_without_memory_growth():
     assert peak < 8 * 1024 * 1024, peak  # до исправления около 140 МиБ
 
 
+@pytest.mark.parametrize("levels", [2, 3])
+def test_stacked_content_encoding_is_not_unpacked_at_all(levels):
+    """Аудит A2-01: `Content-Encoding: gzip, gzip` httpx раскрывает за один вызов; сотни байт давали сотни МиБ."""
+    import gzip
+    import tracemalloc
+    bomb = gzip.compress(b"[" + b" " * (200 * 1024 * 1024) + b"]", 9)
+    for _ in range(levels - 1):
+        bomb = gzip.compress(bomb, 9)
+    assert len(bomb) < 2048
+    a = adapter(streamed(stream=_Chunks(bomb), headers={"content-encoding": ", ".join(["gzip"] * levels)}))
+    tracemalloc.start()
+    try:
+        report = a.check_access()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert report.problem == "network" and peak < 4 * 1024 * 1024, peak  # до исправления около 600 МиБ
+
+
 def test_bomb_in_publish_answer_is_unknown_not_a_crash():
     import gzip
     bomb = gzip.compress(b"x" * (50 * 1024 * 1024), 9)

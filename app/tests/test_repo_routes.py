@@ -814,3 +814,14 @@ AUTO_MERGE_TEXT_SHA = {
     "2026-12-16.1": "962cf59b3e919de71bd52b613ce36726ace3a1bcdc3395a58e93a1a6dd949522",
     "2026-12-16.2": "5612e9b7b8f32ee4d61e6c6909e975a101635ed86e82d265291b3eaf33ed8fea",
 }
+
+
+def test_connect_refused_when_client_answered_subdomain_or_no_blog(web, db, remote):
+    """Решение 768: при ответе «На поддомене» или «Блога пока нет» репозиторий не подключаем (статьи ушли бы PR)."""
+    owner_with_site(web)
+    assert web.put("/api/site/blog-place", json={"place": "none"}, headers=H).status_code == 200
+    r = connect(web)
+    assert r.status_code == 409 and r.json()["error"] == "place_blog"
+    assert saved_nothing(db)
+    assert web.put("/api/site/blog-place", json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    assert connect(web).status_code == 200

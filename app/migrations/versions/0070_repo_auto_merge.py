@@ -6,12 +6,12 @@ publication: merge_tries (отказы GitHub в слиянии раунда) с
 вставляет строки без столбца. Прежний код новые столбцы не читает: автослияние просто не идет. Откат (downgrade)
 удаляет столбцы и CHECK: согласия клиентов пропадают (их надо дать заново), это допустимо, режим выключен по умолчанию.
 
-Номер 0070 и родитель 0068: голова main на 16.12.2026 22:50 UTC 0068 (PR #744 влит); 0065, 0066 и 0069 заявлены
-открытыми PR #717, #718, #768. Перед слиянием родитель = голова main на момент слияния, голова одна
+Номер 0070 и родитель 0069: голова main на 16.12.2026 23:00 UTC 0069 (PR #744 и #768 влиты); 0065 и 0066 заявлены
+открытыми PR #717, #718. Перед слиянием родитель = голова main на момент слияния, голова одна
 (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0070
-Revises: 0068
+Revises: 0069
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0070'
-down_revision: Union[str, Sequence[str], None] = '0068'
+down_revision: Union[str, Sequence[str], None] = '0069'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

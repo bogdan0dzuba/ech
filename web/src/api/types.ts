@@ -46,7 +46,18 @@ export interface Site {
    * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
    */
   webmaster_rights?: WebmasterRights | null;
+  /**
+   * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение 768). path: раздел основного сайта
+   * (blog_url, например https://lida-ai.ru/blog/); subdomain: блог на поддомене, который ведем мы; none: блога нет.
+   * null или нет поля: клиент еще не ответил, поддомен по умолчанию не предлагаем.
+   */
+  blog_place?: BlogPlace | null;
+  blog_url?: string | null;
+  /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
+  repo_kept?: boolean;
 }
+
+export type BlogPlace = "path" | "subdomain" | "none";
 
 /** Цель счетчика Метрики (POST /api/site/lead-goals/list); chosen: отмечена заявкой. */
 export interface LeadGoal {
@@ -547,8 +558,13 @@ export type ArticleSiteState =
 export interface PublishTarget {
   ready: boolean;
   kind: "wordpress" | "blog" | "repo";
-  /** format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего). */
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | null;
+  /**
+   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
+   * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
+   * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
+   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат.
+   */
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
@@ -2084,6 +2100,8 @@ export interface Api {
   /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
   revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
+  /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
+  saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site>;
   /** POST /api/site/lead-goals/list (только владелец): цели выбранного счетчика Метрики с отметкой «заявка». */
   listLeadGoals(): Promise<LeadGoalsList>;
   /** PUT /api/site/lead-goals (только владелец): цели-заявки счетчика counterId; пустой список снимает выбор. */

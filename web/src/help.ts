@@ -2,9 +2,9 @@
 // готовое сообщение «Написать нам» с описанием того, где клиент находится. Чистые функции без экрана,
 // чтобы каждый случай проверялся тестом. Тексты простые: без слов DNS, TXT, токен, OAuth (docs/CABINET.md, словарь замен Issue #495).
 // Состояние подключений берется только из ответов сервера (connections.ts); нет данных = «нет данных».
-import type { Engine } from "./api/types";
+import type { BlogPlace, Engine } from "./api/types";
 import { ENGINE_LABEL, GUIDE } from "./guides";
-import { badgeOf, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
+import { badgeOf, publishKind, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
 import type { Me } from "./api/types";
 
@@ -255,7 +255,7 @@ export const TOPICS: readonly HelpTopic[] = [
       { q: "Кабинет просит пароль от сайта или хостинга", a: "Такого не должно быть. Не вводите и не отправляйте пароли: напишите нам.", link: NEVER_SHARE },
       { q: "Кнопка «Разрешить доступ на сайте» не работает", a: "Ее мог выключить плагин защиты. Нажмите «Не получилось? Подключить вручную»: инструкция покажет, как создать пароль приложения.", link: { label: "Доступ на WordPress", guide: GUIDE.wordpress } },
       { q: "Кабинет не принимает мою роль на сайте", a: "Нужна роль «Автор». Редактор и администратор не принимаются: у них слишком много прав. Создайте для нас отдельного пользователя «Автор»." },
-      { q: "Мой сайт не на WordPress", a: "Для Тильды, Битрикса и других движков доступ в сайт не нужен совсем. Статьи выходят в блоге на отдельном адресе вашего домена. В кабинете для вас шаг называется «Как будут выходить статьи».", link: { label: "Блог на поддомене", guide: GUIDE.blogSubdomain } },
+      { q: "Мой сайт не на WordPress", a: "Для Тильды, Битрикса и других движков доступ в сайт не нужен совсем. В кабинете для вас шаг называется «Как будут выходить статьи»: сначала ответьте, где у вас статьи (в разделе сайта, на поддомене или блога пока нет), и кабинет покажет шаги по ответу.", link: { label: "Ответить, где выходят статьи", to: "/connect?step=access" } },
       { q: "Я нажал «Отказать» на странице сайта", a: "Ничего не сохранилось. Нажмите кнопку еще раз." },
     ],
     next: "После проверки доступа можно запускать стратегию и статьи.",
@@ -296,10 +296,11 @@ export const TOPICS: readonly HelpTopic[] = [
   {
     id: "blog",
     title: "Блог на адресе вашего сайта",
-    what: "Придумайте одно слово латиницей для адреса блога, например blog. Блог будет открываться как blog.ваш-сайт.ru.",
-    why: "Если ваш сайт не WordPress, мы ведем блог на отдельном адресе. Доступ к вашему сайту не нужен, на сайте достаточно добавить ссылку «Блог».",
+    what: "Сначала ответьте, где будут выходить статьи: в разделе вашего сайта (например ваш-сайт.ru/blog/), на поддомене (например blog.ваш-сайт.ru) или блога пока нет. Поддомен нужен, только если вы выбрали его или блога нет.",
+    why: "Если ваш сайт не WordPress, доступ к сайту не нужен. Раздел сайта из репозитория GitHub получает статьи запросом на слияние; в раздел на другом движке статью ставите вы и указываете адрес страницы, мы готовим текст; блог на поддомене ведем мы.",
     steps: [
-      "Откройте «Подключения», в строке «Блог на поддомене» нажмите кнопку строки (шаг «Как будут выходить статьи»). Впишите одно слово латиницей и нажмите «Подключить блог».",
+      "Откройте шаг «Как будут выходить статьи» и ответьте на вопрос «Где будут выходить статьи?». Для раздела сайта укажите его адрес: записи домена тогда не нужны, кабинет покажет задание для ИИ про этот раздел.",
+      "Если выбрали поддомен или блога нет: впишите одно слово латиницей для адреса блога, например blog, и нажмите «Подключить блог».",
       "Кабинет покажет записи, которые нужно добавить там, где управляется ваш домен. Скопируйте значения целиком.",
       "Вернитесь в кабинет и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.",
       "Добавьте на основной сайт ссылку «Блог» на новый адрес.",
@@ -539,12 +540,12 @@ export function helpUrl(pathname: string, search = ""): string {
 }
 
 /** Тема страницы помощи: явный ?topic=, иначе по ?from=, иначе «С чего начать». */
-export function resolveTopic(params: URLSearchParams, engine?: Engine | null): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
+export function resolveTopic(params: URLSearchParams, engine?: Engine | null, place?: BlogPlace | null, repoKept = false): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
   const from = safeFrom(params.get("from"));
   const explicit = topicById(params.get("topic"));
   let topic = explicit ?? topicById(from ? topicForLocation(from.pathname, from.search) : "start") ?? TOPICS[0];
   // Сайт не на WordPress: доступа в сайт нет, шаг «Доступ» там называется «Как будут выходить статьи», и помощь говорит про блог (Issue #567).
-  if (topic.id === "access" && engine === "static") topic = topicById("repo") ?? topic;
+  if (topic.id === "access" && publishKind(engine, place, repoKept) === "repo") topic = topicById("repo") ?? topic;
   else if (topic.id === "access" && engine && engine !== "wordpress") topic = topicById("blog") ?? topic;
   return { topic, from };
 }

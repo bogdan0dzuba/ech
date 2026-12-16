@@ -11,7 +11,7 @@ import { googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
-import { BlogCard } from "./BlogCard";
+import { BlogPlaceCard } from "./BlogPlace";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
@@ -197,7 +197,7 @@ export default function Settings() {
         )}
       </section>
       <PublishingCard />
-      {me.site && me.site.engine !== "wordpress" && <BlogCard />}
+      {me.site && me.site.engine !== "wordpress" && <BlogPlaceCard />}
       <section className="card stack" aria-labelledby="sess-h">
         <div className="panel-title">
           <h2 id="sess-h">Сессии</h2>

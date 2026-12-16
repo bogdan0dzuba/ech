@@ -15,8 +15,8 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
     await noOverflow("обзор");
     await noYo("обзор");
-    check(await page.getByText("Вы вошли как ivan.petrov").isVisible(), "шаг входа готов");
-    check((await page.getByText("Нет данных").count()) >= 1, "бриф: нет данных, а не пусто");
+    check(await page.getByText(/Пройдено шагов: \d+ из \d+/).isVisible(), "на обзоре счетчик шагов запуска");
+    check(await page.getByText(/Следующий шаг: /).isVisible(), "на обзоре один ближайший шаг");
     await shot("2-home-fresh");
     await go("/settings");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
@@ -48,7 +48,7 @@ export const scenarios = {
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText("Вы вошли как ivan@example.ru").isVisible(), "шаг входа: почта");
+    check(await page.getByText(/Пройдено шагов: \d+ из \d+/).isVisible(), "на обзоре счетчик шагов запуска (вход по почте)");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
@@ -168,7 +168,7 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check((await page.getByText("Готово").count()) >= 4, "на обзоре готовы вход, сайт, Метрика, Вебмастер");
+    check(await page.getByText(/Пройдено шагов: [4-9] из \d+/).isVisible(), "на обзоре пройдены вход, сайт, Метрика, Вебмастер");
   },
 
   async connectFailing({ page, check, go, start }) {
@@ -338,8 +338,8 @@ export const scenarios = {
     await shot("22-hub-skipped");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
-    check(await page.locator("#conn-h").isVisible(), "на обзоре блок подключений");
+    check(await page.getByText(/Подключено \d+ из \d+, пропущено: \d/).isVisible(), "обзор: пропущенное считается в строке подключений");
+    check((await page.locator("#conn-h").count()) === 0 && (await page.locator("#steps-h").count()) === 1, "на обзоре нет второго блока подключений");
     await noOverflow("обзор с пропуском");
     await noYo("обзор с пропуском");
     // 4. возврат: пропущенное подключается напрямую
@@ -424,7 +424,8 @@ export const scenarios = {
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
-    await page.getByText("Заполнен").waitFor();
+    await page.getByText(/Пройдено шагов: \d+ из \d+/).waitFor();
+    check(!(await page.getByText(/Следующий шаг: (Бриф|О компании)/).count()), "заполненный бриф не предлагается как следующий шаг");
   },
 
   async revoke({ page, check, go, shot, start }) {
@@ -1164,9 +1165,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console и ресурс GA4/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
-    check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
-    check(await page.getByText("Google Analytics 4 (GA4)").first().isVisible(), "шаг GA4 в запуске");
-    check((await page.getByText("По желанию").count()) >= 4, "шаги аналитики помечены «по желанию»");
+    check(await page.getByText(/Подключено \d+ из \d+/).isVisible(), "на обзоре строка подключений, без списка шагов Google");
     await noOverflow("обзор после возврата из Google");
     await noYo("обзор после возврата из Google");
     await shot("g2-home-google");
@@ -1201,7 +1200,7 @@ export const scenarios = {
     check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).isChecked(), "ресурс GA4 не выбран");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check(await page.getByText("Сайт ventprom.example", { exact: true }).isVisible(), "в запуске выбранный сайт Search Console");
+    check((await page.getByText("Сайт ventprom.example", { exact: true }).count()) === 0, "выбранный сайт Search Console на обзоре не дублируется");
   },
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {

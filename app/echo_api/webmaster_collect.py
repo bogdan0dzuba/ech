@@ -56,6 +56,7 @@ MIN_GAP = timedelta(hours=6)  # между прогонами одного кл�
 RUN_DEADLINE = 25 * 60  # секунд на весь прогон: остальные клиенты в следующий раз
 SEARCH_WINDOW_DAYS = 28
 SEARCH_LAG_DAYS = 3  # последние дни у Яндекса неполные (SEO-INTEGRATIONS, раздел 7)
+HISTORY_DAYS = 90  # окно историй «в поиске» и «индексации» для даты реального наблюдения (Issue #607)
 MIN_WAIT = 60  # секунд: минимальная пауза после 429
 PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
 SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "POSSIBLE_PROBLEM": "problems_possible",
@@ -245,6 +246,8 @@ class ClientRun:
             prev_late = ((previous.data or {}).get("articles_not_in_search_14d")
                          if previous is not None and previous.status == "ok" and previous.subject == self.subject
                          else None)
+            # прежняя дата реального наблюдения (тот же сайт): если истории сейчас не получены, она остается
+            carry = previous.period_to if previous is not None and previous.subject == self.subject else None
         host = host_of(wm.origin_of(self.host_id) or "")
         mine = {}  # свои статьи этого сайта Вебмастера (на другом имени сайта данных Вебмастера нет)
         for url, at in rows:
@@ -276,7 +279,39 @@ class ClientRun:
                 "articles_not_in_search_14d": late, "pages_in_search": pages}
         if late and (prev_late is None or late > prev_late):
             self._after = lambda: self._journal("webmaster.not_in_search", {"articles": late, "days": sh.LATE_DAYS})
-        return data, (None, None)
+        return data, (None, self._real_to(token, started, carry))
+
+    def _real_to(self, token: str, started: datetime, carry: datetime | None) -> datetime | None:
+        """Дата последнего реального наблюдения Вебмастера (полночь UTC) по двум историям, «в поиске» и «индексации»:
+        последний день с ненулевым значением, из двух дат берется поздняя (одна живая история доказывает, что Яндекс
+        отдает данные). Пишется в period_to источника indexing: по ней свежесть считает site_health, а не по дате
+        запроса (Issue #607). Историй не получили (сбой, пусты, без ненулевых дней, вышло время клиента): остается
+        прежняя дата того же сайта (carry), а если ее нет, то None, и свежесть считается по дате сбора, как раньше;
+        выдуманной даты и нуля нет. Сбой одной истории числа источника не отнимает; 429 и отвергнутый токен
+        останавливают клиента, как у остальных вызовов."""
+        end = started.date()
+        begin = end - timedelta(days=HISTORY_DAYS)
+        last = None
+        for kind in ("in_search", "indexing"):
+            if self.budget.expired():  # источник дозавершается без новых вызовов (как сводка и выборка)
+                self.counts["history_skipped_timeout"] += 1
+                break
+            try:
+                days = self.api.webmaster_history(token, self.host_id, kind, begin, end)
+            except ApiError as e:
+                if e.code in ("rate_limited", "token_rejected"):
+                    raise
+                self.counts["history_%s_%s" % (kind, CODE_MAP.get(e.code, "error"))] += 1
+                continue
+            real = [d for d, v in days.items() if v > 0 and begin.isoformat() <= d <= end.isoformat()]
+            if not real:
+                self.counts["history_%s_no_real_days" % kind] += 1
+                continue
+            last = max(last, max(real)) if last else max(real)
+        found = None if last is None else _utc_midnight(date.fromisoformat(last))
+        if carry is not None and (found is None or carry > found):
+            return carry  # давнее известное наблюдение не стирается пустым ответом
+        return found
 
     def _article_index(self, present: set, host: str, started: datetime) -> None:
         """Состояние каждой вышедшей статьи в поиске Яндекса для экрана «Вышедшие» (Issue #453). Только при полной

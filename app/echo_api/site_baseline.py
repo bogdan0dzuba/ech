@@ -287,8 +287,8 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
         if expected is None or row.subject != sh.norm_subject(expected):
             out[source] = "subject_changed"
             continue
-        if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]):
-            out[source] = "stale"
+        if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]) or sh.history_stalled(spec, row):
+            out[source] = "stale"  # застывшая история Вебмастера (Issue #607) тоже не свежая
             continue
         if source == "goals" and not target_version:
             out[source] = "target_version_required"
@@ -298,8 +298,10 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
             add_item(db, client_id, user, source=source, origin=PROJECTION_ORIGIN[source], status="ok",
                      subject=row.subject, method="projection", captured_at=_aware(row.fetched_at),
                      data=sh.goals_for_capture(site, row.data) if source == "goals" else row.data,
-                     period_from=row.period_from and _aware(row.period_from),
-                     period_to=row.period_to and _aware(row.period_to),
+                     # у источников без периода period_to это дата последнего реального наблюдения (Issue #607), в
+                     # срез она не идет: срез снимает числа, а не историю
+                     period_from=spec.get("period") and row.period_from and _aware(row.period_from) or None,
+                     period_to=spec.get("period") and row.period_to and _aware(row.period_to) or None,
                      target_version=target_version if source == "goals" else None, **dims)
         except BaselineError as exc:
             out[source] = exc.code

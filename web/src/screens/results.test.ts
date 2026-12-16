@@ -10,7 +10,7 @@ const w = (status: ResultWindow["status"], extra: Partial<ResultWindow> = {}): R
 
 describe("результаты статьи: подписи", () => {
   it("ноль показов это число, а нет данных это слова", () => {
-    expect(windowText(w("ok", { impressions: 0, clicks: 0, ctr: 0, position: null }), fmtDate)).toBe("показы 0 · клики 0 · CTR 0,00% · позиция нет данных");
+    expect(windowText(w("ok", { impressions: 0, clicks: 0, ctr: 0, position: null }), fmtDate)).toBe("показы 0 · клики 0 · доля кликов 0,00% · средняя позиция нет данных");
     expect(windowText(w("no_rows"), fmtDate)).toBe("Google не вернул данных за этот период");
     expect(windowText(w("too_early"), fmtDate)).toBe("Рано судить");
     expect(windowText(w("pending", { ready_on: "2026-12-21" }), fmtDate)).toContain("21.12.2026");

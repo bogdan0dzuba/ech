@@ -160,7 +160,7 @@ describe("вошли не в тот аккаунт (Issue #578)", () => {
   it("проба прошла, а счетчик по коду не определился: не «сайт проверить не удалось»", async () => {
     const probe = probeOk({ status: "no_data", ids: [] } as unknown as SiteProbe["counters"]);
     await show(meWith(), "/connect?step=metrika&guided=1", { getProbe: vi.fn().mockResolvedValue(probe), discover: vi.fn().mockResolvedValue({ ...empty, metrika: { status: "ok", items: [foreign] } }) });
-    await screen.findByText(/Счетчик по коду страницы определить не удалось\. Нет данных/);
+    await screen.findByText(/Счетчик по коду страницы определить не удалось\. Ниже счетчики/);
     expect(screen.queryByText(/Сайт проверить не удалось/)).toBeNull();
   });
 

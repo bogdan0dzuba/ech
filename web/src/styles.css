@@ -520,8 +520,10 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; display: grid; gap: 12px; min-width: 0; }
 .step-head { display: flex; gap: 12px; align-items: center; }
+.step .btn, .ai-task .btn { white-space: normal; max-width: 100%; text-align: center; min-height: 40px; height: auto; padding-top: 8px; padding-bottom: 8px; }
 .step-num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
-.dns-rec { border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 12px 14px; display: grid; gap: 10px; background: var(--surface-2); min-width: 0; }
+.dns-rec { border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; background: var(--surface-2); min-width: 0; }
+.dns-hint { overflow-wrap: anywhere; }
 .dns-fields { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 14px; margin: 0; align-items: start; }
 .dns-fields dt { color: var(--muted); padding-top: 7px; }
 .dns-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

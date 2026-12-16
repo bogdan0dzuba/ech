@@ -181,3 +181,35 @@ describe("шаги запуска: пропущенное клиентом (Issu
     expect(computeSteps(base, { briefFilled: false }).find((s) => s.id === "metrika")!.state).toBe("todo");
   });
 });
+
+describe("шаг «Доступ» у сайта не на WordPress: состояние берется из блога (Issue #567)", () => {
+  const tilda = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: null, webmaster_host_id: null } };
+  const blog = (state: "not_configured" | "disabled" | "unverified" | "blocked" | "ready", host: string | null = null) => ({ status: "ready" as const, data: { state, host } as import("./api/types").BlogView });
+  const step = (me: Me, blogLoad?: Parameters<typeof computeSteps>[1]["blog"], skipped?: ReadonlySet<string>) => computeSteps(me, { briefFilled: false, blog: blogLoad, skipped }).find((s) => s.id === "access")!;
+  it("название про блог, а не про доступ", () => {
+    expect(step(tilda).title).toBe("Блог для публикации статей");
+  });
+  it("нет ответа сервера: нет данных, не «не сделано»", () => {
+    expect(step(tilda).state).toBe("unknown");
+    expect(step(tilda, { status: "loading" }).state).toBe("unknown");
+    expect(step(tilda, { status: "failed" }).note).toBe("Нет данных о состоянии блога");
+  });
+  it("блог подтвержден: сделано; ждет подтверждения: осталось; не запускается: нужно действие", () => {
+    expect(step(tilda, blog("ready", "blog.a.ru")).state).toBe("done");
+    expect(step(tilda, blog("ready", "blog.a.ru")).note).toMatch(/blog\.a\.ru/);
+    expect(step(tilda, blog("unverified")).state).toBe("todo");
+    expect(step(tilda, blog("blocked")).state).toBe("attention");
+  });
+  it("не подключен или выключен: осталось; пропущенное помечено пропущенным", () => {
+    expect(step(tilda, blog("not_configured")).state).toBe("todo");
+    expect(step(tilda, blog("disabled")).state).toBe("todo");
+    expect(step(tilda, blog("not_configured"), new Set(["blog"])).state).toBe("skipped");
+    expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("todo");
+    // пометка прежней версии («access») у сайта не на WordPress тоже пропуск блога
+    expect(step(tilda, blog("not_configured"), new Set(["access"])).state).toBe("skipped");
+  });
+  it("WordPress и сайт без адреса: прежний шаг про доступ", () => {
+    expect(step({ ...tilda, site: { ...tilda.site, engine: "wordpress" as const } }).title).toBe("Доступ к сайту для публикации");
+    expect(step(base).title).toBe("Доступ к сайту для публикации");
+  });
+});

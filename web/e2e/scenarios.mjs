@@ -190,8 +190,10 @@ export const scenarios = {
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Для вашего случая готовой инструкции нет/).waitFor();
-    check(await page.getByRole("link", { name: "Напишите нам" }).isVisible(), "для «не знаю» инструкции нет, предложено написать нам");
+    await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
+    check(await page.getByText(/это не мешает, блог на своем адресе подходит любому сайту/).isVisible(), "для «не знаю» сказано, что это не мешает");
+    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "для «не знаю» есть инструкция про блог на поддомене");
+    check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
   },
 
   async connectEmpty({ page, check, go, start }) {
@@ -462,6 +464,14 @@ export const scenarios = {
     await page.getByText(/код: strannyj/).waitFor();
     await go("/?connected=1");
     await page.getByText(/Яндекс подключен\. Теперь/).waitFor();
+    // Подключали с шага мастера (Issue #577): возврат на тот же шаг, а не на «Обзор»
+    await start("connected", "/connect?step=metrika&guided=1");
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.evaluate(() => sessionStorage.setItem("echo.connect.return.v1", JSON.stringify({ provider: "yandex", path: "/connect?step=metrika&guided=1", at: Date.now() })));
+    await go("/?connected=1");
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.getByText("Яндекс подключен.", { exact: true }).waitFor();
+    check(page.url().includes("/connect?step=metrika") && !page.url().includes("connected="), "возврат на шаг мастера, параметры убраны из адреса");
   },
 
   async adminKeys({ page, check, go, noOverflow, noYo, shot }) {
@@ -810,6 +820,10 @@ export const scenarios = {
     await start("connected", "/articles/a6");
     await page.getByRole("heading", { name: /Как проверить вентиляцию склада/ }).waitFor();
     await page.getByRole("heading", { name: "Публикация статьи" }).waitFor();
+    // Площадки нет (Issue #574): честное состояние и ссылка на шаг «Доступ», даты «Выйдет» нет
+    await page.getByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/).waitFor();
+    check(await page.getByRole("link", { name: "Подключить доступ к сайту" }).isVisible(), "у статьи без площадки есть кнопка на шаг «Доступ»");
+    check((await page.getByText(/Выйдет:/).count()) === 0, "без площадки дата «Выйдет» не показывается");
     await noOverflow("карточка согласованной статьи");
     await noYo("карточка согласованной статьи");
     await shot("17-manual-auto");

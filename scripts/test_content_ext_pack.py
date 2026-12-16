@@ -271,5 +271,108 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("tail -n +4", self.code)
 
 
+def _actions_eq(a, b):
+    """Нестрогое равенство выражений GitHub Actions: разные типы приводятся к числу, null -> 0, нечисловая строка -> NaN."""
+    if a is None or b is None or not (isinstance(a, str) and isinstance(b, str)):
+        def num(v):
+            if v is None:
+                return 0.0
+            try:
+                return float(v)
+            except ValueError:
+                return float("nan")
+        return num(a) == num(b)
+    return a.lower() == b.lower()
+
+
+def _eval_expr(expr, steps, cancelled=False):
+    """Минимальный вычислитель выражений if и env: steps.X.outcome|outputs.Y, == 'c', &&, ||, !cancelled(). Отсутствующее значение None."""
+    def get(m):
+        step, kind, name = m.group(1), m.group(2), m.group(3)
+        st = steps.get(step, {})
+        return repr(st.get("outcome") if kind == "outcome" else st.get("outputs", {}).get(name))
+    py = re.sub(r"steps\.(\w+)\.(outcome|outputs)(?:\.(\w+))?", get, expr.strip())
+    py = re.sub(r"(None|'[^']*') == ('[^']*')", r"_eq(\1, \2)", py)
+    py = py.replace("!cancelled()", repr(not cancelled)).replace("&&", " and ").replace("||", " or ")
+    return eval(py, {"_eq": _actions_eq})  # noqa: S307 (выражения берутся из workflow репозитория)
+
+
+class CleanupStep(unittest.TestCase):
+    """Регрессия Issue 546: очистка каталогов не идет без успешного pack или upload (пустое == '0' в Actions истинно)."""
+
+    def setUp(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        i = text.index("- name: Оставить только каталог вершины")
+        self.step = text[i:]
+        self.cond = re.search(r"^\s+if: \$\{\{ (.+) \}\}$", self.step, re.M).group(1)
+        self.keep = re.search(r"^\s+KEEP: \$\{\{ (.+) \}\}$", self.step, re.M).group(1)
+        self.script = re.search(r"<<'REMOTE'\n(.*?)\n\s*REMOTE\n", self.step, re.S).group(1)
+
+    TIP = "a" * 40
+
+    def decide(self, steps):
+        run = _eval_expr(self.cond, steps)
+        return bool(run), (_eval_expr(self.keep, steps) if run else None)
+
+    def test_evaluator_models_empty_equals_zero(self):
+        # без этого допущения тест ничего не доказывает: старое условие должно давать «истина» на пропущенном pack
+        old = "!cancelled() && (steps.pack.outputs.files == '0' || steps.upload.outcome == 'success')"
+        skipped = {"pack": {"outcome": "skipped"}, "upload": {"outcome": "skipped"}}
+        self.assertTrue(_eval_expr(old, skipped))
+        self.assertFalse(_eval_expr(self.cond, skipped))
+
+    def test_scenarios(self):
+        tip = {"outputs": {"sha": self.TIP, "configured": "1"}}
+        cases = [
+            # (сценарий, шаги, очистка идет, KEEP)
+            ("ключ не задан: pack и upload пропущены", {"tip": {"outputs": {"configured": "0"}}, "pack": {"outcome": "skipped"}, "upload": {"outcome": "skipped"}}, False, None),
+            ("без изменений: коммит уже импортирован", {"tip": tip, "pack": {"outcome": "skipped"}, "upload": {"outcome": "skipped"}}, False, None),
+            ("pack упал, output пуст", {"tip": tip, "pack": {"outcome": "failure"}, "upload": {"outcome": "skipped"}}, False, None),
+            ("pack упал, output files пустая строка", {"tip": tip, "pack": {"outcome": "failure", "outputs": {"files": ""}}, "upload": {"outcome": "skipped"}}, False, None),
+            ("в коммите нет внешних статей", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "0"}}, "upload": {"outcome": "skipped"}}, True, "none"),
+            ("статьи загружены", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "1"}}, "upload": {"outcome": "success"}}, True, self.TIP),
+            ("загрузка упала", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "1"}}, "upload": {"outcome": "failure"}}, False, None),
+        ]
+        for name, steps, run, keep in cases:
+            with self.subTest(name):
+                self.assertEqual(self.decide(steps), (run, keep))
+        # отмена запуска очистку не запускает
+        steps = cases[5][1]
+        self.assertFalse(_eval_expr(self.cond, steps, cancelled=True))
+
+    def run_remote(self, keep, make):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "content-ext"
+            root.mkdir()
+            make(root)
+            script = self.script.replace("cd /opt/echo/content-ext", f"cd {root}")
+            r = subprocess.run(["bash", "-s", keep], input=script, text=True, capture_output=True, check=False)
+            return r, sorted(p.name for p in root.iterdir())
+
+    def test_remote_keeps_tip_directory(self):
+        old, other = "b" * 40, "c" * 40
+
+        def make(root):
+            for n in (self.TIP, old, other):
+                (root / n).mkdir()
+                (root / n / "x").write_text("t")
+            (root / ("d" * 40 + ".tmp")).mkdir()  # свежий недокачанный каталог не трогаем
+            stale = root / ("e" * 40 + ".tmp")
+            stale.mkdir()
+            os.utime(stale, (1, 1))
+        r, left = self.run_remote(self.TIP, make)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(left, sorted([self.TIP, "d" * 40 + ".tmp"]))
+        self.assertIn("каталогов коммитов на сервере: 1", r.stdout)
+
+    def test_remote_none_removes_all_commit_directories(self):
+        def make(root):
+            for n in (self.TIP, "b" * 40):
+                (root / n).mkdir()
+        r, left = self.run_remote("none", make)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(left, [])
+
+
 if __name__ == "__main__":
     unittest.main()

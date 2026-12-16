@@ -28,6 +28,7 @@
 | Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |
 | Готовность к первому клиенту: блокеры, решения владельца, критерии запуска | [FIRST-CLIENT.md](FIRST-CLIENT.md) | чек-лист |
 | Подключение Лиды (lida-ai.ru): путь клиента с одним сайтом, что готово, перенос аккаунта | [CONNECT-LIDA.md](CONNECT-LIDA.md) | инструкция |
+| Пройти путь клиента на Лиде пошагово (сайт, Яндекс, Google, блог на поддомене и записи Cloudflare, Telegram) | [LIDA-WALKTHROUGH.md](LIDA-WALKTHROUGH.md) | инструкция владельцу |
 | Автоматическое подключение клиента: конкуренты, Domain Connect, провайдеры домена, архитектура, этапы | [CONNECT-AUTO.md](CONNECT-AUTO.md) | исследование |
 | Кейс аналитики Лиды (seo-engine): правила чисел, ловушки API, уроки индексации, задачи-кандидаты | [LIDA-ANALYTICS-CASE.md](LIDA-ANALYTICS-CASE.md) | исследование |
 | Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |

@@ -212,7 +212,8 @@ def missing_imports(db: Session, hold_since: datetime | None, now: datetime, *, 
     since = None if hold_since is None else max(hold_since, now - IMPORT_FRESH)
     out = []
     for source, m in imports(db).items():
-        if m is not None and since is not None and m.started_at >= since:
+        # отметка «из будущего» (часы сервера уходили вперед) свежей не считается: срок иначе не действует (Ж2)
+        if m is not None and since is not None and since <= m.started_at <= now + CLOCK_SKEW:
             continue
         if source == "ext" and without_ext and m is None:
             continue

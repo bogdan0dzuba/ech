@@ -892,3 +892,14 @@ def test_import_older_than_an_hour_is_not_counted(db):
     assert rg.missing_imports(db, t, t + timedelta(minutes=62)) == ["release", "ext"]
     with pytest.raises(rg.GuardError, match="не раньше часа назад"):
         rg.release(db, t + timedelta(hours=2), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+
+
+def test_import_from_the_future_is_not_counted(db):
+    """Отметка импорта с временем позже текущего больше чем на CLOCK_SKEW не засчитывается (Ж2)."""
+    t = T0
+    rg.hold(db, t, window_from=t - timedelta(hours=1))
+    db.commit()
+    imported(db, t + timedelta(minutes=4))
+    assert rg.missing_imports(db, t, t) == []
+    imported(db, t + timedelta(minutes=6))
+    assert rg.missing_imports(db, t, t) == ["release", "ext"]

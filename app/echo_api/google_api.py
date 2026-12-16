@@ -47,6 +47,8 @@ MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): д
 MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
 STREAMS_BUDGET = 10.0  # секунд на чтение потоков в одном поиске: медленный Google не держит процесс минутами
 MAX_BODY = 1024 * 1024
+DAILY_MAX_ROWS = 1000  # строк разреза по дням в одном ответе: догрузка просит не больше DAYS_MAX (metric_days) дней
+DAY_KEY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 PERMISSIONS = ("siteOwner", "siteFullUser", "siteRestrictedUser", "siteUnverifiedUser")
 # идентификатор сайта Search Console: свойство домена (sc-domain:имя) или адрес-префикс (https://имя/путь/)
@@ -403,6 +405,79 @@ class GoogleApi:
         if (out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0
                 or not math.isfinite(out["avg_position"]) or out["avg_position"] < 0):
             raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+        return out
+
+    def _gsc_daily(self, token, site_url, start, end, generative):
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["date"],
+                "rowLimit": DAILY_MAX_ROWS}
+        if generative:
+            body["scope"] = GENERATIVE_SCOPE
+        data = self.request("POST", url, self._auth(token), body)
+        rows = data.get("rows") or []
+        if not isinstance(rows, list) or len(rows) > DAILY_MAX_ROWS:
+            raise ApiError("unavailable")
+        out = {}
+        try:
+            for r in rows:
+                day = r["keys"][0]
+                if not (isinstance(day, str) and DAY_KEY_RE.fullmatch(day)) or not start <= day <= end or day in out:
+                    raise ApiError("unavailable")
+                if generative and r.get("position") is not None:
+                    raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный (как totals)
+                item = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
+                if not generative:
+                    item["avg_position"] = float(r["position"])
+                if item["impressions"] < 0 or item["clicks"] < 0 or any(
+                        not math.isfinite(item[k]) or item[k] < 0 for k in ("ctr", "avg_position") if k in item):
+                    raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+                out[day] = item
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+            raise ApiError("unavailable") from None
+        return out
+
+    def gsc_daily(self, token, site_url, start, end):
+        """Показы, клики, CTR (доля) и средняя позиция Google по дням start..end (YYYY-MM-DD): тот же метод чтения
+        searchAnalytics.query с разрезом dimensions=["date"] (догрузка и числа одного дня, Issue #643). Возвращает
+        {"YYYY-MM-DD": {...}}; дня, за который Google строки не прислал, в ответе нет (так Google отдает и день без
+        показов, и день без данных: вызывающий их не различает и нулем не считает)."""
+        return self._gsc_daily(token, site_url, start, end, generative=False)
+
+    def gsc_generative_daily(self, token, site_url, start, end):
+        """То же по генеративному поиску (scope=generativeAi, как gsc_generative_totals): показы, клики и CTR по дням,
+        позиции нет; строка с позицией значит, что параметр не подействовал (ApiError unavailable). Разрез по дате в
+        этом режиме по документации НЕ проверен: отказ Google приходит кодом ошибки, чисел тогда нет."""
+        return self._gsc_daily(token, site_url, start, end, generative=True)
+
+    def ga4_daily(self, token, property_id, start, end):
+        """Сеансы и пользователи GA4 по дням start..end (YYYY-MM-DD): runReport с измерением date (Issue #643).
+        Возвращает {"YYYY-MM-DD": {"sessions", "users"}}; день без строки в ответе отсутствует (нулем не считается).
+        Пользователи одного дня не складываются в пользователей периода: это делает вызывающий (не суммирует)."""
+        if not valid_property(property_id):
+            raise ApiError("bad_id")
+        body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": "date"}],
+                "metrics": [{"name": "sessions"}, {"name": "totalUsers"}], "limit": DAILY_MAX_ROWS}
+        data = self.request("POST", GA_REPORT % property_id, self._auth(token), body)
+        rows = data.get("rows") or []
+        if not isinstance(rows, list) or len(rows) > DAILY_MAX_ROWS:
+            raise ApiError("unavailable")
+        out = {}
+        try:
+            for r in rows:
+                raw = r["dimensionValues"][0]["value"]
+                if not (isinstance(raw, str) and re.fullmatch(r"[0-9]{8}", raw)):
+                    raise ApiError("unavailable")
+                day = "%s-%s-%s" % (raw[:4], raw[4:6], raw[6:])
+                if not start <= day <= end or day in out:
+                    raise ApiError("unavailable")
+                values = [int(v["value"]) for v in r["metricValues"][:2]]
+                if len(values) != 2 or min(values) < 0:
+                    raise ApiError("unavailable")
+                out[day] = {"sessions": values[0], "users": values[1]}
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            raise ApiError("unavailable") from None
         return out
 
     def ga4_totals(self, token, property_id, start, end):

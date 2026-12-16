@@ -3,8 +3,9 @@
 Только super_admin; изменения только со свежим входом (require_super_fresh). Снятие запрета это решение человека после
 проверки по docs/BACKUP.md (раздел «Публикатор после восстановления»): нужно явное подтверждение и запись, что
 проверено. Все изменения пишутся в platform_audit_log (без ПДн). Пометки строк на сверку снятие не снимает.
-Снятие отказывает, пока после включения запрета не было полного импорта статей обоих источников (Issue #622,
-решение 155 предв.): состояние показывает последние импорты и чего не хватает (`imports`, `missing_imports`).
+Снятие отказывает, пока после включения запрета (и не раньше часа до снятия) не было полного импорта статей
+обоих источников (Issue #622, решение 155 предв.): состояние показывает последние импорты и чего не хватает
+(`imports`, `missing_imports`).
 """
 from datetime import datetime
 
@@ -44,7 +45,7 @@ def _view(db: Session) -> dict:
         "released_at": _iso(st.released_at),
         "release_note": st.release_note,
         "imports": {s: _import_view(m) for s, m in restore_guard.imports(db).items()},
-        "missing_imports": restore_guard.missing_imports(db, st.hold_since) if st.held else [],
+        "missing_imports": restore_guard.missing_imports(db, st.hold_since, now()) if st.held else [],
         **restore_guard.counts(db),
     }
 

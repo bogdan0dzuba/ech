@@ -675,13 +675,13 @@ def test_release_import_rules(db):
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=2))
     db.commit()
     hold_since = guard(db).hold_since
-    assert rg.missing_imports(db, hold_since) == ["release", "ext"]
+    assert rg.missing_imports(db, hold_since, hold_since) == ["release", "ext"]
     imported(db, hold_since, ("release",))
-    assert rg.missing_imports(db, hold_since) == ["ext"]
-    assert rg.missing_imports(db, hold_since, without_ext=True) == []
+    assert rg.missing_imports(db, hold_since, hold_since) == ["ext"]
+    assert rg.missing_imports(db, hold_since, hold_since, without_ext=True) == []
     # ech-content без импорта можно пропустить, только если его импортов в базе нет вовсе
     imported(db, hold_since - timedelta(days=3), ("ext",))
-    assert rg.missing_imports(db, hold_since, without_ext=True) == ["ext"]
+    assert rg.missing_imports(db, hold_since, hold_since, without_ext=True) == ["ext"]
     with pytest.raises(rg.GuardError, match="в базе есть"):
         rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True, without_ext=True)
     db.rollback()
@@ -776,19 +776,19 @@ def _copy(db) -> dict:
     return {t: [dict(r) for r in db.execute(text("SELECT * FROM %s" % t)).mappings()] for t in COPY_TABLES}
 
 
-def _restore_copy(db, snap: dict) -> None:
-    """Восстановление копии в новую базу: строки как в копии, опознание чужое (copy-of-another-db)."""
+def _restore_copy(db, snap: dict, identity: str = "copy-of-another-db:1") -> None:
+    """Восстановление копии: строки как в копии; опознание чужое (новая база) или прежнее (откат снимка диска)."""
     for t in reversed(COPY_TABLES):
         db.execute(text("DELETE FROM %s" % t))
     for t in COPY_TABLES:
         for row in snap[t]:
             cols = ", ".join(row)
             db.execute(text("INSERT INTO %s (%s) VALUES (%s)" % (t, cols, ", ".join(":" + k for k in row))), row)
-    db.execute(text("UPDATE publisher_guard SET db_identity = 'copy-of-another-db:1'"))
+    db.execute(text("UPDATE publisher_guard SET db_identity = :i"), {"i": identity})
     db.commit()
 
 
-def _copy_taken_during_hold(db):
+def _copy_taken_during_hold(db, same_identity: bool = False):
     """Запрет, импорт после него, копия (в ней запрет и отметки импорта), снятие; статья после копии вышла;
     база потеряна и восстановлена из этой копии."""
     cid = make_client(db)
@@ -808,7 +808,7 @@ def _copy_taken_during_hold(db):
     clock.advance(minutes=5)
     run()
     assert pub(db, aid).status == "published" and plat.count() == 1
-    _restore_copy(db, snap)
+    _restore_copy(db, snap, rg.db_identity(db)) if same_identity else _restore_copy(db, snap)
     clock.advance(hours=2)
     plat.similar = True  # WordPress: пост со slug статьи есть, ключ другой
     return cid, plat, clock, run
@@ -841,7 +841,7 @@ def test_c3_copy_during_hold_release_before_first_run_is_refused(db):
     db.commit()
     g = guard(db)
     assert g.hold_since == clock() and g.db_identity == rg.db_identity(db)
-    assert rg.missing_imports(db, g.hold_since) == ["release", "ext"], "импорт из копии не засчитан"
+    assert rg.missing_imports(db, g.hold_since, clock()) == ["release", "ext"], "импорт из копии не засчитан"
     with pytest.raises(rg.GuardError, match="импорт"):
         rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.rollback()
@@ -854,6 +854,41 @@ def test_c3_copy_during_hold_publisher_runs_first(db):
     run()
     g = guard(db)
     assert g.hold_since == clock() and g.hold_reason == "db_identity_changed"
-    assert rg.missing_imports(db, g.hold_since) == ["release", "ext"]
+    assert rg.missing_imports(db, g.hold_since, clock()) == ["release", "ext"]
     _reimport_then_release(db, cid, plat, clock, run)
 
+
+
+@pytest.mark.parametrize("publisher_first,manual_hold", [(False, False), (True, False), (False, True)])
+def test_c4_same_identity_copy_during_hold_needs_fresh_import(db, publisher_first, manual_hold):
+    """Откат снимка диска, снятого во время запрета после импорта: опознание прежнее, запрет и отметки импорта из
+    снимка. Снятие (до запуска публикатора, после него, после ручного запрета) без нового импорта отказывает: отметка
+    старше часа (С4). После нового импорта статья, импортированная заново, второго поста не дает."""
+    cid, plat, clock, run = _copy_taken_during_hold(db, same_identity=True)
+    if publisher_first:
+        run()
+    if manual_hold:
+        rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+        db.commit()
+    with pytest.raises(rg.GuardError, match="импорт"):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.rollback()
+    assert rg.publish_block(db) == "restore_hold"
+    if not (publisher_first or manual_hold):
+        # порядок BACKUP.md: сначала запрет в этой базе, затем импорт; иначе первый запуск публикатора увидит разрыв
+        # (последний запуск из снимка) и перенесет начало запрета за импорт
+        rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+        db.commit()
+    _reimport_then_release(db, cid, plat, clock, run)
+
+
+def test_import_older_than_an_hour_is_not_counted(db):
+    """Импорт после включения запрета, но больше часа назад, для снятия не засчитывается (IMPORT_FRESH)."""
+    t = T0
+    rg.hold(db, t, window_from=t - timedelta(hours=1))
+    db.commit()
+    imported(db, t + timedelta(minutes=1))
+    assert rg.missing_imports(db, t, t + timedelta(minutes=61)) == []
+    assert rg.missing_imports(db, t, t + timedelta(minutes=62)) == ["release", "ext"]
+    with pytest.raises(rg.GuardError, match="не раньше часа назад"):
+        rg.release(db, t + timedelta(hours=2), user_id=None, note="проверено по BACKUP.md", confirmed=True)

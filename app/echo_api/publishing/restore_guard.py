@@ -28,7 +28,9 @@
    потерянная вместе с базой, при новом импорте получает новый id и новый ключ маркера: сверка окна ее пост не найдет.
    Пока запрет действует, новая строка помечается (п. 3), и сверка отдает ее человеку (WordPress видит занятый slug);
    после снятия пометки нет, и вышел бы второй пост. Поэтому `release` отказывает, пока после включения запрета не
-   было полного импорта обоих источников (`content_import_mark`: релиз и ech-content). ech-content можно пропустить
+   было полного импорта обоих источников (`content_import_mark`: релиз и ech-content), начатого не раньше часа до
+   снятия (IMPORT_FRESH): отметка из копии, снятой во время запрета и восстановленной с прежним опознанием (откат
+   снимка диска), иначе засчиталась бы (С4). ech-content можно пропустить
    явным решением (`without_ext`), только если в базе нет ни одного его импорта (доставка не настроена).
 6. Разрыв по времени (Issue #622, A5-03). Откат снимка диска VPS и восстановление поверх той же базы сохраняют
    опознание, поэтому п. 1 их не видит. Но последний запуск в такой базе старый: если с `last_run_at` прошло больше
@@ -61,6 +63,9 @@ FALLBACK_WINDOW = timedelta(hours=48)
 # разрыв между запусками (п. 6): таймер раз в 5 минут, проход до 10 минут; час без запуска это простой или откат
 RUN_GAP = timedelta(hours=1)
 CLOCK_SKEW = timedelta(minutes=5)  # последний запуск «в будущем» на столько еще не считается откатом часов
+# импорт для снятия запрета свежий: отметка импорта, пришедшая в базу из копии (снята во время запрета, восстановлена
+# с прежним опознанием, приемка PR 697 С4), старше этого срока, если копию восстановили позже чем через час после импорта
+IMPORT_FRESH = timedelta(hours=1)
 REASONS = ("db_identity_changed", "guard_missing", "manual", "run_gap")
 IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные клиенты) и закрытый ech-content (внешние)
 
@@ -201,12 +206,13 @@ def imports(db: Session) -> dict:
     return {s: marks.get(s) for s in IMPORT_SOURCES}
 
 
-def missing_imports(db: Session, hold_since: datetime | None, *, without_ext: bool = False) -> list[str]:
-    """Источники без полного импорта, начатого после включения запрета (п. 5). ech-content пропускается только по
-    `without_ext` и только если его импортов в базе нет вовсе."""
+def missing_imports(db: Session, hold_since: datetime | None, now: datetime, *, without_ext: bool = False) -> list[str]:
+    """Источники без свежего полного импорта (п. 5): начатого после включения запрета и не раньше IMPORT_FRESH до
+    `now`. ech-content пропускается только по `without_ext` и только если его импортов в базе нет вовсе."""
+    since = None if hold_since is None else max(hold_since, now - IMPORT_FRESH)
     out = []
     for source, m in imports(db).items():
-        if m is not None and hold_since is not None and m.started_at >= hold_since:
+        if m is not None and since is not None and m.started_at >= since:
             continue
         if source == "ext" and without_ext and m is None:
             continue
@@ -253,12 +259,12 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
         # импорта в ней из копии; сначала опознать базу заново (запуск публикатора или restore-hold), затем импорт
         raise GuardError("база восстановлена или перенесена после включения запрета: сначала включите запрет заново "
                          "(restore-hold или запуск публикатора), затем полный импорт (docs/BACKUP.md)")
-    missing = missing_imports(db, g.hold_since, without_ext=without_ext)
+    missing = missing_imports(db, g.hold_since, now, without_ext=without_ext)
     if missing:
         names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
         hint = ("; без ech-content можно, только если его импортов в базе нет: в базе есть"
                 if "ext" in missing and without_ext else "")
-        raise GuardError("сначала полный импорт после включения запрета: " + ", ".join(names[s] for s in missing)
+        raise GuardError("сначала полный импорт после включения запрета и не раньше часа назад: " + ", ".join(names[s] for s in missing)
                          + hint + " (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]

@@ -59,7 +59,7 @@ def status() -> int:
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
         st = restore_guard.state(db)
         cnt = restore_guard.counts(db)
-        need = restore_guard.missing_imports(db, st.hold_since) if st.held else []
+        need = restore_guard.missing_imports(db, st.hold_since, utcnow()) if st.held else []
         n, since, tries = db.execute(select(func.count(), func.min(func.coalesce(Publication.alert_since, Publication.updated_at)),
                                             func.coalesce(func.max(Publication.alert_tries), 0))
                                      .where(Publication.alert_pending.is_(True))).one()

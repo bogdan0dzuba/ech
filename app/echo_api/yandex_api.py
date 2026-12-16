@@ -56,7 +56,7 @@ HISTORY_MAX_VALUE = 10**12  # больше за день ни в одной ис
 IN_SEARCH_PAGE = 100  # адресов в одном запросе выборки
 IN_SEARCH_MAX_PAGES = 30  # предел вызовов за прогон: больше 3000 адресов в поиске = «полного списка нет»
 MAX_URL_LEN = 2048
-# мониторинг запросов по адресам (Issue #608, решение 148, docs/research/yandex-query-analytics-2026-12.md)
+# мониторинг запросов по адресам (Issue #608, решение 154, docs/research/yandex-query-analytics-2026-12.md)
 QA_PAGE = 100  # адресов в одном ответе: 500 адресов по 14 дней дают ответ больше MAX_BODY
 QA_MAX_PAGES = 30  # больше 3000 адресов с показами за две недели: «полного списка нет»
 QA_FIELDS = {"IMPRESSIONS": "impressions", "CLICKS": "clicks", "POSITION": "position"}  # остальные поля не берем
@@ -659,7 +659,7 @@ class YandexApi:
         return self._write_call("POST", self._wm_url(token, host_id, tail), token, body)
 
     def webmaster_query_analytics_urls(self, token, host_id, check=None):
-        """POST .../query-analytics/list, text_indicator=URL (Issue #608, решение 148): показы, клики и средняя позиция
+        """POST .../query-analytics/list, text_indicator=URL (Issue #608, решение 154): показы, клики и средняя позиция
         по адресам страниц сайта по дням. Метод только читает (POST здесь не запись: в аккаунте клиента ничего не
         создается и не меняется, закрытый список записи решения 44 не затронут), право webmaster:hostinfo. Яндекс
         хранит только последние две недели. Формат по справочнику (выдержки) и открытым клиентам API, живьем в нашем

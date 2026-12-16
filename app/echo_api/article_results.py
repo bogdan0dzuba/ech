@@ -67,7 +67,7 @@ MAX_PAGES = 200  # статей клиента, которые собираем 
 MAX_CALLS = 40  # вызовов Search Console на клиента за прогон
 SOURCE_GOOGLE = "google_search"
 SOURCE_INDEX = "yandex_index"
-SOURCE_YANDEX = "yandex_search"  # показы и клики Яндекса по адресу статьи (Issue #608, решение 148)
+SOURCE_YANDEX = "yandex_search"  # показы и клики Яндекса по адресу статьи (Issue #608, решение 154)
 SPAN_ORDER = ("after7", "before7", "after28", "before28")
 YANDEX_SPANS = ("after7", "after28")  # до выхода у Яндекса нет: строки чужих адресов не храним
 QA_HISTORY_DAYS = 14  # Яндекс отдает две недели: день старше 13 дней перечитать уже нельзя
@@ -142,7 +142,7 @@ def record_index(db: Session, client_id, subject: str, host: str, present: set, 
     return written
 
 
-# ---------- Яндекс: показы и клики по адресу статьи по дням (Issue #608, решение 148) ----------
+# ---------- Яндекс: показы и клики по адресу статьи по дням (Issue #608, решение 154) ----------
 
 def yandex_enabled() -> bool:
     """Читать ли мониторинг запросов Вебмастера. Выключено по умолчанию: включает координатор после живой проверки
@@ -600,7 +600,7 @@ def _yandex_view(row: ArticleResult | None, subject: str | None, span_days: tupl
 
 def build_view(db: Session, client_id, today: date | None = None, hide_google: bool = False) -> dict:
     """Ответ GET /api/published/results: по каждой вышедшей на сайт статье индексация, четыре отрезка Google и два
-    отрезка Яндекса (yandex_windows, Issue #608, решение 148; Яндекс и Google не складываются).
+    отрезка Яндекса (yandex_windows, Issue #608, решение 154; Яндекс и Google не складываются).
 
     hide_google: режим «поддержка», числа Google админу не показываются (решение 110): остаются статус и причина."""
     today = today or now().date()

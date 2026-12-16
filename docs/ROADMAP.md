@@ -392,7 +392,7 @@ PR с кодом (не только docs/ и .md в корне), влитые в
 | B3.6 Второй человек в клиенте (роль member) | 3 | запланировано | [#197](https://github.com/bogdan0dzuba/ech/issues/197) |  |  |
 | B3.7 Несколько проектов в одном аккаунте: создание, переключатель, изоляция данных (решение владельца о двух внутренних клие… | 2 | выложено и включено | [#436](https://github.com/bogdan0dzuba/ech/issues/436) | [#450](https://github.com/bogdan0dzuba/ech/pull/450) | приоритет 2 владельца 15.12.2026 (решение 104): не задерживает запуск клиентов с одним сайтом; архитектурно учитывается сразу |
 | B3.8 Читаемый slug клиента: переименование суперадмином до первой статьи (Лида: lida), показ slug в админке и настройках | 1 | выложено и включено | [#457](https://github.com/bogdan0dzuba/ech/issues/457) | [#464](https://github.com/bogdan0dzuba/ech/pull/464), [#476](https://github.com/bogdan0dzuba/ech/pull/476) | подключение; замечание к PR #451; запасной путь: случайный slug как есть, виден после показа |
-| B3.9 Остановка процессов клиента по заявке на удаление и статусу, затем удаление данных клиента (service_hold, акт, реестр) | 3 | в разработке | [#627](https://github.com/bogdan0dzuba/ech/issues/627) | [#673](https://github.com/bogdan0dzuba/ech/pull/673) |  |
+| B3.9 Остановка процессов клиента по заявке на удаление и статусу, затем удаление данных клиента (service_hold, акт, реестр) | 3 | в разработке | [#627](https://github.com/bogdan0dzuba/ech/issues/627) | [#673](https://github.com/bogdan0dzuba/ech/pull/673), [#680](https://github.com/bogdan0dzuba/ech/pull/680) |  |
 
 </details>
 

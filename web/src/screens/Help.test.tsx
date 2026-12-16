@@ -29,9 +29,10 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-function show(me: Me, path: string, tree: "help" | "layout" = "help") {
+function show(me: Me, path: string, tree: "help" | "layout" = "help", over: Record<string, unknown> = {}) {
+  const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }), getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }), ...over };
   render(
-    <ApiProvider api={{ me: vi.fn().mockResolvedValue(me) } as unknown as Api}>
+    <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
         <MemoryRouter initialEntries={[path]}>
           <Ready>
@@ -128,6 +129,31 @@ describe("Страница «Помощь»", () => {
     const all = within(screen.getByRole("region", { name: "Другие подсказки" }));
     expect(all.queryByRole("link", { name: "Анкета «О компании»" })).toBeNull();
     expect(all.getByRole("link", { name: "Яндекс Метрика" }).getAttribute("href")).toBe("/help?topic=metrika&from=%2Fbrief");
+  });
+});
+
+describe("Состояние доступа к сайту и блога в помощи", () => {
+  const wp = { ...base, site: { ...base.site!, engine: "wordpress" as const } };
+  it("доступ WordPress «нужно действие» попадает в «Сейчас у вас» и в сообщение, «Загружаем» не остается", async () => {
+    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockResolvedValue({ status: "action_required" }) });
+    const label = await screen.findByText(/Сейчас у вас:/);
+    expect(label.parentElement?.textContent).toMatch(/Доступ к сайту для публикации: нужно действие/);
+    const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
+    expect(msg.value).toContain("Доступ к сайту для публикации: Нужно действие");
+    expect(msg.value).not.toContain("Загружаем");
+    expect(msg.value).toMatch(/Время: \d{4}-\d{2}-\d{2}T/);
+  });
+  it("не удалось получить состояние: «нет данных», а не «загружаем» и не «не подключено»", async () => {
+    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockRejectedValue(new Error("x")) });
+    const msg = (await screen.findByLabelText("Сообщение, которое вы отправите")) as HTMLTextAreaElement;
+    await waitFor(() => expect(msg.value).toContain("Доступ к сайту для публикации: Нет данных"));
+    expect(msg.value).not.toContain("Загружаем");
+  });
+  it("блог у сайта не на WordPress: состояние берется у сервера", async () => {
+    show(base, "/help?topic=blog", "help", { getBlog: vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }) });
+    const msg = (await screen.findByLabelText("Сообщение, которое вы отправите")) as HTMLTextAreaElement;
+    await waitFor(() => expect(msg.value).toContain("Блог на поддомене: Подключено"));
+    expect(msg.value).not.toContain("Загружаем");
   });
 });
 

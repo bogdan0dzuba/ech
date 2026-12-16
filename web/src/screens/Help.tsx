@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { CONTACT_URL } from "../config";
@@ -6,6 +7,7 @@ import { firstOpenService, serviceViews, STATE_LABEL, useSkipped } from "../conn
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
+import { useLoadable } from "./Connections";
 
 /** Ссылка помощи: инструкция или страница кабинета (внутри приложения) либо страница сервиса (новая вкладка, только https). */
 function LinkItem({ l }: { l: HelpLink }) {
@@ -33,13 +35,20 @@ async function copyText(text: string): Promise<boolean> {
 
 export default function Help() {
   const me = useMe();
+  const api = useApi();
   const [params] = useSearchParams();
   const { topic, from } = resolveTopic(params);
   const skipped = useSkipped(me.client.id);
-  const views = useMemo(() => serviceViews(me, skipped), [me, skipped]);
+  // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
+  const isWp = me.site?.engine === "wordpress";
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
+  const extras = { wordpress, blog };
+  const views = serviceViews(me, skipped, extras);
+  const [openedAt] = useState(() => new Date());
   const attention = attentionFor(topic, views);
   const [note, setNote] = useState("");
-  const message = useMemo(() => buildHelpMessage({ me, skipped, topic, from, note }), [me, skipped, topic, from, note]);
+  const message = buildHelpMessage({ me, skipped, topic, from, note, extras, now: openedAt });
 
   async function onCopy() {
     toast((await copyText(message)) ? "Сообщение скопировано. Отправьте его нам любым способом со страницы контактов." : "Не удалось скопировать: выделите текст в окне и скопируйте сами.");

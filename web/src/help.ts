@@ -3,7 +3,7 @@
 // чтобы каждый случай проверялся тестом. Тексты простые: без слов DNS, TXT, токен, OAuth (docs/CABINET.md, словарь замен Issue #495).
 // Состояние подключений берется только из ответов сервера (connections.ts); нет данных = «нет данных».
 import { ENGINE_LABEL, GUIDE } from "./guides";
-import { STATE_LABEL, serviceViews, type ServiceId, type ServiceView } from "./connections";
+import { STATE_LABEL, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
 import type { Me } from "./api/types";
 
@@ -402,7 +402,7 @@ export const TOPICS: readonly HelpTopic[] = [
     problems: [
       { q: "Кабинет вернул меня на страницу входа", a: "Сессия закончилась. Войдите заново тем же способом." },
       { q: "Письмо с кодом не приходит", a: "Проверьте папку «Спам» и адрес. Код действует 15 минут, новый можно запросить через минуту." },
-      { q: "Кабинет просит войти заново перед важным действием", a: "Привязку входа и подобные действия можно делать только в первые минуты после входа. Выйдите, войдите снова и сразу повторите." },
+      { q: "Кабинет просит войти заново перед важным действием", a: "Привязку входа и подобные действия можно делать только в первые 10 минут после входа. Выйдите, войдите снова и сразу повторите." },
       { q: "У меня два аккаунта", a: "Напишите нам: поможем объединить аккаунты." },
     ],
     next: "После входа вы попадете на «Обзор».",
@@ -482,9 +482,9 @@ const NOTE_PLACEHOLDER = "(опишите своими словами, что н
  * Готовое сообщение для нас. В нем только то, что клиент видит в кабинете: страница, шаг, адрес сайта, движок и статусы подключений.
  * Нет ни токенов, ни паролей, ни внутренних идентификаторов. Клиент видит текст целиком и может исправить перед отправкой.
  */
-export function buildHelpMessage(args: { me: Me; skipped: ReadonlySet<ServiceId>; topic: HelpTopic; from: { pathname: string; search: string } | null; note?: string; now?: Date }): string {
+export function buildHelpMessage(args: { me: Me; skipped: ReadonlySet<ServiceId>; topic: HelpTopic; from: { pathname: string; search: string } | null; note?: string; now?: Date; extras?: Extras }): string {
   const { me, skipped, topic, from } = args;
-  const views = serviceViews(me, skipped);
+  const views = serviceViews(me, skipped, args.extras);
   const site = me.site;
   const account = me.user.email ?? me.user.yandex_login ?? "не указан";
   // В сообщение идет только путь и шаг: остальные параметры адреса (возвраты со служб) нам не нужны.

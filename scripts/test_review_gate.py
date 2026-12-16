@@ -39,6 +39,11 @@ def gate(comments, paths=("docs/X.md",), body=None, commits=None, api=None, pr=N
     return g.Gate(api or FakeApi(), pr, files(*paths), commits, comments)
 
 
+def workflow_files():
+    d = ROOT / ".github" / "workflows"
+    return sorted([*d.glob("*.yml"), *d.glob("*.yaml")])
+
+
 class FakeApi:
     """Поддельный API: ответы по путям; все вызовы записываются."""
 
@@ -163,7 +168,7 @@ class LevelTest(unittest.TestCase):
     def test_floor_by_paths(self):
         f = g.floor_level
         self.assertEqual(f(["docs/STATUS.md", "web/src/a.tsx", "README.md"]), "легкий")
-        self.assertEqual(f(["web/src/a.tsx", "app/echo_api/x.py"]), "средний")
+        self.assertEqual(f(["web/src/a.tsx", "app/echo_api/query_norm.py"]), "средний")
         self.assertEqual(f(["docs/A.md", ".github/workflows/ci.yml"]), "полный")
         for p in ("ops/x.sh", "scripts/a.py", "app/migrations/versions/0064.py", "AGENTS.md", "CLAUDE.md",
                   "docs/REVIEW-TIERS.md", "docs/COORDINATION.md", "docs/security/a.md", "app/tests/conftest.py",
@@ -247,7 +252,7 @@ class EvaluateTest(unittest.TestCase):
         bad = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", "CHANGES REQUESTED", session=S2)]
         self.assertEqual(self.ev(bad, body=body).state, "failure")
         body = "Уровень приемки: средний"
-        paths = ("app/echo_api/x.py",)
+        paths = ("app/echo_api/query_norm.py",)
         self.assertEqual(self.ev([verdict_comment(1, "документы")], body=body, paths=paths).state, "pending")
         self.assertEqual(self.ev(self.both(s2=S1), body=body, paths=paths).state, "success")  # одна сессия допустима
         # автор заявил легкий для кода app: уровень не ниже среднего, одной роли мало
@@ -417,7 +422,7 @@ class ReviewRoundTest(unittest.TestCase):
         c = [self.comp(1, level="облегченный")]
         self.assertEqual(gate(c, body="Уровень приемки: легкий").evaluate().state, "success")
         c = [self.comp(1, level="средний")]
-        self.assertEqual(gate(c, paths=("app/echo_api/x.py",), body="Уровень приемки: средний").evaluate().state, "success")
+        self.assertEqual(gate(c, paths=("app/echo_api/query_norm.py",), body="Уровень приемки: средний").evaluate().state, "success")
         # полный уровень: одна сессия на обе роли не засчитывается (решение 58)
         self.assertEqual(gate([self.comp(1)], body="Уровень приемки: полный").evaluate().state, "pending")
         # обратный порядок ролей допустим, две одинаковые роли и «координатор» с плюсом нет
@@ -452,15 +457,17 @@ class ReviewRoundTest(unittest.TestCase):
         self.assertEqual(gate(c).evaluate().state, "success")  # INCOMPLETE раньше APPROVED не отзывает
 
     def test_floors_follow_review_tiers(self):
-        light = ("docs/X.md", "README.md", "web/src/styles.css", "web/src/screens/Hello.tsx", "web/src/auditKey.ts")
-        medium = ("app/echo_api/site_plan.py", "app/tests/test_site_plan.py")
+        light = ("docs/X.md", "docs/decisions/735.md", "docs/DECISIONS.md", "README.md", "web/src/styles.css", "web/src/screens/Hello.tsx", "web/src/auditKey.ts")
+        medium = ("app/echo_api/query_norm.py", "app/echo_api/rewrap.py", "app/tests/test_query_norm.py", "app/tests/test_rewrap_extra.py")
         full = ("content/echo-ai/a.md", "site/a.html", "web/scripts/check-bundle.mjs", "web/public/a.svg", "web/index.html",
                 "web/vite.config.ts", "web/e2e/run.mjs", "web/src/test-setup.ts", "web/src/api/client.ts",
                 "web/src/auth/session.ts", "web/src/admin/Payments.tsx", "web/src/screens/Settings.tsx",
                 "web/src/screens/ConnectGoogle.tsx", "web/src/screens/BriefForm.tsx", "web/src/App.tsx", "web/src/errors.ts",
-                "web/src/connections.test.ts", "app/echo_api/models.py", "app/echo_api/auth.py", "app/echo_api/finance.py",
+                "web/src/connections.test.ts", "web/src/screens/Layout.tsx", "web/src/guides/never-share.md", "web/src/guides/wordpress.md",
+                "web/src/guides/google-revoke-access.md", "docs/oauth-google.md", "docs/set-secret.md", "app/echo_api/site_plan.py", "app/tests/test_site_plan.py", "app/echo_api/query_norm_x.py", "app/echo_api/sub/query_norm.py", "app/tests/test_query_normal.py",
+                "app/echo_api/models.py", "app/echo_api/auth.py", "app/echo_api/finance.py",
                 "app/echo_api/google_oauth.py", "app/pytest.ini", "app/tests/conftest.py", "app/migrations/versions/1.py",
-                "docs/decisions/735.md", "docs/security/a.md", "api/x", "pilot/x", "ops/x", ".github/workflows/a.yml")
+                "docs/security/a.md", "api/x", "pilot/x", "ops/x", ".github/workflows/a.yml")
         for p in light:
             self.assertEqual(g.path_floor(p), "легкий", p)
         for p in medium:
@@ -468,8 +475,29 @@ class ReviewRoundTest(unittest.TestCase):
         for p in full:
             self.assertEqual(g.path_floor(p), "полный", p)
 
+    def test_only_allowlisted_server_modules_are_medium(self):
+        # любой новый файл сервера по умолчанию полный; средний только явный список
+        files = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "app").rglob("*") if p.is_file()
+                       and "__pycache__" not in p.parts and p.suffix == ".py"
+                       and p.relative_to(ROOT).parts[1] in ("echo_api", "tests"))
+        self.assertGreater(len(files), 100)
+        medium = {f for f in files if g.path_floor(f) == "средний"}
+        allowed = {f for f in files if any(f.rsplit("/", 1)[1] in (m + ".py", ) or
+                   (f.startswith("app/tests/") and (f.rsplit("/", 1)[1][:-3] == "test_" + m or
+                                                   f.rsplit("/", 1)[1].startswith("test_" + m + "_")))
+                   for m in g.MEDIUM_APP_MODULES)}
+        self.assertEqual(medium, allowed)
+        for f in files:
+            if f not in medium:
+                self.assertEqual(g.path_floor(f), "полный", f)
+
+    def test_every_workflow_sets_explicit_permissions(self):
+        for path in workflow_files():
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            self.assertIn("permissions", doc, "%s: нужен явный permissions верхнего уровня" % path.name)
+
     def test_no_workflow_grants_check_or_status_write_but_gate(self):
-        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for path in workflow_files():
             if path.name == "review-gate.yml":
                 continue
             doc = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -495,11 +523,25 @@ class ReviewRoundTest(unittest.TestCase):
                 "filename": "docs/DECISIONS.md", "status": "modified", "patch": "@@ -1 +1 @@\n-165. решение\n+166. решение"}]},
         })
         commits = [{"sha": OLD, "commit": {"message": "a"}}, {"sha": HEAD, "commit": {"message": "b\nhttps://claude.ai/code/%s" % AUTHOR}}]
-        return gate(comments, api=api, commits=commits, body="Уровень приемки: средний", paths=("app/echo_api/x.py",))
+        return gate(comments, api=api, commits=commits, body="Уровень приемки: средний", paths=("app/echo_api/query_norm.py",))
 
     def carry_comment(self, cid=9):
         return verdict_comment(cid, "координатор", head=HEAD, session=S3, time="2026-12-16T15:00:00Z",
                                extra="\nперенос=%s\nномер=165->166" % OLD)
+
+    def test_two_number_lines_ignore_carry(self):
+        old = [verdict_comment(1, "документы", head=OLD, session=S1), verdict_comment(2, "сломай", head=OLD, session=S2)]
+        two = verdict_comment(9, "координатор", head=HEAD, session=S3, time="2026-12-16T15:00:00Z",
+                              extra="\nперенос=%s\nномер=165->166\nномер=165->167" % OLD)
+        self.assertEqual(self.carry_gate(old + [two]).evaluate().state, "pending")
+
+    def test_incomplete_on_new_head_revokes_carried_approval_of_same_session(self):
+        old = [verdict_comment(1, "документы", head=OLD, session=S1), verdict_comment(2, "сломай", head=OLD, session=S2)]
+        self.assertEqual(self.carry_gate(old + [self.carry_comment()]).evaluate().state, "success")
+        inc = verdict_comment(5, "документы", "INCOMPLETE", head=HEAD, session=S1, time="2026-12-16T16:00:00Z")
+        self.assertEqual(self.carry_gate(old + [self.carry_comment(), inc]).evaluate().state, "pending")
+        other = verdict_comment(5, "документы", "INCOMPLETE", head=HEAD, session=S3, time="2026-12-16T16:00:00Z")
+        self.assertEqual(self.carry_gate(old + [self.carry_comment(), other]).evaluate().state, "success")
 
     def test_carry_keeps_level_raised_on_old_head(self):
         # на старом head приемщик поднял уровень до полного, обе роли дала одна сессия: pending; перенос не делает ее двумя
@@ -521,22 +563,50 @@ class ReviewRoundTest(unittest.TestCase):
         self.assertEqual(self.carry_gate(old + [cr, self.carry_comment(), ok]).evaluate().state, "success")
 
     # --- миграции: main изменил app/migrations после ответвления
-    def migration_gate(self, main_files):
-        api = FakeApi({"/repos/o/r/compare/%s...main" % HEAD: {"files": [{"filename": f} for f in main_files]}})
+    MB = "c" * 40
+    MIG = "d" * 40
+
+    def migration_gate(self, latest=None, rel_status="behind", merge_base=None, api_extra=None):
+        """Ответы в форме настоящего API: compare без файлов (только merge_base_commit и status), commits по path."""
+        mb = merge_base or self.MB
+        responses = {
+            "/repos/o/r/compare/%s...main" % HEAD: {"status": "diverged", "merge_base_commit": {"sha": mb}},
+            "/repos/o/r/commits": [{"sha": latest}] if latest else [],
+        }
+        if latest:
+            responses["/repos/o/r/compare/%s...%s" % (latest, mb)] = {"status": rel_status}
+        responses.update(api_extra or {})
         c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
-        return gate(c, paths=("app/migrations/versions/0068_x.py",), api=api)
+        return gate(c, paths=("app/migrations/versions/0068_x.py",), api=FakeApi(responses))
 
     def test_pr_with_migration_waits_when_main_changed_migrations(self):
-        res = self.migration_gate(["app/migrations/versions/0068_y.py", "docs/A.md"]).evaluate()
+        # последний коммит main с миграциями не предок ответвления: main изменил миграции после него
+        res = self.migration_gate(latest=self.MIG, rel_status="diverged").evaluate()
         self.assertEqual(res.state, "pending")
         self.assertIn("влейте main", res.title)
-        self.assertEqual(self.migration_gate(["docs/A.md"]).evaluate().state, "success")
-        self.assertEqual(self.migration_gate([]).evaluate().state, "success")
+        for st in ("behind", "diverged"):
+            self.assertEqual(self.migration_gate(latest=self.MIG, rel_status=st).evaluate().state, "pending", st)
+        # коммит с миграциями до ответвления (ancestor merge-base) или сам merge-base: не мешает
+        for st in ("ahead", "identical"):
+            self.assertEqual(self.migration_gate(latest=self.MIG, rel_status=st).evaluate().state, "success", st)
+        self.assertEqual(self.migration_gate(latest=self.MB).evaluate().state, "success")
+        self.assertEqual(self.migration_gate().evaluate().state, "success")  # main миграции не трогал
+
+    def test_migration_check_does_not_read_compare_files(self):
+        # настоящий compare отдает files только на первой странице; страницы по files не запрашиваются (отставание на 100+ файлов)
+        gt = self.migration_gate(latest=self.MIG, rel_status="ahead")
+        gt.api.pages = lambda *a, **k: self.fail("pages не должны вызываться")
+        self.assertEqual(gt.evaluate().state, "success")
+
+    def test_migration_check_error_without_merge_base(self):
+        gt = self.migration_gate(api_extra={"/repos/o/r/compare/%s...main" % HEAD: {"status": "diverged"}})
+        with self.assertRaises(g.ApiError):
+            gt.evaluate()
 
     def test_pr_without_migration_does_not_query_main(self):
         api = FakeApi()  # любой запрос compare дал бы ошибку
         c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
-        self.assertEqual(gate(c, paths=("app/echo_api/x.py",), api=api).evaluate().state, "success")
+        self.assertEqual(gate(c, paths=("app/echo_api/query_norm.py",), api=api).evaluate().state, "success")
 
     def test_migration_check_failure_is_an_error(self):
         api = FakeApi()
@@ -705,7 +775,7 @@ class WorkflowTest(unittest.TestCase):
     def test_no_other_workflow_can_write_the_check(self):
         """Любое задание приложения GitHub Actions с именем «Приемка» или запись check-runs из чужого workflow подменили
         бы проверку: такого в других workflow нет (ограниченная защита: меняется только PR с полным уровнем)."""
-        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for path in workflow_files():
             if path.name == "review-gate.yml":
                 continue
             text = path.read_text(encoding="utf-8")

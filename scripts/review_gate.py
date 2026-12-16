@@ -61,28 +61,33 @@ SESSION_URL = re.compile(r"claude\.ai/code/(session_[0-9A-Za-z]{8,})", re.IGNORE
 
 # Путь -> нижняя граница уровня (REVIEW-TIERS разделы 1, 1а, 2 и У3). Граница только повышает уровень и в одну сторону
 # строже правил: легкий уровень только у документов и `web/src` вне чувствительных мест, средний только у `app/echo_api`
-# (без моделей) и тестов `app/tests`, все остальное и любой неизвестный путь полный. Пути не знают содержания:
+# из явного списка служебных модулей и их тестов, все остальное и любой неизвестный путь полный. Пути не знают содержания:
 # чувствительный экран по имени, функцию, чей результат уходит наружу, и ослабление теста уровень по пути не определит,
 # это по-прежнему проверяют приемщик и поле «Уровень приемки».
 FULL_FILES = frozenset({
     "AGENTS.md", "CLAUDE.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
     "docs/DEPLOY-SECURITY.md", "app/pyproject.toml", "app/requirements.in", "app/requirements.lock",
     "web/src/test-setup.ts",
+    # документы о доступах, ключах, входе, удалении и копиях (REVIEW-TIERS §1 п. 3 и раздел 2)
+    "docs/oauth-google.md", "docs/oauth-yandex.md", "docs/set-secret.md", "docs/google-verification.md",
+    "docs/server-setup.md", "docs/SYSUPDATE.md", "docs/BACKUP.md", "docs/DATA-DELETION.md", "docs/TILDA-LOGIN.md",
+    "docs/EMAIL.md",
 })
-FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/security/", "docs/decisions/", "deploy-gate/",
-                 "web/src/admin/", "web/src/api/", "web/src/auth/")
+FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/security/", "deploy-gate/",
+                 "web/src/admin/", "web/src/api/", "web/src/auth/", "web/src/guides/")
 FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", "requirements.txt"})
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
 SCREEN_SENSITIVE = frozenset({
-    "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
+    "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
-# в app/echo_api: имя файла про доступы, деньги, ключи, публикацию, удаление и схему данных (результат наружу и проверки доступа)
-APP_SENSITIVE = re.compile(r"auth|login|session|totp|oauth|password|csrf|secret|token|crypt|finance|payment|ledger|"
-                           r"delet|publish|model|admin|support|google|yandex|wordpress|tilda|backup", re.IGNORECASE)
+# Средний уровень в app/echo_api только у явного списка служебных модулей без доступа к данным клиента и без выхода
+# наружу (§1а). Все остальное в app/echo_api (маршруты, публикатор, деньги, доступы, вход, ПДн, модели, интеграции,
+# расчеты, чей результат отдает маршрут) полный; новый модуль до внесения в список тоже полный.
+MEDIUM_APP_MODULES = frozenset({"query_norm", "rewrap", "domain_names", "resource_match", "domain_info"})
 LIGHT_ROOT_MD = re.compile(r"^[^/]+\.md$")
 
 
@@ -103,10 +108,12 @@ def path_floor(path: str) -> str:
         if rel.startswith("screens/") and (stem in SCREEN_SENSITIVE or stem.startswith(SCREEN_PREFIXES)):
             return "полный"
         return "легкий"
-    if path.startswith("app/echo_api/") and not APP_SENSITIVE.search(base):
+    stem = base[:-3] if base.endswith(".py") else base
+    if path.startswith("app/echo_api/") and path.count("/") == 2 and base.endswith(".py") and stem in MEDIUM_APP_MODULES:
         return "средний"
-    if path.startswith("app/tests/"):
-        return "средний"
+    if path.startswith("app/tests/") and path.count("/") == 2 and base.endswith(".py") and any(
+            stem == "test_" + m or stem.startswith("test_" + m + "_") for m in MEDIUM_APP_MODULES):
+        return "средний"  # тесты тех же модулей
     return "полный"
 
 
@@ -366,9 +373,6 @@ class Gate:
                     incomplete[r].append(v)
                 else:
                     events[r].append(Role(v.verdict, v.session, v.order, "прямой"))
-        for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED отзывает его
-            events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
-                i.session == e.session and i.order > e.order for i in incomplete[r]))]
         direct_negative = {r for r in ROLES if any(e.verdict == CHANGES for e in events[r])}
         if depth < MAX_CARRY_DEPTH:
             for v, old in self.carries_at(sha):
@@ -376,6 +380,9 @@ class Gate:
                     # перенос не перекрывает отрицательный вердикт роли на новом head: его снимает только прямой APPROVED
                     if base.verdict == APPROVED and role not in direct_negative:
                         events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7]))
+        for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED (прямого или перенесенного) отзывает его
+            events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
+                i.session == e.session and i.order > e.order for i in incomplete[r]))]
         return {r: max(e, key=lambda x: x.order) for r, e in events.items() if e}
 
     # --- перенос вердиктов (У4, REVIEW-TIERS раздел 6): новый head это один коммит поверх прежнего, только номер решения
@@ -425,10 +432,24 @@ class Gate:
         if not any(p.startswith("app/migrations/") for p in self.paths):
             return None
         base = urllib.parse.quote(self.pr["base"]["ref"], safe="")
-        files = self.api.pages("/repos/%s/compare/%s...%s" % (self.api.repo, self.head, base), key="files")
-        moved = sorted(f["filename"] for f in files if f.get("filename", "").startswith("app/migrations/"))
-        if moved:
-            return "main изменил app/migrations после ответвления (%s): влейте main и сверьте номер и родителя миграции" % moved[0]
+        repo = self.api.repo
+        # compare отдает файлы только первой страницей (до 300): список файлов не читаем, берем merge-base и последний
+        # коммит main, трогавший app/migrations, и проверяем, что тот коммит не новее ответвления
+        cmp = self.api.get("/repos/%s/compare/%s...%s" % (repo, self.head, base), {"per_page": 1})
+        merge_base = ((cmp or {}).get("merge_base_commit") or {}).get("sha")
+        if not merge_base:
+            raise ApiError("compare не вернул merge_base_commit")
+        latest = self.api.get("/repos/%s/commits" % repo, {"sha": self.pr["base"]["ref"], "path": "app/migrations", "per_page": 1})
+        if not latest:
+            return None
+        sha = latest[0]["sha"]
+        if sha == merge_base:
+            return None
+        rel = self.api.get("/repos/%s/compare/%s...%s" % (repo, sha, merge_base), {"per_page": 1})
+        status = (rel or {}).get("status")
+        if status in ("ahead", "identical"):  # коммит main с миграциями не новее ответвления
+            return None
+        return "main изменил app/migrations после ответвления (последний коммит %s): влейте main и сверьте номер и родителя миграции" % sha[:7]
         return None
 
     # --- итог

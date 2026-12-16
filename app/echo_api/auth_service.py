@@ -242,6 +242,9 @@ MERGE_RULES = {
     "site": BLOCK,
     "site_metric": BLOCK,
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
+    # визиты и заявки по источнику визита по дням и итог их сбора (Issue #613): как site_metric_history
+    "site_traffic_day": BLOCK,
+    "site_traffic_state": BLOCK,
     # контрольные вопросы к нейросетям (Issue #658): панель утверждает админ, замеры стоят денег, текст ответа это
     # доказательство; каскад при слиянии стер бы все молча
     "ai_panel": BLOCK,
@@ -269,6 +272,8 @@ MERGE_RULES = {
     "article_variant": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
+    "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
+    "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,

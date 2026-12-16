@@ -6,12 +6,12 @@ ai_bot_collector: одна строка состояния службы echo-ai-
 код (откат релиза) таблиц не знает и не трогает. Откат (downgrade) удаляет обе таблицы: счет визитов пропадает,
 восстановить его нельзя (журнал Caddy не хранится), это допустимо: показатель вспомогательный.
 
-Номер 0058 назначен координатором по порядку влития (0055 PR #678 влит, 0056 PR #683, 0057 PR #680). Родитель сейчас
-голова main 0055; при слиянии после PR #683 и #680 down_revision меняется на 0057. Перед слиянием номер и
-down_revision сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
+Номер 0062 и родитель 0061: голова main на 16.12.2026 17:45 UTC 0061 (PR #699), 0056-0060 заявлены открытыми PR #683,
+#680, #690, #697 и прежним номером этого PR. Перед слиянием родитель = голова main на момент слияния, номер следующий
+свободный; голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0058
-Revises: 0055
+Revision ID: 0062
+Revises: 0061
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0058'
-down_revision: Union[str, Sequence[str], None] = '0055'
+revision: str = '0062'
+down_revision: Union[str, Sequence[str], None] = '0061'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

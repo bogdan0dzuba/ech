@@ -13,6 +13,7 @@ from test_webmaster_collect import HOST, SITE, FakeSite, FakeWm, setup_client
 
 from echo_api import article_results as ar
 from echo_api import webmaster_collect as wc
+from echo_api.collect_budget import ClientTimeout
 from echo_api.database import session_factory
 from echo_api.models import ArticleResult, ArticleSearchDay, Client, Publication, YandexQaDay, now
 from echo_api.yandex_api import QA_PAGE, ApiError, YandexApi, _qa_row
@@ -238,7 +239,8 @@ def test_whole_window_counts_as_read_even_if_site_had_no_rows(web, db, gw):
     assert marks == want | {date(2026, 12, 8): 3, date(2026, 12, 12): 1}
     got = record(db, cid, listing({}), READ + timedelta(days=1))  # count=0: у сайта нет показов
     db.expire_all()
-    assert got["qa_days_written"] == 14 and "qa_oldest_age" not in got
+    # дни с показами из прошлого чтения нулями не перезаписываются (С9), остальные 12 отмечены
+    assert got["qa_days_written"] == 12 and got["qa_kept_days"] == 2 and "qa_oldest_age" not in got
     assert max(r.day for r in db.scalars(select(YandexQaDay))) == date(2026, 12, 21)
 
 
@@ -298,6 +300,55 @@ def test_bad_foreign_row_skips_revision_and_bad_own_row_writes_nothing(web, db, 
                                   bad=[SITE + "/a/"]), READ + timedelta(days=2))
     assert got["qa_bad_own_row"] == 1 and "qa_days_written" not in got
     assert db.get(YandexQaDay, (cid, date(2026, 12, 22))) is None
+
+
+def test_one_bad_foreign_row_does_not_fake_revisions_next_day(web, db, gw):
+    """С8 приемки PR 690: три чтения подряд, во втором чужая строка с неверными числами. Заниженные суммы не
+    сохраняются, поэтому третье чтение не видит ложного пересмотра."""
+    cid, _ = setup_client(web, db, gw)
+    for n, bad in enumerate((False, True, False)):
+        at = READ + timedelta(days=n)
+        urls = {SITE + "/x": days(at.date() - timedelta(days=13), at.date(), 10, 1)}
+        if not bad:
+            urls[SITE + "/y"] = days(at.date() - timedelta(days=13), at.date(), 5, 0)
+        got = record(db, cid, listing(urls, bad=[SITE + "/y"] if bad else ()), at)
+    assert "qa_revised_days" not in got and "qa_revised_max_age" not in got
+    db.expire_all()
+    assert db.get(YandexQaDay, (cid, date(2026, 12, 15))).impressions == 15  # полные суммы первого чтения
+    assert db.get(YandexQaDay, (cid, date(2026, 12, 22))).impressions == 15
+
+
+def short_window_reads(db, cid, start, shown=9):
+    """Яндекс отдает только shown дней (R-shown..R-1), статья с 10 показами в день, 32 ежедневных чтения."""
+    for n in range(1, 33):
+        at = datetime(start.year, start.month, start.day, 6, tzinfo=UTC) + timedelta(days=n)
+        record(db, cid, listing({SITE + "/a": days(max(start, at.date() - timedelta(days=shown)),
+                                                    at.date() - timedelta(days=1))}), at)
+
+
+def test_short_yandex_window_never_turns_shown_days_into_zeros(web, db, gw, monkeypatch):
+    """С9 приемки PR 690: окно Яндекса короче 14 дней. День левее ответа с показами в базе нулями не перезаписывается;
+    порог не больше реального окна дает верный ok, порог больше окна дает честный gap, но не ложное no_rows."""
+    start = date(2026, 11, 1)
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", start, SITE + "/a")
+    short_window_reads(db, cid, start)
+    db.expire_all()
+    assert db.get(YandexQaDay, (cid, date(2026, 11, 7))).impressions == 10
+    assert db.get(ArticleSearchDay, (pid, date(2026, 11, 7))).impressions == 10
+    monkeypatch.setattr(ar, "FINAL_DAYS", 8)
+    close(db, cid, date(2026, 12, 3))
+    assert result(db, pid, "after7").status == "ok" and result(db, pid, "after7").impressions == 70
+
+
+def test_short_yandex_window_with_too_high_threshold_is_gap_not_no_rows(web, db, gw, monkeypatch):
+    start = date(2026, 11, 1)
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", start, SITE + "/a")
+    short_window_reads(db, cid, start)
+    monkeypatch.setattr(ar, "FINAL_DAYS", 11)
+    close(db, cid, date(2026, 12, 3))
+    assert result(db, pid, "after7").error == "gap"
 
 
 def test_older_read_does_not_overwrite_newer(web, db, gw):
@@ -478,7 +529,7 @@ def test_refusal_is_counted_and_sitemap_still_runs(web, db, gw, monkeypatch):
 
 
 @pytest.mark.parametrize("fail", [{"qa": ApiError("forbidden")}, {"qa": ApiError("bad_response")},
-                                  {"host_verified": ApiError("forbidden")}])
+                                  {"host_verified": ApiError("forbidden")}, {"qa": ClientTimeout()}])
 def test_refusal_still_decides_spans(web, db, gw, monkeypatch, fail):
     """С3 приемки PR 690: при отказе чтения или прав отрезки решаются по базе, а не висят pending навсегда."""
     monkeypatch.setenv(ar.QA_FLAG, "on")

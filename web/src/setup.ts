@@ -108,7 +108,7 @@ function googleSteps(me: Me): SetupStep[] {
     // Не предлагается и не выдано: действия по сервису нет, даже если у подключения «нужно действие».
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
-    if (g?.status !== "connected") return { ...base, state: "todo", note: "По желанию: подключите Google" };
+    if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
     if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан: подключите Google заново и отметьте ${offers.gsc && offers.ga4 ? "оба права" : "это право"}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
@@ -127,8 +127,8 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
   const site = me.site;
   const bySite = (ok: boolean, what: string): Pick<SetupStep, "state" | "note"> => {
-    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Нужен доступ к Метрике и Вебмастеру: подключите Яндекс в настройках" };
-    return ok ? { state: "done", note: what } : { state: "todo", note: "Выберите на экране «Подключения»" };
+    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Нужен доступ к Метрике и Вебмастеру: подключите Яндекс на экране «Подключения»" };
+    return ok ? { state: "done", note: what } : { state: "todo", note: "Не выбрано" };
   };
   // Пропущенное клиентом не считается «не сделано» (Issue #437): так и показываем, подключить можно позже. Проблемное (отозван доступ) не прячем.
   const skipIfTodo = (id: string, s: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> =>

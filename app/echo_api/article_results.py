@@ -187,8 +187,11 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     (параллельный прогон), не трогается.
 
     Строка с неверными числами (bad_urls): если это адрес нашей статьи, не пишется ничего (qa_bad_own_row: иначе
-    у статьи были бы ложные «нет строк»); чужая строка в суммы сайта не входит, а пересмотры в таком чтении не
-    считаются (суммы неполные). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
+    у статьи были бы ложные «нет строк»); чужая строка в суммы сайта не входит, пересмотры в таком чтении не
+    считаются, прежние полные суммы дня остаются, а новый день получает суммы NULL (С8: иначе следующее чтение
+    засчитало бы ложный пересмотр по заниженным суммам). Левее самого старого дня ответа (или при пустом ответе)
+    день, у которого в базе были показы, не перезаписывается нулями (qa_kept_days, С9: окно Яндекса может быть
+    короче 14 дней). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
     (решение 133: число клиентов и исходов), подробности (сколько адресов и статей нашлось) только для закрытого
     журнала службы. Фиксирует транзакцию."""
     counts, detail = Counter(), Counter()
@@ -229,17 +232,25 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
         row = existing.get(day)
         if row is not None and row.read_at > read_at:
             continue  # в базе чтение новее
+        same = row is not None and row.subject == subject
+        if same and (oldest is None or day < oldest) and (row.impressions is None or row.impressions or row.clicks):
+            # С9: левее самого старого дня ответа Яндекс, возможно, уже ничего не присылает (окно короче 14 дней):
+            # день, где в базе были показы, нулями не перезаписываем, его итог остается от прошлого чтения
+            counts["qa_kept_days"] += 1
+            continue
         age = (read_day - day).days
         shows, clicks = totals[day]
-        if (not bad and row is not None and row.subject == subject
-                and (row.impressions, row.clicks) != (shows, clicks)):
+        if not bad and same and row.impressions is not None and (row.impressions, row.clicks) != (shows, clicks):
             counts["qa_revised_days"] += 1
             counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
         if row is None:
             row = YandexQaDay(client_id=client_id, day=day)
             db.add(row)
         row.subject, row.read_at, row.read_age = subject[:300], read_at, age
-        row.impressions, row.clicks = shows, clicks
+        if not bad:
+            row.impressions, row.clicks = shows, clicks
+        elif not same:  # С8: суммы без неверной строки занижены: не храним, следующее чтение не сравнит с ними
+            row.impressions = row.clicks = None
         write.append(day)
     if write:
         db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id,

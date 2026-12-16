@@ -435,9 +435,9 @@ class ClientRun:
                 self.counts[key] += value
 
     def close_yandex_spans(self) -> None:
-        """Решить отрезки Яндекса по базе (без вызовов Яндекса). Вызывается после шагов клиента всегда, кроме
-        исчерпанного времени клиента: и при отказе чтения (403, bad_response, пропуск по правам), иначе отрезки
-        навсегда оставались бы pending с прошедшей датой готовности (приемка PR 690, С3)."""
+        """Решить отрезки Яндекса по базе (без вызовов Яндекса). Вызывается после шагов клиента всегда: и при отказе
+        чтения (403, bad_response, пропуск по правам), и при исчерпанном времени клиента, иначе отрезки навсегда
+        оставались бы pending с прошедшей датой готовности (приемка PR 690, С3)."""
         try:
             with self.factory() as db:
                 self._merge(ar.close_spans(db, self.client_id, self.subject, self._yandex_host(),
@@ -583,7 +583,6 @@ class ClientRun:
             self.counts["stopped_" + stop.why] += 1
         except ClientTimeout:  # время клиента вышло: остальное в следующем запуске, сообщение нам шлет token_health
             self.counts["client_timeout"] += 1
-            return
         except ApiError as e:  # токен не получен (Яндекс недоступен): отмечено у источников, дальше не идем
             self.counts["token_" + e.code] += 1
         if ar.yandex_enabled():

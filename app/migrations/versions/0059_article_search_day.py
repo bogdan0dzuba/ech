@@ -5,14 +5,14 @@
 - article_search_day: показы, клики и позиция адреса нашей статьи за день из того же чтения;
 - article_result: список источников расширен значением yandex_search (отрезки after7 и after28) и две проверки
   для него; прежние строки и прежний код не затронуты.
-Номер 0059 и решение 154 назначил координатор (очередь: PR 678 = 0055, 683 = 0056, 680 = 0057, 684 = 0058); пока они не
-влиты, родитель 0054 (голова main), в момент слияния `down_revision` ставится на голову main
+Номер 0059 и решение 154 назначил координатор (очередь: PR 678 = 0055 влит, 683 = 0056, 680 = 0057,
+684 = 0058); родитель сейчас голова main 0055, в момент слияния `down_revision` ставится на голову main
 (docs/COORDINATION.md, раздел 6).
 Откат релиза (код без таблиц): строки остаются в базе, прежний код их не читает. Откат миграции (downgrade): таблицы
 дней удаляются, строки article_result источника yandex_search стираются.
 
 Revision ID: 0059
-Revises: 0054
+Revises: 0055
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0059'
-down_revision: Union[str, Sequence[str], None] = '0054'
+down_revision: Union[str, Sequence[str], None] = '0055'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -37,10 +37,11 @@ def upgrade() -> None:
         sa.Column('subject', sa.String(300), nullable=False),
         sa.Column('read_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('read_age', sa.SmallInteger(), nullable=False),
-        sa.Column('impressions', sa.BigInteger(), nullable=False),
-        sa.Column('clicks', sa.BigInteger(), nullable=False),
+        sa.Column('impressions', sa.BigInteger(), nullable=True),  # NULL: суммы неполные (неверная чужая строка)
+        sa.Column('clicks', sa.BigInteger(), nullable=True),
         sa.CheckConstraint('read_age >= 0 AND read_age < 60', name='ck_yandex_qa_day_age'),
         sa.CheckConstraint('impressions >= 0 AND clicks >= 0', name='ck_yandex_qa_day_counts'),
+        sa.CheckConstraint('(impressions IS NULL) = (clicks IS NULL)', name='ck_yandex_qa_day_sums'),
     )
     op.create_table(
         'article_search_day',

@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type StrategyState, type StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Strategy from "./Strategy";
-import { staleText, strategyErrorText } from "./strategy";
+import { nearestMissingText, staleText, strategyErrorText } from "./strategy";
 
 const topic = (over: Partial<StrategyTopic> = {}): StrategyTopic => ({
   key: "калькулятор котл",
@@ -103,11 +103,23 @@ describe("Стратегия продвижения", () => {
     const search = document.querySelector('[data-source="search"]') as HTMLElement;
     expect(search.textContent).toContain("нет данных: данные еще не собирались");
     expect((document.querySelector('[data-source="gsc"]') as HTMLElement).textContent).toContain("не подключено");
-    const row = screen.getByRole("table", { name: "План месяца" }).querySelector('[data-topic="калькулятор котл"]') as HTMLElement;
+    // План месяца короткий (тема, польза, что предлагаем); спрос и своя страница в полной таблице группы.
+    const plan = screen.getByRole("table", { name: "План месяца" });
+    expect(within(plan).queryByRole("columnheader", { name: "Сколько ищут" })).toBeNull();
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
     expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
     expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
+  });
+
+  it("короткий план: страница не по https названа текстом, без ссылки", async () => {
+    const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "http://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
+    const table = await screen.findByRole("table", { name: "План месяца" });
+    const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
+    expect(within(row).getByText("Диваны")).toBeTruthy();
+    expect(within(row).queryByRole("link")).toBeNull();
   });
 
   it("тема со своей страницей: «Обновить свою страницу» и адрес страницы", async () => {
@@ -117,7 +129,13 @@ describe("Стратегия продвижения", () => {
     const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
     expect(row.dataset.decision).toBe("update");
     expect(within(row).getByText("Обновить свою страницу")).toBeTruthy();
-    expect(within(row).getByText("https://shop.ru/a")).toBeTruthy();
+    // В коротком плане страница названа ссылкой в «Что предлагаем»: правку своей страницы не согласуют вслепую.
+    const link = within(row).getByRole("link", { name: "Диваны" }) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://shop.ru/a");
+    // Потолок по договору виден рядом с числом тем (решение 34).
+    expect(screen.getByText(/не больше 4 в месяц; это потолок, а не цель/)).toBeTruthy();
+    const full = document.querySelector('table[aria-label^="Кластер"] [data-topic="диван"]') as HTMLElement;
+    expect(within(full).getByText("https://shop.ru/a")).toBeTruthy();
   });
 
   it("владелец отклоняет тему и согласует план; участник не видит кнопок", async () => {
@@ -231,5 +249,33 @@ describe("список страниц и решения Echo AI (Issue #624)", (
     expect(pagesText({ status: "none", checked: 0, index: null })).toBe("список страниц сайта не получен");
     expect(staleText(["reviews_changed", "index_changed"])).toBe("Echo AI принял решение по теме, дочитан список страниц сайта");
     expect(noDataText("google_not_connected")).toBe("Google не подключен");
+  });
+});
+
+describe("похожая страница без находки (E2E #558)", () => {
+  it("«не нашли» только при полном списке страниц, иначе нет данных", () => {
+    expect(nearestMissingText({ status: "ok", checked: 12 })).toBe("не нашли");
+    expect(nearestMissingText({ status: "partial", checked: 5 })).toBe("не нашли среди прочитанных");
+    expect(nearestMissingText({ status: "partial", checked: 0 })).toBe("нет данных: страницы сайта еще не прочитаны");
+    expect(nearestMissingText({ status: "none", checked: 0 })).toBe("нет данных: список страниц не получен");
+    expect(nearestMissingText(undefined)).toBe("нет данных: список страниц не получен");
+  });
+
+  const cell = async (pages: { status: string; checked: number; index: null }) => {
+    const s = state();
+    s.strategy!.result.pages = pages;
+    show({ getStrategy: vi.fn().mockResolvedValue(s) });
+    await screen.findByRole("table", { name: "План месяца" });
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
+    return row.querySelectorAll("td")[2].textContent;
+  };
+
+  it.each([
+    [{ status: "ok", checked: 12, index: null }, "не нашли"],
+    [{ status: "partial", checked: 3, index: null }, "не нашли среди прочитанных"],
+    [{ status: "partial", checked: 0, index: null }, "нет данных: страницы сайта еще не прочитаны"],
+    [{ status: "none", checked: 0, index: null }, "нет данных: список страниц не получен"],
+  ])("экран передает состояние списка страниц в ячейку темы: %o", async (pages, text) => {
+    expect(await cell(pages)).toBe(text);
   });
 });

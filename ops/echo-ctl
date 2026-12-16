@@ -9,6 +9,7 @@
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
@@ -440,6 +441,28 @@ token_health_run() {  # token_health_run: разовый запуск служб
   return 0
 }
 
+numbers_summary() {  # numbers_summary: сводка чисел клиентов (Issue #553). Читает базу от пользователя echo в режиме READ ONLY, ничего не меняет.
+  # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»), а ошибки python
+  # с redaction адреса базы только в журнал сервера $LOG. Значений метрик, имен, адресов сайтов и логинов в выводе нет по построению (echo_api.numbers_summary).
+  local cur api vid heads work rc=0 bad
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur"); vid=$(lock_id "$api")
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  work=$(mktemp -d /var/tmp/echo-numbers.XXXXXX) || die "numbers: не удалось создать временный каталог"
+  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "numbers: временный каталог не создан"
+  run_py_as_echo "$vid" "$api" -m echo_api.numbers_summary >"$work/out" 2>"$work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/numbers: /' >> "$LOG" || true
+  if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "numbers: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # до печати: не больше 1 МБ, первая строка заголовок, каждая строка из белого списка знаков и короче 300 знаков; иначе ничего наружу не идет
+  if [[ "$(stat -c %s "$work/out")" -gt 1048576 || "$(head -c 16 "$work/out")" != 'numbers: schema='* ]]; then rm -rf -- "$work"; die "numbers: вывод неожиданного вида"; fi
+  bad=$(grep -cvE '^[A-Za-z0-9 _=:.,()/+-]{0,300}$' "$work/out" || true)
+  [[ "$bad" == 0 ]] || { rm -rf -- "$work"; die "numbers: в выводе недопустимые знаки (строк: $bad)"; }
+  if grep -qE '://|@' "$work/out"; then rm -rf -- "$work"; die "numbers: в выводе адрес или почта"; fi
+  cat -- "$work/out"; rm -rf -- "$work"
+}
+
 blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
@@ -613,6 +636,12 @@ case "$cmd" in
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
+  numbers)
+    [[ $# -eq 1 ]] || die "numbers без аргументов: сводка по всем клиентам"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    rc=0; numbers_summary || rc=$?
+    log "numbers: код выхода $rc"
+    exit "$rc" ;;
   content-ext-prepare)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     content_ext_prepare ;;
@@ -716,5 +745,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | numbers | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

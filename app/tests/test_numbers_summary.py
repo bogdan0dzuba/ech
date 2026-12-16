@@ -1,0 +1,295 @@
+"""Сводка чисел клиентов без входа (Issue #553, echo_api.numbers_summary): только чтение, без значений и имен.
+Яндекс и Google не вызываются: числа записываются как сборщик, синтетическими значениями."""
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError
+
+from echo_api import connections, crypto, numbers_summary
+from echo_api import google_oauth as go
+from echo_api import site_health as sh
+from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
+from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
+
+# значения, которых в выводе быть не должно: метрики, адреса, имена, идентификаторы, коды подтверждения, токены
+NAME = "Секретное Имя Клиента"
+SECRET_URL = "https://lida-ai.ru"
+VISITS, CLICKS, SESSIONS = 7654321, 8765432, 9876543
+COUNTER, PROPERTY = 91827364, "555123987"
+HOST = "https:lida-ai.ru:443"
+GSC = "sc-domain:lida-ai.ru"
+TOKEN_A, TOKEN_R = "y0_ACCESS_secretvalue", "1:REFRESH_secretvalue"
+FORBIDDEN = (NAME, "lida-ai.ru", str(VISITS), str(CLICKS), str(SESSIONS), str(COUNTER), PROPERTY, TOKEN_A, TOKEN_R,
+             "sc-domain", "wm-uin-secret")
+
+
+def new_client(db, name=NAME, created=None):
+    client = Client(name=name, slug="c-" + uuid.uuid4().hex[:8])
+    if created:
+        client.created_at = created
+    db.add(client)
+    db.commit()
+    return client
+
+
+def add_site(db, client, **over):
+    values = {"client_id": client.id, "url": SECRET_URL, "engine": "wordpress", "metrika_counter_id": COUNTER,
+              "webmaster_host_id": HOST, "gsc_site_url": GSC, "ga4_property_id": PROPERTY, "wm_uin": "wm-uin-secret"}
+    values.update(over)
+    site = Site(**values)
+    db.add(site)
+    db.commit()
+    return site
+
+
+def yandex_conn(db, client):
+    tokens = y.Tokens(TOKEN_A, TOKEN_R, 4102444800, " ".join(y.SCOPES))
+    conn = connections.save_tokens(db, client.id, None, "uid-secret-login", tokens)
+    conn.checked_at, conn.check_result = now(), "ok"
+    db.commit()
+    return conn
+
+
+def google_conn(db, client, scopes=(go.GSC_SCOPE, go.GA4_SCOPE)):
+    row = Connection(client_id=client.id, provider=connections.GOOGLE, provider_uid="", scopes=" ".join(scopes),
+                     status="active", access_token_enc=crypto.encrypt(TOKEN_A, client.id, connections.GOOGLE, "access"),
+                     refresh_token_enc=crypto.encrypt(TOKEN_R, client.id, connections.GOOGLE, "refresh"),
+                     checked_at=now(), check_result="ok")
+    db.add(row)
+    db.commit()
+    return row
+
+
+def record(db, client, source, data, **kw):
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    got = kw.pop("fetched_at", None) or now()
+    if sh.SOURCES[source].get("period"):
+        kw.setdefault("period_from", got - timedelta(days=31))
+        kw.setdefault("period_to", got - timedelta(days=1))
+    assert sh.record(db, client.id, source, sh.subject_of(source, site), data, fetched_at=got, **kw)
+
+
+def full_lida(db, goals_at=None, **site_over):
+    """Клиент как внутренний: сайт, оба подключения, числа всех четырех источников."""
+    client = new_client(db)
+    add_site(db, client, wm_state="VERIFIED", wm_checked_at=now(), **site_over)
+    yandex_conn(db, client)
+    google_conn(db, client)
+    record(db, client, "goals", {"visits": VISITS, "goal_reaches": 4}, fetched_at=goals_at)
+    record(db, client, "indexing", {"articles_published": 3, "articles_in_search": 2, "articles_not_in_search_14d": 0,
+                                    "pages_in_search": 12})
+    record(db, client, "search", {"impressions": 99_000_000, "clicks": CLICKS, "avg_position": 11.5})
+    record(db, client, "diagnostics", {"problems_fatal": 0, "problems_critical": 1, "problems_possible": 2,
+                                       "problems_recommendation": 3})
+    record(db, client, "google_search", {"impressions": 500, "clicks": 5, "avg_position": 9.0})
+    record(db, client, "google_traffic", {"sessions": SESSIONS, "users": 4})
+    return client
+
+
+def summary(db):
+    return "\n".join(numbers_summary.run(db))
+
+
+def lines_of(text_, prefix):
+    return [ln for ln in text_.splitlines() if ln.lstrip().startswith(prefix)]
+
+
+def test_no_clients_prints_only_header(db):
+    out = summary(db)
+    assert out.splitlines()[0].startswith("numbers: schema=1 generated=") and "clients=0" in out.splitlines()[0]
+
+
+def test_client_without_site_is_no_data_not_zero(db):
+    new_client(db)
+    out = summary(db)
+    assert "client 1 internal=no" in out and "site=no" in out
+    for group, key in (("metrika", "goals"), ("webmaster", "indexing"), ("gsc", "google_search"),
+                       ("ga4", "google_traffic")):
+        line = lines_of(out, "%s/%s:" % (group, key))[0]
+        assert "status=no_data reason=site_missing" in line and "values=0/0" in line
+        assert "attempt=-" in line and "data=-" in line  # нет данных: не ноль и не выдуманная дата
+    assert "connection yandex: status=none" in out and "connection google: status=none" in out
+
+
+def test_full_client_shows_every_source_with_dates_and_counts(db):
+    full_lida(db)
+    out = summary(db)
+    assert "client 1 internal=lida" in out  # внутренний клиент опознан по сайту, имя и адрес наружу не идут
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    for group, key, values in (("metrika", "goals", "2/2"), ("webmaster", "indexing", "4/4"),
+                               ("webmaster", "search", "3/3"), ("webmaster", "diagnostics", "4/4"),
+                               ("gsc", "google_search", "3/4"), ("ga4", "google_traffic", "2/2")):
+        line = lines_of(out, "%s/%s:" % (group, key))[0]
+        assert "status=ok" in line, line
+        assert "values=%s" % values in line and "data=%s" % today in line and "result=ok" in line, line
+        assert "attempt=%sT" % today in line, line
+    assert "period=" in lines_of(out, "metrika/goals:")[0] and ".." in lines_of(out, "metrika/goals:")[0]
+    assert "connection yandex: status=active reason=- check=ok" in out
+    assert "connection google: status=active reason=- check=ok" in out and "scope_gsc=yes scope_ga4=yes" in out
+    assert "selected: counter=yes webmaster=yes gsc=yes ga4=yes wm_state=VERIFIED" in out
+    assert "metrika: ok=1" in out and "ga4: ok=1" in out  # итоги по группам
+
+
+def test_output_has_no_values_names_addresses_or_tokens(db):
+    full_lida(db)
+    out = summary(db)
+    for secret in FORBIDDEN:
+        assert secret not in out, secret
+    assert "Traceback" not in out and "postgresql" not in out
+    # тот же набор знаков пропускает ops/echo-ctl перед печатью в канал SSH (журнал Actions публичный)
+    assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in out.splitlines()), out
+    assert "://" not in out and "@" not in out
+
+
+def test_internal_label_only_from_fixed_list_and_www_is_ignored(db):
+    a = new_client(db, created=now() - timedelta(days=3))
+    add_site(db, a, url="https://www.echo-ai.tech/")
+    b = new_client(db, created=now() - timedelta(days=2))
+    add_site(db, b, url="https://lida-ai.ru.evil.example")
+    c = new_client(db, created=now() - timedelta(days=1))
+    add_site(db, c, url="https://other-site.ru")
+    out = summary(db)
+    assert "client 1 internal=echo-ai" in out and "client 2 internal=no" in out and "client 3 internal=no" in out
+    assert "evil" not in out and "other-site" not in out
+
+
+def test_clients_numbered_by_creation_and_isolated(db):
+    first = full_lida(db)
+    # имя раньше по алфавиту: номер идет по дате создания, не по имени
+    second = new_client(db, name="A", created=now() + timedelta(seconds=5))
+    add_site(db, second, url="https://example.ru", metrika_counter_id=1, webmaster_host_id=None, gsc_site_url=None,
+             ga4_property_id=None)
+    out = summary(db)
+    c1 = out.split("client 2 ")[0]
+    c2 = out.split("client 2 ")[1]
+    assert "client 1 internal=lida" in c1 and "status=ok" in lines_of(c1, "metrika/goals:")[0]
+    # у второго клиента числа первого не показываются
+    assert "status=not_connected" in lines_of(c2, "metrika/goals:")[0]
+    assert "counter=yes webmaster=no gsc=no ga4=no" in c2
+    assert first.id != second.id
+
+
+def test_stale_and_failed_collection_are_visible(db):
+    old = now() - timedelta(days=10)
+    client = full_lida(db, goals_at=old)
+    sh.record_error(db, client.id, "indexing", sh.subject_of("indexing", db.scalar(select(Site))), "rate_limited")
+    out = summary(db)
+    goals = lines_of(out, "metrika/goals:")[0]
+    assert "status=stale" in goals and "data=%s" % old.strftime("%Y-%m-%d") in goals
+    idx = lines_of(out, "webmaster/indexing:")[0]
+    assert "status=error reason=rate_limited" in idx and "result=rate_limited" in idx, idx
+    assert "values=4/4" in idx  # прежние числа остались со своей датой, но сбой виден
+    assert VISITS and str(VISITS) not in out
+
+
+def test_foreign_error_text_never_reaches_output(db):
+    client = full_lida(db)
+    db.execute(update(SiteMetric).where(SiteMetric.client_id == client.id, SiteMetric.source == "goals")
+               .values(status="error", error="token_y0_leak"))
+    db.execute(update(Connection).where(Connection.client_id == client.id, Connection.provider == "yandex")
+               .values(check_result="secret_leak_abc"))
+    db.commit()
+    out = summary(db)
+    assert "token_y0_leak" not in out and "secret_leak_abc" not in out and "y0_leak" not in out
+    assert "result=other" in lines_of(out, "metrika/goals:")[0]  # чужой код превращается в other, не в текст
+    assert "check=other" in out
+
+
+def test_google_without_scope_or_selection_is_no_data_with_reason(db):
+    client = new_client(db)
+    add_site(db, client, gsc_site_url=None, ga4_property_id=None)
+    yandex_conn(db, client)
+    google_conn(db, client, scopes=(go.GSC_SCOPE,))
+    out = summary(db)
+    assert "reason=gsc_not_selected" in lines_of(out, "gsc/google_search:")[0]
+    assert "reason=google_scope_not_granted" in lines_of(out, "ga4/google_traffic:")[0]
+    assert "scope_gsc=yes scope_ga4=no" in out
+
+
+def test_needs_action_connection_has_reason_code(db):
+    client = full_lida(db)
+    db.execute(update(Connection).where(Connection.client_id == client.id, Connection.provider == "yandex")
+               .values(status="needs_action", reason="refresh_rejected"))
+    db.commit()
+    out = summary(db)
+    assert "connection yandex: status=needs_action reason=refresh_rejected" in out
+    assert "status=action_required reason=refresh_rejected" in lines_of(out, "metrika/goals:")[0]
+
+
+def test_sitemap_row_shows_dates_and_codes_only(db):
+    client = full_lida(db)
+    db.add(WmSync(client_id=client.id, host_id=HOST, sitemap_url="https://lida-ai.ru/sitemap.xml",
+                  sitemap_hash="a" * 64, sitemap_urls=77, read_status="ok", read_at=now(), submit_status="ok",
+                  submit_hash="a" * 64, submitted_at=now(), attempted_at=now()))
+    db.commit()
+    out = summary(db)
+    line = lines_of(out, "webmaster/sitemap:")[0]
+    assert "status=ok" in line and "read=ok" in line and "result=ok" in line and "attempt=" in line
+    assert "sitemap.xml" not in out and "77" not in line.split("attempt=")[0].replace("values=", "")
+
+
+def test_one_broken_client_does_not_hide_the_others(db, monkeypatch):
+    full_lida(db)
+    second = new_client(db, created=now() + timedelta(seconds=5))
+    real = numbers_summary.client_view
+
+    def view(db_, number, client):
+        if client.id == second.id:
+            raise RuntimeError("текст с секретом TOPSECRET")
+        return real(db_, number, client)
+
+    monkeypatch.setattr(numbers_summary, "client_view", view)
+    out = summary(db)
+    assert "client 1 internal=lida" in out
+    assert "client 2: summary failed (runtimeerror)" in out and "TOPSECRET" not in out
+
+
+def test_session_is_read_only_and_restored(db):
+    full_lida(db)
+    seen = {}
+    real = numbers_summary.collect
+
+    def probe(session):
+        seen["ro"] = session.execute(text("SHOW default_transaction_read_only")).scalar()
+        with pytest.raises(DBAPIError):  # запись внутри сводки невозможна, даже после отката build()
+            session.execute(update(Client).values(name="x"))
+        session.rollback()
+        seen["ro_after_rollback"] = session.execute(text("SHOW default_transaction_read_only")).scalar()
+        return real(session)
+
+    numbers_summary_collect = numbers_summary.collect
+    try:
+        numbers_summary.collect = probe
+        summary(db)
+    finally:
+        numbers_summary.collect = numbers_summary_collect
+    assert seen == {"ro": "on", "ro_after_rollback": "on"}
+    # после сводки соединение снова пишет, а данные не изменились
+    assert db.execute(text("SHOW default_transaction_read_only")).scalar() == "off"
+    assert db.scalar(select(Client.name)) == NAME
+
+
+def test_main_prints_summary_and_rejects_arguments(db, monkeypatch, capsys):
+    full_lida(db)
+    monkeypatch.setattr(numbers_summary, "session_factory", session_factory)
+    assert numbers_summary.main([]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("numbers: schema=1") and "client 1 internal=lida" in out
+    for secret in FORBIDDEN:
+        assert secret not in out
+    assert numbers_summary.main(["--all"]) == 2
+
+
+def test_summary_does_not_change_the_database(db):
+    full_lida(db)
+    before = db.execute(text("SELECT (SELECT count(*) FROM site_metric), (SELECT max(attempted_at) FROM site_metric), "
+                             "(SELECT count(*) FROM connection), (SELECT max(updated_at) FROM connection)")).one()
+    db.commit()
+    summary(db)
+    after = db.execute(text("SELECT (SELECT count(*) FROM site_metric), (SELECT max(attempted_at) FROM site_metric), "
+                            "(SELECT count(*) FROM connection), (SELECT max(updated_at) FROM connection)")).one()
+    assert tuple(before) == tuple(after)

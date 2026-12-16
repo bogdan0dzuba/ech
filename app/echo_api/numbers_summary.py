@@ -1,0 +1,231 @@
+"""Сводка чисел клиентов без входа в кабинет (Issue #553, проверка шагов прогона #454).
+
+`python -m echo_api.numbers_summary` (через `echo-ctl numbers`): для каждого клиента и источника чисел (Метрика,
+Вебмастер, Search Console, GA4) печатает, есть ли числа, свежие ли они, когда была последняя попытка сбора и чем она
+закончилась. Так координатор видит из облака, дошли ли данные до кабинета, не заходя в него.
+
+Правила:
+- только чтение: сессия базы переводится в режим READ ONLY до первого запроса, запись невозможна;
+- статусы источников те же, что видит клиент: берутся из `site_health.build` (один источник правды: проверка прав,
+  выбора сайта, подключения, свежести и подмены объекта измерения не дублируется), поверх них добавлены даты и итог
+  последней попытки из `site_metric` и `wm_sync`;
+- журналы GitHub Actions публичные (Issue #180): наружу идут только счетчики, даты, булевы признаки и короткие коды из
+  закрытых списков. Значений метрик, адресов сайтов, логинов, имен, токенов и текстов ошибок нет; клиент это порядковый
+  номер по дате создания и признак «внутренний» (решение 99: Лида и Echo AI), распознаваемый по сайту в самом коде;
+- вывод только ASCII (ops/echo-ctl сверяет это перед печатью в канал SSH);
+- нет данных = «нет данных» (`status=no_data`, `значений=0/N`), в ноль это не превращается;
+- в `site_metric` хранится только последнее значение источника (истории нет), поэтому «число точек за 30 дней» из
+  задачи заменено числом непустых показателей последней записи и датой периода, за который они получены.
+"""
+import re
+import sys
+from collections import Counter
+from datetime import UTC, datetime
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import google_oauth as go
+from echo_api import site_health as sh
+from echo_api import webmaster_sitemap as wms
+from echo_api.database import session_factory
+from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
+
+SCHEMA = 1
+# внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
+INTERNAL_SITES = {"lida-ai.ru": "lida", "echo-ai.tech": "echo-ai"}
+# источники чисел по группам и ключи site_health, из которых они собираются
+GROUPS = (
+    ("metrika", ("goals",)),
+    ("webmaster", ("indexing", "search", "diagnostics", "sitemap")),
+    ("gsc", ("google_search",)),
+    ("ga4", ("google_traffic",)),
+)
+STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})
+CONN_STATUSES = frozenset({"active", "needs_action", "revoked"})
+CLIENT_STATUSES = frozenset({"trial", "active", "suspended", "closed"})
+WM_STATES = frozenset({"NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR"})
+# исходы проверки живости токена (token_health.Result.kind) и карты сайта: закрытые списки, остальное «other»
+CHECK_RESULTS = frozenset({"ok", "expiring", "needs_action", "api_rejected", "refresh_lost", "unavailable",
+                           "app_rejected", "app_unavailable", "unreadable", "error", "revoked", "skipped"})
+SITEMAP_READ = frozenset({"ok", *wms.READ_FAILS})
+SITEMAP_SUBMIT = frozenset({"ok", "unknown", "permission_missing", *sh.ERROR_CODES})
+CONN_REASONS = frozenset({"scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"})
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,40}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _code(value, allowed=None) -> str:
+    """Короткий код из закрытого вида. Пусто = «-», любое другое значение (текст, кусок секрета) = «other»."""
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, str) and (value in allowed if allowed is not None else _CODE.fullmatch(value)):
+        return value
+    return "other"
+
+
+def _yes(flag) -> str:
+    return "yes" if flag else "no"
+
+
+def _date(value) -> str:
+    """Дата UTC (ГГГГ-ММ-ДД) из времени или строки ISO; нет значения = «-»."""
+    if value is None:
+        return "-"
+    if isinstance(value, str):
+        head = value[:10]
+        return head if _DATE.fullmatch(head) else "other"
+    return sh._aware(value).astimezone(UTC).strftime("%Y-%m-%d")
+
+
+def _moment(value) -> str:
+    """Время попытки с точностью до минуты, UTC; нет значения = «-»."""
+    if value is None:
+        return "-"
+    return sh._aware(value).astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _host(url: str | None) -> str:
+    host = (url or "").strip().lower().split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    return host[4:] if host.startswith("www.") else host
+
+
+def _connection(conn: Connection | None) -> dict:
+    if conn is None:
+        return {"status": "none", "reason": "-", "check": "-", "checked": "-"}
+    return {"status": _code(conn.status, CONN_STATUSES), "reason": _code(conn.reason, CONN_REASONS),
+            "check": _code(conn.check_result, CHECK_RESULTS), "checked": _date(conn.checked_at)}
+
+
+def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
+    """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются."""
+    if built is None:
+        return {"key": key, "status": "other", "reason": "not_built"}
+    items = built.get("items") or []
+    period = built.get("period") or {}
+    out = {
+        "key": key,
+        "status": _code(built.get("status"), STATUSES),
+        "reason": _code(built.get("reason")),
+        # только счет непустых показателей: сами числа в сводку не попадают
+        "values": sum(1 for i in items if i.get("value") is not None or i.get("text") is not None),
+        "total": len(items),
+        "data": _date(built.get("observed_at")),
+        "period": "%s..%s" % (_date(period.get("from")), _date(period.get("to"))) if period else "-",
+    }
+    if key == "sitemap":
+        out["attempt"] = _moment(wm.attempted_at) if wm else "-"
+        out["result"] = _code(wm.submit_status, SITEMAP_SUBMIT) if wm else "-"
+        out["read"] = _code(wm.read_status, SITEMAP_READ) if wm else "-"
+    else:
+        out["attempt"] = _moment(row.attempted_at) if row else "-"
+        out["result"] = ("ok" if row.status == "ok" else _code(row.error, sh.ERROR_CODES)) if row else "-"
+    return out
+
+
+def client_view(db: Session, number: int, client: Client) -> dict:
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    yandex = conns.get(db, client.id)
+    google = conns.get(db, client.id, provider=conns.GOOGLE)
+    built = {s["key"]: s for s in sh.build(db, client.id)["sources"]}
+    rows = {r.source: r for r in db.scalars(select(SiteMetric).where(SiteMetric.client_id == client.id))}
+    wm = db.get(WmSync, client.id)
+    granted = go.granted_set(google.scopes) if google is not None else set()
+    out = {
+        "n": number,
+        "internal": INTERNAL_SITES.get(_host(site.url if site else None), "no"),
+        "client_status": _code(client.status, CLIENT_STATUSES),
+        "site": _yes(site is not None),
+        "selected": {
+            "metrika_counter": _yes(site and site.metrika_counter_id),
+            "webmaster_host": _yes(site and site.webmaster_host_id),
+            "gsc_site": _yes(site and site.gsc_site_url),
+            "ga4_property": _yes(site and site.ga4_property_id),
+        },
+        "wm_state": _code(site.wm_state if site else None, WM_STATES),
+        "yandex": _connection(yandex),
+        "google": dict(_connection(google), gsc=_yes(go.GSC_SCOPE in granted), ga4=_yes(go.GA4_SCOPE in granted)),
+        "groups": [],
+    }
+    for group, keys in GROUPS:
+        out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    return out
+
+
+def _line(group: str, s: dict) -> str:
+    head = "  %s/%s: status=%s reason=%s" % (group, s["key"], s["status"], s["reason"])
+    if "values" not in s:
+        return head
+    tail = " values=%d/%d data=%s period=%s attempt=%s result=%s" % (
+        s["values"], s["total"], s["data"], s["period"], s["attempt"], s["result"])
+    if s["key"] == "sitemap":
+        tail += " read=%s" % s["read"]
+    return head + tail
+
+
+def render(views: list[dict], moment: datetime) -> list[str]:
+    lines = ["numbers: schema=%d generated=%s clients=%d" % (SCHEMA, moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
+                                                              len(views))]
+    totals = {g: Counter() for g, _ in GROUPS}
+    for v in views:
+        if "error" in v:  # сбой сборки одного клиента: только имя класса исключения, без текста
+            lines.append("client %d: summary failed (%s)" % (v["n"], _code(v["error"].lower())))
+            continue
+        sel = v["selected"]
+        lines.append("client %d internal=%s account=%s site=%s selected: counter=%s webmaster=%s gsc=%s ga4=%s "
+                     "wm_state=%s" % (v["n"], v["internal"], v["client_status"], v["site"], sel["metrika_counter"],
+                                      sel["webmaster_host"], sel["gsc_site"], sel["ga4_property"], v["wm_state"]))
+        y, g = v["yandex"], v["google"]
+        lines.append("  connection yandex: status=%s reason=%s check=%s checked=%s" % (
+            y["status"], y["reason"], y["check"], y["checked"]))
+        lines.append("  connection google: status=%s reason=%s check=%s checked=%s scope_gsc=%s scope_ga4=%s" % (
+            g["status"], g["reason"], g["check"], g["checked"], g["gsc"], g["ga4"]))
+        for group, sources in v["groups"]:
+            for s in sources:
+                lines.append(_line(group, s))
+            totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
+    lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
+    for group, _ in GROUPS:
+        lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))
+    return lines
+
+
+def collect(db: Session) -> list[dict]:
+    clients = db.scalars(select(Client).order_by(Client.created_at, Client.id)).all()
+    views = []
+    for number, client in enumerate(clients, 1):
+        try:
+            views.append(client_view(db, number, client))
+        except Exception as exc:  # noqa: BLE001 - один клиент не должен скрыть остальных; текст ошибки наружу не идет
+            db.rollback()
+            views.append({"n": number, "error": type(exc).__name__})
+    return views
+
+
+def run(db: Session) -> list[str]:
+    """Только чтение: режим READ ONLY на сессию (commit фиксирует его для следующих транзакций, откаты build() его
+    не снимают); после работы режим возвращается, чтобы соединение в пуле не осталось закрытым для записи."""
+    db.execute(text("SET default_transaction_read_only = on"))
+    db.commit()
+    try:
+        return render(collect(db), now())
+    finally:
+        db.rollback()
+        db.execute(text("RESET default_transaction_read_only"))
+        db.commit()
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv:
+        print("использование: python -m echo_api.numbers_summary", file=sys.stderr)
+        return 2
+    with session_factory()() as db:
+        lines = run(db)
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

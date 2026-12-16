@@ -296,6 +296,29 @@ def test_hard_stop_already_passed_means_no_calls_and_no_rows(web, db, gw, clock)
     assert counts["client_timeout"] == 1 and wc.failed(counts)
 
 
+def test_rights_read_is_not_started_after_the_deadline(web, db, gw, clock):
+    """Чтение прав у Яндекса (решение 132) тоже вызов: после срока клиента и службы оно не идет."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    counts = collect(gw, api, hard_stop=clock.t - 1)
+    assert api.calls == [] and counts["client_timeout"] == 1 and wc.failed(counts)
+    db.expire_all()
+    assert db.scalar(select(Site.wm_state).where(Site.client_id == cid)) is None
+
+
+def test_slow_client_does_not_read_rights_twice_or_spend_other_clients_time(web, db, gw, clock):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+
+    class Api(FakeWm):
+        def webmaster_host_verified(self, token, host_id):
+            clock.tick(cb.CLIENT_LIMIT + 1)  # чтение прав заняло весь предел клиента
+            return super().webmaster_host_verified(token, host_id)
+
+    api = Api()
+    counts = collect(gw, api)
+    assert api.names() == ["host_verified"] and counts["client_timeout"] == 1  # права прочитаны, числа в следующий раз
+
+
 def test_without_timeouts_nothing_changes(web, db, gw, clock):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), SlowSite(clock, 1)

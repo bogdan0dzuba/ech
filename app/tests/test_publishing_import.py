@@ -754,3 +754,61 @@ def test_cli_import_release_exit_codes(db, cid, tmp_path, capsys):
     assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 3
     assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 3
     assert cli.main(["import-release"]) == 2
+
+
+def test_cli_import_release_writes_import_mark_in_db(db, cid, tmp_path, capsys, monkeypatch):
+    """Отметка полного импорта в базе (Issue #622, решение 155 предв.): пишет только import-release с
+    ECHO_IMPORT_SOURCE (его ставит echo-ctl) и только при коде 0 или 3; import-mark ext печатает ее для echo-ctl."""
+    from echo_api.models import ContentImportMark
+    from echo_api.publishing import restore_guard as rg
+
+    def mark(source):
+        db.expire_all()
+        return db.get(ContentImportMark, source)
+
+    write(tmp_path)
+    d = str(tmp_path / "content")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    assert mark("release") is None and mark("ext") is None, "без ECHO_IMPORT_SOURCE отметки нет (ручной запуск)"
+    assert cli.main(["import-mark", "ext"]) == 0 and capsys.readouterr().out.endswith("content-ext=нет\n")
+
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 0
+    assert mark("release") is None, "проба отметку не пишет"
+    other = tmp_path / "content" / "neznakomyy" / "2026-12"
+    other.mkdir(parents=True)
+    (other / "01-x.md").write_text(card() + BODY, encoding="utf-8")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    m = mark("release")
+    assert (m.sha, m.rc, m.missing, m.commit_time) == (MERGE, 0, 1, None) and m.started_at <= m.finished_at
+    assert rg.imports(db)["release"].sha == MERGE
+
+    # ext: время коммита обязательно; код 1 отметку не меняет; код 3 пишет rc=3
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "ext")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 2, "ext без времени коммита"
+    monkeypatch.setenv("ECHO_IMPORT_COMMIT_TIME", "1765000000")
+    assert cli.main(["import-release", d, "--merge-sha", "zzz"]) == 2, "для отметки --merge-sha 40 hex"
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    assert (mark("ext").sha, mark("ext").commit_time, mark("ext").rc) == (MERGE, 1765000000, 0)
+    capsys.readouterr()
+    assert cli.main(["import-mark", "ext"]) == 0
+    assert capsys.readouterr().out == "content-ext=%s ct=1765000000 missing=1 rc=0\n" % MERGE
+    first = mark("ext").started_at
+    write(tmp_path, name="02-bad.md", date="нет")
+    assert cli.main(["import-release", d, "--merge-sha", "c" * 40]) == 1
+    assert (mark("ext").sha, mark("ext").started_at) == (MERGE, first), "код 1: отметка прежняя"
+    (tmp_path / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
+    db.commit()
+    write(tmp_path, body="другой текст\n")
+    assert cli.main(["import-release", d, "--merge-sha", "c" * 40]) == 3
+    assert (mark("ext").sha, mark("ext").rc) == ("c" * 40, 3)
+
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 2, "у релиза времени коммита нет"
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "other")
+    monkeypatch.delenv("ECHO_IMPORT_COMMIT_TIME")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 2
+    assert cli.main(["import-mark"]) == 2 and cli.main(["import-mark", "release"]) == 2

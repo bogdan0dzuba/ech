@@ -8,9 +8,9 @@
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
-#   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код; при запрете публикатора или чужом опознании базы python дает код 4, Issue #622)
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
-#   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
+#   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content (из базы, иначе с диска)
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
@@ -236,8 +236,23 @@ ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись цел�
   chmod 0644 "$t" || { rm -f -- "$t"; return 1; }
   mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
 }
+# Отметка ech-content в базе (Issue #622, решение 155 предв.): после восстановления базы из копии она старая, и доставка снова
+# импортирует вершину (отметка на диске сказала бы «уже импортирован»). Пишет ее python импорта (ECHO_IMPORT_SOURCE=ext).
+# Печатает строку «content-ext=...» из базы или пусто: старый релиз без команды import-mark, нет таблицы, база недоступна;
+# тогда workflow получает отметку с диска, как раньше. Вызывать в подоболочке $(...): release_api и db_url при отказе делают die.
+db_ext_marker() {
+  local cur api vid out
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  [[ $cur =~ ^[0-9a-f]{40}$ ]] || return 0
+  api=$(release_api "$cur" 2>/dev/null) || return 0
+  vid=$(lock_id "$api") || return 0
+  [[ -x $VENVS/$vid/bin/python ]] || return 0
+  out=$(run_py_as_echo "$vid" "$api" -m echo_api.publishing import-mark ext 2>/dev/null) || return 0
+  if [[ "$out" =~ ^content-ext=[0-9a-f]{40}\ ct=[0-9]{1,11}\ missing=[0-9]{1,5}\ rc=[03]$ || "$out" == "content-ext=нет" ]]; then printf '%s' "$out"; fi
+  return 0
+}
 content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
-  local m s c n r cu
+  local m s c n r cu d
   stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
@@ -246,6 +261,9 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
   fi
   [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %g %a' "$EXT")" == "$EXT_OWNER $cu 2750" ]] \
     || die "$EXT: не каталог, ссылка или владелец, группа и права не $EXT_OWNER $cu 2750 (права молча не меняются: проверьте, кто их изменил)"
+  d=$(db_ext_marker)
+  if [[ -n $d ]]; then printf '%s\n' "$d"; return 0; fi
+  log "content-ext-prepare: отметка ech-content из базы не прочитана (релиз без import-mark, нет таблицы или база недоступна): отметка с диска"
   m=$(ext_marker)
   if [[ -n $m ]]; then read -r s c n r <<< "$m"; printf 'content-ext=%s ct=%s missing=%s rc=%s\n' "$s" "$c" "$n" "$r"; else echo "content-ext=нет"; fi
 }
@@ -293,7 +311,8 @@ content_import_ext() {  # content_import_ext SHA CT
   chgrp echo "$work" || die "не удалось передать рабочий каталог импорта группе echo"   # процессов идентификатора копирования уже нет (kill_content_procs)
   trap '' PIPE   # обрыв SSH не должен убить импорт и запись отметки
   rc=0
-  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+  # ECHO_IMPORT_SOURCE: python пишет отметку импорта в базу (Issue #622); старый релиз переменную не знает и работает как раньше
+  ECHO_IMPORT_SOURCE=ext ECHO_IMPORT_COMMIT_TIME=$ct run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | sed "s/^/content-import-ext $sha: /" >> "$LOG" || true
   missing=$(grep -c $'^skipped\t[^\t]*\t[^\t]*\t[^\t]*\tclient_missing$' "$work/out.txt" || true)
   [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999
@@ -551,7 +570,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "последний импортированный коммит ech-content: $(ext_marker | cut -d' ' -f1 | grep . || echo нет)"
+    echo "последний импортированный коммит ech-content (отметка на диске; основная в базе: GET /api/admin/publisher/guard): $(ext_marker | cut -d' ' -f1 | grep . || echo нет)"
     echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only || ! content_resolves; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
@@ -640,7 +659,7 @@ case "$cmd" in
     # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
     trap '' PIPE
     rc=0
-    run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+    ECHO_IMPORT_SOURCE=release run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | tee -a "$LOG" || true
     log "content-import $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации)"
     # Отметка для status только после полного успеха (код 0); повторный запуск всегда идет в импорт: он идемпотентен

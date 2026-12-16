@@ -357,10 +357,26 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
     }, 0
 
 
+class ExportBlocked(Exception):
+    """Выгрузка блогов запрещена: база восстановлена или запрет публикатора действует (Issue #622, A12-03)."""
+
+
+def _check_blocked(db: Session) -> None:
+    from echo_api.publishing import restore_guard
+
+    reason = restore_guard.publish_block(db)
+    if reason:
+        raise ExportBlocked(reason)
+
+
 def export_all(db: Session) -> dict:
     """Выгрузка для доставки по всем клиентам с настройками блога (решение 90): {schema: 2, items: [...]}.
     Доставка берет весь список разом: имя клиента на вход workflow не подается (журнал Actions публичный, решение 83),
-    а привязки клиентов не из списка готовых снимаются (смена имени или сайта, удаление клиента, выключение)."""
+    а привязки клиентов не из списка готовых снимаются (смена имени или сайта, удаление клиента, выключение).
+    При запрете публикатора или смене опознания базы (восстановление из копии) отказ ExportBlocked: выгрузка из
+    восстановленной базы сняла бы блоги, вышедшие после копии, еще до решения человека (Issue #622, решение 155
+    предв.)."""
+    _check_blocked(db)
     query = select(Client.slug).join(ClientBlog, ClientBlog.client_id == Client.id).order_by(Client.slug)
     slugs = db.scalars(query).all()
     # клиента могли удалить между запросами: такой элемент (без client_id) пропускается
@@ -385,21 +401,25 @@ def blog_channel_for(db: Session, client_id):
 
 def main(argv=None) -> int:
     """python -m echo_api.blog export-all: выгрузка по всем клиентам, JSON одной строкой в stdout, код 0.
-    python -m echo_api.blog export <slug клиента>: один клиент; код 0, 3 (нечего выгружать). Код 2: аргументы."""
+    python -m echo_api.blog export <slug клиента>: один клиент; код 0, 3 (нечего выгружать). Код 2: аргументы.
+    Код 4: запрет публикатора или смена опознания базы (Issue #622): в stdout ничего, доставка ничего не меняет."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv == ["export-all"]:
-        from echo_api.database import session_factory
-
-        with session_factory()() as db:
-            data, code = export_all(db), 0
-    elif len(argv) == 2 and argv[0] == "export":
-        from echo_api.database import session_factory
-
-        with session_factory()() as db:
-            data, code = export(db, argv[1])
-    else:
+    if argv not in (["export-all"],) and not (len(argv) == 2 and argv[0] == "export"):
         print("использование: python -m echo_api.blog export-all | export <slug клиента>", file=sys.stderr)
         return 2
+    from echo_api.database import session_factory
+
+    try:
+        with session_factory()() as db:
+            if argv == ["export-all"]:
+                data, code = export_all(db), 0
+            else:
+                _check_blocked(db)
+                data, code = export(db, argv[1])
+    except ExportBlocked as e:
+        print("выгрузка блогов остановлена: %s (запрет публикатора после восстановления базы, docs/BACKUP.md)" % e,
+              file=sys.stderr)
+        return 4
     print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return code
 

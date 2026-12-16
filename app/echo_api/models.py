@@ -1161,6 +1161,27 @@ class PublisherGuard(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class ContentImportMark(Base):
+    """Последний полный импорт статей по источнику (Issue #622, A5-02, A12-03, решение 155 предв.). Одна строка на
+    источник: `release` (content/ релиза, публичные клиенты) и `ext` (закрытый ech-content, внешние клиенты).
+
+    Хранится в базе, а не на диске сервера: после восстановления базы из копии отметка тоже из копии, поэтому
+    доставка ech-content снова импортирует вершину, а снятие запрета публикатора (restore_guard.release) требует
+    импорта, начатого после включения запрета. Пишет только `import-release` при коде 0 или 3 (полный проход, отказы
+    только у статей в публикации). Данных клиентов нет: коммит, время, счетчик."""
+
+    __tablename__ = "content_import_mark"
+    __table_args__ = (CheckConstraint("source IN ('release', 'ext')", name="ck_content_import_mark_source"),)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    sha: Mapped[str] = mapped_column(String(40))
+    # время коммита ech-content (секунды с 1970 года); у релиза нет
+    commit_time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    missing: Mapped[int] = mapped_column(Integer, default=0)  # каталогов клиентов без записи в базе
+    rc: Mapped[int] = mapped_column(SmallInteger)  # 0 или 3
+    started_at: Mapped[datetime] = _ts()  # начало импорта: для запрета считается импорт, начатый после hold_since
+    finished_at: Mapped[datetime] = _ts()
+
+
 class AuditLog(Base):
     """Журнал действий по клиенту: согласование, пауза, решения человека, смена хеша при импорте. Без ПДн и текстов."""
 

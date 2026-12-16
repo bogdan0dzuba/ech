@@ -202,10 +202,12 @@ def _run_lock_held(conn) -> bool:
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
-                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None):
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None,
+                 run_gap: timedelta | None = restore_guard.RUN_GAP):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
-        без проверки варианты каналов не публикуются."""
+        без проверки варианты каналов не публикуются. run_gap: разрыв между запусками, включающий запрет (Issue #622);
+        None только в тестах, где поддельные часы перескакивают часы между запусками, а таймер «не шел»."""
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError("ECHO_MARKER_SECRET: не короче 32 байт")
         self._sessions = sessions
@@ -221,6 +223,7 @@ class Publisher:
         if max_clients_per_run < 1:
             raise ValueError("max_clients_per_run: не меньше 1")
         self._max_clients = max_clients_per_run
+        self._run_gap = run_gap
         self._lock_lost = False
         self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
@@ -384,7 +387,7 @@ class Publisher:
     def guard_check(self, report: RunReport) -> bool:
         """True: действует запрет отправки после восстановления (включен сейчас или раньше и не снят человеком)."""
         with self._sessions() as db, db.begin():
-            st = restore_guard.check(db, self._clock())
+            st = restore_guard.check(db, self._clock(), run_gap=self._run_gap)
         if st.held:
             report.add("restore_hold")
         return st.held
@@ -1113,6 +1116,10 @@ class Publisher:
                    "Очередь сверяется с площадками; снять запрет может только человек после проверки по docs/BACKUP.md "
                    "(раздел «Публикатор после восстановления»)."
                    % (g.hold_reason, g.window_from.isoformat() if g.window_from else "нет данных"))
+        if g.hold_reason == "run_gap":  # Issue #622: чаще всего это простой, а не откат; порядок снятия тот же
+            message += (" Причина run_gap: последний запуск публикатора был больше часа назад или в будущем. Это откат "
+                        "снимка сервера, восстановление поверх той же базы или простой (таймер выключали, API "
+                        "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md.")
         if not self._safe_notify(message):
             report.add("alert_failed")
             print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)

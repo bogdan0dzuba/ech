@@ -425,11 +425,15 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     # пустые дни). Нули до первого визита не выдаются за измеренные: прежнее окно, начатое раньше, не сравнивается,
     # а нынешнее отдается с датой первого визита (экран подписывает «данные с ...»)
     data_from = db.scalar(select(func.min(SiteTrafficDay.day)).where(*mine, SiteTrafficDay.visits > 0))
+    body["fetched_at"] = sh._iso(state.fetched_at) if state is not None and state.fetched_at else None
+    status, reason = _status(conn, state, subject)
     if data_from is None:
         # ни одного визита во всех хранимых днях: новый счетчик или счетчик не стоит на сайте. «0, без изменений» не
-        # показываем: это «нет данных», а не измеренный ноль
-        body.update(reason="no_visits_yet", period=None)
-        body["fetched_at"] = sh._iso(state.fetched_at) if state is not None and state.fetched_at else None
+        # показываем: это «нет данных», а не измеренный ноль. Но только при свежем удачном сборе: нужное действие,
+        # сбой или устаревший сбор важнее (иначе клиент с отозванными правами ждал бы «визитов еще нет»)
+        if status == "ok":
+            status, reason = "no_data", "no_visits_yet"
+        body.update(status=status, reason=reason, period=None)
         return body
     leading = data_from is not None and data_from > oldest
     if leading and data_from > first:
@@ -452,16 +456,23 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     for item in body["ai"]:
         item["key"] = item["key"].removeprefix("ai:")
     body["total"] = _line("total", "Все источники", cur, prev)
-    body["fetched_at"] = sh._iso(state.fetched_at) if state is not None and state.fetched_at else None
-    if conn is not None and conn.status == "needs_action":
-        body.update(status="action_required", reason=conn.reason or "unknown")
-    elif state is not None and state.status == "error" and state.subject == subject:
-        body.update(status="error", reason=state.error)
-    elif state is None or state.fetched_at is None or now() - state.fetched_at > timedelta(days=FRESH_DAYS):
-        body["status"] = "stale"
-    else:
-        body["status"] = "ok"
+    if status == "ok" and not cur["cells"].get("total", (0, 0))[0]:
+        # визиты были раньше, а за окно ни одного: ноль измерен, но похож на снятый счетчик, экран просит проверить
+        reason = "no_visits_in_window"
+    body.update(status=status, reason=reason)
     return body
+
+
+def _status(conn, state, subject) -> tuple[str, str | None]:
+    """Статус ответа по подключению и последнему сбору: нужное действие, затем сбой этого счетчика, затем
+    устаревание; иначе ok."""
+    if conn is not None and conn.status == "needs_action":
+        return "action_required", conn.reason or "unknown"
+    if state is not None and state.status == "error" and state.subject == subject:
+        return "error", state.error
+    if state is None or state.fetched_at is None or now() - state.fetched_at > timedelta(days=FRESH_DAYS):
+        return "stale", None
+    return "ok", None
 
 
 def safe_report(db: Session, client_id, days: int) -> dict:

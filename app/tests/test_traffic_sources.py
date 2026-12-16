@@ -539,6 +539,42 @@ def test_counter_without_any_visit_is_no_data_not_zero_without_change(db, gw, wo
         assert body["fetched_at"] is not None  # сбор был: видно, что это не «еще не собирали»
 
 
+def test_no_visits_yet_does_not_hide_action_error_or_stale(db, gw, world):
+    """Счетчик без визитов: нужное действие, сбой сбора и устаревший сбор важнее «визитов еще нет»."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=[])
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    state.fetched_at = now() - timedelta(days=46)
+    db.commit()
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("stale", None) and body["rows"] == [] and body["total"] is None
+    world.fail[(111, "table")] = ApiError("bad_metric")
+    assert collect(gw, world, cid) == "sources_error"
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("error", "error") and body["rows"] == []
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    conn.status, conn.reason = "needs_action", "scopes_missing"
+    db.commit()
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("action_required", "scopes_missing") and body["rows"] == []
+
+
+def test_window_without_visits_after_earlier_visits_asks_to_check_counter(db, gw, world):
+    """Визиты были только давно (счетчик сняли): окно из нулей это измеренный ноль, но с причиной для подписи."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS,
+                                                       lambda d: DAY_ROWS if d < last_day() - timedelta(days=100)
+                                                       else []))
+    assert collect(gw, world, cid) == "ok"
+    for days in ts.WINDOWS:
+        body = report(db, cid, days)
+        assert (body["status"], body["reason"]) == ("ok", "no_visits_in_window")
+        assert body["total"]["visits"] == 0
+    body = report(db, cid)
+    assert body["previous_period"] is not None  # прежнее окно тоже из нулей, но сравнение честное
+
+
 def test_two_goals_of_one_request_are_two_leads_and_the_screen_says_so(db, gw, world):
     cid = make_client(db, picked=[1, 2])
     world.add(111, "TOKEN-A", goals=[1, 2], table=every_day(ts.BACKFILL_DAYS, lambda d: [
@@ -549,7 +585,7 @@ def test_two_goals_of_one_request_are_two_leads_and_the_screen_says_so(db, gw, w
     assert any("две заявки" in n for n in body["notes"])
 
 
-@pytest.mark.parametrize("code", ["bad_metric", "bad_dimension", "bad_page", "bad_period", "bad_filter"])
+@pytest.mark.parametrize("code", ["bad_metric", "bad_dimension", "bad_page", "bad_period", "bad_filter", "bad_counter"])
 def test_our_request_errors_in_slices_fail_the_run(db, gw, world, code):
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])

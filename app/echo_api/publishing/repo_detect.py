@@ -260,6 +260,13 @@ OUR_BRANCH = "echo/" + PROBE_SLUG  # ветка вида github_repo.branch_for:
 FILTER_KEYS = ("branches", "branches-ignore", "tags", "tags-ignore", "paths", "paths-ignore")
 
 
+PUSH_EVENT = re.compile(r"(?:^|[\s\[,{])[\"']?push[\"']?\s*(?::|,|\]|\}|$)")  # событие push, а не ветка push-fix
+
+
+class FilterUnparsed(Exception):
+    """Запуск работы по push не разобран (необычная запись или шаблон): решать по нему нельзя, админ смотрит сам."""
+
+
 def glob_re(pattern: str) -> re.Pattern:
     """Фильтр GitHub Actions: `*` без `/`, `**` любые знаки, `?` один знак, `+` повтор предыдущего, `[..]` набор."""
     out, i = "", 0
@@ -292,59 +299,163 @@ def _filter_hit(patterns: list[str], value: str) -> bool:
     hit = False
     for p in patterns:
         neg = p.startswith("!")
-        if glob_re(p[1:] if neg else p).match(value):
+        try:
+            rx = glob_re(p[1:] if neg else p)
+        except re.error:  # шаблон, который GitHub, может быть, понимает иначе ('+', '[]', '[z-a]'): не гадаем
+            raise FilterUnparsed from None
+        if rx.match(value):
             hit = not neg
     return hit
 
 
-def _items(rest: str) -> list[str]:
-    """Значения `[a, 'b']`, `a` или `- a` (кавычки снимаются)."""
-    rest = rest.strip()
-    if rest.startswith("[") and rest.endswith("]"):
-        parts = rest[1:-1].split(",")
-    elif rest.startswith("- "):
-        parts = [rest[2:]]
-    elif rest:
-        parts = [rest]
-    else:
-        parts = []
-    return [_unquote(x) for x in (x.strip() for x in parts) if x]
+_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _depth(text: str) -> int:
+    """Глубина скобок `[` без учета кавычек: `'src/[a-z]*'` списка не закрывает и не открывает."""
+    bare = _QUOTED.sub("", text)
+    return bare.count("[") - bare.count("]")
+
+
+def _flow_items(text: str) -> list[str]:
+    """Значения списка `[a, 'b', "c"]` целиком. Вложенный список, словарь, лишняя кавычка: FilterUnparsed."""
+    text = text.strip()
+    if not (text.startswith("[") and text.endswith("]")):
+        raise FilterUnparsed
+    items, cur, quote_ch = [], "", None
+    for ch in text[1:-1]:
+        if quote_ch:
+            cur += ch
+            if ch == quote_ch:
+                quote_ch = None
+        elif ch in "'\"":
+            cur, quote_ch = cur + ch, ch
+        elif ch == ",":
+            items.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if quote_ch:
+        raise FilterUnparsed
+    items.append(cur.strip())
+    if items and items[-1] == "":
+        items.pop()  # запятая после последнего пункта допустима
+    return [_scalar(x) for x in items]
+
+
+def _scalar(value: str) -> str:
+    """Один пункт фильтра. Пустой, вложенная структура, незакрытая кавычка: FilterUnparsed."""
+    value = value.strip()
+    if not value:
+        raise FilterUnparsed
+    if value[0] in "'\"":
+        if len(value) < 2 or value[-1] != value[0]:
+            raise FilterUnparsed
+        return _unquote(value)
+    if any(ch in value for ch in "[]{}'\"") or value.endswith(","):
+        raise FilterUnparsed
+    return value
 
 
 def push_filters(text: str) -> dict[str, list[str]] | None:
     """Фильтры запуска по push одной работы: None, если по push она не запускается. Разбор по строкам, без YAML:
-    `on: push`, `on: [push, ...]`, блок `on:` с `push:` и ключами FILTER_KEYS (список в строке или пунктами)."""
+    `on: push`, `on: [push, ...]`, блок `on:` с `push:` или пунктом `- push` и ключами FILTER_KEYS (список в строке,
+    список `[...]` на нескольких строках или на строке после ключа, пункты `- `). Скобки внутри кавычек (`'[a-z]*'`)
+    список не закрывают. FilterUnparsed: запись не разобрана целиком (событие push в блоке `on:` не найдено разбором,
+    `{push: ...}`, незакрытый список, ключ фильтра без значений, пункт со скобками без кавычек): не говорим ни
+    «запустится», ни «не запустится»."""
     found, filters = False, {}
     in_on = in_push = False
-    push_indent = key = None
-    for line in text.split("\n"):
+    push_indent = key = key_indent = event_indent = None
+    pending = None  # (ключ или "on", накопленный текст, отступ ключа) незакрытого списка `[...`
+    push_seen = False  # событие push названо в блоке on: (проверка, что разбор ничего не пропустил)
+
+    def close(target: str, acc: str) -> None:
+        nonlocal found
+        items = _flow_items(acc)
+        if target == "on":
+            found = found or "push" in items
+        else:
+            filters.setdefault(target, []).extend(items)
+
+    for line in text.replace("\r", "").split("\n"):
         stripped = line.split(" #", 1)[0].rstrip() if not line.lstrip().startswith("#") else ""
         if not stripped:
             continue
         indent = len(stripped) - len(stripped.lstrip())
         s = stripped.strip()
+        if pending is not None:
+            target, acc, at = pending
+            if indent <= at and not s.startswith("]"):
+                raise FilterUnparsed  # список не закрыт, а началась следующая запись
+            acc += " " + s
+            if _depth(acc) > 0:
+                pending = (target, acc, at)
+            else:
+                pending = None
+                close(target, acc)
+            continue
         if indent == 0:
-            in_on, in_push, key = False, False, None
+            in_on, in_push, key, event_indent = False, False, None, None
             m = re.match(r"^[\"']?(on|true)[\"']?\s*:(.*)$", s)
             if m:
                 in_on = True
-                if re.search(r"\bpush\b", m.group(2)):
-                    found = True
+                rest = m.group(2).strip()
+                if PUSH_EVENT.search(rest):
+                    push_seen = True
+                if rest.startswith("["):
+                    if _depth(rest) > 0:
+                        pending = ("on", rest, 0)
+                    else:
+                        close("on", rest)
+                elif rest and not rest.startswith("{"):
+                    found = found or _scalar(rest) == "push"
             continue
         if not in_on:
             continue
-        if not in_push or indent <= push_indent:
+        if event_indent is None:
+            event_indent = indent
+        if indent <= event_indent:
             in_push, key = False, None
+            if PUSH_EVENT.search(s):
+                push_seen = True
             m = re.match(r"^[\"']?push[\"']?\s*:(.*)$", s)
             if m:
                 found, in_push, push_indent = True, True, indent
+                if m.group(1).strip() not in ("", "~", "null", "{}"):
+                    raise FilterUnparsed  # `push: {branches: ...}`
+            elif re.fullmatch(r"-\s+[\"']?push[\"']?", s):
+                found = True  # on: со списком событий пунктами
             continue
-        m = re.match(r"^([a-z-]+)\s*:(.*)$", s)
-        if m and m.group(1) in FILTER_KEYS:
-            key = m.group(1)
-            filters.setdefault(key, []).extend(_items(m.group(2)))
-        elif key and s.startswith("- "):
-            filters[key].extend(_items(s))
+        if not in_push or indent <= push_indent:
+            continue
+        m = re.match(r"^[\"']?([a-z-]+)[\"']?\s*:(.*)$", s)
+        if m:
+            key = m.group(1) if m.group(1) in FILTER_KEYS else None
+            if key is None:
+                continue
+            key_indent = indent
+            rest = m.group(2).strip()
+            filters.setdefault(key, [])
+            if rest.startswith("["):
+                if _depth(rest) > 0:
+                    pending = (key, rest, key_indent)
+                else:
+                    close(key, rest)
+            elif rest:
+                filters[key].append(_scalar(rest))
+        elif key and indent > key_indent:
+            if s.startswith("- "):
+                filters[key].append(_scalar(s[2:]))
+            elif s.startswith("["):  # список на строке после ключа
+                if _depth(s) > 0:
+                    pending = (key, s, key_indent)
+                else:
+                    close(key, s)
+            else:
+                raise FilterUnparsed
+    if pending is not None or (push_seen and not found) or any(not v for v in filters.values()):
+        raise FilterUnparsed
     return filters if found else None
 
 
@@ -366,24 +477,34 @@ def runs_on(filters: dict[str, list[str]], branch: str, path: str | None) -> boo
     return True
 
 
-def push_workflows(texts: dict[str, str], default_branch: str, article_path: str | None = None) \
-        -> tuple[list[str], list[str]]:
+def push_workflows(texts: dict[str, str], default_branch: str, article_path: str | None = None,
+                   unparsed: list[str] | None = None) -> tuple[list[str], list[str]]:
     """(работы, которые запустит слияние статьи в ветку по умолчанию; работы, которые запустит push нашей ветки
-    echo/<slug> до слияния: статья может выйти раньше, чем владелец сайта ее примет)."""
+    echo/<slug> до слияния: статья может выйти раньше, чем владелец сайта ее примет). Работы с неразобранным
+    запуском (FilterUnparsed) не попадают ни в один список, их имена дописываются в unparsed."""
     on_default, on_ours = [], []
     for name, text in sorted(texts.items()):
-        filters = push_filters(text)
-        if filters is None:
+        try:
+            filters = push_filters(text)
+            if filters is None:
+                continue
+            default_hit = runs_on(filters, default_branch, article_path)
+            ours_hit = runs_on(filters, OUR_BRANCH, article_path)
+        except FilterUnparsed:
+            if unparsed is not None:
+                unparsed.append(name)
             continue
-        if runs_on(filters, default_branch, article_path):
+        if default_hit:
             on_default.append(name)
-        if runs_on(filters, OUR_BRANCH, article_path):
+        if ours_hit:
             on_ours.append(name)
     return on_default, on_ours
 
 
-def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) -> Suggestion:
-    """Предложение формата. DetectError при отказе доступа или сети (ничего не предложено)."""
+def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, github_done=lambda: None) \
+        -> Suggestion:
+    """Предложение формата. DetectError при отказе доступа или сети (ничего не предложено). github_done вызывается,
+    когда чтения GitHub закончены и осталась только проверка адреса на живом сайте."""
     r = _get(client, "")
     if r.status in (403, 404):
         raise DetectError("repo_not_found")
@@ -452,6 +573,9 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     out.evidence["samples"] = len(samples)
     out.evidence["unfilled_keys"] = unfilled[:20]
 
+    _deploy(client, paths, branch, out, article_path)
+    github_done()  # дальше только живой сайт: слот обращений к GitHub больше не нужен (Н2 приемки PR 766)
+
     host = (urlsplit(site_url or "").hostname or "").lower()
     tail = directory.rsplit("/", 1)[-1]
     variants = ["https://%s/%s/{slug}/" % (host, tail), "https://%s/%s/{slug}" % (host, tail)]
@@ -470,8 +594,6 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     out.evidence["url_confirmed"] = confirmed
     if not confirmed:
         out.warnings.append("url_unconfirmed")
-
-    _deploy(client, paths, branch, out, article_path)
     if "title" not in fields:
         return out
     raw = {"generator": "astro", "dir": directory, "file": file, "url": url, "fields": fields,
@@ -491,13 +613,18 @@ def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion
         text = _text(client, p, branch)
         if text is not None:
             texts[p.rsplit("/", 1)[-1]] = text
-    on_default, on_ours = push_workflows(texts, branch, article_path)
+    unparsed: list[str] = []
+    on_default, on_ours = push_workflows(texts, branch, article_path, unparsed)
     out.evidence["deploy_workflows"] = on_default
     out.evidence["workflows_read"] = len(texts)  # меньше workflows_total: часть файлов не прочитана (предел, размер)
     out.evidence["workflows_total"] = len(files)
     if len(texts) < len(files):
         out.warnings.append("workflows_skipped")  # непрочитанная работа может и собирать сайт, и запускаться на echo/*
-    if not on_default:
+    if unparsed:
+        # запуск не разобран: такая работа может и собирать сайт, и запускаться на echo/*, админ смотрит файл сам
+        out.warnings.append("workflow_filter_unparsed")
+        out.evidence["unparsed_workflows"] = unparsed
+    if not on_default and not unparsed:
         out.warnings.append("no_deploy_workflow")
     if on_ours:
         out.warnings.append("deploy_on_any_branch")

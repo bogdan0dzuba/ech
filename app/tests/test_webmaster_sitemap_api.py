@@ -131,21 +131,55 @@ def test_user_id_is_asked_once_and_errors_are_mapped():
 
 # ---- права на сайт (чтение) ------------------------------------------------------------------------------------
 
+HOSTS = "https://api.webmaster.yandex.net/v4/user/77/hosts"
 
-@pytest.mark.parametrize("reply, want", [({"verified": True}, True), ({"verified": False}, False),
-                                         ({}, None), ({"verified": "true"}, None), ({"verified": 1}, None),
-                                         ({"verified": None}, None), ([{"verified": True}], None), (None, None),
-                                         ({"host_id": HOST, "verified": True}, True),
-                                         ({"host_id": "https:evil.ru:443", "verified": True}, None)])
-def test_host_verified_reads_the_flag_with_get_only(reply, want):
-    api, rec = api_with((200, reply))
+
+def listing(*hosts):
+    return (200, {"hosts": list(hosts)})
+
+
+@pytest.mark.parametrize("flag, want", [(True, True), (False, False), ("true", None), (1, None), (None, None)])
+def test_host_verified_reads_the_flag_from_the_sites_list_with_get_only(flag, want):
+    """Список сайтов (а не GET одного сайта, который у Лиды получал 403, Issue #758): поле verified нашего сайта."""
+    api, rec = api_with(listing({"host_id": "https:other.ru:443", "verified": False},
+                                {"host_id": HOST, "verified": flag}))
     assert api.webmaster_host_verified("T", HOST) is want
-    assert [(c[0], c[1]) for c in rec.calls] == [("GET", USER), ("GET", BASE)]  # только чтение, тела нет
+    assert [(c[0], c[1]) for c in rec.calls] == [("GET", USER), ("GET", HOSTS)]  # только чтение, тела нет
     assert rec.calls[1][3] is None
 
 
+def test_host_verified_flag_missing_is_none():
+    api, _ = api_with(listing({"host_id": HOST}))
+    assert api.webmaster_host_verified("T", HOST) is None
+
+
+def test_host_verified_host_absent_from_the_list():
+    api, _ = api_with(listing({"host_id": "https:other.ru:443", "verified": True}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_host_verified("T", HOST)
+    assert e.value.code == "host_not_found"
+    # список обрезан до MAX_ITEMS: отсутствие в нем ничего не доказывает
+    api, _ = api_with(listing(*[{"host_id": "https:h%d.ru:443" % i, "verified": True} for i in range(100)]))
+    assert api.webmaster_host_verified("T", HOST) is None
+
+
+@pytest.mark.parametrize("reply", [(200, {}), (200, {"hosts": "x"}), (200, {"hosts": {"host_id": HOST}}), (200, [])])
+def test_host_verified_bad_list_is_bad_response(reply):
+    api, _ = api_with(reply)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_host_verified("T", HOST)
+    assert e.value.code == "bad_response"
+
+
+def test_host_verified_ignores_non_dict_items_and_other_hosts_flags():
+    api, _ = api_with(listing("x", None, {"host_id": "https:evil.ru:443", "verified": True}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_host_verified("T", HOST)
+    assert e.value.code == "host_not_found"  # чужой подтвержденный сайт за наш не принимается
+
+
 @pytest.mark.parametrize("reply, code", [((401, {}), "token_rejected"),
-                                         ((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found"),
+                                         ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
                                          (ApiError("rate_limited", 90), "rate_limited"), ((500, {}), "unavailable")])
 def test_host_verified_maps_errors(reply, code):
     api, _ = api_with(reply)
@@ -159,6 +193,40 @@ def test_host_verified_refuses_bad_host_id_before_any_request():
     with pytest.raises(ApiError) as e:
         api.webmaster_host_verified("T", "../x")
     assert e.value.code == "bad_host_id" and rec.calls == []
+
+
+# ---- метка отказа 403 для диагностики (Issue #758) -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply, detail", [((403, {"error_code": "ACCESS_FORBIDDEN"}), "access_forbidden"),
+                                           ((403, {}), "nocode"),
+                                           ((403, {"error_code": "lowercase"}), "nocode"),  # вне белого списка
+                                           ((403, {"error_code": "X" * 61}), "nocode"),
+                                           ((403, {"error_code": "ВАЛИД"}), "nocode")])
+def test_forbidden_detail_is_a_whitelisted_label(reply, detail):
+    api, _ = api_with(reply)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_summary("T", HOST)
+    assert (e.value.code, e.value.detail) == ("forbidden", detail)
+
+
+def test_forbidden_on_the_user_call_is_marked_apart_and_other_statuses_have_no_detail():
+    api, _ = api_with((403, {"error_code": "ACCESS_FORBIDDEN"}), user=False)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_summary("T", HOST)
+    assert (e.value.code, e.value.detail) == ("forbidden", "u_access_forbidden")
+    for reply, code in (((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found"), ((400, {}), "unavailable")):
+        api, _ = api_with(reply)
+        with pytest.raises(ApiError) as e:
+            api.webmaster_summary("T", HOST)
+        assert (e.value.code, e.value.detail) == (code, None)
+
+
+def test_long_error_code_label_is_cut_to_24_signs():
+    api, _ = api_with((403, {"error_code": "A_VERY_LONG_ERROR_CODE_FROM_YANDEX_NAME"}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_summary("T", HOST)
+    assert len(e.value.detail) == 24 and e.value.detail.startswith("a_very_long")
 
 
 # ---- чтение ----------------------------------------------------------------------------------------------------

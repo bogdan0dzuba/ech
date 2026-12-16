@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, Me, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { computeSteps, needsYandexHint, type WordPressLoad } from "./setup";
+import { computeSteps, GA4_TODO_NOTE, needsYandexHint, type WordPressLoad } from "./setup";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -141,7 +141,7 @@ describe("шаги запуска: Google и «по желанию»", () => {
   it("не предлагается, но выдан раньше: шаг GA4 работает как обычно, а при «нужно действие» GA4 без права не требует действия", () => {
     const kept: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g()], site };
     expect(get(kept, "ga4").state).toBe("todo");
-    expect(get(kept, "ga4").note).toBe("Выберите в мастере подключения");
+    expect(get(kept, "ga4").note).toBe(GA4_TODO_NOTE);
     const withGa4 = { ...kept, site: { ...site, ga4_property_id: "7" } };
     expect(get(withGa4, "ga4").state).toBe("done");
     // «нужно действие» при gsc: выдан только Search Console, GA4 не предлагается и не выдан, действия по нему нет

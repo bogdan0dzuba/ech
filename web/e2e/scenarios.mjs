@@ -1348,6 +1348,28 @@ export const scenarios = {
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(await page.getByText("Сайт ventprom.example", { exact: true }).isVisible(), "в запуске выбранный сайт Search Console");
+    // Search Console выбран, GA4 нет: строка Google «Подключено частично» не ломает сетку на 360, 700, 1024 и 1280 px (приемка PR 752, О2 и О3)
+    await go("/connect");
+    const row = page.locator('[data-service="google"]');
+    await row.waitFor();
+    const orig = page.viewportSize();
+    for (const w of [360, 700, 1024, 1280]) {
+      await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
+      await page.waitForTimeout(150);
+      const m = await row.evaluate((el) => {
+        const r = (q) => el.querySelector(q)?.getBoundingClientRect();
+        const badge = el.querySelector(".badge");
+        const cs = getComputedStyle(badge);
+        const b = badge.getBoundingClientRect();
+        const n = r(".cx-note");
+        const overlap = !(b.right <= n.left + 1 || b.left >= n.right - 1 || b.bottom <= n.top + 1 || b.top >= n.bottom - 1);
+        return { h: el.getBoundingClientRect().height, text: badge.textContent, hidden: cs.position === "absolute" || cs.clip !== "auto", overlap, noteW: n.width, cls: badge.className };
+      });
+      check(m.text === "Подключено частично" && !m.hidden, `${w} px: метка «Подключено частично» видна (${m.cls})`);
+      check(!m.overlap, `${w} px: метка не заходит на заметку`);
+      check(m.h < (w < 500 ? 260 : 130) && m.noteW > 120, `${w} px: строка Google не разъезжается (высота ${Math.round(m.h)}, заметка ${Math.round(m.noteW)})`);
+    }
+    if (orig) await page.setViewportSize(orig);
   },
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {

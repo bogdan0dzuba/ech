@@ -209,9 +209,25 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     }
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    out["report"] = _report(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
     return out
+
+
+REPORT_STATES = frozenset({"ok", "partial", "waiting", "late", "skipped", "no_sources", "error"})
+REPORT_REASONS = frozenset({"no_data_yet", "sources_incomplete", "not_built"})
+
+
+def _report(db: Session, client_id) -> dict:
+    """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
+    (отправка появится с Issue #722, до нее sent=- ). Только коды из закрытых списков."""
+    from echo_api import weekly_report
+
+    got = weekly_report.status_of(db, client_id)
+    return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
+            "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
+            "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]), "sent": "-"}
 
 
 def _line(group: str, s: dict) -> str:
@@ -246,6 +262,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             y["status"], y["reason"], y["check"], y["checked"]))
         lines.append("  connection google: status=%s reason=%s check=%s checked=%s scope_gsc=%s scope_ga4=%s" % (
             g["status"], g["reason"], g["check"], g["checked"], g["gsc"], g["ga4"]))
+        r = v["report"]
+        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
+            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))

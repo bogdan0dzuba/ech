@@ -304,7 +304,7 @@ function GoogleLines({ me }: { me: Me }) {
   // Выбор сервиса, право на который снято, не считаем подключенным (как в карточке «Подключений»).
   const { gsc, ga4 } = googleGrants(g);
   const gscNote = site?.gsc_site_url && gsc === false ? `сайт ${gscLabel(site.gsc_site_url).title} выбран, но доступ не выдан` : site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : "сайт не выбран";
-  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "ресурс не выбран";
+  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (по желанию)";
   return (
     <>
       <li>Search Console: {on ? gscNote : "не подключен"}</li>

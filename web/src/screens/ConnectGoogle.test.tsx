@@ -81,7 +81,7 @@ describe("мастер подключений: шаг Google", () => {
   it("не владелец: строки про Google только чтение, без кнопок", async () => {
     await show({ ...base, google_available: true, membership_role: "member", connections: [...base.connections, google] }, "/connect");
     expect(screen.getByText("Search Console: сайт не выбран")).toBeTruthy();
-    expect(screen.getByText("GA4: ресурс не выбран")).toBeTruthy();
+    expect(screen.getByText("GA4: не подключен (по желанию)")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -103,6 +103,17 @@ describe("мастер подключений: шаг Google", () => {
   it("экран «Подключения»: подключенный Google без выбора это «в процессе», с выбором «подключено»", async () => {
     await show({ ...base, google_available: true, connections: [...base.connections, google] }, "/connect");
     expect((document.querySelector('[data-service="google"]') as HTMLElement).dataset.state).toBe("in_progress");
+  });
+
+  it("экран «Подключения»: Search Console выбран, GA4 нет: «Подключено частично» и названа вторая половина, а не общее «Подключено»", async () => {
+    await show({ ...base, google_available: true, connections: [...base.connections, google], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }, "/connect");
+    const card = document.querySelector('[data-service="google"]') as HTMLElement;
+    expect(card.dataset.state).toBe("connected");
+    expect(within(card).getByText("Подключено частично").className).toContain("st-partial"); // свой класс: на телефоне метку не прячем, как у st-connected
+    expect(within(card).queryByText("Подключено", { exact: true })).toBeNull();
+    expect(card.querySelector(".cx-ico.ok")).toBeNull(); // зеленой галочки нет
+    expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию)");
+    expect(screen.getByText(/частично: 1/)).toBeTruthy();
   });
 
   it("шаг Google открыт напрямую: «Пропустить» возвращает на экран, карточка «пропущено», вернуть можно", async () => {

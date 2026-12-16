@@ -987,6 +987,12 @@ export interface WebmasterStatus {
   fail_text: string | null;
   checked_at: string | null;
   instructions: WebmasterInstructions | null;
+  /**
+   * Только у ответа «Проверить права» (Issue #758): два первых чтения ежедневного сбора: права по списку сайтов и сводка сайта (поиск и диагностику читает только сбор). ok: список подтверждает сайт и сводка получена;
+   * refused: отказ (403, сайта нет в Вебмастере, «не подтвержден»), он запомнен; unknown: Яндекс не ответил, нет данных. null или нет
+   * поля: чтения не было (сайт не подтвержден или другой ответ).
+   */
+  read?: "ok" | "refused" | "unknown" | null;
 }
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
@@ -2498,6 +2504,8 @@ export interface AdminRepoFormatSuggestion {
     workflows_read: number | null;
     workflows_total: number | null;
     any_branch_workflows: string[];
+    /** Файлы сборки, запуск которых сервер не разобрал (предупреждение workflow_filter_unparsed). */
+    unparsed_workflows: string[];
   };
 }
 

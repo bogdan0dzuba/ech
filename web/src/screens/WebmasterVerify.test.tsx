@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeWebmaster } from "../api/client";
 import { ApiRequestError, type Api, type WebmasterStatus } from "../api/types";
-import { WebmasterVerify } from "./WebmasterVerify";
+import { checkOutcome, WebmasterVerify } from "./WebmasterVerify";
 
 const base: WebmasterStatus = { site: "https://a.ru", host_id: null, host_url: null, host_mismatch: false, state: null, method: null, fail_reason: null, fail_text: null, checked_at: null, instructions: null };
 const added: WebmasterStatus = {
@@ -105,6 +105,31 @@ describe("Подтверждение прав в Вебмастере", () => {
   });
 });
 
+describe("итог «Проверить права»: таблица исходов (checkOutcome)", () => {
+  const cases: [string, Parameters<typeof checkOutcome>[0], "ok" | "warn" | null, RegExp | null][] = [
+    ["подтвержден, чтение ok", { state: "verified", read: "ok" }, "ok", /Яндекс отдал сводку по сайту.*Остальные числа соберет/],
+    ["подтвержден, чтение отказано", { state: "verified", read: "refused" }, "warn", /снова отказал в чтении сайта/],
+    ["подтвержден, чтение неизвестно", { state: "verified", read: "unknown" }, "ok", /ближайший ежедневный сбор/],
+    ["подтвержден, без поля read", { state: "verified" }, "ok", /ближайший ежедневный сбор/],
+    ["подтвержден, read null", { state: "verified", read: null }, "ok", /ближайший ежедневный сбор/],
+    ["Яндекс еще проверяет", { state: "checking" }, "warn", /еще проверяет/],
+    ["не начато", { state: "not_started" }, "warn", /не подтвердил права/],
+    ["не удалось", { state: "failed" }, "warn", /не подтвердил права/],
+    ["ошибка Яндекса", { state: "yandex_error" }, "warn", /ответил ошибкой/],
+    ["нет состояния", { state: null }, "warn", /Нет данных/],
+    ["403 кнопки", { error: new ApiRequestError("webmaster_forbidden", 403) }, "warn", /нет разрешения на проверку сайта/],
+    ["иная ошибка", { error: new ApiRequestError("network", 0) }, null, null],
+    ["не ошибка API", { error: new Error("x") }, null, null],
+  ];
+  it.each(cases)("%s", (_name, input, tone, text) => {
+    const out = checkOutcome(input);
+    if (tone === null) return expect(out).toBeNull();
+    expect(out?.tone).toBe(tone);
+    expect(out?.text).toMatch(text as RegExp);
+    expect(out?.text).toMatch(/^Проверили только что: /);
+  });
+});
+
 describe("один код webmaster_forbidden у разных кнопок", () => {
   it("«Добавить сайт» и «Проверить права» называют одну возможную причину: нет разрешения Яндекса, а не права доступа", async () => {
     const forbidden = new ApiRequestError("webmaster_forbidden", 403);
@@ -123,6 +148,11 @@ describe("один код webmaster_forbidden у разных кнопок", () 
 });
 
 describe("разбор ответа Вебмастера", () => {
+  it("чтение сайта после проверки (Issue #758): известные значения проходят, прочее = null", () => {
+    for (const v of ["ok", "refused", "unknown"]) expect(normalizeWebmaster({ ...base, read: v }).read).toBe(v);
+    for (const v of ["weird", 1, true, null, undefined]) expect(normalizeWebmaster({ ...base, read: v }).read).toBeNull();
+  });
+
   it("неизвестное состояние = null, лишние поля отброшены", () => {
     const s = normalizeWebmaster({ ...base, state: "weird", extra: 1, instructions: { META_TAG: { where: "w", code: "c", token: "x" } } });
     expect(s.state).toBeNull();

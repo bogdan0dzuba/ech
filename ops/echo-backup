@@ -92,16 +92,31 @@ upload() {  # локальный файл -> подкаталог хранили
   [[ "$want" == "$got" ]] || die "размер в хранилище ($got) не равен локальному ($want): $name"
 }
 
+PLAIN=""   # открытый дамп текущего запуска (каталог root 0700); убирается при любом выходе и при сигнале (аудит A5-06), а оставшийся от убитого запуска (SIGKILL) убирает sweep_stale
+drop_plain() { [[ -z "$PLAIN" ]] || { shred -u -- "$PLAIN" 2>/dev/null || rm -f -- "$PLAIN"; }; PLAIN=""; }
+sweep_stale() {  # остатки запуска, убитого без ловушки (SIGKILL, OOM, обесточивание): открытые дампы и каталог с секретом; вызывается под общей блокировкой, чужих запусков нет
+  local f
+  for f in "$DIR"/plain.*; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    shred -u -- "$f" 2>/dev/null || rm -f -- "$f"; log "удален открытый дамп от прерванного запуска: $(basename "$f")"
+  done
+  for f in "$DIR"/.stage.*; do
+    [[ -d "$f" && ! -L "$f" ]] || continue
+    rm -rf -- "$f"; log "удален промежуточный каталог от прерванного запуска: $(basename "$f")"
+  done
+  return 0
+}
+
 dump_db() {  # база -> зашифрованный файл; открытый дамп живет секунды в каталоге root 0700 и проверяется до шифрования
   local db=$1 out=$2 plain
-  plain=$(mktemp "$DIR/plain.XXXXXX")
+  plain=$(mktemp "$DIR/plain.XXXXXX"); PLAIN=$plain
   # Через конвейер, а не прямым перенаправлением в файл: pg_dump, у которого stdout - обычный файл, в конце дописывает второе оглавление
   # (проверено на PostgreSQL 16: файл почти вдвое больше). Хвост не читает pg_restore из конвейера, age получал SIGPIPE (аудит A5-01).
   if ! pg pg_dump --format=custom --no-owner --dbname="$db" | cat > "$plain" || ! pg_restore --list "$plain" >/dev/null; then
-    shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "дамп базы $db не создан или не читается pg_restore"
+    drop_plain; die "дамп базы $db не создан или не читается pg_restore"
   fi
-  age "${AGE_R[@]}" -o "$out" < "$plain" || { shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "шифрование дампа не удалось"; }
-  shred -u "$plain" 2>/dev/null || rm -f "$plain"
+  age "${AGE_R[@]}" -o "$out" < "$plain" || { drop_plain; die "шифрование дампа не удалось"; }
+  drop_plain
   [[ -s "$out" ]] || die "пустой файл копии базы"
 }
 
@@ -153,7 +168,7 @@ restore_into() {  # зашифрованный файл + ключ -> новая
   fi
 }
 
-prune() {  # комплект удаляется целиком одним правилом по дате метки; манифест идет первым, и части удаляются только если манифест удален (иначе остался бы манифест без частей)
+prune_remote() {  # комплект удаляется целиком одним правилом по дате метки; манифест идет первым, и части удаляются только если манифест удален (иначе остался бы манифест без частей)
   local now name d stamp_of age_d dow kind
   local -A kept=()
   now=$(date -u +%s)
@@ -173,10 +188,37 @@ prune() {  # комплект удаляется целиком одним пр�
       fi
     done < <(rclone lsf --files-only "$REMOTE/$kind" 2>/dev/null | grep -v '\.sha256$' || true)
   done
-  # локально хранятся три последние копии каждого вида
-  for p in 'db-*.dump.age' 'files-*.tar.age' 'set-*.manifest'; do
-    ls -1t "$DIR"/$p 2>/dev/null | tail -n +4 | while read -r f; do rm -f -- "$f" "$f.sha256"; done
+}
+
+LOCAL_KEEP=3
+prune_local() {  # локальные копии в $DIR: последний завершенный комплект по last-ok (ему сервер сам верит) и новейшие локально полные комплекты, всего LOCAL_KEEP; остальное удаляется
+  # Вызывается при любом выходе из run, в том числе когда хранилище недоступно: иначе каждая ночная копия при сбое отправки оставалась бы на диске навсегда (аудит A5-06).
+  # Комплект определяется по метке в имени: db-МЕТКА.dump.age, files-МЕТКА.tar.age, set-МЕТКА.manifest (+ .sha256). Чужие имена и метки не по дате не трогаются.
+  local f b st kind have_k keepn=0 lastok="" ls_ now ep
+  local -A have=()
+  now=$(date -u +%s)
+  ls_=$(sed -n 's/^[0-9]* db=db-\([0-9]\{8\}T[0-9]\{6\}Z\)\.dump\.age .*/\1/p' "$DIR/last-ok" 2>/dev/null | head -n 1 || true)
+  [[ "$ls_" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && lastok=$ls_
+  for f in "$DIR"/db-*.dump.age "$DIR"/files-*.tar.age "$DIR"/set-*.manifest; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    b=$(basename "$f")
+    [[ "$b" =~ ^(set|db|files)-([0-9]{8}T[0-9]{6}Z)\.(manifest|dump\.age|tar\.age)$ ]] || continue
+    st=${BASH_REMATCH[2]}; kind=${BASH_REMATCH[1]}
+    date -u -d "${st:0:4}-${st:4:2}-${st:6:2} ${st:9:2}:${st:11:2}:${st:13:2}" +%s >/dev/null 2>&1 || continue
+    [[ "$kind" != set ]] || { read_manifest "$f" && [[ "${MF[set]}" == "$st" ]] || kind=badset; }   # манифест, который не читается (обрыв записи), комплект не завершает
+    have[$st]+=" $kind"
   done
+  [[ -z "$lastok" || -z "${have[$lastok]:-}" ]] || keepn=1   # последний завершенный комплект входит в число хранимых
+  while read -r st; do   # от новых к старым
+    [[ -n "$st" && "$st" != "$lastok" ]] || continue
+    have_k=${have[$st]}
+    ep=$(date -u -d "${st:0:4}-${st:4:2}-${st:6:2} ${st:9:2}:${st:11:2}:${st:13:2}" +%s)
+    # неполный комплект и метка из будущего (часы) в число хранимых не входят и удаляются
+    if [[ "$have_k" == *" db"* && "$have_k" == *" files"* && "$have_k" == *" set"* ]] && (( ep <= now + 600 && keepn < LOCAL_KEEP )); then
+      keepn=$((keepn + 1)); continue
+    fi
+    rm -f -- "$DIR/db-$st.dump.age" "$DIR/db-$st.dump.age.sha256" "$DIR/files-$st.tar.age" "$DIR/files-$st.tar.age.sha256" "$DIR/set-$st.manifest" "$DIR/set-$st.manifest.sha256"
+  done < <(printf '%s\n' "${!have[@]}" | sort -r)
 }
 
 schema_rev() {  # ревизия схемы боевой базы (alembic_version) или none; читается только из обычной таблицы (не из представления роли приложения)
@@ -272,7 +314,19 @@ case "$cmd" in
   run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     ts=$(stamp)
-    db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"; mf="$DIR/set-$ts.manifest"
+    db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"; mf="$DIR/set-$ts.manifest"; stage=""; run_ok=0
+    # Выход из run при любом исходе (аудит A5-06): открытый дамп и промежуточный каталог с секретом убираются; недописанные файлы этого запуска
+    # (нет читаемого манифеста) удаляются; локальные копии прореживаются и тогда, когда хранилище недоступно, отправка упала и запуск
+    # завершился ошибкой. Блокировка (fd 9) снимается завершением процесса. Сигнал завершает запуск (код 129, 130, 143), а не продолжает его после уборки.
+    run_exit() {   # код выхода команды не меняется: ловушка EXIT его сохраняет
+      drop_plain
+      [[ -z "$stage" ]] || rm -rf -- "$stage"; stage=""
+      (( run_ok )) || rm -f -- "$DIR/last-ok.tmp"   # недописанные файлы этого запуска (нет читаемого манифеста) убирает prune_local
+      prune_local || true
+    }
+    trap run_exit EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+    sweep_stale
     # Комплект = база + файлы + манифест одного запуска (общая метка $ts). Ревизия схемы и время снимков пишутся в манифест: база и файлы
     # снимаются последовательно, а не в один момент, и манифест это честно фиксирует.
     schema=$(schema_rev); db_at=$(date -u +%s)
@@ -288,12 +342,12 @@ case "$cmd" in
     # Каталог живой: tar может сообщить «файл изменился при чтении» (код 1), это не сбой копии; код 2 и больше или сбой age это сбой.
     # Секрет ключа повтора публикатора (ECHO_MARKER_SECRET, решение 39) лежит в /etc/echo/publisher.env и входит в ту же зашифрованную
     # копию отдельным членом publisher.env (его создает echo-ctl publisher-init); без него опубликованные посты не опознать после восстановления.
-    extra=(); stage=""
+    extra=()
     if [[ -e "$SECRET_DIR/publisher.env" || -L "$SECRET_DIR/publisher.env" ]]; then
       [[ -f "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR/publisher.env является симлинком или не файлом"
       # Копия идет через обычный файл в закрытом каталоге root: подмена между проверкой и tar не положит в архив симлинк вместо секрета
       stage=$(mktemp -d "$DIR/.stage.XXXXXX")
-      trap '[[ -z "$stage" ]] || rm -rf -- "$stage"' EXIT HUP TERM INT   # секрет в промежуточном каталоге не остается ни при сбое, ни при сигнале
+      # секрет в промежуточном каталоге не остается ни при сбое, ни при сигнале: его убирает run_exit
       cat -- "$SECRET_DIR/publisher.env" > "$stage/publisher.env" && [[ -s "$stage/publisher.env" && ! -L "$stage/publisher.env" ]] || { rm -rf -- "$stage"; die "publisher.env не прочитан"; }
       extra=(-C "$stage" publisher.env)
     fi
@@ -303,17 +357,19 @@ case "$cmd" in
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
-    upload "$db" db; upload "$fl" files
-    # Манифест последним: пока его нет в хранилище, комплект не завершен, и проверка и восстановление его не принимают
+    # Манифест собирается и проверяется локально ДО отправки: комплект (база, файлы, манифест) готов на диске, и при недоступном хранилище
+    # он остается как локальная копия (prune_local). В хранилище манифест по-прежнему уходит ПОСЛЕДНИМ: пока его там нет, комплект не завершен,
+    # и проверка и восстановление его не принимают.
     vid=none; [[ -z "$VERIFY" ]] || vid=$(key_id "$VERIFY")
     printf '%s\n' "echo-backup-manifest 1" "set=$ts" "schema=$schema" "key_id=$(key_id "$RECIPIENT")" "verify_key_id=$vid" \
       "db=$(basename "$db")" "db_bytes=$(stat -c %s "$db")" "db_sha256=$(sha_of "$db")" "db_at=$db_at" \
       "files=$(basename "$fl")" "files_bytes=$(stat -c %s "$fl")" "files_sha256=$(sha_of "$fl")" "files_at=$files_at" "tar_code=$tar_code" > "$mf"
     read_manifest "$mf" || die "собранный манифест не прошел собственную проверку формата"
+    upload "$db" db; upload "$fl" files
     upload_last "$mf"
-    prune
+    prune_remote
     printf '%s db=%s files=%s db_sha256=%s set=%s manifest_sha256=%s\n' "$(date -u +%s)" "$(basename "$db")" "$(basename "$fl")" "$(sha_of "$db")" "$ts" "$(sha_of "$mf")" > "$DIR/last-ok.tmp"
-    mv -T "$DIR/last-ok.tmp" "$DIR/last-ok"
+    mv -T "$DIR/last-ok.tmp" "$DIR/last-ok"; run_ok=1
     log "копия готова: комплект $ts, $(basename "$db") ($(stat -c %s "$db") байт), $(basename "$fl"), манифест, схема $schema" ;;
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
@@ -335,10 +391,12 @@ case "$cmd" in
     [[ "$(age-keygen -y "$key")" == "$RECIPIENT" ]] || die "этот приватный ключ не подходит к публичному в $CONF"
     src=echo_selftest_src; dst=echo_selftest_dst; FAILED_DB=caller   # пробные базы удаляет cleanup
     tmp=$(mktemp -d)
-    cleanup() { pg dropdb --if-exists "$src" >/dev/null 2>&1 || true; pg dropdb --if-exists "$dst" >/dev/null 2>&1 || true
+    cleanup() { drop_plain; pg dropdb --if-exists "$src" >/dev/null 2>&1 || true; pg dropdb --if-exists "$dst" >/dev/null 2>&1 || true
                 rclone deletefile "$REMOTE/selftest/$ts.dump.age" >/dev/null 2>&1 || true; rclone deletefile "$REMOTE/selftest/$ts.dump.age.sha256" >/dev/null 2>&1 || true
                 rm -rf -- "$tmp"; }
     trap cleanup EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду, уборка (в том числе открытого дампа) в EXIT
+    sweep_stale
     ts=selftest-$(stamp)
     pg dropdb --if-exists "$src"; pg dropdb --if-exists "$dst"; pg createdb "$src"
     pg psql -X -q -v ON_ERROR_STOP=1 -d "$src" <<'SQL'

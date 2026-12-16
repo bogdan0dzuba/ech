@@ -546,6 +546,7 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
     fail_reason: strOrNull(r.fail_reason),
     fail_text: strOrNull(r.fail_text),
     checked_at: strOrNull(r.checked_at),
+    read: r.read === "ok" || r.read === "refused" || r.read === "unknown" ? r.read : null,
     instructions: ins
       ? ({
           META_TAG: pick(ins.META_TAG, ["where", "code"]),
@@ -1664,6 +1665,7 @@ export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSugg
       workflows_read: typeof e.workflows_read === "number" ? e.workflows_read : null,
       workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
       any_branch_workflows: strs(e.any_branch_workflows),
+      unparsed_workflows: strs(e.unparsed_workflows),
     },
   };
 }

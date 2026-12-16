@@ -5,12 +5,12 @@
 Прежний код (откат релиза) столбцов не знает и не трогает. Откат (downgrade)
 удаляет столбцы: ответы клиентов пропадут, кабинет спросит заново; других данных это не затрагивает.
 
-Номер 0069 и родитель 0067: голова main на 16.12.2026 21:00 UTC 0067 (PR #684); 0065, 0066 и 0068 заявлены PR #717,
-#718 и #744. Перед слиянием родитель = голова main на момент слияния, номер head+1 или следующий свободный; голова
+Номер 0069 и родитель 0068: голова main на 16.12.2026 22:40 UTC 0068 (PR #744 влит); 0065 и 0066 заявлены PR #717 и
+#718. Перед слиянием родитель = голова main на момент слияния, номер head+1 или следующий свободный; голова
 должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0069
-Revises: 0067
+Revises: 0068
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0069'
-down_revision: Union[str, Sequence[str], None] = '0067'
+down_revision: Union[str, Sequence[str], None] = '0068'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

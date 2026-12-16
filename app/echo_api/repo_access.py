@@ -108,6 +108,16 @@ def _audit(db: Session, client_id, user_id, action: str, role: str = "client", *
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
 
 
+def consent_version(db: Session, client_id) -> str | None:
+    """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect`
+    (отдельного поля в таблице нет, решение 736). None: записи нет или в ней нет версии (тогда считать устаревшей)."""
+    detail = db.scalar(select(AuditLog.detail)
+                       .where(AuditLog.client_id == client_id, AuditLog.action == "repo.connect")
+                       .order_by(AuditLog.id.desc()).limit(1))
+    value = detail.get("consent_version") if isinstance(detail, dict) else None
+    return value if isinstance(value, str) else None
+
+
 def allow_call(db: Session, client_id) -> bool:
     """Одно обращение к GitHub из кабинета в CHECK_INTERVAL секунд на клиента.
     Строки нет: создается пустая (revoked)."""
@@ -213,7 +223,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
-           consent_version=consent_version or CONSENT_VERSION,
+           consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
     return row

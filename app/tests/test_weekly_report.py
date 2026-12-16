@@ -1,0 +1,291 @@
+"""Недельный отчет клиенту: ядро (Issue #719, B5.9, docs/WEEKLY-REPORT.md, решение 744).
+Внешние сервисы не вызываются: числа кладутся в site_metric_history и site_traffic_day как их кладут сборщики."""
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import func, select, text
+from test_metrika_collect import make_client
+
+from echo_api import site_health as sh
+from echo_api import weekly_report as wr
+from echo_api.database import session_factory
+from echo_api.models import (
+    Client,
+    SiteMetricHistory,
+    SiteTrafficDay,
+    WeeklyReportPart,
+)
+
+H = {"Origin": ORIGIN}
+MSK = sh.MSK
+NOW = datetime(2026, 12, 30, 7, 0, tzinfo=UTC)  # среда, 10:00 по Москве: последняя полная неделя 21-27 декабря
+W0 = date(2026, 12, 21)  # неделя отчета
+W_1 = date(2026, 12, 14)  # прошлая неделя
+COUNTER = 111
+HOST = "https:site1.example.ru:443"
+FIRST_SEEN = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)  # первый сбор проекта: первая неделя отчета 14 декабря
+SEARCH = {"impressions": 100, "clicks": 10, "avg_position": 5.0}
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr(wr, "_moment", lambda: NOW)
+    monkeypatch.setattr(wr, "SINCE", date(2026, 12, 14))
+
+
+def seed(db, cid, source, first, last, make, subject=None, fetched=FIRST_SEEN, origin="observed", skip=()):
+    """Числа по дням, как их оставляет сборщик (grain = day). make(i) -> числа дня или None (проверено, чисел нет)."""
+    subject = subject or (str(COUNTER) if source == "goals" else HOST)
+    for i in range((last - first).days + 1):
+        day = first + timedelta(days=i)
+        if day in skip:
+            continue
+        data = make(i)
+        db.add(SiteMetricHistory(client_id=cid, source=source, subject=subject, day=day, grain="day", origin=origin,
+                                 data={} if data is None else data, fetched_at=fetched))
+    db.commit()
+
+
+def goals(visits):
+    return {"visits": visits, "visits_no_robots": visits, "leads": None, "leads_set": None}
+
+
+def put_traffic(db, cid, first, last, visits_by_bucket=None, total=None):
+    """Дни источников визитов: итог дня и группы (site_traffic_day)."""
+    visits_by_bucket = visits_by_bucket or {"search_yandex": 6, "direct": 4}
+    for i in range((last - first).days + 1):
+        day = first + timedelta(days=i)
+        db.add(SiteTrafficDay(client_id=cid, subject=str(COUNTER), day=day, bucket="total", system="",
+                              visits=total if total is not None else sum(visits_by_bucket.values()), leads=None,
+                              leads_set=None, fetched_at=FIRST_SEEN))
+        for bucket, v in visits_by_bucket.items():
+            db.add(SiteTrafficDay(client_id=cid, subject=str(COUNTER), day=day, bucket=bucket, system="", visits=v,
+                                  leads=None, leads_set=None, fetched_at=FIRST_SEEN))
+    db.commit()
+
+
+@pytest.fixture
+def cid(db):
+    return make_client(db, counter=COUNTER, webmaster_host_id=HOST, wm_state="VERIFIED")
+
+
+@pytest.fixture
+def full(db, cid):
+    """Клиент с числами Яндекса по дням с 7 декабря по 29 декабря: две полные недели отчета (14 и 21 декабря)."""
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    return cid
+
+
+def parts_of(db, cid, week=W0):
+    db.expire_all()
+    return {r.part: r for r in db.scalars(select(WeeklyReportPart).where(
+        WeeklyReportPart.client_id == cid, WeeklyReportPart.week_start == week))}
+
+
+def build(cid, week=W0, late=False, **kw):
+    return wr.build_week(session_factory(), cid, week, late, date(2026, 12, 30), **kw)
+
+
+def source_of(rows, part, key):
+    return next(s for s in rows[part].body["sources"] if s["key"] == key)
+
+
+# ---- границы недели, нижняя граница и идемпотентность -----------------------------------------------------------
+
+def test_week_is_monday_to_sunday_and_built_once(db, full):
+    assert build(full) == "built"
+    rows = parts_of(db, full)
+    head = rows["header"].body
+    assert head["week"] == {"from": "2026-12-21", "to": "2026-12-27"} and head["built_on"] == "2026-12-30"
+    search = source_of(rows, "summary_yandex", "search")
+    assert search["week"]["from"] == "2026-12-21" and search["week"]["to"] == "2026-12-27"
+    assert search["week"]["values"] == {"impressions": 700, "clicks": 70, "avg_position": 5.0}  # ровно 7 дней
+    assert search["previous"]["from"] == "2026-12-14" and search["previous"]["to"] == "2026-12-20"
+    assert all(r.rules_version == 1 and r.week_start == W0 for r in rows.values())
+    assert build(full) == "exists"  # повторный запуск ничего не меняет
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == len(rows)
+
+
+def test_part_names_and_google_flag_are_consistent(db, full):
+    build(full)
+    rows = parts_of(db, full)
+    assert {n for n, r in rows.items() if r.google} == {"header_google", "summary_google", "start_google",
+                                                        "notes_google"}
+    with pytest.raises(Exception):  # база не принимает часть Google без флага и наоборот
+        db.execute(text("INSERT INTO weekly_report_part (client_id, week_start, part, google, status, body, "
+                        "rules_version, built_at) VALUES (:c, :w, 'x_google', false, 'ok', '{}', 1, now())"),
+                   {"c": full, "w": date(2027, 1, 4)})
+    db.rollback()
+    with pytest.raises(Exception):  # неделя начинается не с понедельника
+        db.execute(text("INSERT INTO weekly_report_part (client_id, week_start, part, google, status, body, "
+                        "rules_version, built_at) VALUES (:c, :w, 'x', false, 'ok', '{}', 1, now())"),
+                   {"c": full, "w": date(2027, 1, 5)})
+    db.rollback()
+
+
+def test_missing_day_gives_null_and_reason_not_partial_sum(db, cid):
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: SEARCH, skip={date(2026, 12, 24)})
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    build(cid)
+    search = source_of(parts_of(db, cid), "summary_yandex", "search")
+    assert search["week"]["values"] == {"impressions": None, "clicks": None, "avg_position": None}
+    assert search["week"]["days_missing"] == 1 and search["reason"] == "days_missing"
+    assert search["status"] == "no_data"
+    assert search["changes"]["clicks"]["reason"] == "no_data_week" and search["changes"]["clicks"]["delta"] is None
+    rows = parts_of(db, cid)
+    assert rows["summary_yandex"].status == "partial"  # Метрика собрана, Вебмастер нет
+    assert rows["header"].body["code"] == 1  # источник не собран
+
+
+def test_empty_day_is_counted_and_not_zero(db, cid):
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: None if i == 15 else goals(50))
+    build(cid)
+    goals_src = source_of(parts_of(db, cid), "summary_yandex", "goals")
+    assert goals_src["week"]["days_empty"] == 1
+    assert goals_src["week"]["values"]["visits"] is None and goals_src["reason"] == "days_without_numbers"
+
+
+def test_report_does_not_change_after_build_and_previous_week_is_recalculated(db, full):
+    build(full, W_1, late=True)
+    first = parts_of(db, full, W_1)["summary_yandex"].body
+    build(full)
+    assert source_of(parts_of(db, full), "summary_yandex", "search")["previous"]["values"]["clicks"] == 70
+    # Яндекс уточнил числа прошлой недели уже после сборки обоих отчетов
+    db.execute(text("UPDATE site_metric_history SET data = jsonb_set(data, '{clicks}', '20') "
+                    "WHERE source = 'search' AND day BETWEEN '2026-12-14' AND '2026-12-20'"))
+    db.commit()
+    assert build(full, W_1, late=True) == "exists" and build(full) == "exists"
+    assert parts_of(db, full, W_1)["summary_yandex"].body == first  # снимок не меняется
+    # следующая неделя сравнивается с прошлой по нынешним данным
+    seed(db, full, "search", date(2026, 12, 30), date(2027, 1, 3), lambda i: SEARCH)
+    seed(db, full, "goals", date(2026, 12, 30), date(2027, 1, 3), lambda i: goals(50))
+    wr.build_week(session_factory(), full, date(2026, 12, 28), False, date(2027, 1, 6))
+    nxt = source_of(parts_of(db, full, date(2026, 12, 28)), "summary_yandex", "search")
+    assert nxt["week"]["values"] is not None  # у недели 28.12 не хватает дней 4-5 января: числа нет
+    assert source_of(parts_of(db, full), "summary_yandex", "search")["previous"]["values"]["clicks"] == 70
+
+
+@pytest.mark.parametrize("prev_clicks,pct,reason", [(10, None, "small_base"), (19, None, "small_base"),
+                                                    (20, 250.0, None), (70, 0.0, None)])
+def test_percent_only_when_previous_week_has_min_base(db, cid, prev_clicks, pct, reason):
+    per_day = prev_clicks / 7
+    seed(db, cid, "search", date(2026, 12, 14), date(2026, 12, 20),
+         lambda i: {"impressions": 1000, "clicks": prev_clicks // 7 + (1 if i < prev_clicks % 7 else 0),
+                    "avg_position": 5.0})
+    seed(db, cid, "search", date(2026, 12, 21), date(2026, 12, 27), lambda i: {"impressions": 1000, "clicks": 10,
+                                                                                 "avg_position": 5.0})
+    seed(db, cid, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50))
+    assert per_day >= 0
+    build(cid)
+    change = source_of(parts_of(db, cid), "summary_yandex", "search")["changes"]["clicks"]
+    assert change["before"] == prev_clicks and change["now"] == 70
+    if pct is None:
+        assert change["pct"] is None and change["reason"] == reason and change["delta"] == 70 - prev_clicks
+    else:
+        assert change["pct"] == round((70 - prev_clicks) * 100 / prev_clicks, 1) and change["reason"] is None
+
+
+def test_position_change_needs_50_impressions_in_both_weeks(db, cid):
+    seed(db, cid, "search", date(2026, 12, 14), date(2026, 12, 20), lambda i: {"impressions": 3, "clicks": 0,
+                                                                                 "avg_position": 9.0})
+    seed(db, cid, "search", date(2026, 12, 21), date(2026, 12, 27), lambda i: {"impressions": 100, "clicks": 1,
+                                                                                 "avg_position": 4.0})
+    seed(db, cid, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50))
+    build(cid)
+    pos = source_of(parts_of(db, cid), "summary_yandex", "search")["changes"]["avg_position"]
+    assert pos["delta"] is None and pos["reason"] == "small_base" and (pos["now"], pos["before"]) == (4.0, 9.0)
+
+
+# ---- нижняя граница, недели, пропущенные запуски ---------------------------------------------------------------
+
+def plan(db, cid, today=date(2026, 12, 30)):
+    db.expire_all()
+    return wr.plan_client(db, cid, today)
+
+
+def test_first_week_starts_after_first_collection_not_by_days_of_numbers(db, cid):
+    """Догрузка дает числа за 180 дней до подключения, но неделя отчета начинается после первого сбора."""
+    seed(db, cid, "goals", date(2026, 7, 1), date(2026, 12, 29), lambda i: goals(5), fetched=NOW - timedelta(days=1))
+    seed(db, cid, "search", date(2026, 12, 1), date(2026, 12, 29), lambda i: SEARCH, fetched=NOW - timedelta(days=1))
+    got = plan(db, cid)
+    # первый сбор 29 декабря (вторник): первая неделя отчета 4 января, недели 14 и 21 декабря не собираются
+    assert got["first"] == date(2027, 1, 4) and got["actions"] == []
+    # подключили в понедельник 28 декабря: неделя 28 декабря первая, 21 декабря и раньше нет
+    db.execute(text("UPDATE site_metric_history SET fetched_at = :t"), {"t": datetime(2026, 12, 28, 5, tzinfo=UTC)})
+    db.commit()
+    assert plan(db, cid)["first"] == date(2026, 12, 28) and plan(db, cid)["actions"] == []
+    # подключили до SINCE: границей служит SINCE
+    db.execute(text("UPDATE site_metric_history SET fetched_at = :t"), {"t": datetime(2026, 11, 2, 5, tzinfo=UTC)})
+    db.commit()
+    assert plan(db, cid)["first"] == date(2026, 12, 14)
+
+
+def test_connected_today_gives_no_stubs_and_no_late_reports(db, cid):
+    seed(db, cid, "goals", date(2026, 7, 1), date(2026, 12, 29), lambda i: goals(5), fetched=NOW)
+    seed(db, cid, "search", date(2026, 12, 15), date(2026, 12, 29), lambda i: SEARCH, fetched=NOW)
+    counts = wr.run(session_factory(), notify=lambda text: pytest.fail("оповещение не нужно"), today=date(2026, 12, 30))
+    assert counts["built"] == counts["stubs"] == 0 and counts["no_sources"] == 0
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0
+
+
+def test_no_history_means_no_sources_and_nothing_stored(db, cid):
+    counts = wr.run(session_factory(), today=date(2026, 12, 30))
+    assert counts["no_sources"] == 1 and db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0
+    assert wr.status_of(db, cid, date(2026, 12, 30))["report"] == "no_sources"
+
+
+def test_weeks_wait_until_wednesday_then_for_sources_until_friday(db, full):
+    # понедельник и вторник: окно сборщиков не дошло до воскресенья
+    assert [a["reason"] for a in plan(db, full, date(2026, 12, 28))["actions"] if a["week"] == W_1] == ["ok"]
+    got = {a["week"]: a for a in plan(db, full, date(2026, 12, 28))["actions"]}
+    assert got[W0]["action"] == "wait" and got[W0]["reason"] == "no_data_yet"
+    # среда: у источников есть воскресенье
+    assert {a["week"]: a for a in plan(db, full)["actions"]}[W0] == {"week": W0, "action": "build", "reason": "ok",
+                                                                    "late": False}
+    # у Метрики нет воскресенья: ждем до пятницы, в пятницу собираем «неполно», позже пятницы late
+    db.execute(text("DELETE FROM site_metric_history WHERE source = 'goals' AND day = '2026-12-27'"))
+    db.commit()
+    assert {a["week"]: a for a in plan(db, full)["actions"]}[W0]["action"] == "wait"
+    assert plan(db, full)["actions"][-1]["reason"] == "sources_incomplete"
+    friday = {a["week"]: a for a in plan(db, full, date(2027, 1, 1))["actions"]}[W0]
+    assert friday["action"] == "build" and friday["reason"] == "partial" and friday["late"] is False
+    saturday = {a["week"]: a for a in plan(db, full, date(2027, 1, 2))["actions"]}[W0]
+    assert saturday["late"] is True
+
+
+def test_missed_weeks_are_built_late_and_older_ones_become_stubs_with_one_alert(db, full, monkeypatch):
+    seed(db, full, "search", date(2026, 11, 2), date(2026, 12, 6), lambda i: SEARCH)
+    seed(db, full, "goals", date(2026, 11, 2), date(2026, 12, 6), lambda i: goals(50))
+    db.execute(text("UPDATE site_metric_history SET fetched_at = '2026-10-01 00:00+00'"))
+    db.commit()
+    monkeypatch.setattr(wr, "SINCE", date(2026, 10, 5))  # функция включена давно: 12 недель, 4 свежие собираются, остальные заглушки
+    alerts = []
+    counts = wr.run(session_factory(), notify=alerts.append, today=date(2026, 12, 30))
+    assert counts["built"] == 4 and counts["built_late"] == 3 and counts["built_in_time"] == 1
+    assert counts["stubs"] == 8  # недели с 5 октября по 23 ноября
+    stubs = db.scalars(select(WeeklyReportPart).where(WeeklyReportPart.status == "skipped")).all()
+    assert len(stubs) == counts["stubs"] and all(s.part == "header" and s.body["reason"] == "missed" for s in stubs)
+    assert len(alerts) == 1  # одно оповещение на запуск, со slug и числом, без названий и значений
+    slug = db.scalar(select(Client.slug))
+    assert slug in alerts[0] and "Клиент 1" not in alerts[0]
+    late = parts_of(db, full, W_1)
+    assert all(r.late for r in late.values()) and not any(r.late for r in parts_of(db, full).values())
+    again = wr.run(session_factory(), notify=lambda t: pytest.fail("повторного оповещения нет"),
+                   today=date(2026, 12, 30))
+    assert again["built"] == 0 and again["stubs"] == 0  # идемпотентность
+
+
+def test_status_of_reports_each_state(db, full):
+    assert wr.status_of(db, full, date(2026, 12, 28)) == {"week": "2026-12-21", "report": "waiting", "code": None,
+                                                         "reason": "no_data_yet", "built": None}
+    db.execute(text("DELETE FROM site_metric_history WHERE source = 'goals' AND day = '2026-12-27'"))
+    db.commit()
+    assert wr.status_of(db, full, date(2026, 12, 30))["reason"] == "sources_incomplete"
+    assert wr.status_of(db, full, date(2027, 1, 1))["report"] == "error"  # после пятницы отчета нет: так быть не должно
+    build(full)
+    got = wr.status_of(db, full, date(2026, 12, 30))
+    assert got["report"] == "partial" and got["code"] in (1, 2) and got["week"] == "2026-12-21"
+    build(full, W_1, late=True)
+    assert wr.status_of(db, full, date(2026, 12, 30))["report"] == "partial"

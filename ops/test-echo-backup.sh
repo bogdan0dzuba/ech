@@ -348,5 +348,157 @@ check_kept echo_a501_r4 restore
 eb5 restore-set latest "$T/key" echo_a501_r1 "$T/rs5/5" >/dev/null && fail "A5-01: restore-set поверх существующей базы" || true
 [[ ! -e "$T/rs5/5" ]] || fail "A5-01: каталог файлов остался после отказа до восстановления базы"
 [[ -z "$(psq postgres "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='echo_a501_r1'")" ]] || fail "A5-01: отказ пометил чужую базу"
+# 6. Аудит A5-06: сигнал во время pg_dump и tar не оставляет открытый дамп и секрет, блокировка снимается; недоступное хранилище не копит локальные копии
+test_dbs="$test_dbs"
+mkdir -p "$T/dir6" "$T/bin6" "$T/remote6"
+psq "$L" "DROP EVENT TRIGGER IF EXISTS a501_et; DROP FUNCTION IF EXISTS a501_evt()"   # событийный триггер раздела 5 ломает восстановление, а здесь копии восстанавливаются
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\n' "$rec" "$T/remote6" > "$T/backup6.env"; chmod 600 "$T/backup6.env"
+cat > "$T/bin6/rclone" <<SHIM
+#!/bin/bash
+[[ -e "$T/down6" ]] && { echo "хранилище недоступно" >&2; exit 1; }
+exec /usr/bin/rclone "\$@"
+SHIM
+cat > "$T/bin6/pg_dump" <<SHIM
+#!/bin/bash
+if [[ -s "$T/dumpslow6" ]]; then head -c 100000 /dev/zero | tr '\0' 'x'; sleep "\$(cat "$T/dumpslow6")"; exit 1; fi
+exec /usr/bin/pg_dump "\$@"
+SHIM
+cat > "$T/bin6/tar" <<SHIM
+#!/bin/bash
+if [[ -s "$T/tarslow6" ]]; then sleep "\$(cat "$T/tarslow6")"; fi
+exec /usr/bin/tar "\$@"
+SHIM
+chmod 755 "$T/bin6" "$T/bin6/rclone" "$T/bin6/pg_dump" "$T/bin6/tar"
+sed -e "s#^CONF=.*#CONF=$T/backup6.env#" -e "s#^DIR=.*#DIR=$T/dir6#" -e "s#^LIVE_DB=.*#LIVE_DB=\"$L\"#" \
+    -e "s#^export LC_ALL=C PATH=.*#export LC_ALL=C PATH=$T/bin6:/usr/sbin:/usr/bin:/sbin:/bin#" "$T/eb" > "$T/eb6"; chmod +x "$T/eb6"
+eb6() { "$T/eb6" "$@" 2>"$T/err6"; }
+has() { compgen -G "$1" >/dev/null; }   # есть ли файл по шаблону
+wait_for() { local _; for _ in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+W6=run
+run6_bg() { rm -f "$T/rc6"; ( rc=0; setsid -w "$T/eb6" "$@" 2>"$T/err6" || rc=$?; echo "$rc" > "$T/rc6" ) 2>/dev/null & }   # свой сеанс: сигнал группе, как systemd
+sp6() { pgrep -fo -- "$T/eb6 $W6"; }
+unlocked() { wait_for "flock -n /run/echo/echo-backup.lock true"; }   # дочерние процессы (runuser) завершаются не мгновенно
+no_leftovers() {  # после обрыва: открытых дампов, каталога с секретом, недописанных файлов этого запуска нет, блокировка снята
+  ! has "$T/dir6/plain.*" || fail "A5-06: $1: остался открытый дамп $(ls "$T"/dir6/plain.*)"
+  ! has "$T/dir6/.stage.*" || fail "A5-06: $1: остался промежуточный каталог с секретом"
+  unlocked || fail "A5-06: $1: блокировка копий не снята"
+}
+eb6 run || { cat "$T/err6" >&2; fail "A5-06: первая копия"; }
+s0=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok"); [[ -n "$s0" && -s "$T/dir6/set-$s0.manifest" ]] || fail "A5-06: нет комплекта s0"
+whole() { [[ -s "$T/dir6/db-$s0.dump.age" && -s "$T/dir6/files-$s0.tar.age" && -s "$T/dir6/set-$s0.manifest" && "$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")" == "$s0" ]] || fail "A5-06: $1: последний полный комплект тронут"; }
+sleep 1.2
+# 6а. SIGTERM (143) и SIGHUP (129) группе процессов (как systemd) во время pg_dump: открытый файл дампа уже есть и растет
+for sc in "TERM 143" "HUP 129"; do
+  sig=${sc% *}; code=${sc#* }
+  echo 60 > "$T/dumpslow6"; run6_bg run
+  wait_for 'has "$T/dir6/plain.*" && [[ -n "$(sp6)" ]]' || fail "A5-06: дамп не начался"
+  [[ "$(stat -c %s "$T"/dir6/plain.* | head -n1)" -gt 0 ]] || { sleep 1; [[ "$(stat -c %s "$T"/dir6/plain.* | head -n1)" -gt 0 ]] || fail "A5-06: в открытом дампе нет данных (сценарий не воспроизведен)"; }
+  pg6=$(ps -o pgid= -p "$(sp6)" | tr -d ' '); kill -"$sig" -- "-$pg6"
+  wait_for '[[ -s "$T/rc6" ]]' || fail "A5-06: запуск не завершился после SIG$sig"
+  [[ "$(cat "$T/rc6")" == "$code" ]] || fail "A5-06: код после SIG$sig $(cat "$T/rc6"), ожидался $code"
+  no_leftovers "SIG$sig во время pg_dump"; whole "SIG$sig во время pg_dump"
+  [[ "$(ls "$T"/dir6/db-*.dump.age | wc -l)" == 1 ]] || fail "A5-06: остался недописанный файл копии после SIG$sig"
+  sleep 1.2
+done
+# 6б. SIGTERM только процессу скрипта (дочерние живы): сигнал не теряется, после дампа запуск завершается, дальше не идет (в хранилище нового нет)
+echo 3 > "$T/dumpslow6"; run6_bg run
+wait_for 'has "$T/dir6/plain.*" && [[ -n "$(sp6)" ]]' || fail "A5-06: дамп не начался (б)"
+kill -TERM "$(sp6)"
+wait_for '[[ -s "$T/rc6" ]]' || fail "A5-06: запуск не завершился после SIGTERM только скрипту"
+[[ "$(cat "$T/rc6")" == 143 ]] || fail "A5-06: код $(cat "$T/rc6") после SIGTERM скрипту, ожидался 143"
+no_leftovers "SIGTERM скрипту во время pg_dump"; whole "SIGTERM скрипту"
+[[ "$(ls "$T"/remote6/db/*.dump.age | wc -l)" == 1 ]] || fail "A5-06: после SIGTERM запуск продолжил и отправил копию"
+# 6в. SIGTERM во время архива файлов (промежуточный каталог с секретом publisher.env, готовый файл базы)
+rm -f "$T/dumpslow6"; echo 60 > "$T/tarslow6"; [[ -f "$T/etc/publisher.env" ]] || fail "нет publisher.env для проверки"; run6_bg run
+wait_for 'has "$T/dir6/.stage.*" && [[ -n "$(sp6)" ]]' || fail "A5-06: архив файлов не начался"
+has "$T/dir6/db-2*.dump.age" || fail "A5-06: нет файла базы"
+pg6=$(ps -o pgid= -p "$(sp6)" | tr -d ' '); kill -TERM -- "-$pg6"
+wait_for '[[ -s "$T/rc6" ]]' || fail "A5-06: запуск не завершился после SIGTERM (архив)"
+[[ "$(cat "$T/rc6")" == 143 ]] || fail "A5-06: код $(cat "$T/rc6") после SIGTERM (архив)"
+no_leftovers "SIGTERM во время архива"; whole "SIGTERM во время архива"
+[[ "$(ls "$T"/dir6/db-*.dump.age | wc -l)" == 1 && "$(ls "$T"/dir6/files-*.tar.age | wc -l)" == 1 ]] || fail "A5-06: недописанные файлы остались после SIGTERM (архив)"
+# 6г. SIGKILL (ловушка не работает): открытый дамп и секрет остаются, следующий запуск их убирает
+rm -f "$T/tarslow6"; echo 60 > "$T/dumpslow6"; run6_bg run
+wait_for 'has "$T/dir6/plain.*" && [[ -n "$(sp6)" ]]' || fail "A5-06: дамп не начался (г)"
+pg6=$(ps -o pgid= -p "$(sp6)" | tr -d ' '); kill -KILL -- "-$pg6"; wait_for '[[ -s "$T/rc6" ]]' || fail "A5-06: запуск не завершился после SIGKILL"
+has "$T/dir6/plain.*" || fail "A5-06: после SIGKILL открытого дампа нет, сценарий не воспроизведен"
+rm -f "$T/dumpslow6"; mkdir "$T/dir6/.stage.old000"; echo секрет > "$T/dir6/.stage.old000/publisher.env"
+sleep 1.2; eb6 run || { cat "$T/err6" >&2; fail "A5-06: запуск после SIGKILL"; }
+no_leftovers "после SIGKILL следующий запуск"
+grep -q 'удален открытый дамп' "$T/err6" || fail "A5-06: в журнале нет строки об удаленном открытом дампе"
+rm -f "$T/tarslow6"; s0=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")
+# 6д. хранилище недоступно, настоящие запуски (оболочка rclone падает на любом вызове): каждый запуск оставляет полный локальный комплект, лишние
+# удаляются, последний отправленный (last-ok) остается, и в новейших копиях есть данные, записанные после него (иначе точка восстановления застряла бы на last-ok)
+test_dbs="$test_dbs echo_a506_r1 echo_a506_r2"
+rm -f "$T/dir6"/db-* "$T/dir6"/files-* "$T/dir6"/set-*
+eb6 run || { cat "$T/err6" >&2; fail "A5-06: копия s0 для сценария недоступного хранилища"; }
+s0=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")
+psq "$L" "INSERT INTO t SELECT 1000 + g, 'после-s0' FROM generate_series(1,7) g"
+touch "$T/down6"
+for i in 1 2 3 4; do sleep 1.2; rc=0; eb6 run || rc=$?; [[ $rc == 1 ]] || fail "A5-06: run при недоступном хранилище вернул $rc, ожидалась ошибка 1 (запуск $i)"; done
+rm -f "$T/down6"
+no_leftovers "недоступное хранилище (настоящие запуски)"
+nset=$(printf '%s\n' "$T"/dir6/set-*.manifest | wc -l)
+[[ "$nset" == 3 && -s "$T/dir6/set-$s0.manifest" && -s "$T/dir6/db-$s0.dump.age" && -s "$T/dir6/files-$s0.tar.age" ]] || fail "A5-06: после 4 сбоев хранилища не s0 и две новейшие копии: $(cd "$T/dir6" && printf '%s ' db-* set-*)"
+grep -q " set=$s0 " "$T/dir6/last-ok" || fail "A5-06: last-ok изменен недоступным хранилищем"
+[[ "$(ls "$T"/dir6/db-*.dump.age "$T"/dir6/files-*.tar.age | wc -l)" == 6 ]] || fail "A5-06: лишние файлы копий на диске: $(cd "$T/dir6" && ls)"
+newest6=$(ls -1 "$T"/dir6/db-*.dump.age | tail -n1); [[ "$newest6" != *"$s0"* ]] || fail "A5-06: новейшей локальной копии нет (осталась только s0)"
+eb6 restore "$newest6" "$T/key" echo_a506_r1 >/dev/null || { cat "$T/err6" >&2; fail "A5-06: новейшая локальная копия не восстановилась"; }
+[[ "$(psq echo_a506_r1 "SELECT count(*) FROM t WHERE v='после-s0'")" == 7 ]] || fail "A5-06: в новейшей локальной копии нет данных, записанных после last-ok"
+eb6 restore "$T/dir6/db-$s0.dump.age" "$T/key" echo_a506_r2 >/dev/null || fail "A5-06: s0 не восстановилась"
+[[ "$(psq echo_a506_r2 "SELECT count(*) FROM t WHERE v='после-s0'")" == 0 ]] || fail "A5-06: в s0 оказались данные после нее"
+# крайние случаи по именам (подложенные комплекты): неполные, нечитаемый манифест, манифест с чужой меткой, метка из будущего, чужие имена; last-ok = комплект без файлов на диске
+rm -f "$T/dir6"/db-* "$T/dir6"/files-* "$T/dir6"/set-*
+z64=$(printf '%064d' 0)
+seed() {  # завершенный локальный комплект: база, файлы и читаемый манифест (как после запуска); $2 метка в манифесте, если не совпадает с именем
+  : > "$T/dir6/db-$1.dump.age"; : > "$T/dir6/db-$1.dump.age.sha256"; : > "$T/dir6/files-$1.tar.age"; : > "$T/dir6/files-$1.tar.age.sha256"
+  printf '%s\n' "echo-backup-manifest 1" "set=${2:-$1}" "schema=none" "key_id=0123456789abcdef" "verify_key_id=none" "db=db-${2:-$1}.dump.age" "db_bytes=0" "db_sha256=$z64" "db_at=1" \
+    "files=files-${2:-$1}.tar.age" "files_bytes=0" "files_sha256=$z64" "files_at=1" "tar_code=0" > "$T/dir6/set-$1.manifest"; : > "$T/dir6/set-$1.manifest.sha256"
+}
+for d in 01 02 03 04 05 06 07; do seed "202601${d}T020000Z"; done
+seed 20990101T020000Z
+seed 20260110T020000Z; printf 'обрыв' > "$T/dir6/set-20260110T020000Z.manifest"   # манифест не читается: комплект не завершен
+seed 20260111T020000Z 20250101T020000Z                                          # метка в манифесте не равна метке в имени: не завершен
+: > "$T/dir6/db-20260108T020000Z.dump.age"; : > "$T/dir6/files-20260109T020000Z.tar.age"   # неполные: нет остальных частей
+: > "$T/dir6/db-junk.dump.age"; : > "$T/dir6/set-20261399T000000Z.manifest"; : > "$T/dir6/db-20261399T000000Z.dump.age"; echo x > "$T/dir6/README"   # чужие имена и метки не по дате
+printf '%s db=db-20260103T020000Z.dump.age files=files-20260103T020000Z.tar.age db_sha256=%064d set=20260103T020000Z manifest_sha256=%064d\n' "$(date -u +%s)" 0 0 > "$T/dir6/last-ok"
+touch "$T/down6"; sleep 1.2
+rc=0; eb6 run || rc=$?; [[ $rc == 1 ]] || fail "A5-06: run при недоступном хранилище вернул $rc, ожидалась ошибка 1"
+rm -f "$T/down6"
+no_leftovers "недоступное хранилище (подложенные комплекты)"
+newn=$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | sed -n 's/^set-\(2026121[0-9]T[0-9]*Z\)\.manifest$/\1/p')
+[[ -n "$newn" && "$(wc -l <<< "$newn")" == 1 ]] || fail "A5-06: нет локального комплекта запуска при недоступном хранилище: $(cd "$T/dir6" && ls set-*)"
+left=$(cd "$T/dir6" && printf '%s\n' db-* files-* set-* | sort | tr '\n' ' ')
+want=""; for st in 20260103T020000Z 20260107T020000Z; do want+="db-$st.dump.age db-$st.dump.age.sha256 files-$st.tar.age files-$st.tar.age.sha256 set-$st.manifest set-$st.manifest.sha256 "; done
+want+="db-$newn.dump.age files-$newn.tar.age set-$newn.manifest "   # у комплекта неудавшегося запуска сумм рядом нет: отправка не дошла
+want+="db-20261399T000000Z.dump.age db-junk.dump.age set-20261399T000000Z.manifest"
+want=$(printf '%s\n' $want | sort | tr '\n' ' ')
+[[ "$left" == "$want" ]] || fail "A5-06: после сбоя при недоступном хранилище остались не те файлы: $left (ожидалось: $want)"
+[[ -e "$T/dir6/README" ]] && grep -q ' set=20260103T020000Z ' "$T/dir6/last-ok" || fail "A5-06: тронуты чужие файлы или last-ok"
+# last-ok указывает на комплект, которого на диске нет: он не занимает место в пределе, остаются три новейших полных
+printf '%s db=db-20240101T020000Z.dump.age files=files-20240101T020000Z.tar.age db_sha256=%064d set=20240101T020000Z manifest_sha256=%064d\n' "$(date -u +%s)" 0 0 > "$T/dir6/last-ok"
+seed 20260112T020000Z; seed 20260113T020000Z
+touch "$T/down6"; sleep 1.2; rc=0; eb6 run || rc=$?; rm -f "$T/down6"; [[ $rc == 1 ]] || fail "A5-06: run вернул $rc (last-ok без файлов)"
+[[ "$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | grep -vc '^set-20261399')" == 3 ]] \
+  || fail "A5-06: при last-ok без файлов на диске остались не три комплекта: $(cd "$T/dir6" && ls set-*.manifest | tr '\n' ' ')"
+[[ ! -e "$T/dir6/set-20260103T020000Z.manifest" && ! -e "$T/dir6/set-20260107T020000Z.manifest" && ! -e "$T/dir6/set-20260112T020000Z.manifest" && -e "$T/dir6/set-20260113T020000Z.manifest" ]] || fail "A5-06: last-ok без файлов оставил старое или удалил новое"
+# 6ж. SIGTERM группе во время дампа в selftest: открытого дампа и пробных баз после него нет
+echo 60 > "$T/dumpslow6"; W6=selftest; : > "$T/dir6/plain.stale"; mkdir "$T/dir6/.stage.stale"   # остатки прерванного запуска: selftest убирает их при старте
+run6_bg selftest "$T/key"
+wait_for 'has "$T/dir6/plain.??????" && [[ -n "$(sp6)" ]]' || fail "A5-06: дамп selftest не начался"
+[[ ! -e "$T/dir6/plain.stale" && ! -e "$T/dir6/.stage.stale" ]] || fail "A5-06: selftest не убрал остатки прерванного запуска"
+pg6=$(ps -o pgid= -p "$(sp6)" | tr -d ' '); kill -TERM -- "-$pg6"; W6=run
+wait_for '[[ -s "$T/rc6" ]]' || fail "A5-06: selftest не завершился после SIGTERM"
+[[ "$(cat "$T/rc6")" == 143 ]] || fail "A5-06: код selftest после SIGTERM $(cat "$T/rc6"), ожидался 143"
+no_leftovers "SIGTERM во время дампа selftest"; rm -f "$T/dumpslow6"
+[[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname LIKE 'echo_selftest%'")" ]] || fail "A5-06: пробные базы selftest остались после SIGTERM"
+[[ -z "$(ls "$T/remote6/selftest" 2>/dev/null)" ]] || fail "A5-06: пробные файлы selftest остались в хранилище"
+# 6е. хранилище вернулось: обычный запуск проходит, лишнего не накапливается
+eb6 run || { cat "$T/err6" >&2; fail "A5-06: запуск после возвращения хранилища"; }
+setn=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")
+[[ "$setn" != 20240101T020000Z && -s "$T/dir6/set-$setn.manifest" && -s "$T/dir6/set-$setn.manifest.sha256" && -s "$T/dir6/db-$setn.dump.age.sha256" ]] || fail "A5-06: last-ok не обновлен после возвращения хранилища"
+[[ "$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | grep -vc '^set-20261399')" == 3 && -e "$T/remote6/sets/set-$setn.manifest" ]] \
+  || fail "A5-06: после успешного запуска локальные комплекты не прорежены до предела или манифест не в хранилище: $(cd "$T/dir6" && printf '%s ' set-*)"
+no_leftovers "после возвращения хранилища"
 drop_test_dbs
 echo "echo-backup: все проверки прошли"

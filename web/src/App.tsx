@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { RequireAdmin, RequireAuth } from "./auth/session";
 import Audit, { AuditReport } from "./screens/Audit";
 import ArticleView from "./screens/ArticleView";
+import AiVisibility from "./screens/AiVisibility";
 import Articles from "./screens/Articles";
 import Published from "./screens/Published";
 import Brief from "./screens/Brief";
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="connect" element={<Connect />} />
             <Route path="brief" element={<Brief />} />
             <Route path="health" element={<SiteHealth />} />
+            <Route path="ai" element={<AiVisibility />} />
             <Route path="plan" element={<SitePlan />} />
             <Route path="strategy" element={<Strategy />} />
             <Route path="edit" element={<SiteEdit />} />

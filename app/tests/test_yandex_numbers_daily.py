@@ -5,7 +5,7 @@ import contextlib
 import types
 from collections import Counter
 
-from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
+from echo_api import article_results, google_metrics, index_gate, metrika_collect, token_health, webmaster_collect
 
 SECRET = "y0_SECRET-TOKEN"
 
@@ -16,6 +16,7 @@ def _patch_entry(monkeypatch, token_counts=None):
     monkeypatch.setattr(token_health, "run", lambda *a, **k: token_counts or Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(article_results, "run", lambda *a, **k: Counter(ok=1))  # статьи идут шагом Google (#453)
+    monkeypatch.setattr(index_gate, "run", lambda *a, **k: Counter())  # калитка (#609): tests/test_index_gate.py
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     return sent

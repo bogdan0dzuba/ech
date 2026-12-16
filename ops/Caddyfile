@@ -146,6 +146,27 @@ https:// {
 		on_demand
 	}
 	import security
+	# Роботы нейросетей на статьях (Issue #611, решение 147 предв., docs/AI-BOTS.md): журнал доступа блогов только для
+	# запросов известных роботов (перечень app/echo_api/ai_bots.py, тест сверяет выражение); запросы людей в журнал не
+	# пишутся совсем. Записи уходят датаграммами UDP службе echo-ai-bots на 127.0.0.1 и на диск не ложатся: служба держит
+	# адрес и строку агента в памяти до проверки и пишет в базу только агрегаты. Служба не запущена: датаграммы теряются,
+	# Caddy не ждет и не падает (soft_start). Проверка на настоящем Caddy: ops/test-caddy-ai-bots.sh.
+	@not_ai_bot not header_regexp User-Agent (?i)(chatgpt-user|oai-searchbot|gptbot|claude-user|claude-searchbot|claudebot|perplexity-user|perplexitybot|mistralai-user|duckassistbot|meta-externalfetcher|meta-externalagent|ccbot|bytespider|amazonbot|yandexadditional|yandexbot|yandexmobilebot|googlebot|bingbot|applebot)
+	log_skip @not_ai_bot
+	log {
+		output net udp/127.0.0.1:9124 {
+			soft_start
+		}
+		# Строку запроса (метки, возможные данные из форм) Caddy срезает до отправки: службе нужен только путь.
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "[?].*$" ""
+				request>remote_port delete
+				resp_headers delete
+			}
+		}
+	}
 	@validhost expression {http.request.host}.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$')
 	handle @validhost {
 		root * /var/lib/echo-blogs/hosts/{http.request.host}

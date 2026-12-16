@@ -1,0 +1,47 @@
+# Счет роботов нейросетей на блогах клиентов (Issue #611, решение 147 предв., docs/AI-BOTS.md, app/echo_api/ai_bots_service.py).
+# Постоянная служба (не таймер, отступление от решения 4 записано в решении 147): Caddy шлет ей записи журнала доступа
+# блогов датаграммами UDP на 127.0.0.1:9124 (только запросы известных роботов), служба держит адрес и строку агента в
+# памяти и раз в 5 минут пишет в базу только агрегаты. Служба не запущена: Caddy работает как обычно, визиты не считаются,
+# кабинет через 30 минут без записи показывает «нет данных».
+# Окружение и выбор venv как у echo-audit-retention.service (ключ шифрования не нужен). После смены релиза
+# (/opt/echo/current) служба сама завершается после записи, Restart=always запускает ее на новом коде.
+# Каталог состояния /var/lib/echo-ai-bots: только кэш опубликованных диапазонов издателей (адресов посетителей там нет).
+[Unit]
+Description=Echo AI: роботы нейросетей на блогах клиентов
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+ConditionPathExists=/var/lib/echo/api-enabled
+ConditionPathExists=/opt/echo/current/api
+# Перезапуск без предела числа попыток: пауза RestartSec=10 сама не дает частых перезапусков
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/api
+EnvironmentFile=/etc/echo/database.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Environment=ECHO_AI_BOTS_LISTEN=127.0.0.1:9124 ECHO_AI_BOTS_STATE=/var/lib/echo-ai-bots ECHO_AI_BOTS_RELEASE=/opt/echo/current
+# Релиз без кода службы (ops доставлен раньше выката приложения): ждать 5 минут и выйти, Restart=always проверит снова;
+# без этого служба падала бы каждые 10 секунд до выката.
+ExecStart=/bin/sh -c 'if [ ! -f /opt/echo/current/api/echo_api/ai_bots_service.py ]; then echo "в релизе нет echo_api/ai_bots_service.py: жду выката"; exec sleep 300; fi; exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.ai_bots_service'
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+StateDirectory=echo-ai-bots
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=50

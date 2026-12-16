@@ -1714,3 +1714,41 @@ class AiProbeSpend(Base):
     outcome: Mapped[str] = mapped_column(String(14), default="reserved", server_default="reserved")
     created_at: Mapped[datetime] = _ts(default=now)
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+# Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 147 предв., docs/AI-BOTS.md). Только агрегаты:
+# адреса и строки агента в базу не попадают. Пишет служба echo-ai-bots, кабинет читает по client_id. Срок 400 дней.
+AI_BOT_CLASS = "bot_class IN ('search', 'ai_training', 'ai_search', 'ai_user')"
+AI_BOT_STATUS = "verification IN ('confirmed', 'unconfirmed', 'no_ranges', 'fake')"
+
+
+class AiBotVisit(Base):
+    __tablename__ = "ai_bot_visit"
+    __table_args__ = (
+        CheckConstraint(AI_BOT_CLASS, name="ck_ai_bot_visit_class"),
+        CheckConstraint(AI_BOT_STATUS, name="ck_ai_bot_visit_status"),
+        CheckConstraint("hits > 0", name="ck_ai_bot_visit_hits"),
+        Index("ix_ai_bot_visit_day", "day"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)  # день визита по Москве
+    family: Mapped[str] = mapped_column(String(40), primary_key=True)
+    bot_class: Mapped[str] = mapped_column(String(16), primary_key=True)
+    path: Mapped[str] = mapped_column(String(300), primary_key=True)
+    verification: Mapped[str] = mapped_column(String(12), primary_key=True)
+    hits: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class AiBotCollector(Base):
+    """Состояние службы echo-ai-bots, одна строка (id = 1): без нее и при давней записи кабинет пишет «нет данных», а не 0.
+    ranges: источник -> {ok, loaded_at, prefixes}; адресов роботов нет."""
+    __tablename__ = "ai_bot_collector"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_ai_bot_collector_single"),)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    started_at: Mapped[datetime] = _ts()
+    flushed_at: Mapped[datetime] = _ts()
+    ranges: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    received: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    dropped: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    unknown_host: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")

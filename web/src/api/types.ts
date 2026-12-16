@@ -1202,7 +1202,8 @@ export interface AdminClientList {
 }
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
-export type ClientStatus = "trial" | "active" | "suspended" | "closed";
+/** deleted: заглушка после исполнения удаления данных (Issue #627); ставит только исполнение, экран его не меняет. */
+export type ClientStatus = "trial" | "active" | "suspended" | "closed" | "deleted";
 /** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
 export interface PaymentState {
@@ -1540,6 +1541,74 @@ export interface SiteHealth {
   generated_at: string;
   site: string | null;
   sources: HealthSource[];
+}
+
+/**
+ * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
+ * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
+ */
+export type AiRunNote = "small_sample" | "not_done" | "limit";
+export interface AiRunRow {
+  planned_for: string;
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  measured_on: string;
+  status: "done" | "limit" | "failed";
+  panel_version: number;
+  conclusion: boolean;
+  mention_share: number | null;
+  link_share: number | null;
+  note: AiRunNote | null;
+  general_total: number;
+  general_answered: number;
+  branded: { total: number; answered: number; linked: number };
+  /** Версия списка вопросов сменилась: с предыдущим замером не сравнивать. */
+  series_break: boolean;
+}
+export interface AiSystemRow {
+  system: string;
+  kind: "search" | "model";
+  model: string | null;
+  model_version: string | null;
+  region_applied: string | null;
+  /** От новых к старым. */
+  history: AiRunRow[];
+}
+export interface AiAnswerFlags {
+  system: string;
+  kind: "search" | "model";
+  status: "ok" | "partial" | "no_answer" | "limit";
+  /** Название или домен в ответе. null = нет данных (ответа нет или он оборван). */
+  mentioned: boolean | null;
+  linked: boolean | null;
+}
+export interface AiQuestionRow {
+  key: string;
+  kind: "general" | "branded";
+  text: string;
+  answers: AiAnswerFlags[];
+}
+export interface AiResults {
+  /** null = список вопросов еще не утвержден. */
+  panel_version: number | null;
+  /** Около какой даты следующий замер; null, пока расписание не работает (дату не обещаем). */
+  next_planned: string | null;
+  systems: AiSystemRow[];
+  questions: AiQuestionRow[];
+}
+/** GET /api/ai-panel/results/{key}: ответы последнего замера каждой системы на один вопрос. */
+export interface AiAnswer extends AiAnswerFlags {
+  planned_for: string;
+  measured_on: string;
+  model: string | null;
+  /** null: ответа нет или текст удален по сроку хранения (purged). */
+  text: string | null;
+  purged: boolean;
+  sources: string[];
+}
+export interface AiQuestionAnswers {
+  key: string;
+  text: string;
+  answers: AiAnswer[];
 }
 
 /**
@@ -1888,6 +1957,10 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
+  getAiResults(): Promise<AiResults>;
+  /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
+  getAiAnswers(key: string): Promise<AiQuestionAnswers>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */

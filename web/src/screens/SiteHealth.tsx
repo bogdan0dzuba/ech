@@ -5,7 +5,7 @@ import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "..
 import { errorText } from "../errors";
 import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealth";
 
-function SourceCard({ s }: { s: HealthSource }) {
+export function SourceCard({ s }: { s: HealthSource }) {
   const st = HEALTH_STATUS[s.status];
   const why = reasonText(s);
   const period = periodText(s.period);

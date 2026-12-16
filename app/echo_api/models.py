@@ -47,7 +47,7 @@ class Client(Base):
         CheckConstraint("channel_daily_limit BETWEEN 0 AND 2", name="ck_client_channel_daily_limit"),
         CheckConstraint("publishing_paused_role IS NULL OR publishing_paused_role IN ('client', 'admin')",
                         name="ck_client_paused_role"),
-        CheckConstraint("status IS NULL OR status IN ('trial', 'active', 'suspended', 'closed')",
+        CheckConstraint("status IS NULL OR status IN ('trial', 'active', 'suspended', 'closed', 'deleted')",
                         name="ck_client_status"),
         CheckConstraint("strategy_month_articles IS NULL OR strategy_month_articles BETWEEN 1 AND 60",
                         name="ck_client_strategy_month"),
@@ -66,6 +66,8 @@ class Client(Base):
     channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
     # статус аккаунта (docs/ADMIN.md, раздел 4а; Issue #93): меняет админ с разделом «finance». NULL: не задан,
     # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
+    # deleted (миграция 0064, Issue #627): строка стала обезличенной заглушкой после исполнения удаления
+    # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
     # потолок статей в месяц по договору (Issue #452, docs/STRATEGY.md): меняет админ, не генератор тем; NULL: не задан.
@@ -1181,9 +1183,10 @@ class DeletionRequest(Base):
     """Заявка владельца клиента на удаление аккаунта и данных (Issue #195, решение 79, 152-ФЗ). Заявка ничего не
     удаляет: исполнение отдельным шагом и только по разрешению владельца платформы по каждой заявке (AGENTS.md).
     Одна действующая заявка (new или approved) на клиента: частичный уникальный индекс. client_ref хранит id клиента
-    текстом: после исполнения строка клиента исчезнет (client_id станет NULL), а запись о заявке останется. Статус
-    done пишет только будущий шаг исполнения; withdrawn: клиент отозвал заявку до решения. Без ПДн: имя и почту
-    человека не копируем, note это короткий текст админа (причина отказа, пометка)."""
+    текстом. После исполнения строка клиента остается обезличенной заглушкой (status deleted, id тот же), поэтому
+    client_id не обнуляется; обнуляется он только при удалении клиента слиянием аккаунтов. Статус done пишет только
+    исполнение (echo_api.client_delete) вместе с executed_at; withdrawn: клиент отозвал заявку до решения. Без ПДн:
+    имя и почту человека не копируем, note это короткий текст админа (причина отказа, пометка; исполнение стирает)."""
 
     __tablename__ = "deletion_request"
     __table_args__ = (
@@ -1192,6 +1195,8 @@ class DeletionRequest(Base):
         Index("ux_deletion_request_active", "client_id", unique=True,
               postgresql_where=text("status IN ('new', 'approved')")),
         Index("ix_deletion_request_status", "status", "created_at"),
+        # done ставит только исполнение удаления вместе с датой (миграция 0064, echo_api.client_delete)
+        CheckConstraint("(status = 'done') = (executed_at IS NOT NULL)", name="ck_deletion_request_done"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
@@ -1205,6 +1210,11 @@ class DeletionRequest(Base):
     decided_at: Mapped[datetime | None] = _ts(nullable=True)
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
+    # исполнение (миграция 0064, docs/DATA-DELETION.md, раздел 5): дата исполнения; когда отозваны внешние доступы
+    # и итог отзыва по видам доступа (только коды, без токенов, адресов и имен; echo_api.deletion_revoke)
+    executed_at: Mapped[datetime | None] = _ts(nullable=True)
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    revoke_state: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class PlatformSecret(Base):
@@ -1898,7 +1908,7 @@ class ServicePackage(Base):
 
 
 class SiteTrafficDay(Base):
-    """Визиты и заявки по источнику визита за один день (Issue #613, B14.17, решение 149, миграция 0063):
+    """Визиты и заявки по источнику визита за один день (Issue #613, B14.17, решение 149, миграция 0064):
     вкладка «Источники и заявки» Аналитики. Строка на клиента, счетчик Метрики (subject), день, группу источника и
     систему ИИ. Только агрегаты: ни адресов ссылающихся страниц, ни данных посетителей здесь нет.
 

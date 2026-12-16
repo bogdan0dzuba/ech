@@ -537,8 +537,9 @@ export function normalizeBlog(raw: unknown): BlogView {
     description: str(r.description),
     metrika_id: strOrNull(r.metrika_id),
     indexable: r.indexable !== false,
-    records: rec ? { a: blogRecord(rec.a), txt: blogRecord(rec.txt) } : null,
-    ownership: { verified: own.verified === true, verified_at: strOrNull(own.verified_at) },
+    records: rec ? { ...(rec.cname ? { cname: blogRecord(rec.cname) } : {}), a: blogRecord(rec.a), txt: blogRecord(rec.txt) } : null,
+    primary_records: r.primary_records === "cname" && rec?.cname ? "cname" : "a_txt",
+    ownership: { verified: own.verified === true, verified_at: strOrNull(own.verified_at), method: own.method === "txt" || own.method === "cname" ? own.method : null },
     dns: {
       status: dns.status === "ok" || dns.status === "problem" ? dns.status : null,
       problems: Array.isArray(dns.problems) ? dns.problems.filter((x): x is string => typeof x === "string") : [],

@@ -311,6 +311,8 @@ class ClientBlog(Base):
         UniqueConstraint("client_id", name="uq_client_blog_client"),
         CheckConstraint("host = lower(host)", name="ck_client_blog_host_lower"),
         CheckConstraint("dns_status IS NULL OR dns_status IN ('ok', 'problem')", name="ck_client_blog_dns_status"),
+        CheckConstraint("verify_method IS NULL OR verify_method IN ('txt', 'cname')",
+                        name="ck_client_blog_verify_method"),
         # одно подтвержденное имя = один клиент; неподтвержденные заявки на одно имя не мешают друг другу и владельцу
         Index("ux_client_blog_verified_host", "host", unique=True, postgresql_where=text("verified_at IS NOT NULL")),
         Index("ix_client_blog_host", "host"),
@@ -324,6 +326,8 @@ class ClientBlog(Base):
     indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     verify_token: Mapped[str] = mapped_column(String(32))
     verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    # путь подтверждения (txt или cname); пусто у подтвержденных до решения 129
+    verify_method: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)

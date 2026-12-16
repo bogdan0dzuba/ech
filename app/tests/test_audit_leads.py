@@ -103,7 +103,7 @@ def test_retention_job_cleans_and_leaves_a_beat(db):
 
     assert audit_leads.last_beat(db) is None and not audit_leads.retention_fresh(db)
     out = audit_retention.run(session_factory())
-    assert out == {"expired": 1, "still_expired": 0}
+    assert out == {"expired": 1, "still_expired": 0, "ai_texts_purged": 0}
     db.expire_all()
     assert audit_leads.retention_fresh(db)
 

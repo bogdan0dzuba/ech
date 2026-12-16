@@ -1,0 +1,278 @@
+"""Замеры нейросетей в базе: запись замера, ответа и расходов, срок хранения текста, показатели (Issue #658, #659,
+docs/AI-VISIBILITY.md, 3.3-3.6). Сети и моделей нет: провайдеры, лимиты и служба замеров это #661 и #662.
+
+Что гарантирует модуль:
+- замер создается только по утвержденной панели и несет режим fake или live; в показатели и тренд входит только live
+  (поддельные данные проверок не смешиваются с настоящими);
+- разбор ответа делает `ai_answer.analyze` по вариантам панели; пустой ответ записывается как `no_answer` без
+  признаков, обрезанный как `partial`: «нет данных» не превращается в «не упомянут»;
+- текст ответа хранится 400 дней (`TEXT_DAYS`), затем очищается `purge_expired_texts`; признаки, источники и числа
+  остаются;
+- расход: строка на каждую попытку; потраченное считает `spent_kop` (резерв без исхода и «отправлено, ответа нет»
+  считаются потраченными по оценке, «не отправлено» нет);
+- вывод по замеру только при ответах не меньше чем на 75% вопросов `general` панели, иначе «малая выборка».
+"""
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy.orm import Session
+
+from echo_api import ai_answer as aa
+from echo_api import ai_panel_service as svc
+from echo_api.ai_panel import BRANDED, GENERAL, PanelError
+from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, AiProbeSpend, now
+
+TEXT_DAYS = 400  # срок хранения текста ответа (docs/AI-VISIBILITY.md, 3.6)
+MIN_SHARE = 0.75  # доля general-вопросов с полученным ответом, с которой есть вывод
+PARSER_VERSION = 1  # версия разбора ответа: меняется вместе с правилами ai_answer
+MAX_STORED_TEXT = aa.MAX_TEXT
+MSK_SHIFT = timedelta(hours=3)
+CLIENT_TABLES = ("ai_probe_spend", "ai_probe_answer", "ai_probe_run", "ai_brand_alias", "ai_panel_question", "ai_panel")
+# CLIENT_TABLES: что удаляет удаление данных клиента (#627, docs/DATA-DELETION.md), включая тексты ответов; порядок от
+# зависимых к главным. Тест сверяет список с таблицами, у которых есть эти связи.
+
+
+def moscow_day(at: datetime | None = None) -> date:
+    return ((at or now()) + MSK_SHIFT).date()
+
+
+# --- замер --------------------------------------------------------------------------------------------------------
+
+def create_run(db: Session, client_id, *, system: str, kind: str, route: str, planned_for: date, mode: str,
+               model: str | None = None, model_version: str | None = None) -> AiProbeRun:
+    """Замер по утвержденной панели клиента. Повтор на ту же систему и плановую дату: PanelError run_exists (409)."""
+    panel = svc.approved(db, client_id)
+    if panel is None:
+        raise PanelError("no_panel", 409)
+    if mode not in ("fake", "live") or kind not in ("search", "model") or not system or not route:
+        raise PanelError("bad_run", 422)
+    exists = db.scalar(select(AiProbeRun.id).where(
+        AiProbeRun.client_id == client_id, AiProbeRun.panel_id == panel.id, AiProbeRun.system == system,
+        AiProbeRun.planned_for == planned_for))
+    if exists is not None:
+        raise PanelError("run_exists", 409)
+    run = AiProbeRun(client_id=client_id, panel_id=panel.id, system=system, kind=kind, route=route,
+                     region_requested=panel.region, planned_for=planned_for, mode=mode, model=model,
+                     model_version=model_version)
+    db.add(run)
+    db.flush()
+    return run
+
+
+def finish_run(db: Session, run: AiProbeRun, status: str, region_applied: str | None = None) -> None:
+    """Закрыть замер: done, limit («не выполнен: лимит») или failed. Сумма пересчитывается из расходов."""
+    if status not in ("done", "limit", "failed"):
+        raise PanelError("bad_status", 422)
+    run.status, run.finished_at = status, now()
+    if run.started_at is None:
+        run.started_at = run.finished_at
+    if region_applied is not None:
+        run.region_applied = region_applied
+    recompute_cost(db, run)
+
+
+# --- ответы -------------------------------------------------------------------------------------------------------
+
+def _question(db: Session, run: AiProbeRun, key: str) -> AiPanelQuestion:
+    row = db.get(AiPanelQuestion, (run.panel_id, key))
+    if row is None:
+        raise PanelError("question_not_found", 404)
+    return row
+
+
+def record_answer(db: Session, run: AiProbeRun, key: str, *, text, citations=None, complete: bool = True,
+                  attempts: int = 1, tokens_in=None, tokens_out=None, search_calls=None, cost_kop: int = 0,
+                  cost_estimated: bool = False, asked_at: datetime | None = None) -> AiProbeAnswer:
+    """Ответ на вопрос замера: разбор по вариантам панели и запись. Пустой текст это `no_answer` (признаков нет),
+    обрезанный (complete=False) это `partial`. Вопрос уже записан: PanelError answer_exists (409)."""
+    _question(db, run, key)
+    if db.get(AiProbeAnswer, (run.id, key)) is not None:
+        raise PanelError("answer_exists", 409)
+    result = aa.analyze(text, citations, complete=complete, **svc.analysis_config(db, run.panel_id))
+    status = {"empty": "no_answer", "partial": "partial", "ok": "ok"}[result["status"]]
+    row = AiProbeAnswer(
+        run_id=run.id, question_key=key, client_id=run.client_id, panel_id=run.panel_id,
+        asked_at=asked_at or now(), status=status, attempts=attempts, parser_version=PARSER_VERSION,
+        tokens_in=tokens_in, tokens_out=tokens_out, search_calls=search_calls, cost_kop=cost_kop,
+        cost_estimated=cost_estimated)
+    if status != "no_answer":
+        row.text = text[:MAX_STORED_TEXT]
+        row.citations = [c.get("url") if isinstance(c, dict) else c for c in list(citations or [])[:aa.MAX_CITATIONS]
+                         if isinstance(c, (str, dict))]
+        row.brand_mentioned, row.domain_mentioned = result["brand"], result["domain"]
+        row.domain_linked, row.site_linked = result["domain_linked"], result["site_linked"]
+        row.links, row.competitors = result["links"], result["competitors"]
+        row.first_order = result["order"]
+    else:
+        row.error = "empty"
+    db.add(row)
+    db.flush()
+    return row
+
+
+def record_failure(db: Session, run: AiProbeRun, key: str, *, status: str = "no_answer", error: str,
+                   attempts: int = 1, asked_at: datetime | None = None) -> AiProbeAnswer:
+    """Ответа нет после повторов (`no_answer`, класс ошибки) или замер оборван лимитом на этом вопросе (`limit`)."""
+    _question(db, run, key)
+    if status not in ("no_answer", "limit") or not error or len(error) > 32:
+        raise PanelError("bad_status", 422)
+    if db.get(AiProbeAnswer, (run.id, key)) is not None:
+        raise PanelError("answer_exists", 409)
+    row = AiProbeAnswer(run_id=run.id, question_key=key, client_id=run.client_id, panel_id=run.panel_id,
+                        asked_at=asked_at or now(), status=status, attempts=attempts, error=error,
+                        parser_version=PARSER_VERSION)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def purge_expired_texts(db: Session, at: datetime | None = None, days: int = TEXT_DAYS) -> int:
+    """Очистить текст ответов старше срока хранения: признаки, источники и числа остаются. Повтор безопасен.
+    Возвращает число очищенных ответов."""
+    current = at or now()
+    result = db.execute(
+        update(AiProbeAnswer)
+        .where(AiProbeAnswer.text.is_not(None), AiProbeAnswer.asked_at < current - timedelta(days=days))
+        .values(text=None, text_purged_at=current))
+    return result.rowcount or 0
+
+
+# --- расходы ------------------------------------------------------------------------------------------------------
+
+def reserve(db: Session, run: AiProbeRun, key: str, attempt: int, reserved_kop: int,
+            day: date | None = None) -> AiProbeSpend:
+    """Расход на попытку: резерв по оценке до запроса. Лимиты проверяет вызывающий (#661), в той же транзакции."""
+    _question(db, run, key)
+    if not isinstance(reserved_kop, int) or isinstance(reserved_kop, bool) or reserved_kop < 0:
+        raise PanelError("bad_amount", 422)
+    row = AiProbeSpend(run_id=run.id, question_key=key, attempt=attempt, client_id=run.client_id, panel_id=run.panel_id,
+                       system=run.system, day=day or moscow_day(), reserved_kop=reserved_kop, outcome="reserved")
+    db.add(row)
+    db.flush()
+    return row
+
+
+def settle(db: Session, row: AiProbeSpend, outcome: str, actual_kop: int | None = None,
+           estimated: bool = False) -> None:
+    """Исход попытки. answered: фактическая сумма из ответа или оценка с пометкой estimated; not_sent: соединение не
+    установлено, резерв снят; sent_no_answer: запрос ушел, ответа нет, потрачено по оценке резерва. Исход один раз."""
+    if row.outcome != "reserved":
+        raise PanelError("already_settled", 409)
+    if outcome == "answered":
+        if not isinstance(actual_kop, int) or isinstance(actual_kop, bool) or actual_kop < 0:
+            raise PanelError("bad_amount", 422)
+        row.actual_kop, row.estimated = actual_kop, bool(estimated)
+    elif outcome in ("not_sent", "sent_no_answer"):
+        row.actual_kop, row.estimated = None, False
+    else:
+        raise PanelError("bad_status", 422)
+    row.outcome, row.settled_at = outcome, now()
+    db.flush()
+
+
+def spent_expr():
+    """Сколько попытка стоит в учете лимитов: not_sent это 0; answered это факт (или оценка); резерв без исхода и
+    sent_no_answer это резерв по оценке (после сбоя службы он не возвращается сам)."""
+    return case((AiProbeSpend.outcome == "not_sent", 0),
+                (AiProbeSpend.outcome == "answered", AiProbeSpend.actual_kop),
+                else_=AiProbeSpend.reserved_kop)
+
+
+def spent_kop(db: Session, *, client_id=None, system=None, since: date | None = None, until: date | None = None,
+              run_id=None) -> int:
+    """Потрачено копеек по выбранным признакам (день по Москве включительно). Только live: расходы fake-замеров
+    это проверки без денег и в учет лимитов не входят."""
+    q = (select(func.coalesce(func.sum(spent_expr()), 0)).select_from(AiProbeSpend)
+         .join(AiProbeRun, AiProbeRun.id == AiProbeSpend.run_id))
+    conds = [AiProbeRun.mode == "live"]
+    if client_id is not None:
+        conds.append(AiProbeSpend.client_id == client_id)
+    if system is not None:
+        conds.append(AiProbeSpend.system == system)
+    if since is not None:
+        conds.append(AiProbeSpend.day >= since)
+    if until is not None:
+        conds.append(AiProbeSpend.day <= until)
+    if run_id is not None:
+        conds.append(AiProbeSpend.run_id == run_id)
+    return int(db.scalar(q.where(and_(*conds))))
+
+
+def recompute_cost(db: Session, run: AiProbeRun) -> int:
+    """Сумма замера из строк расходов (любой режим); оценка, если есть попытка без факта."""
+    total = db.scalar(select(func.coalesce(func.sum(spent_expr()), 0)).where(AiProbeSpend.run_id == run.id))
+    estimated = db.scalar(select(func.count()).select_from(AiProbeSpend).where(
+        AiProbeSpend.run_id == run.id, or_(AiProbeSpend.estimated.is_(True), AiProbeSpend.outcome.in_(
+            ("reserved", "sent_no_answer"))))) > 0
+    run.cost_kop, run.cost_estimated = int(total), estimated
+    db.flush()
+    return run.cost_kop
+
+
+# --- показатели ---------------------------------------------------------------------------------------------------
+
+def summary(db: Session, run: AiProbeRun) -> dict:
+    """Показатели замера. Доля упоминаний и ссылок считается только по вопросам `general` с полным ответом (`ok`)
+    от числа general-вопросов панели; вывод (`conclusion`) только если такие ответы есть не меньше чем на 75% вопросов
+    и замер завершен (`done`). `branded` отдельным блоком и в долю не входит. Ответы без данных (`no_answer`, `limit`,
+    `partial`) считаются отдельно и в долю не входят."""
+    panel = db.get(AiPanel, run.panel_id)
+    kinds = dict(db.execute(select(AiPanelQuestion.question_key, AiPanelQuestion.kind)
+                            .where(AiPanelQuestion.panel_id == run.panel_id)).all())
+    answers = db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id)).all()
+    general_total = sum(1 for k in kinds.values() if k == GENERAL)
+    out = {"run_id": str(run.id), "system": run.system, "kind": run.kind, "mode": run.mode, "status": run.status,
+           "planned_for": run.planned_for.isoformat(), "panel_version": panel.version, "model": run.model,
+           "model_version": run.model_version, "region_requested": run.region_requested,
+           "region_applied": run.region_applied, "general_total": general_total}
+    ok_general = [a for a in answers if kinds.get(a.question_key) == GENERAL and a.status == "ok"]
+    out["general_answered"] = len(ok_general)
+    out["general_partial"] = sum(1 for a in answers if kinds.get(a.question_key) == GENERAL and a.status == "partial")
+    out["general_no_data"] = general_total - len(ok_general) - out["general_partial"]
+    need = -(-general_total * 3 // 4)  # не меньше 75%, округление вверх: 15 вопросов это 12 ответов
+    sample_ok = general_total > 0 and len(ok_general) >= need and run.status == "done"
+    out["conclusion"] = sample_ok
+    if sample_ok:
+        mentions = sum(1 for a in ok_general if a.brand_mentioned or a.domain_mentioned)
+        links = sum(1 for a in ok_general if a.site_linked)
+        out["mention_share"] = round(mentions / len(ok_general), 2)
+        out["link_share"] = round(links / len(ok_general), 2)
+    else:
+        out["mention_share"] = out["link_share"] = None
+        out["note"] = "not_done" if run.status != "done" else "small_sample"
+    branded = [a for a in answers if kinds.get(a.question_key) == BRANDED]
+    out["branded"] = {"total": sum(1 for k in kinds.values() if k == BRANDED),
+                      "answered": sum(1 for a in branded if a.status == "ok"),
+                      "linked": sum(1 for a in branded if a.status == "ok" and a.site_linked)}
+    return out
+
+
+def trend(db: Session, client_id, system: str, kind: str, include_fake: bool = False) -> list[dict]:
+    """Замеры системы по датам: показатели и `series_break` там, где версия панели сменилась (сравнивать через разрыв
+    нельзя, на графике это разрыв ряда с подписью). Поддельные замеры (fake) только с include_fake."""
+    q = select(AiProbeRun).where(AiProbeRun.client_id == client_id, AiProbeRun.system == system,
+                                 AiProbeRun.kind == kind).order_by(AiProbeRun.planned_for)
+    if not include_fake:
+        q = q.where(AiProbeRun.mode == "live")
+    out, prev = [], None
+    for run in db.scalars(q):
+        row = summary(db, run)
+        row["series_break"] = prev is not None and prev != row["panel_version"]
+        prev = row["panel_version"]
+        out.append(row)
+    return out
+
+
+def compare(db: Session, a: AiProbeRun, b: AiProbeRun) -> dict:
+    """Сравнение двух замеров: только одна система, один вид, один режим и одна версия панели; иначе PanelError
+    not_comparable (409). Сравниваются показатели с одинаковыми ключами вопросов, поэтому общая версия обязательна."""
+    pa, pb = db.get(AiPanel, a.panel_id), db.get(AiPanel, b.panel_id)
+    if (a.client_id != b.client_id or a.system != b.system or a.kind != b.kind or a.mode != b.mode
+            or pa.version != pb.version):
+        raise PanelError("not_comparable", 409)
+    sa_, sb_ = summary(db, a), summary(db, b)
+    delta = None
+    if sa_["conclusion"] and sb_["conclusion"]:
+        delta = {"mention_share": round(sb_["mention_share"] - sa_["mention_share"], 2),
+                 "link_share": round(sb_["link_share"] - sa_["link_share"], 2)}
+    return {"first": sa_, "second": sb_, "delta": delta}

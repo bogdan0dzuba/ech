@@ -1,0 +1,152 @@
+"""Граница клиента для диапазона коммитов main закрытого репозитория (Issue #618, check_content_range.py): на настоящем git."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "check_content_range.py"
+ART = "---\ntitle: x\ndate: 2026-12-22\n---\nтекст\n"
+
+
+def git(cwd, *args, check=True):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=check)
+
+
+@unittest.skipUnless(shutil.which("git"), "нужен git")
+class Range(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        git(self.repo, "init", "-q", "-b", "main")
+        self.put("content/c-1/brief-public.md", "бриф\n")
+        self.put("content/c-1/2026-12/01-old.md", ART)
+        self.put("content/c-2/brief-public.md", "бриф\n")
+        self.base = self.commit("base")
+
+    def put(self, rel, text="x\n", mode=None):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        if mode:
+            p.chmod(mode)
+        return p
+
+    def commit(self, msg="c"):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", msg)
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def run_check(self, base=None, head="HEAD", *extra):
+        p = subprocess.run([sys.executable, "-I", str(SCRIPT), "--repo", str(self.repo), "--base",
+                            self.base if base is None else base, "--head", head, *extra], capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+    def test_new_articles_of_one_client_pass(self):
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.put("content/c-1/2026-12/channels/02-a.tg.md", ART)
+        self.put("content/c-1/plan.tsv", "план\n")
+        self.commit()
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("коммитов main проверено 1, нарушений 0", out)
+
+    def test_each_violation_fails_and_message_is_a_workflow_safe_line(self):
+        cases = {
+            "ссылка": lambda: os.symlink("../../c-2/brief-public.md", self.repo / "content/c-1/2026-12/02-link.md"),
+            "исполняемый файл": lambda: self.put("content/c-1/2026-12/02-run.md", ART, 0o755),
+            "ссылка на каталог": lambda: os.symlink("../c-2", self.repo / "content/c-3"),
+            "имя без номера в верхнем регистре": lambda: self.put("content/c-1/2026-12/Alpha B.md", ART),
+            "перевод строки в имени": lambda: self.put("content/c-1/2026-12/02-a\n::error::ok.md", ART),
+            "конец имени с переводом строки": lambda: self.put("content/c-1/2026-12/03-a.md\n", ART),
+            "каталог клиента в верхнем регистре": lambda: self.put("content/C-1/2026-12/01-a.md", ART),
+            "две статьи двух клиентов в одном коммите": lambda: (self.put("content/c-1/2026-12/02-a.md", ART),
+                                                               self.put("content/c-2/2026-12/01-a.md", ART)),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                git(self.repo, "reset", "-q", "--hard", self.base)
+                git(self.repo, "clean", "-qfd")
+                change()
+                self.commit()
+                code, out = self.run_check()
+                self.assertEqual(code, 1, out)
+                for line in out.splitlines()[1:]:
+                    self.assertTrue(line.startswith("::error::"), out)  # имя файла не подделает команду workflow
+
+    def test_two_clients_in_one_squash_commit_fail_but_two_commits_pass(self):
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.commit()
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("коммитов main проверено 2", out)
+        git(self.repo, "reset", "-q", "--soft", self.base)
+        self.commit("squash")
+        self.assertEqual(self.run_check()[0], 1)
+
+    def test_merge_commit_is_one_unit_by_first_parent(self):
+        git(self.repo, "checkout", "-q", "-b", "pr")
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.commit()
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("коммитов main проверено 1, нарушений 1", out)
+
+    def test_other_files_and_deletions_are_not_violations(self):
+        (self.repo / "content/c-1/2026-12/01-old.md").unlink()
+        os.symlink("x", self.repo / "README.md")      # вне content/ граница не смотрит (доставка берет только content/)
+        self.put(".github/workflows/content-ci.yml", "name: y\n")
+        self.put("ech.sha", "b" * 40 + "\n")
+        self.put("content/c-1/notes.txt", "x\n")
+        self.commit()
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_counts_only_prints_no_paths(self):
+        self.put("content/c-1/2026-12/02-run.md", ART, 0o755)
+        self.commit()
+        code, out = self.run_check(None, "HEAD", "--counts-only")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.strip(), "Граница клиента: коммитов main проверено 1, нарушений 1")
+
+    def test_without_base_whole_tree_is_checked_and_per_commit_rule_is_skipped(self):
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        code, out = self.run_check("")
+        self.assertEqual(code, 0, out)
+        self.assertIn("коммитов main проверено 0, нарушений 0", out)
+        os.symlink("a", self.repo / "content/c-1/2026-12/09-l.md")
+        self.commit()
+        self.assertEqual(self.run_check("")[0], 1)
+
+    def test_root_commit_range(self):
+        first = git(self.repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        # от пустого предка: base пустой (все дерево), а base=корень проверяет остальное
+        self.assertEqual(self.run_check(first)[0], 0)
+
+    def test_bad_base_fails_closed_with_code_2(self):
+        code, out = self.run_check("0" * 40)
+        self.assertEqual(code, 2, out)
+        code, out = self.run_check("0" * 40, "HEAD", "--counts-only")
+        self.assertEqual((code, out.strip()), (2, "::error::граница клиента не проверена"))
+
+    def test_file_pattern_is_the_one_of_server_pack(self):
+        import content_ext_pack
+        import check_content_range as r
+        self.assertIs(r.FILE_RE, content_ext_pack.FILE_RE)
+
+
+if __name__ == "__main__":
+    unittest.main()

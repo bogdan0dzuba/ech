@@ -4,6 +4,9 @@ name: Доставка статей из закрытого репозитори
 # Отдельно от релиза кода: релиз deploy.yml уходит публичным артефактом и несет только публичного клиента (решение 66).
 # Репозиторий ech публичный, журнал этого workflow видят все: печатаются только SHA коммита ech-content, число файлов и счетчики
 # итога, без имен клиентов, файлов, текста и сообщений коммитов. Артефактов нет. Ключ CONTENT_REPO_KEY только для чтения ech-content.
+# Правила статей и граница клиента исполняются здесь, а не только в CI закрытого репозитория (Issue 618, аудит A9-04, A12-04):
+# защиты ветки в ech-content нет, прямой пуш или слитый красный PR иначе доходил бы до кабинетов клиентов. Коммит с блокирующими
+# нарушениями не доставляется (запуск красный, на сервере остается прежний каталог), в журнал идут только счетчики.
 on:
   schedule:
     - cron: '23 * * * *'   # раз в час: публикация идет по дате статьи (article.publish_after), задержка до часа допустима
@@ -101,6 +104,7 @@ jobs:
           last=""; missing=0; lastrc=""
           if [[ "$line" =~ ^content-ext=([0-9a-f]{40})\ ct=[0-9]+\ missing=([0-9]+)\ rc=([03])$ ]]; then last=${BASH_REMATCH[1]}; missing=${BASH_REMATCH[2]}; lastrc=${BASH_REMATCH[3]}
           elif [[ "$line" != "content-ext=нет" ]]; then echo "::error::неожиданный ответ content-ext-prepare"; exit 1; fi
+          echo "last=$last" >> "$GITHUB_OUTPUT"
           # Тот же коммит уже импортирован и все каталоги клиентов нашли клиента в базе: делать нечего.
           # Если клиента завели позже (missing > 0), импорт того же коммита повторяется: он идемпотентен (unchanged).
           if [[ "$last" == "$TIP" && "$missing" == 0 && "$REIMPORT" != true ]]; then
@@ -111,6 +115,56 @@ jobs:
           fi
           # код 3 этого же коммита уже показан красным запуском: повтор ради нового клиента (missing > 0) снова красным не делаем
           if [[ "$last" == "$TIP" && "$lastrc" == 3 ]]; then echo "seen3=1" >> "$GITHUB_OUTPUT"; else echo "seen3=0" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: ${{ steps.mark.outputs.run == '1' }}
+        with:
+          python-version: '3.14'
+      - name: Установить зависимость проверки статей
+        if: ${{ steps.mark.outputs.run == '1' }}
+        run: python -m pip install --require-hashes -r scripts/requirements-articles.txt
+      - name: Правила статей и граница клиента (коммит с нарушениями не доставляется)
+        id: rules
+        if: ${{ steps.mark.outputs.run == '1' }}
+        env:
+          TIP: ${{ steps.tip.outputs.sha }}
+          LAST: ${{ steps.mark.outputs.last }}
+        run: |
+          set +x
+          # Правила и пороги текущего main ech (этот checkout), а не те, что закреплены в ech.sha закрытого репозитория: закрепление
+          # может отстать, а ветка может подменить свой content-ci.yml. Диапазон: от прошлого импортированного коммита (отметка
+          # сервера) до вершины; прошлого нет, он не предок вершины (история переписана) или это повторный импорт: все дерево.
+          # Вывод проверок (имена файлов, текст замечаний) в публичный журнал не идет: только счетчики. Подробности смотрят
+          # в закрытом репозитории (журнал «Проверка статей» на push в main, scripts/content-repo/content-ci.yml).
+          chk="$RUNNER_TEMP/chk"; rep="$RUNNER_TEMP/rules-report.txt"
+          git -c init.defaultBranch=main init -q "$chk" >/dev/null 2>&1
+          if ! git -C "$chk" fetch -q --no-tags "git@github.com:$CONTENT_REPO.git" "$TIP" >/dev/null 2>&1 \
+             || [ "$(git -C "$chk" rev-parse FETCH_HEAD)" != "$TIP" ] \
+             || ! git -C "$chk" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD >/dev/null 2>&1; then
+            echo "::error::не удалось взять коммит $TIP для проверки правил"; exit 1
+          fi
+          base=""
+          if [ "$REIMPORT" != true ] && [[ "$LAST" =~ ^[0-9a-f]{40}$ ]] \
+             && git -C "$chk" merge-base --is-ancestor "$LAST" "$TIP" >/dev/null 2>&1; then base=$LAST; fi
+          if [ -n "$base" ]; then echo "правила статей: от прошлого импортированного коммита $base"; else echo "правила статей: все дерево (прошлого коммита нет, он не предок или повторный импорт)"; fi
+          args=(--repo "$chk" --config content/quality.toml); [ -n "$base" ] && args+=(--base "$base")
+          rc=0
+          env -u GITHUB_STEP_SUMMARY -u GITHUB_ACTIONS timeout 840 python3 -I scripts/check_articles.py "${args[@]}" >"$rep" 2>/dev/null || rc=$?
+          line=$(grep -E '^Итог: блокирующих [0-9]+, проверяющему [0-9]+$' "$rep" | tail -n 1 || true)
+          rm -f "$rep"
+          if [[ ! "$line" =~ ^Итог:\ блокирующих\ ([0-9]+),\ проверяющему\ ([0-9]+)$ ]]; then
+            echo "::error::проверка статей не завершилась (код $rc): коммит $TIP не доставлен"; exit 1
+          fi
+          n=${BASH_REMATCH[1]}; r=${BASH_REMATCH[2]}
+          if (( rc != 0 && n == 0 )); then echo "::error::проверка статей вернула код $rc без нарушений: коммит $TIP не доставлен"; exit 1; fi
+          brc=0
+          bout=$(python3 -I scripts/check_content_range.py --repo "$chk" --base "$base" --counts-only 2>/dev/null) || brc=$?
+          bline=$(printf '%s\n' "$bout" | grep -E '^Граница клиента: коммитов main проверено [0-9]+, нарушений [0-9]+$' | tail -n 1 || true)
+          echo "проверка статей: блокирующих $n, проверяющему $r; ${bline:-граница клиента: итога нет (код $brc)}"
+          echo "### Правила статей на коммите ech-content $TIP: блокирующих $n, проверяющему $r. ${bline:-Граница клиента: итога нет}" >> "$GITHUB_STEP_SUMMARY"
+          if (( n > 0 )) || (( brc != 0 )) || [ -z "$bline" ]; then
+            echo "::error::Коммит ech-content $TIP не доставлен: блокирующих нарушений правил статей $n, граница клиента: код $brc. Подробности только в закрытом репозитории; исправить новым коммитом в main ech-content (доставится следующим запуском)"
+            exit 1
+          fi
       - name: Взять коммит и собрать архив (только файлы статей внешних клиентов)
         id: pack
         if: ${{ steps.mark.outputs.run == '1' }}

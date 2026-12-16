@@ -12,6 +12,11 @@ on:
   # PR генерации (content-generate.yml) создает токен работы, а такой PR pull_request-проверки не запускает:
   # генерация запускает эту проверку явно по ветке PR, результат ложится на тот же коммит под тем же именем.
   workflow_dispatch:
+  # Push в main (прямой пуш или слияние PR мимо проверки): защиты ветки на бесплатном тарифе нет, красный итог здесь это сигнал
+  # владельцу и подробности нарушений (журнал закрытый). Путь к серверу этим сигналом не закрыт: доставка ech сама проверяет
+  # диапазон main правилами текущего ech перед упаковкой (content-deliver.yml, Issue #618) и красный коммит не доставляет.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -44,6 +49,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+      - name: Основа сравнения (PR и ручной запуск: main, push: коммит до пуша)
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            # новая ветка и первый коммит дают пустой или нулевой SHA: тогда проверяется все дерево
+            if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+               && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then echo "ref=$BEFORE" >> "$GITHUB_OUTPUT"; else echo "ref=" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "ref=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Граница клиента для ветки gen/<клиент>/... (только новые статьи одного клиента, Issue #587)
         # У тредов доступ ко всему репозиторию, защиты ветки нет (бесплатный тариф): PR генерации не может менять бриф, цены,
         # план, чужого клиента и уже влитые файлы. Имя ветки только через env: оно задается автором PR.
@@ -53,9 +72,19 @@ jobs:
         run: |
           [ -f ech/scripts/check_gen_branch.py ] || { echo "::error::ech.sha указывает на версию ech без проверки границы клиента (Issue 587): обновите ech.sha"; exit 1; }
           python3 -I ech/scripts/check_gen_branch.py --repo . --base "origin/${BASE_REF}" --branch "$HEAD_BRANCH"
+      - name: Диапазон main (push): граница клиента от коммита до пуша
+        # те же правила, что перед доставкой на сервер (scripts/check_content_range.py): режимы файлов, имена, один клиент на коммит
+        if: ${{ github.event_name == 'push' }}
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          [ -f ech/scripts/check_content_range.py ] || { echo "::error::ech.sha указывает на версию ech без проверки диапазона main (Issue 618): обновите ech.sha"; exit 1; }
+          python3 -I ech/scripts/check_content_range.py --repo . --base "$BASE"
       - name: Установить зависимость
         run: python -m pip install --require-hashes -r ech/scripts/requirements-articles.txt
-      - name: Проверить статьи, измененные в PR
+      - name: Проверить статьи, измененные в PR (или в диапазоне push)
         env:
-          BASE_REF: ${{ github.base_ref || 'main' }}
-        run: python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base "origin/${BASE_REF}"
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          if [ -n "$BASE" ]; then python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base "$BASE"
+          else python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml; fi

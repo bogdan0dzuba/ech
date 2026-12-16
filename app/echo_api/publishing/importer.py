@@ -14,6 +14,9 @@
   снимает только следующий импорт ее файла без `status: draft` (в том числе с теми же байтами, итог `readmitted`),
   согласование после него нужно новое (решение 84).
   Удаление файла из main импорт не видит: снять статью можно статусом draft, отказом в кабинете или паузой клиента.
+- Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
+  выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
+  `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
 - Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
 - Файл с управляющими символами и скрытыми разделителями строк (NEL, VT, FF, U+2028, U+2029) не принимается; строки
@@ -30,7 +33,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from echo_api.models import Client
+from echo_api.models import BriefExport, Client
 
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
@@ -271,6 +274,24 @@ def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
     return {k: v for k, v in seen.items() if len(v) > 1}
 
 
+BRIEF_SHA_RE = re.compile(r"[0-9a-f]{12,64}")
+
+
+def brief_sha_reason(db, client_id, brief_sha: str) -> str:
+    """Привязка статьи к клиенту, кроме имени каталога (аудит A12-04, Issue #618): `brief_sha` карточки это начало
+    sha256 одной из выгрузок брифа ЭТОГО клиента (журнал brief_export, любой получатель). Пусто, не hex или хеш другого
+    клиента: причина отказа, иначе пустая строка. Статья по брифу клиента А в каталоге клиента Б так не импортируется.
+    Короткий хеш (12 знаков) подбирается намеренно, но случайную ошибку выбора каталога ловит; допуском по умолчанию
+    не служит, это сверка клиента, а не подпись."""
+    if not brief_sha:
+        return "brief_sha_missing"
+    if not BRIEF_SHA_RE.fullmatch(brief_sha):
+        return "brief_sha_format"
+    found = db.scalar(select(BriefExport.id).where(BriefExport.client_ref == str(client_id),
+                                                   BriefExport.sha.startswith(brief_sha)).limit(1))
+    return "" if found is not None else "brief_mismatch"
+
+
 def _lock_client_slug(db, client_id, client_slug: str) -> None:
     """Первое действие транзакции файла: строка клиента под FOR KEY SHARE с проверкой, что slug все еще прежний
     (Issue #457). Переименование slug берет FOR UPDATE той же строки, поэтому либо оно ждет эту транзакцию и после ее
@@ -319,6 +340,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
                 else:
+                    bad = brief_sha_reason(db, client_id, parsed.brief_sha)
+                    if bad:  # чужой или неизвестный бриф: файл не импортируется, остальные файлы идут своим порядком
+                        reports.append(FileReport(rel, "error", bad, parsed.slug))
+                        continue
                     item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
                                            content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                            brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,

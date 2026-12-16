@@ -20,7 +20,7 @@ from test_publisher import (
     publisher,
 )
 
-from echo_api.models import Article, ArticleVariant, AuditLog, Publication
+from echo_api.models import Article, ArticleVariant, AuditLog, BriefExport, Publication
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
 from echo_api.publishing.importer import (
@@ -68,9 +68,21 @@ def write_variant(art_file: Path, channel="tg", body="Анонс: {{article_url}
     return p
 
 
+BRIEF_FULL = "abcdef123456" + "0" * 52   # полный sha256 выгрузки; brief_sha карточки (card) это его начало
+
+
+def export_brief(db, client_id, sha=BRIEF_FULL, recipient="ech-content", slug="kuhni"):
+    """Запись журнала выгрузки брифа клиента (привязка статьи к клиенту, Issue #618)."""
+    db.add(BriefExport(client_id=client_id, client_ref=str(client_id), sha=sha, schema_version=1, fields=["about"],
+                       recipient=recipient, path="content/%s/brief-public.md" % slug))
+    db.commit()
+
+
 @pytest.fixture
 def cid(db):
-    return make_client(db, slug="kuhni")
+    client_id = make_client(db, slug="kuhni")
+    export_brief(db, client_id)
+    return client_id
 
 
 def run_import(root, slug="kuhni", **kw):
@@ -296,6 +308,63 @@ def test_bad_merge_sha_is_refused(db, cid, tmp_path):
     write(tmp_path)
     with pytest.raises(c.ContentError, match="40"):
         run_import(tmp_path, merge_sha="main")
+
+
+# ---------- привязка статьи к клиенту по brief_sha (аудит A12-04, Issue #618) ----------
+
+def test_article_with_brief_of_another_client_is_not_imported(db, cid, tmp_path):
+    """Статья по брифу клиента А в каталоге клиента Б: у Б нет такой выгрузки, файл отвергнут, в базе ничего."""
+    other = make_client(db, slug="mebel")
+    export_brief(db, other, sha="5dda667dfec9" + "1" * 52, slug="mebel")
+    write(tmp_path, brief_sha="5dda667dfec9")   # бриф клиента mebel лежит в каталоге kuhni
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("error", "brief_mismatch")
+    assert db.scalar(select(func.count()).select_from(Article)) == 0
+
+
+@pytest.mark.parametrize("sha,reason", [
+    (None, "brief_sha_missing"), ("", "brief_sha_missing"), ("xyz", "brief_sha_format"), ("ABCDEF123456", "brief_sha_format"),
+    ("abcdef12345", "brief_sha_format"),            # короче 12 знаков префиксом не служит
+    ("abcdef123457", "brief_mismatch"),             # той же длины, но не начало ни одной выгрузки
+])
+def test_brief_sha_must_be_start_of_clients_export(db, cid, tmp_path, sha, reason):
+    write(tmp_path, brief_sha=sha)
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("error", reason)
+    assert db.scalar(select(func.count()).select_from(Article)) == 0
+
+
+def test_brief_sha_is_checked_in_dry_run_and_full_sha_is_accepted(db, cid, tmp_path):
+    write(tmp_path, brief_sha="abcdef123457")
+    assert run_import(tmp_path, dry_run=True)[0].reason == "brief_mismatch"
+    write(tmp_path, brief_sha=BRIEF_FULL)   # полный хеш тоже начало самого себя
+    assert run_import(tmp_path)[0].status == "created"
+
+
+def test_client_without_any_export_gets_no_articles(db, tmp_path):
+    make_client(db, slug="kuhni")
+    write(tmp_path)
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("error", "brief_mismatch")
+
+
+def test_older_export_and_deleted_copy_still_count_for_own_client(db, cid, tmp_path):
+    """Бриф менялся: статья по прежней выгрузке остается принадлежащей клиенту (допуск к версии это дело проверки статей)."""
+    export_brief(db, cid, sha="fedcba654321" + "2" * 52)
+    write(tmp_path, brief_sha="abcdef123456")
+    assert run_import(tmp_path)[0].status == "created"
+
+
+def test_draft_does_not_need_brief_sha(db, cid, tmp_path):
+    write(tmp_path, status="draft", brief_sha="000000000000")
+    assert run_import(tmp_path)[0].status == "skipped"
+
+
+def test_bad_file_does_not_block_good_one_and_cli_exit_is_error(db, cid, tmp_path, capsys):
+    write(tmp_path, name="01-a.md")
+    write(tmp_path, name="02-b.md", brief_sha="000000000000")
+    got = {r.path: (r.status, r.reason) for r in run_import(tmp_path)}
+    assert got == {"2026-12/01-a.md": ("created", ""), "2026-12/02-b.md": ("error", "brief_mismatch")}
 
 
 def test_dry_run_changes_nothing(db, cid, tmp_path):

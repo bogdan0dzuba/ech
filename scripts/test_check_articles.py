@@ -634,6 +634,8 @@ class ExternalRepo(Base):
         self.assertIn("Проверено файлов: 1", out)
         self.assertIn("content/acme/2026-12/03-other.md", out)
         self.assertNotIn("02-bad.md", out)
+        # последняя строка только счетчики: ее читает доставка (Issue #618)
+        self.assertRegex(out.rstrip().splitlines()[-1], r"^Итог: блокирующих \d+, проверяющему \d+$")
 
     def test_whole_tree_without_base(self):
         self.assertEqual(self.cli()[0], 0)

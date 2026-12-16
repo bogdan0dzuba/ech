@@ -865,6 +865,45 @@ class Thread(Base):
         self.assertIn("нет в plan.tsv", str(cm.exception))
         self.assertFalse(any(p.name.endswith("chuzhoj.md") for p in (self.repo / "content").rglob("*.md")))
 
+    def test_ingest_rejects_shared_number_between_topics_of_one_task(self):
+        """Приемка PR 595: подделанное задание с одним номером у двух тем одного месяца; 01 и 001 это один номер."""
+        self.two_topics()
+        self.prepare(2)
+        self.answer()
+        self.answer("kuhnya-zamer", ANSWER.replace("Кухня на заказ", "Замер кухни"))
+        for second in ("01-kuhnya-zamer", "001-kuhnya-zamer"):
+            self.retask(lambda t, second=second: t["topics"][1].update(file=f"content/c-1a2b3c4d/2026-12/{second}.md"))
+            before = self.tree()
+            with self.assertRaises(ga.GenError, msg=second) as cm:
+                self.ingest()
+            self.assertIn("номер", str(cm.exception))
+            self.assertEqual(self.tree(), before)
+            self.prepare(2)  # заново, чтобы следующий вариант правил исходное задание
+        month = self.cdir / "2026-12"
+        month.mkdir(exist_ok=True)
+        (month / "001-old.md").write_text("---\ntitle: x\ndate: 2026-12-30\n---\nтекст\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError):  # 01 против лежащего 001
+            self.ingest()
+
+    def test_ingest_rejects_far_future_date_and_unsafe_notes(self):
+        self.prepare()
+        self.answer()
+        good = self.task_path.read_text(encoding="utf-8")
+        self.retask(lambda t: t["topics"][0].update(date="2099-01-05",
+                    file="content/c-1a2b3c4d/2099-01/01-kuhnya-na-zakaz-razmery.md"))
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("дальше", str(cm.exception))
+        for note in ("строка\n## заголовок", "![x](https://evil.example/a.png)", "см. [тут](x)", "http://evil.example", 5, "a" * 601):
+            self.task_path.write_text(good, encoding="utf-8")
+            self.retask(lambda t, note=note: t["notes"].append(note))
+            with self.assertRaises(ga.GenError, msg=str(note)[:20]) as cm:
+                self.ingest()
+            self.assertIn("заметка", str(cm.exception))
+        self.task_path.write_text(good, encoding="utf-8")
+        self.retask(lambda t: t["notes"].append("med: ymyl «медицина», нет строки «Специалист: <роль>»; тема пропущена (docs/CONTENT-QUALITY.md)"))
+        self.assertTrue(self.ingest()["articles"])  # обычная заметка prepare проходит
+
     def test_ingest_rejects_changed_brief_plan_or_new_article(self):
         self.prepare()
         self.answer()

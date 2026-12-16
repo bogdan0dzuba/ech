@@ -538,6 +538,7 @@ def report(res: dict) -> str:
 TASK_VERSION = 1
 CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl")
 MAX_ANSWER_BYTES = 200_000
+MAX_AHEAD_DAYS = 365  # дата статьи в задании не дальше года от дня приема
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
 URL_RE = re.compile(r"^https://[^\s<>\"'`()\[\]]{1,300}$")
@@ -604,6 +605,9 @@ def load_task(path: Path) -> dict:
     for k, typ in need.items():
         if not isinstance(task.get(k), typ) or isinstance(task.get(k), bool):
             raise GenError(f"task.json: поле {k} не по формату")
+    for n in task["notes"]:  # заметки попадают в описание PR: одна строка текста, без ссылок и картинок Markdown
+        if not isinstance(n, str) or len(n) > 600 or re.search(r"[\x00-\x1f\x7f\u2028\u2029]|\]\(|!\[|https?:", n):
+            raise GenError("task.json: заметка плана не по формату (одна строка без ссылок)")
     return task
 
 
@@ -638,6 +642,7 @@ def check_task_topics(task: dict, entries: dict, only: set, repo: Path, today: d
         raise GenError("task.json: start не позже дня prepare или per_day вне 1-2")
     plan = {t.slug: t for t in load_plan(cdir)[0]}
     have, per_day = existing_articles(cdir)
+    used: set = set()  # (месяц, номер) тем этого приема: две темы одного задания не делят номер
     for slug in sorted(only):
         e = entries[slug]
         if not SLUG_RE.fullmatch(slug) or slug not in plan:
@@ -652,6 +657,8 @@ def check_task_topics(task: dict, entries: dict, only: set, repo: Path, today: d
             raise GenError(f"тема {slug}: дата не ГГГГ-ММ-ДД") from None
         if day < start or day <= today:
             raise GenError(f"тема {slug}: дата {day} раньше начала окна {start} или уже не в будущем")
+        if day > today + dt.timedelta(days=MAX_AHEAD_DAYS):
+            raise GenError(f"тема {slug}: дата {day} дальше {MAX_AHEAD_DAYS} дней от сегодня")
         m = FILE_RE.fullmatch(e["file"])
         if not m or m.group(1) != client or m.group(4) != slug or m.group(2) != day.strftime("%Y-%m"):
             raise GenError(f"тема {slug}: путь файла вне content/{client}/<ГГГГ-ММ>/NN-{slug}.md или не по дате")
@@ -660,8 +667,11 @@ def check_task_topics(task: dict, entries: dict, only: set, repo: Path, today: d
             raise GenError(f"тема {slug}: каталог месяца не обычный каталог")
         if (repo / e["file"]).exists() or (repo / e["file"]).is_symlink():
             raise GenError(f"тема {slug}: файл {e['file']} уже есть, не перезаписывается")
-        if month.is_dir() and any(p.name.startswith(m.group(3) + "-") for p in month.glob("*.md")):
+        num = int(m.group(3))  # числом: 01 и 001 один номер
+        taken = {int(x.group(1)) for p in (month.glob("*.md") if month.is_dir() else []) if (x := re.match(r"(\d+)-", p.name))}
+        if num in taken or (m.group(2), num) in used:
             raise GenError(f"тема {slug}: номер {m.group(3)} в {m.group(2)} уже занят, повторите prepare")
+        used.add((m.group(2), num))
     return cdir, per_day
 
 

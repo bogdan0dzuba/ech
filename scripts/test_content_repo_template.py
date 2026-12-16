@@ -569,7 +569,7 @@ class GenBranchTemplate(unittest.TestCase):
     def test_step_runs_script_from_pinned_ech_with_env_only_branch(self):
         self.assertIn("HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}", self.step)
         self.assertNotIn("${{", self.step.split("run: |")[1])  # в тексте команды выражений нет: имя ветки задает автор PR
-        m = re.search(r"python -I ech/scripts/check_gen_branch\.py (.+)", self.step)
+        m = re.search(r"python3 -I ech/scripts/check_gen_branch\.py (.+)", self.step)
         self.assertIsNotNone(m)
         self.assertEqual(set(re.findall(r"--[a-z]+", m.group(1))), {"--repo", "--base", "--branch"})
         self.assertIn('--branch "$HEAD_BRANCH"', m.group(1))
@@ -577,8 +577,16 @@ class GenBranchTemplate(unittest.TestCase):
             self.assertIn(f'"{flag}"', GEN_BRANCH.read_text(encoding="utf-8"))
         self.assertIn("[ -f ech/scripts/check_gen_branch.py ] ||", self.step)  # старый ech.sha: явная ошибка, а не тихий пропуск
 
-    def test_step_after_ech_checkout_before_checker_and_not_optional(self):
+    def test_pull_request_has_no_path_filter(self):
+        """Приемка PR 595: с фильтром путей gen/-ветка, не трогающая content/, не получала бы проверку границы вовсе."""
+        on = self.code.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertRegex(on, r"(?m)^  pull_request:\s*$")
+        self.assertNotIn("paths", on)
+        self.assertNotIn("branches", on)
+
+    def test_step_after_python_setup_after_ech_checkout_before_checker(self):
         self.assertLess(self.code.index("path: ech"), self.code.index("Граница клиента"))
+        self.assertLess(self.code.index("actions/setup-python"), self.code.index("Граница клиента"))
         self.assertLess(self.code.index("Граница клиента"), self.code.index("check_articles.py"))
         self.assertNotIn("continue-on-error", self.code)
         self.assertNotRegex(self.step, r"(?m)^\s+if:")  # без условия: имя ветки проверяет сам скрипт

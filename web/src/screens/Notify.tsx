@@ -93,7 +93,7 @@ function ChatCard({
       const next = await api.notifyPatchChat(chat.id, patch);
       if (!alive.current) return;
       onChange(next);
-      toast(next.kinds.length ? "Сохранено: выбранное пойдет в этот чат" : "Сохранено: бот в этот чат ничего не шлет");
+      toast(next.kinds.length ? "Сохранено: сводки пойдут в этот чат" : "Сохранено: бот в этот чат ничего не шлет");
     });
   const pause = () =>
     run("pause", async () => {

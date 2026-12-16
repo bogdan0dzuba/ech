@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeWordPress } from "./client";
+import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
 import { onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 import { ApiRequestError } from "./types";
@@ -519,5 +519,14 @@ describe("доступ к репозиторию сайта: боевой кли
     expect(JSON.parse(init.body as string)).toMatchObject({ repo: "o/r", consent: false, consent_version: "v1" });
     expect(await api.disconnectRepoAccess()).toEqual({ remote_revoked: true });
     expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
+  });
+});
+
+describe("предложение формата статьи (админка)", () => {
+  it("неразобранные файлы сборки: только строки, нет поля значит пустой список", () => {
+    const one = normalizeRepoFormatSuggestion({ repo: "o/r", format: null, warnings: ["workflow_filter_unparsed"], evidence: { unparsed_workflows: ["deploy.yml", 7, null] } });
+    expect(one.evidence.unparsed_workflows).toEqual(["deploy.yml"]);
+    expect(one.warnings).toEqual(["workflow_filter_unparsed"]);
+    expect(normalizeRepoFormatSuggestion({ repo: "o/r", evidence: {} }).evidence.unparsed_workflows).toEqual([]);
   });
 });

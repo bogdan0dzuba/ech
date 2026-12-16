@@ -684,6 +684,8 @@ def test_check_busy_slots_do_not_call_github(web, db, remote):
 CONSENT_TEXT_SHA = {
     "2026-12-16.2": "9cac4492e4cc1b1ce3b869408ce904a4c7ef57f01a67e41575d000ab12ba1d6d",
     "2026-12-16.3": "df24720458acf00055e01f1360ed6e135a1461fe5d9ba7828d6c5a2a2efab68a",
+    # PR 766 (этап 4а): предложение формата читает список файлов, package.json, настройки коллекций и сборки
+    "2026-12-16.4": "64618169e8ad4d60f64dec37cda45851f84f5edf0337bbbcdd0b7f2c59c16bc7",
 }
 
 
@@ -702,3 +704,14 @@ def test_consent_text_is_pinned_to_its_version():
     sent = re.search(r'export const CONSENT_VERSION = "([^"]+)"', m.group(1))
     assert sent and sent.group(1) == repo_access.CONSENT_VERSION, "версия в repoAccess.ts и на сервере разные"
     assert CONSENT_TEXT_SHA.get(repo_access.CONSENT_VERSION) == digest, "текст согласия изменен: поднимите версию"
+
+
+def test_connect_refused_when_client_answered_subdomain_or_no_blog(web, db, remote):
+    """Решение 768: при ответе «На поддомене» или «Блога пока нет» репозиторий не подключаем (статьи ушли бы PR)."""
+    owner_with_site(web)
+    assert web.put("/api/site/blog-place", json={"place": "none"}, headers=H).status_code == 200
+    r = connect(web)
+    assert r.status_code == 409 and r.json()["error"] == "place_blog"
+    assert saved_nothing(db)
+    assert web.put("/api/site/blog-place", json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    assert connect(web).status_code == 200

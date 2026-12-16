@@ -33,6 +33,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import case, delete, func, select
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -49,7 +50,20 @@ REFRESH_DAYS = 7  # ежедневный сбор переписывает не�
 BACKFILL_DAYS = 182  # первый сбор: 26 недель, хватает на окно 90 дней и прежнее окно 90 дней целиком
 MAX_PAGES = 10  # страниц отчета за сбор (до 100 тысяч строк); больше = отчет неполный, сбор записывается сбоем
 WINDOWS = (28, 90)  # окна вкладки; «с начала работы» после даты начала услуги (#601, #643)
-DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer"]
+# ссылающаяся страница ПЕРВАЯ: include_undefined действует только на первую группировку, а пустой бывает именно она
+# (прямой заход без ссылающейся страницы); дата и источник визита у визита определены всегда (Issue #759)
+DIMENSIONS = ["ym:s:referer", "ym:s:date", "ym:s:lastTrafficSource"]
+# Подробность сбоя сбора (Issue #759): закрытый список кодов без значений, адресов и текстов (решение 110). Пишется
+# в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_mismatch»), вкладка и API видят
+# только основной код (`unpack`), `echo-ctl numbers` и счетчики token-health-run показывают подробность. Кодов нет в
+# ERROR_CODES, поэтому основной код и подробность не путаются.
+SOURCE_DETAILS = ("fraction", "too_many_rows", "sampled", "no_totals", "bad_day", "day_out_of_range", "no_visits",
+                  "negative", "totals_mismatch")  # SourceError: отчет Метрики нельзя принять
+# ответ Метрики: 400, иная ошибка 4xx, форма ответа; без цифр: ключи счетчика token-health-run только из a-z и _
+API_DETAILS = ("http_bad_request", "http_other", "shape")
+OUR_DETAILS = ("bad_metric", "bad_dimension", "bad_page", "bad_period", "bad_filter", "bad_counter")  # наш запрос
+EXC_DETAILS = ("db_integrity", "db_data", "db_other", "internal")  # наша ошибка при записи или разборе
+DETAILS = frozenset(SOURCE_DETAILS + API_DETAILS + OUR_DETAILS + EXC_DETAILS)
 FRESH_DAYS = 3  # сбор раз в сутки (token_health), запас на выходные, как у источника goals
 
 # группы источников в порядке показа; total это итог дня (служебная строка, по ней видно, что день собран)
@@ -107,6 +121,22 @@ NOTES = (
 )
 _HOST = re.compile(r"^[a-z][a-z0-9+.-]*://([^/?#]+)", re.I)
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def pack(code: str, detail: str | None) -> str:
+    """Значение site_traffic_state.error: основной код из ERROR_CODES (иной это «error») и подробность из DETAILS."""
+    code = code if code in sh.ERROR_CODES else "error"
+    packed = code if detail not in DETAILS else "%s:%s" % (code, detail)
+    return packed if len(packed) <= 32 else code  # колонка String(32): длинная пара теряет подробность, а не запись
+
+
+def unpack(stored: str | None) -> tuple[str | None, str | None]:
+    """(основной код, подробность) из записанного значения; неизвестное становится «error» без подробности."""
+    if stored is None:
+        return None, None
+    code, _, detail = stored.partition(":")
+    code = code if code in sh.ERROR_CODES else "error"
+    return code, (detail if detail in DETAILS else None)
 
 
 class SourceError(RuntimeError):
@@ -212,7 +242,7 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
             if totals is None or totals[0] is None:
                 raise SourceError("no_totals")  # без итога отчета потерю строк не проверить
         for r in got["rows"]:
-            when, source, referer = r["dims"]
+            referer, when, source = r["dims"]  # порядок как в DIMENSIONS
             text = when["name"] or when["id"] or ""
             if not _DAY.fullmatch(text):
                 raise SourceError("bad_day")
@@ -285,12 +315,12 @@ def save(db: Session, client_id, subject: str, first: date, last: date, got: dic
         index_elements=[SiteTrafficState.client_id], set_=state))
 
 
-def save_error(db: Session, client_id, subject: str, code: str, started: datetime) -> None:
-    """Сбор не удался: дни остаются, состояние получает код из закрытого списка (иное становится «error»). Дата
-    удачного сбора остается, если счетчик тот же. Транзакцию фиксирует вызывающий."""
-    code = code if code in sh.ERROR_CODES else "error"
+def save_error(db: Session, client_id, subject: str, code: str, started: datetime, detail: str | None = None) -> None:
+    """Сбор не удался: дни остаются, состояние получает код из закрытого списка (иное становится «error») и, если есть,
+    подробность из DETAILS (`pack`). Дата удачного сбора остается, если счетчик тот же. Транзакцию фиксирует
+    вызывающий."""
     same = SiteTrafficState.subject == subject
-    values = {"subject": subject, "status": "error", "error": code, "attempted_at": started}
+    values = {"subject": subject, "status": "error", "error": pack(code, detail), "attempted_at": started}
     db.execute(insert(SiteTrafficState).values(client_id=client_id, **values).on_conflict_do_update(
         index_elements=[SiteTrafficState.client_id],
         # счетчик сменился: дата и диапазон прежнего удачного сбора к нынешнему счетчику не относятся
@@ -298,41 +328,58 @@ def save_error(db: Session, client_id, subject: str, code: str, started: datetim
                              for c in ("fetched_at", "day_from", "day_to")})))
 
 
+def _exception_detail(e: BaseException) -> str:
+    """Подробность нашей ошибки по классу, без текста (текст исключения может нести значения)."""
+    if isinstance(e, sa_exc.IntegrityError):
+        return "db_integrity"
+    if isinstance(e, sa_exc.DataError):
+        return "db_data"
+    if isinstance(e, sa_exc.SQLAlchemyError):
+        return "db_other"
+    return "internal"
+
+
 def refresh(db: Session, api, token: str, client_id, counter: int, last: date, lead_ids, started: datetime,
-            budget=None) -> str:
+            budget=None) -> tuple[str, str | None]:
     """Собрать разрезы клиента после удачного сбора итогов Метрики (тот же токен, блокировка и предел времени).
-    Исход: ok или код сбоя (записан в site_traffic_state). Сбой здесь не меняет итоги источника goals."""
+    Исход: ("ok", None) или (код сбоя, подробность или None); оба записаны в site_traffic_state. Сбой здесь не меняет
+    итоги источника goals. Основной код «error» это наша ошибка (наш запрос или код), остальные сообщает Яндекс или
+    отчет, который нельзя принять; подробность нужна только для живой диагностики (Issue #759)."""
     subject = str(counter)
     fp = lead_goals.fingerprint(list(lead_ids)) if lead_ids else None
     first = plan(db, client_id, subject, last, fp)
     db.rollback()  # на время запросов к Яндексу транзакции нет
+    detail = None
     try:
         got = fetch(api, token, counter, first, last, lead_ids, budget)
         save(db, client_id, subject, first, last, got, fp, started)
         db.commit()
-        return "ok"
+        return "ok", None
     except ApiError as e:
         # сбои Яндекса из закрытого списка; наши (bad_metric, bad_dimension, bad_page, bad_period, bad_filter,
         # bad_counter) это error: сборщик поднимет sources_error
         code = {"unavailable": "yandex_unavailable"}.get(e.code, e.code)
         code = code if code in sh.ERROR_CODES else "error"
+        detail = e.detail if e.detail in DETAILS else (e.code if e.code in OUR_DETAILS else None)
     except SourceError as e:
         log.info("разрезы метрики клиента %s: отчет не принят (%s)", client_id, e)
         code = "bad_response"
+        detail = str(e) if str(e) in SOURCE_DETAILS else None
     except ClientTimeout:
         log.warning("разрезы метрики клиента %s: не уложились в предел времени", client_id)
         code = "timeout"
     except Exception as e:  # noqa: BLE001 - наша ошибка: итоги goals уже записаны, их не трогаем
         log.error("разрезы метрики клиента %s: ошибка %s", client_id, type(e).__name__)
         code = "error"
+        detail = _exception_detail(e)
     db.rollback()
     try:
-        save_error(db, client_id, subject, code, started)
+        save_error(db, client_id, subject, code, started, detail)
         db.commit()
     except Exception as e:  # noqa: BLE001 - запись сбоя не должна ронять сбор остальных клиентов
         db.rollback()
         log.error("разрезы метрики клиента %s: сбой не записан (%s)", client_id, type(e).__name__)
-    return code
+    return code, detail
 
 
 # ---- чтение для вкладки ----------------------------------------------------------------------------------------
@@ -372,6 +419,32 @@ def _line(key: str, label: str, cur: dict, prev: dict | None) -> dict:
     return out
 
 
+def rows_by_day(db: Session, client_id, subject: str, first: date, last: date) -> dict:
+    """Строки дней first..last счетчика subject: {день: {группа или «ai:система»: {visits, leads, leads_set}}}. День без
+    итоговой строки (bucket = total) не собран и в результат не входит. Одно чтение для вкладки «Источники и заявки»
+    и недельного отчета (#719): суммы окон и правила «нет данных» у них общие (`window_sums`)."""
+    stored = db.scalars(select(SiteTrafficDay).where(
+        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject,
+        SiteTrafficDay.day >= first, SiteTrafficDay.day <= last)).all()
+    by_day = defaultdict(dict)
+    for r in stored:
+        cell = {"visits": r.visits, "leads": r.leads, "leads_set": r.leads_set}
+        if r.bucket != "ai":
+            by_day[r.day][r.bucket] = cell
+            continue
+        by_day[r.day]["ai:" + r.system] = cell  # система ИИ отдельно и в сумме группы «нейросети»
+        group = by_day[r.day].setdefault("ai", {"visits": 0, "leads": None, "leads_set": r.leads_set})
+        group["visits"] += r.visits
+        if r.leads is not None:
+            group["leads"] = (group["leads"] or 0) + r.leads
+    return {d: v for d, v in by_day.items() if "total" in v}  # день без итога не собран
+
+
+def window_sums(rows: dict, first: date, last: date, fp: int | None) -> dict | None:
+    """Суммы окна first..last по группам или None, если в окне есть несобранный день (см. `_window`)."""
+    return _window(rows, first, last, fp)
+
+
 def report(db: Session, client_id, days: int = 28) -> dict:
     """Ответ GET /api/site/traffic-sources: визиты и заявки по группам источника за окно days (28 или 90) и прежнее
     окно той же длины целиком. Только чтение."""
@@ -393,29 +466,14 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     oldest, last = db.execute(select(func.min(SiteTrafficDay.day), func.max(SiteTrafficDay.day)).where(*mine)).one()
     if last is None:
         body["reason"] = ("subject_changed" if state is not None and state.subject != subject
-                          else "not_collected_yet" if state is None or state.status == "ok" else state.error)
+                          else "not_collected_yet" if state is None or state.status == "ok" else unpack(state.error)[0])
         if state is not None and state.status == "error" and state.subject == subject:
             body["status"] = "error"
         return body
     first = last - timedelta(days=days - 1)
     prev_last = first - timedelta(days=1)
     prev_first = prev_last - timedelta(days=days - 1)
-    # строки только двух окон: остальные дни (до HISTORY_DAYS) ответу не нужны
-    stored = db.scalars(select(SiteTrafficDay).where(
-        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject,
-        SiteTrafficDay.day >= prev_first, SiteTrafficDay.day <= last)).all()
-    by_day = defaultdict(dict)
-    for r in stored:
-        cell = {"visits": r.visits, "leads": r.leads, "leads_set": r.leads_set}
-        if r.bucket != "ai":
-            by_day[r.day][r.bucket] = cell
-            continue
-        by_day[r.day]["ai:" + r.system] = cell  # система ИИ отдельно и в сумме группы «нейросети»
-        group = by_day[r.day].setdefault("ai", {"visits": 0, "leads": None, "leads_set": r.leads_set})
-        group["visits"] += r.visits
-        if r.leads is not None:
-            group["leads"] = (group["leads"] or 0) + r.leads
-    by_day = {d: v for d, v in by_day.items() if "total" in v}  # день без итога не собран
+    by_day = rows_by_day(db, client_id, subject, prev_first, last)  # строки только двух окон, остальные дни не нужны
     cur = _window(by_day, first, last, fp)
     body["period"] = {"from": first.isoformat(), "to": last.isoformat()}
     if cur is None:
@@ -469,7 +527,7 @@ def _status(conn, state, subject) -> tuple[str, str | None]:
     if conn is not None and conn.status == "needs_action":
         return "action_required", conn.reason or "unknown"
     if state is not None and state.status == "error" and state.subject == subject:
-        return "error", state.error
+        return "error", unpack(state.error)[0]  # подробность сбоя (Issue #759) только для диагностики, не для экрана
     if state is None or state.fetched_at is None or now() - state.fetched_at > timedelta(days=FRESH_DAYS):
         return "stale", None
     return "ok", None

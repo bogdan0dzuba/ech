@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
-import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
+import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
 import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 
@@ -105,9 +105,9 @@ export interface Extras {
   repo?: Loadable<RepoAccess>;
 }
 
-/** Чем у этого сайта выходят статьи: доступом WordPress, запросами на слияние в репозиторий сайта (static, решение 131) или блогом на поддомене. */
-export type PublishKind = "wordpress" | "repo" | "blog";
-export const publishKind = (engine: string | null | undefined): PublishKind => (engine === "wordpress" ? "wordpress" : engine === "static" ? "repo" : "blog");
+// publishKind живет в blogPlace.ts (его читает и setup.ts, который connections.ts импортирует): здесь тот же экспорт.
+export { publishKind, type PublishKind } from "./blogPlace";
+import { publishKind } from "./blogPlace";
 
 export interface ServiceView {
   id: ServiceId;
@@ -122,6 +122,14 @@ export interface ServiceView {
   skippable: boolean;
   /** Есть что отключить на нашей стороне (выбранный счетчик или сайт Вебмастера). */
   canDisconnect: boolean;
+  /** Подключено, но не все, что предлагается (у Google: Search Console есть, GA4 нет). Метка «Подключено частично», а не общее «Подключено». */
+  partial?: boolean;
+}
+
+/** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
+export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Подключено частично", tone: "accent" };
+export function badgeOf(v: Pick<ServiceView, "state" | "partial">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+  return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
 }
 
 /** Сервис через Яндекс (Метрика, Вебмастер): выбран ли счетчик или сайт и работает ли доступ к Яндексу. */
@@ -212,8 +220,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   }
 
   // У WordPress шаг «Доступ» это пароль приложения, у сайта из репозитория токен GitHub (запросы на слияние). У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
-  if (!site || publishKind(site.engine) !== "blog") {
-    const repo = site && publishKind(site.engine) === "repo";
+  if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) !== "blog") {
+    const repo = site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo";
     out.push({
       id: "access",
       title: repo ? "Доступ к репозиторию сайта" : "Доступ к сайту для публикации",
@@ -227,12 +235,19 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
 
-  // Блог на поддомене: для сайтов, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»). У WordPress этого сервиса нет, как и в «Настройках».
-  if (!site || publishKind(site.engine) === "blog") {
+  // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение 768),
+  // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
+  if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) === "blog") {
+    const place = site?.blog_place ?? null;
     out.push({
       id: "blog",
-      title: "Блог на поддомене",
-      about: "Для сайтов не на WordPress (Тильда, Битрикс и другие): статьи выходят в блоге на вашем домене, доступ в сайт и пароли не нужны.",
+      title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Где выходят статьи" : "Блог на поддомене",
+      about:
+        place === "path"
+          ? "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
+          : place === null
+            ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
+            : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
       skippable: true,
@@ -243,7 +258,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 }
 
 /** Google по ответу сервера: подключение (`me.connections`) и выбранные сайт Search Console и ресурс GA4 (`me.site`). */
-function googleState(me: Me): { state: ConnState; note: string } {
+function googleState(me: Me): { state: ConnState; note: string; partial?: boolean } {
   const g = google(me);
   const st = g?.status;
   // Приложение Google на сервере выключено: кнопки «подключить» нет, говорим прямо (отключить можно в настройках).
@@ -270,30 +285,34 @@ function googleState(me: Me): { state: ConnState; note: string } {
     }
   };
   if (site?.gsc_site_url) {
-    const text = `Search Console: сайт ${gscLabel(site.gsc_site_url).title}`;
-    if (gsc === false) addStale(text, "gsc");
-    else chosen.push(text);
+    const what = `сайт ${gscLabel(site.gsc_site_url).title}`;
+    if (gsc === false) addStale(`Search Console: ${what}`, "gsc");
+    else chosen.push(gsc === null ? `Search Console: ${what}` : `Search Console: подключен, ${what}`); // права неизвестны: «подключен» без источника не пишем
   }
   if (site?.ga4_property_id) {
-    const text = `GA4: ресурс №${site.ga4_property_id}`;
-    if (ga4 === false) addStale(text, "ga4");
-    else chosen.push(text);
+    const what = `ресурс №${site.ga4_property_id}`;
+    if (ga4 === false) addStale(`GA4: ${what}`, "ga4");
+    else chosen.push(ga4 === null ? `GA4: ${what}` : `GA4: подключен, ${what}`);
   }
-  // Выбрана только половина, а право на вторую выдано (offers уже включает выданное, решение 103, п. 2): второй сервис по желанию, но действие видно.
-  // Призыв только владельцу и без имени кнопки: заметка видна и на главной, где кнопок карточки нет.
-  const owner = me.membership_role === "owner";
-  const hint = (what: string) => (owner ? `${what}, выбрать можно в «Подключениях», шаг Google` : what);
+  // Выбрана только половина: вторая названа прямо («не подключен, по желанию»), а общая метка карточки «Подключено частично», не «Подключено».
   const missing: string[] = [];
-  if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push(hint("GA4: ресурс не выбран"));
-  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push(hint("Search Console: сайт не выбран"));
+  const scOk = Boolean(site?.gsc_site_url) && gsc !== false;
+  const gaOk = Boolean(site?.ga4_property_id) && ga4 !== false;
+  if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push("GA4: не подключен (по желанию)");
+  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: не подключен (по желанию)");
+  // Неполным считаем, если из предлагаемого или уже выданного сервиса работает не каждый: выбора нет, право не выдано или снято,
+  // и выбранный сервис без права (stale) тоже: клиент его выбрал, а он не работает. Права неизвестны (null) недостающим не считаем: это «нет данных».
+  const incomplete = (offers.gsc && !scOk && gsc !== null) || (offers.ga4 && !gaOk && ga4 !== null) || stale.length > 0;
   // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
-  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
+  if (chosen.length > 0) return { state: "connected", partial: incomplete, note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
   const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
   // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом (если сервер его предлагает).
   if (stale.length > 0) {
-    const again = reconnect > 0 ? `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}` : "";
+    // Повторное подключение отнимает выданное, чего сервер сейчас не предлагает (Issue #561): так не советуем, говорим честно.
+    const lost = googleReconnectLoses(g, asked).map((x) => (x === "gsc" ? "Search Console" : "GA4")).join(" и ");
+    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
@@ -302,13 +321,13 @@ function googleState(me: Me): { state: ConnState; note: string } {
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
-  if (publishKind(site.engine) === "repo") {
+  if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     if (!repo || repo.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
     if (repo.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
     return repoStateNote(repo.data);
   }
-  // Не WordPress: доступа в сайт нет, способ публикации это блог на поддомене (строка «blog»).
-  if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен: статьи выходят в блоге на поддомене" };
+  // Не WordPress: доступа в сайт нет, способ публикации по ответу клиента (строка «blog»).
+  if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен" };
   if (!wp || wp.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
@@ -323,6 +342,17 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
+  // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
+  if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
+  // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
+  if (me.site.blog_place === "path") {
+    // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)
+    // только работающий блог (подтвержден, ошибок нет: условие blog_channel_for, state ready) спорит с ответом
+    if (blog?.status === "ready" && blog.data.state === "ready") {
+      return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще работает: статьи ждут. Выключите блог или поменяйте ответ" };
+    }
+    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы и указываете адрес страницы` };
+  }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
   const v = blog.data;
@@ -364,20 +394,22 @@ export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; not
  * один источник, одни числа на обоих экранах. Метрика и Вебмастер с проблемой из-за доступа к Яндексу чинятся одним
  * переподключением, в «Нужно действие» это одно действие. «Нет данных» не подключено и не долг клиента: называется отдельно.
  */
-export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number } {
+export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number; partial: number } {
   const ya = yandexRow(me, views);
-  const rows: { id: ServiceId | "yandex"; state: ConnState }[] = views.map((v) => ({ id: v.id, state: v.state }));
+  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views.map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
   rows.splice(1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
-  const connected = rows.filter((r) => r.state === "connected").length;
+  // Частично подключенное (Search Console есть, GA4 нет) в «подключено» не входит: называется отдельно, чтобы «Все подключено» не было неправдой.
+  const partialN = rows.filter((r) => r.state === "connected" && r.partial).length;
+  const connected = rows.filter((r) => r.state === "connected" && !r.partial).length;
   const skipped = rows.filter((r) => r.state === "skipped").length;
   const noData = rows.filter((r) => r.state === "no_data").length;
-  const tail = `${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
-  const allDone = connected + skipped + noData === rows.length;
-  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData ? "Шаги пройдены" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
-  return { title, connected, total: rows.length, skipped, noData, bad };
+  const tail = `${partialN ? `, частично: ${partialN}` : ""}${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
+  const allDone = connected + partialN + skipped + noData === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData ? "Шаги пройдены" : partialN ? "Подключено" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
+  return { title, connected, total: rows.length, skipped, noData, bad, partial: partialN };
 }
 
 /** Сводка для заголовка: сколько подключено и сколько пропущено. Загружающиеся и «нет данных» не считаются ни тем, ни другим. */
@@ -405,7 +437,7 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
 export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<ServiceId>): string {
   const site = me.site;
   if (!site) return "Статьи: сначала нужен адрес сайта";
-  if (publishKind(site.engine) === "repo") {
+  if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан, сливаете запросы вы",
@@ -433,6 +465,8 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     };
     return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
   }
+  if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Как будут выходить статьи»";
+  if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы и указываете адрес страницы`;
   const b = blogState(me, extras.blog);
   const host = extras.blog?.status === "ready" && extras.blog.data.host ? ` ${extras.blog.data.host}` : "";
   switch (b.state) {

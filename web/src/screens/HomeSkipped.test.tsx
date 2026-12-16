@@ -14,7 +14,7 @@ const me: Me = {
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null },
 };
 function Ready() {
   const { state } = useSession();
@@ -62,7 +62,7 @@ describe("обзор и пропущенные подключения (Issue #43
 
   it("права на сайт Вебмастера не подтверждены: «Обзор» не называет Вебмастер подключенным (Issue #454)", async () => {
     await show({ ...me, site: { ...me.site!, engine: "wordpress", metrika_counter_id: "1", webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" } });
-    expect(screen.getAllByText(/Нужно подтвердить права на сайт в Вебмастере/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Нет доступа к данным сайта в Вебмастере/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/ventprom\.example:443/)).toBeNull();
   });
 });

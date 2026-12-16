@@ -282,8 +282,11 @@ def start_date(db: Session, client_id) -> date | None:
     return start
 
 
-def periods(db: Session, client_id, key: str, period: str, start: date | None = None) -> dict:
-    """Ответ GET /api/site/health/periods: числа источника за период из точек дня и сравнение. Только чтение."""
+def periods(db: Session, client_id, key: str, period: str, start: date | None = None,
+            upto: date | None = None) -> dict:
+    """Ответ GET /api/site/health/periods: числа источника за период из точек дня и сравнение. Только чтение.
+    upto: последний день, который читается (недельный отчет, Issue #719: «с начала» на воскресенье недели, а не на
+    день сборки); по умолчанию сегодня по Москве."""
     if key not in DAY_SOURCES:
         raise DaysError("not_daily_source")
     if period not in (*PERIODS, "start"):
@@ -303,7 +306,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
     newest = db.scalar(select(SiteMetricHistory.day).where(
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == key,
         SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
-        SiteMetricHistory.day <= _today()).order_by(SiteMetricHistory.day.desc()).limit(1))
+        SiteMetricHistory.day <= (upto or _today())).order_by(SiteMetricHistory.day.desc()).limit(1))
     if newest is None:
         body["reason"] = "not_collected_yet"
         return body

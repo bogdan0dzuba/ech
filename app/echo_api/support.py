@@ -31,7 +31,8 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                "/api/site/edit", "/api/brief",
                "/api/articles", "/api/connections/wordpress",  # статус доступа WordPress без пароля (решение 76)
                "/api/strategy",  # стратегия сайта: поддержка только читает (docs/STRATEGY.md, раздел 6)
-               "/api/package")  # тариф и пакет статей клиента, только чтение (Issue #601; цен в ответе нет)
+               "/api/package",  # тариф и пакет статей клиента, только чтение (Issue #601; цен в ответе нет)
+               "/api/reports/weekly")  # недельный отчет клиенту (Issue #719): части Google без чисел (решение 110)
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)
 

@@ -56,7 +56,7 @@ def setup_client(db, gh=None, *, limit=2, confirm=True):
     db.commit()
     gh = gh or FakeGitHub()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
-                        limit=False)
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
     if confirm:
         repo_access.set_format(db, cid, FORMAT, None)
     return cid, gh

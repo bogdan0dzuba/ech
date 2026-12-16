@@ -143,14 +143,14 @@ describe("«Обзор» и публикация (Issue #568)", () => {
 
   it("блог пропущен у сайта не на WordPress: то же, шаг блога", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByText("Статьи не будут выходить: пропущен шаг «Блог для публикации статей».");
     expect(screen.getByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
   });
 
   it("метка шага блога у сайта не на WordPress из строки «Блог» на «Подключениях»: «В процессе», пока домен ждет проверки", async () => {
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: "blog.lida.example" }), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await waitFor(() => expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("В процессе")).toBeTruthy());
   });
@@ -164,7 +164,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   });
 
   it("ответ о блоге еще идет: так же", async () => {
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn(() => new Promise(() => {})), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByRole("heading", { name: /Здравствуйте/ });
     await new Promise((r) => setTimeout(r, 50));

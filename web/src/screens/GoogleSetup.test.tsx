@@ -43,9 +43,15 @@ describe("что нужно сделать в Google", () => {
   });
 
   it("непроверенный ресурс GA4 (приемка PR 687, О1): выбранный раньше закрывает шаг, скрытый дает «не удалось проверить», а не «нет»", () => {
-    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([{ ...gaUnchecked, selected: true }]) }).ga4).toBeNull();
+    // флаг selected из ответа поиска может устареть: закрывает шаг только выбор, сохраненный в проекте (вторая дельта-приемка PR 732, Д2)
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([{ ...gaUnchecked, selected: true }]) }).ga4).toBe("unchecked");
     expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaUnchecked]) }, { gsc: null, ga4: "1" }).ga4).toBeNull();
     expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaUnchecked, gaForeign]) }).ga4).toBe("unchecked");
+    // список обрезан (100), выбранный номер вне списка: ресурс выбран, шага «не удалось проверить» нет (приемка PR 732 на 170ef12, О1)
+    const cut = Array.from({ length: 100 }, (_, i) => ({ ...gaForeign, property_id: String(900 + i) }));
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga(cut) }, { gsc: null, ga4: "424242" }).ga4).toBeNull();
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga(cut) }).ga4).toBe("missing");
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga(cut.slice(0, 99)) }, { gsc: null, ga4: "424242" }).ga4).toBe("missing");
   });
 });
 

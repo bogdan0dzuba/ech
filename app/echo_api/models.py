@@ -280,6 +280,10 @@ class Site(Base):
             "('NONE', 'IN_PROGRESS', 'VERIFIED', 'VERIFICATION_FAILED', 'INTERNAL_ERROR')",
             name="ck_site_wm_state",
         ),
+        CheckConstraint("blog_place IS NULL OR blog_place IN ('path', 'subdomain', 'none')", name="ck_site_blog_place"),
+        # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
+        CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
+                        name="ck_site_blog_url_path"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -302,6 +306,12 @@ class Site(Base):
     # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
     lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     lead_goals_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # где у клиента выходят статьи, по его ответу в шаге «Как будут выходить статьи» (решение 768, миграция 0069):
+    # path = раздел основного сайта (blog_url, например https://lida-ai.ru/blog/), subdomain = блог на поддомене,
+    # который ведем мы (ClientBlog), none = блога нет. NULL = клиент еще не ответил: поддомен по умолчанию
+    # не предлагается
+    blog_place: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    blog_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -1968,6 +1978,43 @@ class SiteTrafficState(Base):
     unknown_engines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     ai_ads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # строк «реклама» с домена нейросети
     domains_version: Mapped[str | None] = mapped_column(String(16), nullable=True)  # версия списка доменов ИИ
+
+
+class WeeklyReportPart(Base):
+    """Часть недельного отчета клиенту (Issue #719, B5.9, docs/WEEKLY-REPORT.md, раздел 6, решение 744,
+    миграция 0068): сохраненный снимок одной календарной недели (понедельник-воскресенье по Москве) одного проекта.
+    Строка на клиента, неделю и часть. part: раздел отчета и, для Google, суффикс `_google` (header, summary_yandex,
+    summary_google, traffic, articles, indexing, ai, start_yandex, start_google, notes, notes_google).
+
+    Правило частей Google (решение 110): любая часть, которая прочитала данные Google (Search Console, GA4), хранится
+    отдельной строкой с google = true; ее стирает одно условие в connections.erase_google_data, ее не видит
+    поддержка. Согласованность имени и флага держит база (ck_weekly_report_part_google).
+
+    Строки после сборки не обновляются: клиент видит ту же неделю теми же числами, что получил. Пересборка только
+    командой с причиной в журнале платформы, прежние части заменяются целиком. status: ok, partial («неполно»: у
+    источника нет какого-то дня или показателя), no_data (нет данных, не ноль), skipped (неделя пропущена из-за сбоя
+    запусков: заглушка). late: собрано позже обычного. data_as_of: последний день, по которому у отчета есть числа.
+    body: числа, окна дат, причины и даты получения без токенов, адресов страниц сайта и данных посетителей. Срок
+    хранения site_health.HISTORY_DAYS."""
+
+    __tablename__ = "weekly_report_part"
+    __table_args__ = (
+        CheckConstraint("EXTRACT(ISODOW FROM week_start) = 1", name="ck_weekly_report_part_monday"),
+        CheckConstraint("status IN ('ok', 'partial', 'no_data', 'skipped')", name="ck_weekly_report_part_status"),
+        CheckConstraint("part ~ '^[a-z][a-z_]{0,30}$'", name="ck_weekly_report_part_name"),
+        CheckConstraint("google = (part ~ '_google$')", name="ck_weekly_report_part_google"),
+        CheckConstraint("rules_version >= 1", name="ck_weekly_report_part_version"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)  # понедельник недели
+    part: Mapped[str] = mapped_column(String(31), primary_key=True)
+    google: Mapped[bool] = mapped_column(Boolean)
+    status: Mapped[str] = mapped_column(String(8))
+    body: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    rules_version: Mapped[int] = mapped_column(SmallInteger)
+    built_at: Mapped[datetime] = _ts()
+    data_as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    late: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class IndexGate(Base):

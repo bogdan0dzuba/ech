@@ -131,6 +131,7 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     const api = await show(meWith(), "/connect?step=metrika&guided=1", metrika([counter()]), { saveSite: vi.fn().mockRejectedValue(new ApiRequestError("resource_mismatch", 422)) });
     await userEvent.click(await screen.findByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Этот ресурс относится к другому сайту"));
+    expect(screen.getByRole("alert").textContent).not.toContain("Google"); // счетчик Метрики: текст без Google и номера ресурса
     expect(screen.getByRole("heading", { name: "Яндекс Метрика" })).toBeTruthy();
     api.saveSite.mockRejectedValue(new ApiRequestError("resource_in_other_project", 409));
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));

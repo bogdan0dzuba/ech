@@ -30,7 +30,7 @@ from echo_api.publishing.repo_format import FormatError, RepoFormat
 PROVIDER = "github"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16.3"
+CONSENT_VERSION = "2026-12-16.4"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -106,6 +106,16 @@ def _host(url: str) -> str:
 def _audit(db: Session, client_id, user_id, action: str, role: str = "client", **detail) -> None:
     """Журнал клиента: без токена и маски."""
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
+
+
+def consent_version(db: Session, client_id) -> str | None:
+    """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect`
+    (отдельного поля в таблице нет, решение 736). None: записи нет или в ней нет версии (тогда считать устаревшей)."""
+    detail = db.scalar(select(AuditLog.detail)
+                       .where(AuditLog.client_id == client_id, AuditLog.action == "repo.connect")
+                       .order_by(AuditLog.id.desc()).limit(1))
+    value = detail.get("consent_version") if isinstance(detail, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def allow_call(db: Session, client_id) -> bool:
@@ -213,7 +223,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
-           consent_version=consent_version or CONSENT_VERSION,
+           consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
     return row
@@ -271,13 +281,18 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
     return row, transient
 
 
-def set_format(db: Session, client_id, raw, admin_user_id) -> RepoAccess:
-    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет."""
+def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None) -> RepoAccess:
+    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет.
+    expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
+    между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется."""
     site = site_of(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("no_access", 409)
+    if expected_repo is not None and (row.repo or "").lower() != expected_repo.lower():
+        db.rollback()
+        raise ConnectError("repo_changed", 409)
     fmt = RepoFormat.parse(raw, site.url if site else "")
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()

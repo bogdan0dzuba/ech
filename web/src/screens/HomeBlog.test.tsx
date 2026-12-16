@@ -16,7 +16,7 @@ const meWith = (engine: Engine): Me => ({
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null, blog_place: "subdomain" },
 });
 function Ready() {
   const { state } = useSession();

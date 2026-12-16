@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import Client, Connection, Site, SiteMetric, SiteTrafficDay, SiteTrafficState, WmSync, now
@@ -103,10 +104,11 @@ def _connection(conn: Connection | None) -> dict:
 def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> tuple[str, str, str]:
     """Признаки разреза по источнику визита (Issue #613) без значений, для живой сверки на счетчике Лиды:
     sources= ok (сумма визитов разреза за окно источника goals равна его визитам без роботов: группировки не теряют
-    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error (последний сбор
-    разреза не удался), - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из
-    справочника), engines (переходы из поиска без ссылающегося домена), both; ai_ads= yes (были рекламные переходы с
-    домена нейросети: ссылки ChatGPT с utm_source могут попадать в «Рекламу»), no, -."""
+    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error:<код>
+    (последний сбор разреза не удался; код: подробность из traffic_sources.DETAILS, иначе код сбоя из ERROR_CODES),
+    - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из справочника), engines
+    (переходы из поиска без ссылающегося домена), both; ai_ads= yes (были рекламные переходы с домена нейросети:
+    ссылки ChatGPT с utm_source могут попадать в «Рекламу»), no, -."""
     state = db.get(SiteTrafficState, client_id)
     subject = sh.subject_of("goals", site) if site is not None else None
     if state is None or subject is None or state.subject != subject:
@@ -115,7 +117,9 @@ def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | 
         (state.unknown_sources > 0, state.unknown_engines > 0)]
     ai_ads = "yes" if state.ai_ads > 0 else "no"
     if state.status != "ok":
-        return "error", unknown, ai_ads
+        # причина сбоя из закрытого списка (подробность, иначе основной код): без значений и текстов (Issue #759)
+        code, detail = ts.unpack(state.error)
+        return "error:" + (detail or code or "error"), unknown, ai_ads
     data = (row.data if row is not None and row.subject == subject else None) or {}
     humans = data.get("visits_no_robots") if isinstance(data, dict) else None
     if humans is None or row.period_from is None or row.period_to is None:
@@ -205,9 +209,25 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     }
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    out["report"] = _report(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
     return out
+
+
+REPORT_STATES = frozenset({"ok", "partial", "waiting", "late", "skipped", "no_sources", "error"})
+REPORT_REASONS = frozenset({"no_data_yet", "sources_incomplete", "not_built"})
+
+
+def _report(db: Session, client_id) -> dict:
+    """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
+    (отправка появится с Issue #722, до нее sent=- ). Только коды из закрытых списков."""
+    from echo_api import weekly_report
+
+    got = weekly_report.status_of(db, client_id)
+    return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
+            "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
+            "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]), "sent": "-"}
 
 
 def _line(group: str, s: dict) -> str:
@@ -242,6 +262,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             y["status"], y["reason"], y["check"], y["checked"]))
         lines.append("  connection google: status=%s reason=%s check=%s checked=%s scope_gsc=%s scope_ga4=%s" % (
             g["status"], g["reason"], g["check"], g["checked"], g["gsc"], g["ga4"]))
+        r = v["report"]
+        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
+            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))

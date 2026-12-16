@@ -140,20 +140,26 @@ def _levels_in(text: str) -> set[str]:
     return {_LEVEL_WORDS[w] for w in re.findall(r"[а-я]+", text.lower()) if w in _LEVEL_WORDS}
 
 
+_LEVEL_HEADER = re.compile(r"^[\s#>*_`\-]*уровень приемки\b(.*)$", re.IGNORECASE)
+
+
 def body_level(body: str | None) -> str:
-    """Уровень из строки «Уровень приемки» описания PR (в той же строке или в первой непустой следующей). Нет строки,
-    два уровня сразу (шаблон «легкий / средний / полный») или непонятно: полный. Первое упоминание решает."""
+    """Уровень из блока «Уровень приемки» описания PR. Блок это строка, которая начинается с фразы (после `#`, `*`, `>`,
+    `-` и пробелов); фраза в середине строки обычного текста блоком не считается. Уровень берется из остатка строки или,
+    если там слова уровня нет, из первой непустой строки ниже. Нет блока, в блоке два уровня сразу (шаблон «легкий /
+    средний / полный») или непонятно: полный. Несколько блоков с разным уровнем: полный (автор не выбирает мягкий)."""
     lines = (body or "").replace("\r", "").split("\n")
+    levels: list[str] = []
     for i, line in enumerate(lines):
-        pos = line.lower().find("уровень приемки")
-        if pos < 0:
+        m = _LEVEL_HEADER.match(line)
+        if not m:
             continue
-        rest = line[pos + len("уровень приемки"):]
+        rest = m.group(1)
         if not _levels_in(rest):
             rest = next((x for x in lines[i + 1:i + 6] if x.strip()), "")
         found = _levels_in(rest)
-        return next(iter(found)) if len(found) == 1 else "полный"
-    return "полный"
+        levels.append(next(iter(found)) if len(found) == 1 else "полный")
+    return levels[0] if levels and len(set(levels)) == 1 else "полный"
 
 
 @dataclass(frozen=True)

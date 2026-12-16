@@ -99,12 +99,18 @@ def _sitemap_address(value):
 
 class ApiError(RuntimeError):
     """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов.
-    retry_after: секунд до повтора, только у rate_limited."""
+    retry_after: секунд до повтора, только у rate_limited.
+    detail: закрытая подробность для диагностики, без тел ответов и значений; None, если подробности нет. Два вида:
+    у Метрики http_bad_request, http_other, shape (Issue #759); у отказа 403 вызова Вебмастера (forbidden) метка кода
+    ошибки Яндекса из белого списка, строчными буквами и «_» до 24 знаков (access_forbidden, nocode без кода, у вызова
+    номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
+    в итог (ClientRun._detail)."""
 
-    def __init__(self, code, retry_after=None):
+    def __init__(self, code, retry_after=None, detail=None):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+        self.detail = detail
 
 
 def _metrika_numbers(values, count: int) -> list:
@@ -240,6 +246,14 @@ def _write_error(status, code):
     if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
         return "bad_url"
     return None
+
+
+def _forbidden_detail(status, code, prefix=""):
+    """Метка отказа для диагностики (ApiError.detail): только у 403, код Яндекса уже прошел белый список _error_code."""
+    if status != 403:
+        return None
+    label = (prefix + (code or "NOCODE").lower())[:24]
+    return label if re.fullmatch(r"[a-z_]{1,24}", label) else prefix + "other"
 
 
 def host_of(url):
@@ -413,7 +427,11 @@ class YandexApi:
         status, data = self.request("GET", url, self._auth(token))
         if 200 <= status < 300:
             return data
-        raise ApiError({401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status, "bad_response"))
+        known = {401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status)
+        if known is not None:
+            raise ApiError(known)
+        # 400 (Метрика не приняла сам запрос) и прочие 4xx различаются только в диагностике (Issue #759)
+        raise ApiError("bad_response", detail="http_bad_request" if status == 400 else "http_other")
 
     def metrika_counter(self, token, counter_id):
         """GET /management/v1/counter/{id}: {"id", "name", "site"} счетчика клиента. Чужой или удаленный: not_found
@@ -498,7 +516,7 @@ class YandexApi:
         return {"values": clean, "sampled": data.get("sampled") is True}
 
     def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
-                      limit=METRIKA_TABLE_LIMIT):
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True):
         """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
@@ -529,6 +547,12 @@ class YandexApi:
         params = {"ids": cid, "dimensions": ",".join(dimensions), "metrics": ",".join(metrics),
                   "date1": date_from.isoformat(), "date2": date_to.isoformat(), "accuracy": "full",
                   "offset": offset, "limit": limit}
+        if include_undefined:
+            # по справочнику API отчетов Метрики параметр включает строки с неопределенным значением ПЕРВОЙ группировки
+            # (визит без ссылающейся страницы: ее вызывающий ставит первой); без него таких строк в ответе нет, а итог
+            # отчета их содержит, и сумма строк не сходится с итогом (Issue #759). Живой проверки нет: подтвердит
+            # `echo-ctl numbers` после выката
+            params["include_undefined"] = "true"
         if filters is not None:
             params["filters"] = filters
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
@@ -549,7 +573,7 @@ class YandexApi:
                 rows.append({"dims": [_metrika_dim(d) for d in dims],
                              "values": _metrika_numbers(r["metrics"], len(metrics))})
         except (KeyError, TypeError, ValueError, AttributeError):
-            raise ApiError("bad_response") from None
+            raise ApiError("bad_response", detail="shape") from None  # форма ответа не та (Issue #759)
         return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
 
     def metrika_daily(self, token, counter_id, metrics, date_from, date_to, filters=None):
@@ -616,7 +640,9 @@ class YandexApi:
         if token not in self._uids:
             status, data = self._write_call("GET", WEBMASTER_USER, token)
             if not 200 <= status < 300:
-                raise ApiError(_write_error(status, _error_code(data)) or "unavailable")
+                code = _error_code(data)
+                raise ApiError(_write_error(status, code) or "unavailable",
+                               detail=_forbidden_detail(status, code, "u_"))
             try:
                 self._uids[token] = int(data["user_id"])
             except (KeyError, TypeError, ValueError):
@@ -636,7 +662,7 @@ class YandexApi:
         code = _error_code(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
-        raise ApiError(_write_error(status, code) or "unavailable")
+        raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code))
 
     def _wm_get(self, token, host_id, tail, query=None):
         url = self._wm_url(token, host_id, tail)
@@ -667,14 +693,27 @@ class YandexApi:
         return self._wm_data(status, data)  # всегда ApiError: 2xx выше
 
     def webmaster_host_verified(self, token, host_id):
-        """GET .../hosts/{host-id}/ (чтение, право webmaster:hostinfo): подтверждены ли права на сайт. True или False;
-        None, если поля нет или оно не логическое («нет данных»). Формат по справочнику Яндекса, живьем не проверен.
-        Ничего не создает в аккаунте клиента (в отличие от GET .../verification, который выдает код)."""
-        data = self._wm_get(token, host_id, "")
-        if not isinstance(data, dict) or data.get("host_id", host_id) != host_id:
-            return None  # ответ не словарь или про другой сайт: за сайт клиента не принимаем
-        flag = data.get("verified")
-        return flag if isinstance(flag, bool) else None
+        """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
+        verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
+        нет в списке,
+        а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
+        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
+        кабинету
+        «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
+        Яндекса, живьем не проверен."""
+        if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
+            raise ApiError("bad_host_id")
+        data = self._wm_data(*self._write_call("GET", WEBMASTER_HOSTS % self._wm_user_id(token), token))
+        hosts = data.get("hosts") if isinstance(data, dict) else None
+        if not isinstance(hosts, list):
+            raise ApiError("bad_response")
+        for h in hosts:
+            if isinstance(h, dict) and h.get("host_id") == host_id:
+                flag = h.get("verified")
+                return flag if isinstance(flag, bool) else None
+        if len(hosts) >= MAX_ITEMS:
+            return None  # список мог быть обрезан: отсутствие в нем ничего не доказывает
+        raise ApiError("host_not_found")
 
     def webmaster_summary(self, token, host_id):
         """GET .../summary/: число страниц в поиске и исключенных; нет поля = None («нет данных»), не 0."""

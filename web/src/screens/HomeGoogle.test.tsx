@@ -5,6 +5,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { GA4_TODO_NOTE } from "../setup";
 import Home from "./Home";
 import { homeStubs } from "./homeStubs";
 
@@ -123,7 +124,8 @@ describe("обзор: возврат из Google и шаги запуска", ()
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] });
     expect(screen.queryByText("Пока недоступно")).toBeNull();
     expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
-    expect(screen.getAllByText("Выберите в мастере подключения").length).toBe(2);
+    expect(screen.getAllByText("Выберите в мастере подключения").length).toBe(1);
+    expect(screen.getAllByText(/Не подключен, по желанию. GA4 это счетчик посещаемости Google/).length).toBe(1);
   });
 
   it("?connected=google при gsc: GA4 выдан раньше, текст возврата зовет выбрать и сайт, и ресурс", async () => {
@@ -144,7 +146,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     const me: Me = { ...base, google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
     await show(me);
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
-    expect(within(ga4).getByText("Выберите в мастере подключения")).toBeTruthy();
+    expect(within(ga4).getByText(GA4_TODO_NOTE)).toBeTruthy();
     expect(screen.queryByText(/Изменить/)).toBeNull();
     // Блока «Подключения» со своим списком на «Обзоре» больше нет (Issue #568): только сводка и ссылка.
     expect(screen.queryByRole("heading", { name: "Подключения" })).toBeNull();

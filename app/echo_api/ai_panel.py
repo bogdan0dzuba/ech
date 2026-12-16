@@ -160,9 +160,10 @@ def forbidden_forms(brands, domains) -> list[str]:
     for d in domains:
         for form in dn.name_forms(d):
             out.add(squash(form))
-        label = dn.ascii_domain(d).split(".")[0]
-        if len(label) >= 4:
-            out.add(label)
+        for label in {dn.ascii_domain(d).split(".")[0], dn.display_domain(d).split(".")[0]}:
+            form = squash(label)  # «lida-ai» это «lida ai»: текст сравнивается свернутым, метка тоже
+            if len(label) >= 4 and form:
+                out.add(form)
     return sorted(x for x in out if x)
 
 

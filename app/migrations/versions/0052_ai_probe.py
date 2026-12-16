@@ -2,12 +2,12 @@
 
 Только расширяющая: шесть новых таблиц, существующие не меняются, данных не переносится. Ни одна таблица не заполняется
 при миграции; платных запросов нет (режим замеров выключен, #661). Все таблицы с client_id и составными ключами
-(ответ не может сослаться на замер или панель другого клиента). Номер 0051 предварительный: перед слиянием
+(ответ не может сослаться на замер или панель другого клиента). Номер 0052 предварительный: перед слиянием
 `down_revision` сверяется с головой main (docs/COORDINATION.md, раздел 6).
 Откат: таблицы удаляются (теряются только панели и замеры нейросетей; остальные данные не затрагиваются).
 
-Revision ID: 0051
-Revises: 0050
+Revision ID: 0052
+Revises: 0051
 Create Date: 2026-12-16
 """
 
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0051"
-down_revision: Union[str, Sequence[str], None] = "0050"
+revision: str = "0052"
+down_revision: Union[str, Sequence[str], None] = "0051"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -147,7 +147,7 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("client_id", "panel_id", "system", "planned_for", name="uq_ai_probe_run_plan"),
+        sa.UniqueConstraint("client_id", "panel_id", "system", "kind", "planned_for", name="uq_ai_probe_run_plan"),
         sa.UniqueConstraint("id", "client_id", "panel_id", name="uq_ai_probe_run_scope"),
         sa.UniqueConstraint("id", "client_id", name="uq_ai_probe_run_id_client"),
     )

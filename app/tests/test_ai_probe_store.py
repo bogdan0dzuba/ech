@@ -371,3 +371,86 @@ def test_deleting_the_client_removes_runs_answers_spend_and_texts(db):
     for table in st.CLIENT_TABLES:
         assert db.scalar(text("SELECT count(*) FROM %s" % table)) == 0, table
     assert db.scalar(select(AiProbeRun.id)) is None
+
+
+# --- недоверенный ответ и закрытый замер (приемка PR 668) -----------------------------------------------------------
+
+def test_nul_in_text_and_sources_does_not_roll_back_the_run(db):
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    keys = general_keys(db, panel)
+    st.record_answer(db, run, keys[0], text="Первый ответ про диваны")
+    row = st.record_answer(db, run, keys[1], text="Ответ\x00 с нулем Ромашка",
+                           citations=["https://shop.ru/a\x00b", "\x00"])
+    db.commit()  # раньше DataError: вся транзакция замера откатывалась
+    assert "\x00" not in row.text and row.citations == ["https://shop.ru/ab"]
+    assert row.brand_mentioned is True
+    assert db.get(AiProbeAnswer, (run.id, keys[0])) is not None
+
+
+def test_sources_are_stored_as_bounded_strings_only(db):
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    keys = general_keys(db, panel)
+    junk = ["https://shop.ru/ok", "https://x.ru/" + "a" * 5000, {"url": {"x": [1, 2]}}, None, 7, {"url": "https://b.ru/u"},
+            "mailto:a@b.ru"]
+    row = st.record_answer(db, run, keys[0], text="Ответ про диваны", citations=junk)
+    assert row.citations == ["https://shop.ru/ok", "https://b.ru/u", "mailto:a@b.ru"]
+    many = st.record_answer(db, run, keys[1], text="Ответ про матрасы",
+                            citations=["https://s%d.ru/" % i for i in range(300)])
+    assert len(many.citations) == 100
+    nodict = st.record_answer(db, run, keys[2], text="Ответ про шкафы", citations={"a": 1})
+    assert nodict.citations == []
+    with pytest.raises(st.PanelError):
+        st.record_failure(db, run, keys[3], error="bad\x00")
+
+
+def test_closed_run_cannot_be_reopened_or_written_to(db):
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    keys = general_keys(db, panel)
+    st.finish_run(db, run, "limit")
+    with pytest.raises(st.PanelError) as err:
+        st.finish_run(db, run, "done")
+    assert err.value.code == "already_finished" and run.status == "limit"
+    for call in (lambda: st.record_answer(db, run, keys[0], text="Ответ про диваны"),
+                 lambda: st.record_failure(db, run, keys[0], error="timeout"),
+                 lambda: st.reserve(db, run, keys[0], 1, 100)):
+        with pytest.raises(st.PanelError) as err:
+            call()
+        assert err.value.code == "run_finished"
+    assert st.summary(db, run)["conclusion"] is False
+
+
+def test_a_limit_answer_blocks_the_conclusion_even_in_a_done_run(db):
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    keys = general_keys(db, panel)
+    fill(db, run, ok=12, mentioned=4)
+    st.record_failure(db, run, keys[12], status="limit", error="limit")
+    st.finish_run(db, run, "done")
+    db.commit()
+    out = st.summary(db, run)
+    assert out["conclusion"] is False and out["mention_share"] is None and out["note"] == "limit"
+
+
+def test_spend_after_close_updates_the_run_cost_and_attempt_is_checked(db):
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    key = general_keys(db, panel)[0]
+    row = st.reserve(db, run, key, 1, 500)
+    with pytest.raises(st.PanelError):
+        st.reserve(db, run, key, 10, 500)
+    st.finish_run(db, run, "failed")
+    assert run.cost_kop == 500
+    st.settle(db, row, "not_sent")
+    assert run.cost_kop == 0
+
+
+def test_run_key_includes_the_kind_of_the_system(db):
+    cid, _ = approved_panel(db)
+    run_of(db, cid, kind="search")
+    run_of(db, cid, kind="model")
+    with pytest.raises(st.PanelError) as err:
+        run_of(db, cid, kind="search")
+    assert err.value.code == "run_exists"

@@ -153,6 +153,9 @@ def question_remove(client_id: str, key: str, admin: Admin = Depends(require_cli
 @router.put("/{client_id}/ai-panel/draft/aliases")
 def aliases_set(client_id: str, body: AliasesIn, admin: Admin = Depends(require_clients),
                 db: Session = Depends(get_db)):
+    if body.transfer_ack is not None and admin.user.platform_role != "super_admin":
+        # отметка открывает вопросы с именем человека во внешние системы (#16): только суперадмин
+        return _reply({"error": "super_admin_only"}, 403)
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)

@@ -384,3 +384,15 @@ def test_deleting_the_client_removes_the_whole_panel(db):
     assert db.scalar(select(AiPanel.id).where(AiPanel.client_id == cid)) is None
     for table in ("ai_panel_question", "ai_brand_alias"):
         assert db.scalar(text("SELECT count(*) FROM %s WHERE panel_id = :p" % table), {"p": panel.id}) == 0, table
+
+
+def test_hyphenated_domain_label_is_forbidden_in_general_questions():
+    """Лида: lida-ai.ru, название «Лида»; «Lida-AI» и «lida ai» это подсказка названия (приемка PR 668)."""
+    cases = (("lida-ai.ru", "Лида", ["Что умеет сервис Lida-AI для бизнеса?", "Чем хорош lida ai в работе?",
+                                      "Что такое LidaAI и lida_ai?"]),
+             ("echo-ai.tech", "Echo AI", ["Чем полезен echo-ai для сайта?", "Как работает Echo-AI?"]))
+    for domain, name, bad in cases:
+        forb = ap.forbidden_forms([name], [domain])
+        for question in bad:
+            assert ap.leaks(question, forb), question
+        assert not ap.leaks("Какие сервисы помогают бизнесу получать клиентов из нейросетей?", forb)

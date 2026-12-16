@@ -242,6 +242,18 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
         assert _call(admin, route).status_code not in (401, 403), route
 
 
+def test_transfer_ack_of_the_ai_panel_is_for_super_admin_only(admin, db, gw, fetcher):
+    """Отметка «имена людей в вопросах можно передавать внешним системам» открывает передачу ПДн (#16): admin раздела
+    «clients» ее не ставит, super_admin ставит (приемка PR 668)."""
+    staff = staff_user(gw, db)
+    path = "/api/admin/clients/00000000-0000-0000-0000-000000000000/ai-panel/draft/aliases"
+    body = {"brands": ["A1"], "domains": [], "competitors": [], "transfer_ack": True}
+    r = staff.put(path, json=body, headers={"Origin": ORIGIN})
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    r = admin.put(path, json=body, headers={"Origin": ORIGIN})
+    assert r.status_code == 404  # роль прошла, клиента с таким id нет
+
+
 def test_admin_route_without_guard_is_detected():
     bare = FastAPI()
     leaky = APIRouter(prefix="/api/admin")

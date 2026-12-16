@@ -1493,7 +1493,7 @@ class ArticleResult(Base):
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
-# --- контрольные вопросы к нейросетям (Issue #658, docs/AI-VISIBILITY.md, 3.6; миграция 0051) -------------------------
+# --- контрольные вопросы к нейросетям (Issue #658, docs/AI-VISIBILITY.md, 3.6; миграция 0052) -------------------------
 # Все шесть таблиц с client_id и составными ключами: строка ответа не может сослаться на замер или панель другого
 # клиента. Режим замера (fake или live) хранится в замере: поддельные данные тестов не смешиваются с настоящими.
 
@@ -1596,7 +1596,7 @@ class AiProbeRun(Base):
     __table_args__ = (
         ForeignKeyConstraint(["panel_id", "client_id"], ["ai_panel.id", "ai_panel.client_id"], ondelete="CASCADE",
                              name="fk_ai_probe_run_panel"),
-        UniqueConstraint("client_id", "panel_id", "system", "planned_for", name="uq_ai_probe_run_plan"),
+        UniqueConstraint("client_id", "panel_id", "system", "kind", "planned_for", name="uq_ai_probe_run_plan"),
         UniqueConstraint("id", "client_id", name="uq_ai_probe_run_id_client"),
         UniqueConstraint("id", "client_id", "panel_id", name="uq_ai_probe_run_scope"),
         CheckConstraint("kind IN ('search', 'model')", name="ck_ai_probe_run_kind"),

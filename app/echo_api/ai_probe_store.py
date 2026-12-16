@@ -36,11 +36,37 @@ def moscow_day(at: datetime | None = None) -> date:
     return ((at or now()) + MSK_SHIFT).date()
 
 
+def clean_text(text) -> str:
+    """Ответ внешней системы это недоверенные данные: не строка = пусто, нулевой знак убирается (PostgreSQL не хранит
+    его в text и JSONB, иначе откатилась бы вся транзакция замера)."""
+    return text.replace("\x00", "") if isinstance(text, str) else ""
+
+
+def clean_citations(citations) -> list[str]:
+    """Источники ответа: только строки (или `url` из словаря) не длиннее MAX_URL, без нулевого знака, не больше
+    MAX_CITATIONS; остальное отбрасывается."""
+    out = []
+    for c in list(citations or [])[:aa.MAX_CITATIONS] if isinstance(citations, (list, tuple)) else []:
+        url = c.get("url") if isinstance(c, dict) else c
+        if isinstance(url, str):
+            url = url.replace("\x00", "").strip()
+            if url and len(url) <= aa.MAX_URL:
+                out.append(url)
+    return out
+
+
+def _open(run: AiProbeRun) -> None:
+    """Писать в замер можно, пока он не закрыт (planned или running): закрытый замер неизменяем."""
+    if run.status not in ("planned", "running"):
+        raise PanelError("run_finished", 409)
+
+
 # --- замер --------------------------------------------------------------------------------------------------------
 
 def create_run(db: Session, client_id, *, system: str, kind: str, route: str, planned_for: date, mode: str,
                model: str | None = None, model_version: str | None = None) -> AiProbeRun:
-    """Замер по утвержденной панели клиента. Повтор на ту же систему и плановую дату: PanelError run_exists (409)."""
+    """Замер по утвержденной панели клиента. Повтор на ту же систему, вид (search или model) и плановую дату:
+    PanelError run_exists (409)."""
     panel = svc.approved(db, client_id)
     if panel is None:
         raise PanelError("no_panel", 409)
@@ -48,7 +74,7 @@ def create_run(db: Session, client_id, *, system: str, kind: str, route: str, pl
         raise PanelError("bad_run", 422)
     exists = db.scalar(select(AiProbeRun.id).where(
         AiProbeRun.client_id == client_id, AiProbeRun.panel_id == panel.id, AiProbeRun.system == system,
-        AiProbeRun.planned_for == planned_for))
+        AiProbeRun.kind == kind, AiProbeRun.planned_for == planned_for))
     if exists is not None:
         raise PanelError("run_exists", 409)
     run = AiProbeRun(client_id=client_id, panel_id=panel.id, system=system, kind=kind, route=route,
@@ -63,6 +89,8 @@ def finish_run(db: Session, run: AiProbeRun, status: str, region_applied: str | 
     """Закрыть замер: done, limit («не выполнен: лимит») или failed. Сумма пересчитывается из расходов."""
     if status not in ("done", "limit", "failed"):
         raise PanelError("bad_status", 422)
+    if run.status not in ("planned", "running"):
+        raise PanelError("already_finished", 409)  # закрытый «лимит» нельзя переписать в «выполнен»
     run.status, run.finished_at = status, now()
     if run.started_at is None:
         run.started_at = run.finished_at
@@ -85,9 +113,11 @@ def record_answer(db: Session, run: AiProbeRun, key: str, *, text, citations=Non
                   cost_estimated: bool = False, asked_at: datetime | None = None) -> AiProbeAnswer:
     """Ответ на вопрос замера: разбор по вариантам панели и запись. Пустой текст это `no_answer` (признаков нет),
     обрезанный (complete=False) это `partial`. Вопрос уже записан: PanelError answer_exists (409)."""
+    _open(run)
     _question(db, run, key)
     if db.get(AiProbeAnswer, (run.id, key)) is not None:
         raise PanelError("answer_exists", 409)
+    text, citations = clean_text(text), clean_citations(citations)
     result = aa.analyze(text, citations, complete=complete, **svc.analysis_config(db, run.panel_id))
     status = {"empty": "no_answer", "partial": "partial", "ok": "ok"}[result["status"]]
     row = AiProbeAnswer(
@@ -97,8 +127,7 @@ def record_answer(db: Session, run: AiProbeRun, key: str, *, text, citations=Non
         cost_estimated=cost_estimated)
     if status != "no_answer":
         row.text = text[:MAX_STORED_TEXT]
-        row.citations = [c.get("url") if isinstance(c, dict) else c for c in list(citations or [])[:aa.MAX_CITATIONS]
-                         if isinstance(c, (str, dict))]
+        row.citations = citations
         row.brand_mentioned, row.domain_mentioned = result["brand"], result["domain"]
         row.domain_linked, row.site_linked = result["domain_linked"], result["site_linked"]
         row.links, row.competitors = result["links"], result["competitors"]
@@ -113,8 +142,10 @@ def record_answer(db: Session, run: AiProbeRun, key: str, *, text, citations=Non
 def record_failure(db: Session, run: AiProbeRun, key: str, *, status: str = "no_answer", error: str,
                    attempts: int = 1, asked_at: datetime | None = None) -> AiProbeAnswer:
     """Ответа нет после повторов (`no_answer`, класс ошибки) или замер оборван лимитом на этом вопросе (`limit`)."""
+    _open(run)
     _question(db, run, key)
-    if status not in ("no_answer", "limit") or not error or len(error) > 32:
+    if status not in ("no_answer", "limit") or not isinstance(error, str) or not error \
+            or len(error) > 32 or "\x00" in error:
         raise PanelError("bad_status", 422)
     if db.get(AiProbeAnswer, (run.id, key)) is not None:
         raise PanelError("answer_exists", 409)
@@ -142,7 +173,10 @@ def purge_expired_texts(db: Session, at: datetime | None = None, days: int = TEX
 def reserve(db: Session, run: AiProbeRun, key: str, attempt: int, reserved_kop: int,
             day: date | None = None) -> AiProbeSpend:
     """Расход на попытку: резерв по оценке до запроса. Лимиты проверяет вызывающий (#661), в той же транзакции."""
+    _open(run)
     _question(db, run, key)
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or not 1 <= attempt <= 9:
+        raise PanelError("bad_attempt", 422)
     if not isinstance(reserved_kop, int) or isinstance(reserved_kop, bool) or reserved_kop < 0:
         raise PanelError("bad_amount", 422)
     row = AiProbeSpend(run_id=run.id, question_key=key, attempt=attempt, client_id=run.client_id, panel_id=run.panel_id,
@@ -168,6 +202,9 @@ def settle(db: Session, row: AiProbeSpend, outcome: str, actual_kop: int | None 
         raise PanelError("bad_status", 422)
     row.outcome, row.settled_at = outcome, now()
     db.flush()
+    run = db.get(AiProbeRun, row.run_id)
+    if run is not None and run.status not in ("planned", "running"):
+        recompute_cost(db, run)  # исход пришел после закрытия замера: сумма замера остается верной
 
 
 def spent_expr():
@@ -213,8 +250,9 @@ def recompute_cost(db: Session, run: AiProbeRun) -> int:
 
 def summary(db: Session, run: AiProbeRun) -> dict:
     """Показатели замера. Доля упоминаний и ссылок считается только по вопросам `general` с полным ответом (`ok`)
-    от числа general-вопросов панели; вывод (`conclusion`) только если такие ответы есть не меньше чем на 75% вопросов
-    и замер завершен (`done`). `branded` отдельным блоком и в долю не входит. Ответы без данных (`no_answer`, `limit`,
+    и делится на число таких полученных ответов (нет ответа это «нет данных», не «не упомянут»); вывод (`conclusion`)
+    только если такие ответы есть не меньше чем на 75% general-вопросов панели, замер завершен (`done`) и ни один
+    ответ не оборван лимитом. `branded` отдельным блоком и в долю не входит. Ответы без данных (`no_answer`, `limit`,
     `partial`) считаются отдельно и в долю не входят."""
     panel = db.get(AiPanel, run.panel_id)
     kinds = dict(db.execute(select(AiPanelQuestion.question_key, AiPanelQuestion.kind)
@@ -230,7 +268,8 @@ def summary(db: Session, run: AiProbeRun) -> dict:
     out["general_partial"] = sum(1 for a in answers if kinds.get(a.question_key) == GENERAL and a.status == "partial")
     out["general_no_data"] = general_total - len(ok_general) - out["general_partial"]
     need = -(-general_total * 3 // 4)  # не меньше 75%, округление вверх: 15 вопросов это 12 ответов
-    sample_ok = general_total > 0 and len(ok_general) >= need and run.status == "done"
+    cut = any(a.status == "limit" for a in answers)  # оборван лимитом на любом вопросе: вывода нет (решение 141)
+    sample_ok = general_total > 0 and len(ok_general) >= need and run.status == "done" and not cut
     out["conclusion"] = sample_ok
     if sample_ok:
         mentions = sum(1 for a in ok_general if a.brand_mentioned or a.domain_mentioned)
@@ -239,7 +278,7 @@ def summary(db: Session, run: AiProbeRun) -> dict:
         out["link_share"] = round(links / len(ok_general), 2)
     else:
         out["mention_share"] = out["link_share"] = None
-        out["note"] = "not_done" if run.status != "done" else "small_sample"
+        out["note"] = "not_done" if run.status != "done" else "limit" if cut else "small_sample"
     branded = [a for a in answers if kinds.get(a.question_key) == BRANDED]
     out["branded"] = {"total": sum(1 for k in kinds.values() if k == BRANDED),
                       "answered": sum(1 for a in branded if a.status == "ok"),

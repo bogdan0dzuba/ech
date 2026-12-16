@@ -592,6 +592,50 @@ class YandexApi:
             out[name] = days
         return out
 
+    # Истории для свежести (Issue #607, решение 133): только даты и значения, чтобы найти последний ненулевой день.
+    # Пути и параметры НЕ из реестра и НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое
+    # отклонение (код, форма ответа) это ApiError, вызывающий считает «даты реального наблюдения нет» и числа
+    # источника не трогает. Первый живой прогон на Лиде сверяет форму (docs/CABINET.md, «Свежесть Вебмастера»).
+    HISTORY_KINDS = {
+        "in_search": ("search-urls/in-search/history/", ()),  # страницы сайта в поиске по дням
+        "indexing": ("indexing/history/", (("indexing_indicator", "DOWNLOADED"),)),  # загрузка страниц роботом
+    }
+
+    def webmaster_history(self, token, host_id, kind, date_from, date_to):
+        """GET история Вебмастера по дням: {"YYYY-MM-DD": число} за date_from..date_to (даты date). Ответ принимается
+        в двух формах: {"history": [{"date", "value"}]} и {"indicators": {ИМЯ: [{"date", "value"}]}} (значения
+        показателей за один день складываются). Пустой ответ это {}: «Яндекс дней не прислал», не ноль. Неизвестный
+        вид, не список, дата или число вне формы: ApiError("bad_response")."""
+        if kind not in self.HISTORY_KINDS:
+            raise ApiError("bad_response")
+        tail, extra = self.HISTORY_KINDS[kind]
+        query = [*extra, ("date_from", date_from.isoformat()), ("date_to", date_to.isoformat())]
+        data = self._wm_get(token, host_id, tail, query)
+        if not isinstance(data, dict):
+            raise ApiError("bad_response")
+        if isinstance(data.get("history"), list):
+            series = [data["history"]]
+        elif isinstance(data.get("indicators"), dict):
+            series = list(data["indicators"].values())
+        else:
+            raise ApiError("bad_response")
+        days: dict[str, float] = {}
+        for points in series:
+            if not isinstance(points, list):
+                raise ApiError("bad_response")
+            for point in points:
+                day = point.get("date") if isinstance(point, dict) else None
+                value = point.get("value") if isinstance(point, dict) else None
+                if not (isinstance(day, str) and DAY_RE.match(day)) or isinstance(value, bool) \
+                        or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+                    raise ApiError("bad_response")
+                try:
+                    date.fromisoformat(day[:10])  # 2026-13-45 по форме дата, по сути нет
+                except ValueError:
+                    raise ApiError("bad_response") from None
+                days[day[:10]] = days.get(day[:10], 0) + value
+        return days
+
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
         проверенные не входит (undefined); unchecked: важности, у которых есть непроверенные проблемы, у них нуля мы не

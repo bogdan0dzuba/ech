@@ -215,6 +215,12 @@ describe("Подписи здоровья сайта", () => {
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);
     expect(reasonText({ status: "stale", reason: null })).toMatch(/давно не обновлялись/);
   });
+  it("застывшая история Вебмастера объяснена словами, число не называется свежим (Issue 607)", () => {
+    const text = reasonText({ status: "stale", reason: "history_stalled" });
+    expect(text).toMatch(/не присылает/);
+    expect(text).not.toMatch(/history_stalled/);
+    expect(HEALTH_STATUS.stale.label).toBe("Данные устарели");
+  });
   it("тон статуса: зеленый только у «Данные свежие», «Нет данных» и «Яндекс не подключен» без цвета", () => {
     expect(HEALTH_STATUS.ok.tone).toBe("ok");
     expect(HEALTH_STATUS.no_data.tone).toBeUndefined();

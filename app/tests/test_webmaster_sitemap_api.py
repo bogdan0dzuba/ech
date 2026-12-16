@@ -239,6 +239,41 @@ def test_search_history_bad_shapes_are_bad_response(bad):
     assert e.value.code == "bad_response"
 
 
+def test_webmaster_history_both_shapes_and_request():
+    """История «в поиске» и «индексации» (Issue #607): форма не проверена на живом аккаунте, принимаются две формы."""
+    points = [{"date": "2026-12-01", "value": 5}, {"date": "2026-12-02T00:00:00", "value": 0}]
+    api, rec = api_with((200, {"history": points}))
+    assert api.webmaster_history("T", HOST, "in_search", date(2026, 12, 1), date(2026, 12, 2)) == {
+        "2026-12-01": 5, "2026-12-02": 0}
+    method, url, _, _ = rec.calls[1]
+    assert method == "GET" and url.startswith(BASE + "search-urls/in-search/history/?")
+    assert "date_from=2026-12-01" in url and "date_to=2026-12-02" in url
+    api, rec = api_with((200, {"indicators": {"DOWNLOADED": [{"date": "2026-12-01", "value": 3}],
+                                              "OTHER": [{"date": "2026-12-01", "value": 2}]}}))
+    assert api.webmaster_history("T", HOST, "indexing", date(2026, 12, 1), date(2026, 12, 2)) == {"2026-12-01": 5}
+    url = rec.calls[1][1]
+    assert url.startswith(BASE + "indexing/history/?") and "indexing_indicator=DOWNLOADED" in url
+    api, _ = api_with((200, {"history": []}))
+    assert api.webmaster_history("T", HOST, "in_search", date(2026, 12, 1), date(2026, 12, 2)) == {}  # пусто, не ноль
+
+
+@pytest.mark.parametrize("bad", [
+    [], {}, {"history": {}}, {"indicators": []}, {"indicators": {"A": {}}},
+    {"history": [{"date": "x", "value": 1}]}, {"history": [{"date": "2026-13-45", "value": 1}]},
+    {"history": [{"date": "2026-12-01", "value": -1}]}, {"history": [{"date": "2026-12-01", "value": True}]},
+    {"history": [{"date": "2026-12-01", "value": float("nan")}]}, {"history": [{"date": "2026-12-01", "value": "5"}]},
+    {"history": [1]},
+])
+def test_webmaster_history_bad_shapes_are_bad_response(bad):
+    api, _ = api_with((200, bad))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_history("T", HOST, "in_search", date(2026, 12, 1), date(2026, 12, 2))
+    assert e.value.code == "bad_response"
+    with pytest.raises(ApiError) as e:
+        api.webmaster_history("T", HOST, "nope", date(2026, 12, 1), date(2026, 12, 2))  # неизвестный вид: без вызова
+    assert e.value.code == "bad_response"
+
+
 def test_in_search_urls_pages_until_total_and_is_complete():
     page1 = {"count": 3, "samples": [{"url": "https://example.ru/a"}, {"url": "https://example.ru/b"}]}
     page2 = {"count": 3, "samples": [{"url": "https://example.ru/c"}, {"x": 1}]}

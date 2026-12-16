@@ -361,6 +361,21 @@ def _old(moment: datetime, days: int) -> bool:
     return now() - _aware(moment) > timedelta(days=days)
 
 
+def data_old(spec: dict, row: SiteMetric) -> bool:
+    """Данные источника устарели: давно не собирали (fetched_at) или сами числа давние (period_to). У Вебмастера
+    period_to это дата последнего реального наблюдения (последний ненулевой день истории), а не день запроса:
+    свежий ответ с застывшей историей источник свежим не делает (Issue #607, docs/CABINET.md)."""
+    return _old(row.fetched_at, spec["fresh_days"]) or bool(
+        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+
+
+def history_stalled(spec: dict, row: SiteMetric) -> bool:
+    """Сбор свежий, а последнее реальное наблюдение Вебмастера давнее: история застыла (или у сайта нет показов).
+    Другие источники сюда не относятся: у них period_to это край нашего окна."""
+    return (spec["needs"] == "webmaster" and row.period_to is not None
+            and not _old(row.fetched_at, spec["fresh_days"]) and data_old(spec, row))
+
+
 def _probe_source(site: Site | None, db: Session, client_id) -> dict:
     title, origin = "Проверка сайта", "Проба Echo AI"
     if site is None:
@@ -553,8 +568,7 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
     checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
     if not has_data:
         return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
-    old = _old(row.fetched_at, spec["fresh_days"]) or (
-        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+    old = data_old(spec, row)
     return _source(key, title, origin, "stale" if old else "ok", **common,
                    note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
 
@@ -613,9 +627,15 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
         return _source(key, title, origin, "error", reason=code, **common)
     # устарели и сами сборы, и данные: период, закончившийся давно, не «свежий» даже при недавнем сборе
-    old = _old(row.fetched_at, spec["fresh_days"]) or (
-        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
-    return _source(key, title, origin, "stale" if old else "ok", **common)
+    if history_stalled(spec, row):
+        # Яндекс отвечает, но нового ненулевого наблюдения нет: так выглядит застывшая история (Issue #607). Отличить ее
+        # от сайта, у которого просто нет показов, мы не можем, поэтому пишем оба объяснения и дату
+        stalled = ("Яндекс не присылает новых данных по этому сайту после %s. Это застывшая история Яндекса или "
+                   "у сайта пока нет показов: отличить одно от другого мы не можем."
+                   % _aware(row.period_to).strftime("%d.%m.%Y"))
+        common["note"] = (common["note"] + " " + stalled) if common.get("note") else stalled
+        return _source(key, title, origin, "stale", reason="history_stalled", **common)
+    return _source(key, title, origin, "stale" if data_old(spec, row) else "ok", **common)
 
 
 def hide_google_numbers(source: dict) -> dict:

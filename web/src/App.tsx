@@ -8,6 +8,7 @@ import Published from "./screens/Published";
 import Brief from "./screens/Brief";
 import Connect from "./screens/Connect";
 import Guide from "./screens/Guide";
+import Help from "./screens/Help";
 import Home from "./screens/Home";
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
@@ -43,6 +44,7 @@ export default function App() {
             <Route path="edit" element={<SiteEdit />} />
             <Route path="notifications" element={<Notify />} />
             <Route path="guides/:id" element={<Guide />} />
+            <Route path="help" element={<Help />} />
             <Route path="settings" element={<Settings />} />
             <Route path="admin/*" element={<RequireAdmin />}>
               <Route

@@ -96,7 +96,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
       )}
       {v?.kind === "no_site" && (
         <div className="row-between">
-          <p className="small muted">Нет данных: сайт не сохранен. Сохраните адрес сайта, и диагностика запустится.</p>
+          <p className="small muted">Сначала укажите сайт.</p>
           {owner && (
             <Link className="btn sm" to="/connect?step=site">
               Указать сайт

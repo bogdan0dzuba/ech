@@ -1,4 +1,4 @@
-"""Числа одного дня, догрузка и периоды 28, 90 дней и «с начала» (Issue #643, решение 146 предв.).
+"""Числа одного дня, догрузка и периоды 28, 90 дней и «с начала» (Issue #643, решение 148).
 Внешние сервисы не вызываются: API Яндекса и Google подменены, разбор ответов проверяется на подставленных телах."""
 import json
 from collections import Counter
@@ -194,7 +194,7 @@ def test_start_period_needs_start_date_and_marks_no_control(web, db, client):
     end = today() - timedelta(days=3)
     put(db, client, "goals", end - timedelta(days=59), end, lambda i: {"visits": 2})
     body = periods(web, period="start")
-    assert (body["status"], body["reason"]) == ("no_data", "start_unknown")  # дата начала из пакета (#601) еще нет
+    assert (body["status"], body["reason"]) == ("no_data", "start_unknown")  # пакета услуги (#601) нет
     got = md.periods(db, client, "goals", "start", start=end - timedelta(days=59))
     assert got["status"] == "ok" and got["no_control"] is True
     assert got["current"]["values"]["visits"] == 60 and got["current"]["scale"] == "month"  # 120 за 60 дней
@@ -462,3 +462,22 @@ def test_google_days_backfill_with_one_token_refresh_and_failed_source_isolated(
     assert days_rows(db, cid, "google_genai") == {}
     assert days_rows(db, cid, "google_traffic")[today() - timedelta(days=1)].data == {"sessions": 9, "users": 8}
     assert all(c[1] != "ya29.G-ACCESS-SECRET" for c in api.calls[1:])  # после 401 новый токен
+
+
+def test_start_period_takes_start_from_open_service_package(web, db, client):
+    from echo_api.models import ServicePackage
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=29), end, lambda i: {"visits": 3})
+    db.add(ServicePackage(client_id=client, plan_title="Тест", articles_per_month=4, term_months=6,
+                          started_on=end - timedelta(days=29)))
+    db.commit()
+    body = periods(web, period="start")
+    assert body["status"] == "ok" and body["current"]["from"] == (end - timedelta(days=29)).isoformat()
+    assert body["current"]["values"]["visits"] == 90 and body["no_control"] is True
+
+
+def test_full_service_hold_stops_day_job(web, db, client, gw):
+    db.execute(text("UPDATE client SET status = 'closed' WHERE id = :c"), {"c": client})
+    db.commit()
+    api = FakeYandex()
+    assert run_client(db, client, gw, api) == Counter(service_hold=1) and api.calls == []

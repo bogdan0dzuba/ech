@@ -25,7 +25,7 @@ from typing import Callable, Optional
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from echo_api import crypto
+from echo_api import crypto, service_hold
 from echo_api.models import NotifyChat, NotifyMessage, NotifyTgUpdate
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest
@@ -151,7 +151,8 @@ class Runner:
         with self._sessions() as db:
             chats = list(db.scalars(select(NotifyChat).where(
                 NotifyChat.status == "active", NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None),
-                func.cardinality(NotifyChat.kinds) > 0)  # пустые kinds: ничего не слать
+                func.cardinality(NotifyChat.kinds) > 0,  # пустые kinds: ничего не слать
+                service_hold.not_held(NotifyChat.client_id, service_hold.FULL, moment))  # полная остановка (#627)
                 .order_by(NotifyChat.linked_at, NotifyChat.id)))
         for chat in chats:
             try:
@@ -168,6 +169,9 @@ class Runner:
             chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id).with_for_update())
             if (chat is None or chat.status != "active" or chat.paused_at is not None or chat.consent_at is None
                     or not chat.kinds):
+                return
+            if service_hold.is_held(db, chat.client_id, service_hold.FULL, self._clock()):
+                self.counts["service_hold"] += 1  # слот не создается: после снятия остановки окно покроет пропуск
                 return
             if db.scalar(select(NotifyMessage.id).where(NotifyMessage.chat_id == chat.id,
                                                         NotifyMessage.slot_at == slot)) is not None:
@@ -226,6 +230,20 @@ class Runner:
             self.counts["cancelled"] += 1
         return None
 
+    def _cancel_if_held(self, message_id) -> bool:
+        """Клиент остановлен полной ступенью (#627): готовая сводка не уходит, строка отменяется (`service_hold`), окно
+        сводки не сдвигается (отмененные его не двигают) и после снятия остановки войдет в следующую."""
+        moment = self._clock()
+        with self._sessions() as db, db.begin():
+            client_id = db.scalar(select(NotifyMessage.client_id).where(NotifyMessage.id == message_id,
+                                                                        NotifyMessage.status == "pending"))
+            if client_id is None or not service_hold.is_held(db, client_id, service_hold.FULL, moment):
+                return False
+            db.execute(update(NotifyMessage).where(NotifyMessage.id == message_id, NotifyMessage.status == "pending")
+                       .values(status="cancelled", error="service_hold"))
+        self.counts["service_hold"] += 1
+        return True
+
     def _pace(self) -> None:
         """Не меньше 50 мс между запросами к Telegram."""
         if self._last_request is not None:
@@ -242,6 +260,8 @@ class Runner:
                 break
             if pending_tg_chat in sent_chats:  # одно сообщение в Telegram-чат за прогон (предел 1 в секунду)
                 self.counts["deferred_same_chat"] += 1
+                continue
+            if self._cancel_if_held(message_id):
                 continue
             claimed = self._claim(message_id)
             if claimed is None:

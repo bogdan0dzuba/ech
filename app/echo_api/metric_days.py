@@ -1,4 +1,4 @@
-"""Числа одного дня и периоды 28 дней, 90 дней и «с начала сотрудничества» (Issue #643, решение 146 предв.).
+"""Числа одного дня и периоды 28 дней, 90 дней и «с начала сотрудничества» (Issue #643, решение 148).
 
 Дополняет историю по дням (Issue #602, решение 136): точки вида `grain = day` в site_metric_history. Из сумм окна
 сборщика (28 дней, `grain = window`) периоды не считаются: скользящие окна не складываются; периоды считаются только из
@@ -22,7 +22,9 @@
   усредняются по дням); пользователи GA4 по дням не складываются в пользователей периода: у периода null;
 - заявки периода только если каждый день посчитан по нынешнему набору целей (как site_health.history_values);
 - «с начала сотрудничества»: средний месяц (30 дней) с даты начала против исходного среза (нулевая точка, решение 85)
-  с пометкой «без контрольного сравнения»; даты начала пока нет (пакет услуги, #601): ответ «нет данных»;
+  с пометкой «без контрольного сравнения»; дата начала из открытого пакета услуги (#601), пакета нет: «нет данных»;
+- полная остановка обслуживания клиента (service_hold, #627: одобренная или просроченная заявка на удаление, закрыт,
+  удален) останавливает и это задание, как сборщики;
 - кто и что видит, решает site_health.gate; числа Google в режиме «поддержка» скрыты (hide_google). Значения в журнал
   не пишутся, только коды и счетчики.
 """
@@ -39,7 +41,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, lead_goals, site_baseline
+from echo_api import crypto, lead_goals, service_hold, site_baseline
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import metric_history as mh
@@ -258,8 +260,11 @@ def _per_month(source: str, agg: dict) -> dict:
 
 
 def start_date(db: Session, client_id) -> date | None:
-    """Дата начала сотрудничества из пакета услуги (#601, PR 667). Пока пакета в main нет: None («нет данных»)."""
-    return None
+    """Дата начала сотрудничества: начало открытого пакета услуги (#601, service_package.work_started_on). Пакета нет:
+    None, ответ «нет данных» с причиной start_unknown."""
+    from echo_api import service_package  # пакет тянет публикацию: импорт по месту, без цикла через сборщики
+
+    return service_package.work_started_on(db, client_id)
 
 
 def periods(db: Session, client_id, key: str, period: str, start: date | None = None) -> dict:
@@ -521,6 +526,9 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     меняется). Возвращает счетчики исходов без данных клиента."""
     counts = Counter()
     today = today or _today()
+    if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная остановка (#627): как у сборщиков
+        counts["service_hold"] += 1
+        return counts
     with client_lock(factory.kw["bind"], client_id) as got:
         if not got:
             counts["busy"] += 1

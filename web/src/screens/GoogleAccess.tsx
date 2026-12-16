@@ -531,6 +531,9 @@ export function GoogleStep({
   const offers = googleOffers(me);
   const reach = googleAvailable(me);
   const partial = googlePartialText(g, offers);
+  const grants = googleGrants(g);
+  // GA4 не подключен и выбирать нечего: прямо говорим, что делать (ничего или создать по шагам). Нет данных о проверке ресурсов: новый создавать не советуем.
+  const gaSkippable = connected && data !== null && reach.ga4 && grants.ga4 === true && savedGa === null && gaSplit.pickable.length === 0;
   const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
   const canConnect = me.google_available === true;
 
@@ -543,6 +546,14 @@ export function GoogleStep({
         <Badge plain>По желанию</Badge>
       </div>
       <p className="muted">Доступ только на чтение, это не вход в кабинет.</p>
+      <p className="small" data-ga4-what>
+        <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. <b>GA4</b> это счетчик посещаемости Google, как Яндекс Метрика: нужен не всем, его можно пропустить.
+      </p>
+      {connected && (
+        <p className="small" data-google-now>
+          Сейчас: Search Console {savedGsc && g?.status === "connected" && grants.gsc !== false ? "подключен" : "не подключен"}, GA4 {savedGa && grants.ga4 !== false ? "подключен" : "не подключен"}.
+        </p>
+      )}
       <GoogleMore />
       <GooglePolicyLink />
 
@@ -600,7 +611,7 @@ export function GoogleStep({
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
             none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
-            noFit={gaUnchecked ? <>Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте.</> : <>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
+            noFit={gaUnchecked ? <>Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте.</> : <>Подходящего ресурса нет. GA4 по желанию: его можно пропустить или создать по шагам ниже.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
@@ -616,6 +627,13 @@ export function GoogleStep({
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
           />
+          {gaSkippable && (
+            <p className="small" data-ga4-skip>
+              {gaUnchecked
+                ? "GA4 пока не подключен. Он по желанию: если счетчик посещаемости Google вам не нужен, ничего делать не надо."
+                : "GA4 пока не подключен. Он по желанию: если счетчик посещаемости Google вам не нужен, ничего делать не надо. Если нужен, создайте ресурс по шагам ниже и поставьте тег на сайт."}
+            </p>
+          )}
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start()} />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} />}
           {(data.search_console.status === "error" || data.analytics.status === "error") && (

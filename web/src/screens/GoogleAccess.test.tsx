@@ -269,6 +269,21 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it("GA4 в шаге объяснен простыми словами; Search Console выбран, ресурса GA4 нет: сказано, что GA4 по желанию и что делать", async () => {
+    const d = discover({ analytics: { status: "none", items: [] } });
+    await show(step(), withConn({}, { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } }), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/GA4 пока не подключен/);
+    expect(document.querySelector("[data-ga4-what]")!.textContent).toMatch(/GA4 это счетчик посещаемости Google, как Яндекс Метрика: нужен не всем, его можно пропустить/);
+    expect(document.querySelector("[data-google-now]")!.textContent).toBe("Сейчас: Search Console подключен, GA4 не подключен.");
+    expect(document.querySelector("[data-ga4-skip]")!.textContent).toMatch(/ничего делать не надо.*создайте ресурс по шагам ниже и поставьте тег/);
+  });
+
+  it("ничего не выбрано и Google еще не подключен: объяснение есть, строки «Сейчас» нет", async () => {
+    await show(step(), base);
+    expect(document.querySelector("[data-ga4-what]")).not.toBeNull();
+    expect(document.querySelector("[data-google-now]")).toBeNull();
+  });
+
   it("подходящие сайт и ресурс выбраны заранее; чужие и непроверенные скрыты за ссылкой и не выбираются", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });

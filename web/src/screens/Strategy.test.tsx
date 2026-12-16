@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type StrategyState, type StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Strategy from "./Strategy";
-import { staleText, strategyErrorText } from "./strategy";
+import { nearestMissingText, staleText, strategyErrorText } from "./strategy";
 
 const topic = (over: Partial<StrategyTopic> = {}): StrategyTopic => ({
   key: "калькулятор котл",
@@ -249,5 +249,33 @@ describe("список страниц и решения Echo AI (Issue #624)", (
     expect(pagesText({ status: "none", checked: 0, index: null })).toBe("список страниц сайта не получен");
     expect(staleText(["reviews_changed", "index_changed"])).toBe("Echo AI принял решение по теме, дочитан список страниц сайта");
     expect(noDataText("google_not_connected")).toBe("Google не подключен");
+  });
+});
+
+describe("похожая страница без находки (E2E #558)", () => {
+  it("«не нашли» только при полном списке страниц, иначе нет данных", () => {
+    expect(nearestMissingText({ status: "ok", checked: 12 })).toBe("не нашли");
+    expect(nearestMissingText({ status: "partial", checked: 5 })).toBe("не нашли среди прочитанных");
+    expect(nearestMissingText({ status: "partial", checked: 0 })).toBe("нет данных: страницы сайта еще не прочитаны");
+    expect(nearestMissingText({ status: "none", checked: 0 })).toBe("нет данных: список страниц не получен");
+    expect(nearestMissingText(undefined)).toBe("нет данных: список страниц не получен");
+  });
+
+  const cell = async (pages: { status: string; checked: number; index: null }) => {
+    const s = state();
+    s.strategy!.result.pages = pages;
+    show({ getStrategy: vi.fn().mockResolvedValue(s) });
+    await screen.findByRole("table", { name: "План месяца" });
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
+    return row.querySelectorAll("td")[2].textContent;
+  };
+
+  it.each([
+    [{ status: "ok", checked: 12, index: null }, "не нашли"],
+    [{ status: "partial", checked: 3, index: null }, "не нашли среди прочитанных"],
+    [{ status: "partial", checked: 0, index: null }, "нет данных: страницы сайта еще не прочитаны"],
+    [{ status: "none", checked: 0, index: null }, "нет данных: список страниц не получен"],
+  ])("экран передает состояние списка страниц в ячейку темы: %o", async (pages, text) => {
+    expect(await cell(pages)).toBe(text);
   });
 });

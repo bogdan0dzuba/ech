@@ -1497,6 +1497,8 @@ export interface SitePlanState {
   outdated: boolean;
   /** Через сколько секунд можно запустить заново (0 = можно). */
   retry_after: number;
+  /** Сайт сохранен, а диагностика этого адреса еще не запускалась (Issue #439): ее поставит сервер или экран «Обзор». */
+  waiting: boolean;
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -1675,6 +1677,8 @@ export interface Api {
   runSitePlan(): Promise<SitePlanState>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
+  /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
+  autoSitePlan(): Promise<SitePlanState>;
   /** POST /api/strategy (только владелец): собрать новую версию. 409 no_site, 429 rate_limited. */
   buildStrategy(): Promise<StrategyState>;
   /** POST /api/strategy/topics/reject и restore (только владелец): отклонить или вернуть тему. */

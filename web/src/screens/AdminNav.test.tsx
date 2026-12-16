@@ -239,10 +239,11 @@ describe("меню клиента: подписи и пункты", () => {
     expect(sideLinks().queryByRole("link", { name: /Настройки/ })).toBeNull();
   });
 
-  it("«Аналитика», «Диагностика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки", async () => {
+  it("«Аналитика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки; «Диагностика» не показывается (есть «План оптимизации»)", async () => {
     await show("client");
     const nav = sideLinks();
-    for (const label of ["Аналитика", "Диагностика", "Нейросети"]) {
+    expect(nav.queryByText("Диагностика")).toBeNull();
+    for (const label of ["Аналитика", "Нейросети"]) {
       expect(nav.queryByRole("link", { name: new RegExp(label) })).toBeNull();
       const item = nav.getByText(label).closest(".nav-soon");
       expect(item).toBeTruthy();

@@ -70,7 +70,6 @@ export const CLIENT_NAV: NavItem[] = [
 /** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
 const SOON_NAV: { label: string; icon: ReactElement }[] = [
   { label: "Аналитика", icon: ICONS.chart },
-  { label: "Диагностика", icon: ICONS.diag },
   { label: "Нейросети", icon: ICONS.ai },
 ];
 

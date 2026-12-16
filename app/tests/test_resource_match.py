@@ -354,10 +354,226 @@ def test_ga4_unread_streams_and_missing_data_are_unverifiable_and_keep_the_saved
     gapi.ga_error = "token_rejected"
     assert err(put_google(web, {"ga4_property_id": "333"})) == (409, {"error": "resource_unverifiable"})
     gapi.ga_error = None
-    attach(db, client_of(web), google=True, scope=BOTH.split()[0])  # права GA4 нет
-    assert err(put_google(web, {"ga4_property_id": "333"})) == (409, {"error": "resource_unverifiable"})
     db.expire_all()
     assert db.scalar(select(Site.ga4_property_id)) == "111"
+
+
+def test_ga4_scope_not_granted_is_a_separate_permanent_code_and_asks_nothing_from_google(genv, web, db, gw, gapi):
+    """Нет права GA4 в выданных: постоянная причина, свой код (кабинет просит выдать доступ заново)."""
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 409  # Google не подключен: not_connected
+    attach(db, client_of(web), google=True, scope=BOTH.split()[0])  # только Search Console
+    assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": "ga4_not_granted"})
+    assert err(put_google(web, {"ga4_property_id": "444"})) == (409, {"error": "ga4_not_granted"})
+    assert gapi.tokens == [] and gapi.point_calls == []  # к Google не обращались
+    # временные причины остаются прежним кодом
+    attach(db, client_of(web), google=True)
+    gapi.ga_error = "unavailable"
+    assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": "resource_unverifiable"})
+    # снятие выбора и выбор сайта Search Console права GA4 не требуют
+    gapi.ga_error = None
+    attach(db, client_of(web), google=True, scope=BOTH.split()[0])
+    assert put_google(web, {"ga4_property_id": None}).status_code == 200
+    assert put_google(web, {"gsc_site_url": "sc-domain:example.ru"}).status_code == 200
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) is None
+
+
+# ---- точечный запрос потоков одного ресурса (Issue #494, пункт д) -----------------------------------------------
+def fill_to_the_limit(gapi, extra=0):
+    """Список как у аккаунта с большим числом ресурсов: ровно MAX_ITEMS записей чужих сайтов (список обрезан)."""
+    from echo_api import google_api as gapi_mod
+    gapi.props = [{"property_id": str(9000 + i), "name": "Ф", "account": "Акк", "streams": [
+        {"measurement_id": None, "uri": "https://filler.ru"}]} for i in range(gapi_mod.MAX_ITEMS + extra)]
+
+
+def test_ga4_unread_streams_point_lookup_fits_by_domain(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    gapi.point["444"] = [{"measurement_id": "G-NEW0001", "uri": "https://www.example.ru"}]
+    r = put_google(web, {"ga4_property_id": "444"})
+    assert r.status_code == 200 and r.json()["ga4_property_id"] == "444"
+    assert gapi.point_calls == ["444"]  # ровно один точечный запрос
+
+
+def test_ga4_unread_streams_point_lookup_other_domain_is_mismatch(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    gapi.point["444"] = [{"measurement_id": "G-NEW0001", "uri": "https://other.ru"}]
+    assert err(put_google(web, {"ga4_property_id": "444"})) == (422, {"error": "resource_mismatch"})
+    assert gapi.point_calls == ["444"]
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) is None
+
+
+def test_ga4_point_lookup_fits_by_the_stream_id_found_on_the_home_page(genv, web, db, gw, gapi):
+    sign_in(web)
+    cid = client_of(web)
+    assert put_site(web).status_code == 200
+    attach(db, cid, google=True)
+    gapi.point["444"] = [{"measurement_id": "G-PROBE01", "uri": ""}]
+    assert put_google(web, {"ga4_property_id": "444"}).status_code == 422  # пробы нет
+    set_probe_ga4(db, cid, "https://example.ru", ["G-PROBE01"])
+    assert put_google(web, {"ga4_property_id": "444"}).status_code == 200
+
+
+def test_ga4_point_lookup_without_web_streams_is_mismatch(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    gapi.point["444"] = []  # читалось, веб-потоков нет: это «не подходит», не «нет данных»
+    assert err(put_google(web, {"ga4_property_id": "444"})) == (422, {"error": "resource_mismatch"})
+
+
+@pytest.mark.parametrize("code,expected", [
+    # ресурс ЕСТЬ в списке клиента, потоки не читались: отказ на потоки это «нет данных», а не «чужой ресурс»
+    ("forbidden", (409, "resource_unverifiable")),
+    ("not_found", (409, "resource_unverifiable")),
+    ("rate_limited", (409, "resource_unverifiable")),  # 403 с причиной лимита приходит из GoogleApi как rate_limited
+    ("unavailable", (409, "resource_unverifiable")),  # сеть, 5xx
+    ("token_rejected", (409, "resource_unverifiable")),
+    ("app_unavailable", (409, "resource_unverifiable")),  # сбой нашего приложения, не про ресурс
+    ("bad_id", (409, "resource_unverifiable")),
+    ("scope_missing", (409, "ga4_not_granted")),  # постоянная причина: права Analytics нет
+])
+def test_ga4_resource_in_the_list_with_unread_streams_point_errors(genv, web, db, gw, gapi, code, expected):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 200  # прежний выбор должен остаться
+    gapi.point["444"] = code  # 444 есть в списке клиента, потоки списком не читались
+    assert err(put_google(web, {"ga4_property_id": "444"})) == (expected[0], {"error": expected[1]})
+    assert gapi.point_calls == ["444"]
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "111"
+
+
+@pytest.mark.parametrize("code,expected", [
+    # ресурса НЕТ в списке клиента (список обрезан): только отказ по доступу дает «ресурса нет у клиента»
+    ("forbidden", (422, "resource_mismatch")),
+    ("not_found", (422, "resource_mismatch")),
+    ("rate_limited", (409, "resource_unverifiable")),
+    ("unavailable", (409, "resource_unverifiable")),
+    ("token_rejected", (409, "resource_unverifiable")),
+    ("app_unavailable", (409, "resource_unverifiable")),
+    ("scope_missing", (409, "ga4_not_granted")),
+])
+def test_ga4_resource_outside_the_cut_list_point_errors(genv, web, db, gw, gapi, code, expected):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 200
+    fill_to_the_limit(gapi)
+    gapi.point["999"] = code
+    assert err(put_google(web, {"ga4_property_id": "999"})) == (expected[0], {"error": expected[1]})
+    assert gapi.point_calls == ["999"]
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "111"
+
+
+def test_ga4_scope_missing_when_reading_the_list_is_not_granted_other_errors_are_temporary(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    for code, expected in (("scope_missing", "ga4_not_granted"), ("forbidden", "resource_unverifiable"),
+                           ("rate_limited", "resource_unverifiable"), ("unavailable", "resource_unverifiable"),
+                           ("token_rejected", "resource_unverifiable")):
+        gapi.ga_error = code
+        assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": expected}), code
+    assert gapi.point_calls == []
+
+
+def test_ga4_resource_outside_the_cut_list_is_found_by_the_point_lookup(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    fill_to_the_limit(gapi)
+    gapi.point["999"] = [{"measurement_id": "G-OUT0001", "uri": "https://example.ru"}]
+    gapi.point["998"] = [{"measurement_id": "G-OUT0002", "uri": "https://other.ru"}]
+    r = put_google(web, {"ga4_property_id": "999"})
+    assert r.status_code == 200 and r.json()["ga4_property_id"] == "999"
+    assert err(put_google(web, {"ga4_property_id": "998"})) == (422, {"error": "resource_mismatch"})
+    assert err(put_google(web, {"ga4_property_id": "997"})) == (
+        409, {"error": "resource_unverifiable"})  # сбой по умолчанию
+    gapi.point["996"] = "forbidden"  # вне списка: Google не дает его потоки (нет у клиента)
+    assert err(put_google(web, {"ga4_property_id": "996"})) == (422, {"error": "resource_mismatch"})
+    gapi.point["995"] = "not_found"
+    assert err(put_google(web, {"ga4_property_id": "995"})) == (422, {"error": "resource_mismatch"})
+    assert gapi.point_calls == ["999", "998", "997", "996", "995"]  # по одному на каждый PUT
+
+
+def test_ga4_full_list_without_the_resource_is_not_cut_and_needs_no_point_lookup(genv, web, db, gw, gapi):
+    """Список короче предела: ресурса в нем нет значит нет у клиента, лишний запрос не нужен."""
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    gapi.point["777"] = [{"measurement_id": "G-OUT0001", "uri": "https://example.ru"}]  # не должен быть прочитан
+    assert err(put_google(web, {"ga4_property_id": "777"})) == (422, {"error": "resource_mismatch"})
+    assert gapi.point_calls == []
+
+
+def test_ga4_resource_with_read_streams_needs_no_point_lookup(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    for pid in ("111", "333", "222", "555"):  # подходят и не подходят, но потоки уже прочитаны списком
+        put_google(web, {"ga4_property_id": pid})
+    assert gapi.point_calls == []
+    # и у обрезанного списка найденный с потоками ресурс не вызывает точечный запрос
+    fill_to_the_limit(gapi)
+    gapi.props[0]["streams"] = [{"measurement_id": None, "uri": "https://example.ru"}]
+    assert put_google(web, {"ga4_property_id": gapi.props[0]["property_id"]}).status_code == 200
+    assert gapi.point_calls == []
+
+
+def test_discover_never_makes_the_point_lookup(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    fill_to_the_limit(gapi)
+    gapi.props[0]["streams"] = None  # потоки не читались
+    gapi.point[gapi.props[0]["property_id"]] = [{"measurement_id": None, "uri": "https://example.ru"}]
+    body = web.post("/api/connections/google/discover", headers=H).json()
+    first = body["analytics"]["items"][0]
+    assert first["fits"] is None  # нет данных остается нет данных
+    assert gapi.point_calls == []
+
+
+def test_ga4_after_the_twentieth_resource_with_the_real_api_makes_exactly_one_extra_request(genv, web, db, gw, gapi):
+    """Настоящий GoogleApi с подмененной сетью: 25 ресурсов, потоки читаются у первых 20; 25-й проверяется одним
+    дополнительным запросом его потоков."""
+    from echo_api.google_api import GA_ACCOUNTS, GA_STREAMS, MAX_STREAM_LOOKUPS, GoogleApi
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    calls = []
+    streams_of = {"2025": "https://example.ru", "2024": "https://other.ru"}
+
+    def request(method, url, headers, body=None):
+        calls.append(url)
+        if url.startswith(GA_ACCOUNTS):
+            return {"accountSummaries": [{"displayName": "Акк", "propertySummaries": [
+                {"property": "properties/%d" % (2000 + i), "displayName": "П%d" % i} for i in range(1, 26)]}]}
+        pid = url.split("/properties/")[1].split("/")[0]
+        host = streams_of.get(pid, "https://filler.ru")
+        web_stream = {"measurementId": "G-REAL%s" % pid, "defaultUri": host}
+        return {"dataStreams": [{"type": "WEB_DATA_STREAM", "webStreamData": web_stream}]}
+
+    app.dependency_overrides[get_google_api] = lambda: GoogleApi(request=request)
+    assert MAX_STREAM_LOOKUPS == 20
+    assert put_google(web, {"ga4_property_id": "2025"}).status_code == 200  # 25-й, потоки списком не читались
+    assert calls.count(GA_STREAMS % "2025") == 1  # один запрос потоков именно этого ресурса
+    assert len([u for u in calls if "/dataStreams" in u]) == 21  # 20 списком и один точечный
+    calls.clear()
+    # 24-й, чужой сайт
+    assert err(put_google(web, {"ga4_property_id": "2024"})) == (422, {"error": "resource_mismatch"})
+    assert calls.count(GA_STREAMS % "2024") == 1
+    assert len([u for u in calls if "/dataStreams" in u]) == 21
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "2025"
 
 
 def test_ga4_same_saved_property_is_not_checked_again_and_clearing_needs_no_data(genv, web, db, gw, gapi):

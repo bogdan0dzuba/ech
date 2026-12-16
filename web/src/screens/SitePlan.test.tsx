@@ -53,6 +53,7 @@ const state = (over: Partial<SitePlanState> = {}): SitePlanState => ({
   plan: plan(),
   outdated: false,
   retry_after: 0,
+  waiting: false,
   ...over,
 });
 const me = (role: "owner" | "member"): Me => ({
@@ -235,7 +236,7 @@ describe("normalizeSitePlan", () => {
   });
 
   it("нет плана: plan null, остальное по умолчанию", () => {
-    expect(normalizeSitePlan({ site: null, plan: null })).toEqual({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0 });
+    expect(normalizeSitePlan({ site: null, plan: null })).toEqual({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false });
     expect(() => normalizeSitePlan("строка")).toThrow();
   });
 });

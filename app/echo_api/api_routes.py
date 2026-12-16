@@ -20,6 +20,7 @@ from echo_api import (
     resource_match,
     site_check,
     site_edit,
+    site_plan_service,
     wp_credentials,
 )
 from echo_api import auth_service as svc
@@ -364,11 +365,15 @@ def put_site(
     db: Session = Depends(get_db),
     gateway: YandexGateway = Depends(get_gateway),
     api: YandexApi = Depends(get_api),
+    settings: Settings = Depends(get_settings),
+    tools=Depends(site_plan_service.get_tools),
+    runner=Depends(site_plan_service.get_runner),
 ):
     """Сохранить сайт клиента. Новый или другой счетчик Метрики должен подходить к сайту (resource_match, Issue #494):
     422 resource_mismatch, 409 resource_in_other_project (счетчик уже в другом проекте этого аккаунта),
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
-    повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается."""
+    повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
+    Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -436,7 +441,9 @@ def put_site(
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
     db.commit()
-    return _site_view(site)
+    view = _site_view(site)
+    site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
+    return view
 
 
 class ProbeBody(BaseModel):

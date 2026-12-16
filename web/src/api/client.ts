@@ -150,8 +150,8 @@ import {
   type TotpState,
   type TotpVerifyResult,
 } from "./types";
-import { emitProjectLost, emitUnauthorized } from "./events";
-import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
+import { emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
+import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, setActiveProject, tabView } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -1406,11 +1406,36 @@ export function normalizeNotifyCode(raw: unknown): NotifyCode {
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Ответы, после которых вкладка перечитывает /api/me (A10-01, Issue #623): проект запроса не тот, что на экране. */
+const CHANGED_CODES = new Set(["project_mismatch", "project_required"]);
+
+/**
+ * В режиме поддержки вкладка ничего не меняет в кабинете клиента: изменяющий запрос кабинета не уходит на сервер.
+ * Выход из аккаунта (/auth) и из режима поддержки (/api/support) остаются.
+ */
+function blockedInSupport(method: string, path: string): boolean {
+  return WRITE_METHODS.has(method) && tabView()?.support === true && path.startsWith("/api/") && !path.startsWith("/api/support/");
+}
+
+/**
+ * Ответ выполнен не по тому клиенту, что показан во вкладке (A10-01, Issue #623): сервер назвал другого клиента или
+ * другой признак поддержки. /api/me не сверяется: он и задает, что показывает вкладка.
+ */
+function servedElsewhere(res: Response, path: string): boolean {
+  const view = tabView();
+  if (!view || path === "/api/me") return false;
+  const client = res.headers?.get?.(CLIENT_HEADER);
+  if (typeof client !== "string" || client === "") return false;
+  return client !== view.client || (res.headers.get(SUPPORT_HEADER) === "1") !== view.support;
+}
+
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
-  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
+  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
     let res: Response;
-    const project = activeProject();
+    if (blockedInSupport(method, path)) throw new ApiRequestError("support_read_only", 403);
+    const project = opts.project ?? activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
@@ -1427,6 +1452,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     }
     if (res.status === 401 && opts.allow401) return null;
     if (res.status === 401) emitUnauthorized();
+    if (servedElsewhere(res, path)) {
+      emitProjectChanged();
+      throw new ApiRequestError("project_changed", 409);
+    }
     if (!res.ok) {
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
@@ -1446,6 +1475,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (activeProject() === project) setActiveProject(null);
         emitProjectLost();
       }
+      if (CHANGED_CODES.has(code)) emitProjectChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
@@ -1456,6 +1486,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
   async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
     let res: Response;
+    if (blockedInSupport(method, path)) throw new ApiRequestError("support_read_only", 403);
     const project = activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
@@ -1475,6 +1506,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401) emitUnauthorized();
+    if (servedElsewhere(res, path)) {
+      emitProjectChanged();
+      throw new ApiRequestError("project_changed", 409);
+    }
     if (!res.ok) {
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
@@ -1486,6 +1521,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (CHANGED_CODES.has(code)) emitProjectChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     return res;
@@ -1520,8 +1556,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
-    me: async () => {
-      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
+    me: async (project?: string) => {
+      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true, project });
       return raw ? normalizeMe(raw) : null;
     },
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
@@ -1663,6 +1699,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         throw new ApiRequestError("network", 0);
       }
       if (res.status === 401) emitUnauthorized();
+      const path = `/api/audit/reports/${encodeURIComponent(id)}/pdf`;
+      if (servedElsewhere(res, path)) {
+        emitProjectChanged();
+        throw new ApiRequestError("project_changed", 409);
+      }
       if (!res.ok) {
         let code = `http_${res.status}`;
         try {
@@ -1671,6 +1712,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         } catch {
           /* тело не JSON */
         }
+        if (CHANGED_CODES.has(code)) emitProjectChanged();
         throw new ApiRequestError(code, res.status);
       }
       return res.blob();

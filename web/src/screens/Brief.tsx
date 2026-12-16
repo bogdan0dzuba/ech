@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { BRIEF_SECTIONS, CHANNEL_LABELS, briefFilled, joinChannels, parseChannels, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
 import { BRIEF_CHANNELS } from "../api/types";
@@ -11,7 +12,7 @@ function WhereTag({ where }: { where: FieldDef["where"] }) {
   return where === "cloud" ? <span className="where cloud" title="Попадет в облачный бриф для ИИ-автора статей">Читает ИИ-автор</span> : <span className="where" title="Хранится на сервере в России, в облако не уходит">Только у нас на сервере</span>;
 }
 
-function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; onSaved: (b: BriefDto) => void }) {
+function Section({ def, saved, onSaved, readOnly }: { def: SectionDef; saved: BriefData; onSaved: (b: BriefDto) => void; readOnly: boolean }) {
   const api = useApi();
   const [draft, setDraft] = useState<BriefData>(() => Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""])));
   const [busy, setBusy] = useState(false);
@@ -59,6 +60,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
             className: `input ${found.length ? "invalid" : ""}`,
             value: draft[f.id] ?? "",
             onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [f.id]: e.target.value }),
+            readOnly,
             placeholder: f.placeholder,
             "aria-invalid": found.length > 0,
             "aria-describedby": `${id}-d`,
@@ -82,6 +84,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
                     <label className="row" key={c}>
                       <input
                         type="checkbox"
+                        disabled={readOnly}
                         checked={parseChannels(draft[f.id]).includes(c)}
                         onChange={(e) => {
                           const now = parseChannels(draft[f.id]).filter((x) => x !== c);
@@ -106,11 +109,13 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
         })}
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
-      <div className="row">
-        <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty}>
-          {busy ? "Сохраняем…" : "Сохранить раздел"}
-        </button>
-      </div>
+      {!readOnly && (
+        <div className="row">
+          <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty}>
+            {busy ? "Сохраняем…" : "Сохранить раздел"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -119,6 +124,9 @@ export default function Brief() {
   const api = useApi();
   const q = useAsync(() => api.getBrief(), [api]);
   const [override, setOverride] = useState<BriefDto | null>(null);
+  // Режим «поддержка»: бриф клиента только для просмотра (Issue #90, A10-01 #623); сервер запись все равно отклонит
+  const session = useSessionOptional();
+  const readOnly = session?.state.status === "ready" && Boolean(session.state.me.support);
 
   if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
@@ -131,8 +139,9 @@ export default function Brief() {
       <Banner kind={filled ? "info" : "warn"}>
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>
+      {readOnly && <Banner kind="admin">Режим поддержки: бриф клиента только для просмотра, поля не редактируются.</Banner>}
       {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} onSaved={setOverride} />
+        <Section key={s.id} def={s} saved={brief.data} onSaved={setOverride} readOnly={readOnly} />
       ))}
       <BriefPublicCard version={brief.updated_at} />
     </>

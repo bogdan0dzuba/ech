@@ -78,6 +78,31 @@ describe("переключатель проектов", () => {
     expect(api.me).toHaveBeenCalledTimes(2);
   });
 
+  it("переключение (A10-07, Issue #623): проект вкладки меняется только вместе с экраном, после ответа /api/me нового", async () => {
+    let current = own;
+    const all = [own, lida];
+    let release: () => void = () => {};
+    const api = {
+      me: vi.fn().mockImplementation(async (project?: string) => {
+        if (project === "p2") await new Promise<void>((r) => (release = r));
+        return meOf(project ? (all.find((p) => p.id === project) as Project) : current, all);
+      }),
+      selectProject: vi.fn().mockImplementation(async (id: string) => {
+        current = all.find((p) => p.id === id) as Project;
+        return current;
+      }),
+    };
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await waitFor(() => expect(api.me).toHaveBeenLastCalledWith("p2"));
+    // ответ /api/me нового проекта еще не пришел: экран прежнего проекта пишет в прежний проект
+    expect(activeProject()).toBe("p1");
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    expect(activeProject()).toBe("p2");
+  });
+
   it("новый проект: название и сайт уходят на сервер, проект выбирается", async () => {
     let current = own;
     const created: Project = { ...lida, current: true };

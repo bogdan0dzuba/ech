@@ -47,7 +47,7 @@ describe("Подтверждение прав в Вебмастере", () => {
     const check = vi.fn().mockRejectedValue(new ApiRequestError("webmaster_rate_limited", 429));
     open({ webmasterStatus: vi.fn().mockResolvedValue({ ...added, state: "failed", fail_text: "Яндекс не нашел метатег на главной странице" }), webmasterCheck: check });
     expect(await screen.findByText(/Яндекс не нашел метатег/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Обновить состояние"));
+    fireEvent.click(screen.getByText("Проверить права"));
     expect(await screen.findByText(/Вебмастер уже запрашивали/)).toBeTruthy();
   });
 

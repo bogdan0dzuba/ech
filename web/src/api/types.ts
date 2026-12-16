@@ -39,6 +39,12 @@ export interface Site {
   ga4_property_id?: string | null;
   /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
   lead_goal_ids?: string[];
+  /**
+   * Права на выбранный сайт Вебмастера по последней проверке и последнему сбору чисел (Issue #454).
+   * ok: подтверждены. needs_confirm: не подтверждены или Яндекс не дал читать сайт. host_missing: сайта нет в Вебмастере.
+   * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
+   */
+  webmaster_rights?: WebmasterRights | null;
 }
 
 /** Цель счетчика Метрики (POST /api/site/lead-goals/list); chosen: отмечена заявкой. */
@@ -55,6 +61,8 @@ export interface LeadGoalsList {
   missing: string[];
   max: number;
 }
+
+export type WebmasterRights = "ok" | "needs_confirm" | "host_missing" | "checking" | "unavailable";
 
 /**
  * GET /api/me. Форма как в серверном PR 82 (app/echo_api/api_routes.py): роли на верхнем уровне, сайт отдельным полем.

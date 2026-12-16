@@ -61,6 +61,8 @@ a{color:var(--ac)}
 .app nav .mi.on{background:var(--ac);color:#fff}
 :root[data-theme=dark] .app nav .mi.on{color:#0b0f24}
 .app nav .help{margin-top:auto;color:var(--mu);font-size:13px;padding:10px}
+.app nav .acct{border-top:1px solid var(--line);padding:10px;font-size:12px;color:var(--mu);line-height:1.35}
+.app nav .acct b{display:block;color:var(--fg);font-size:13px}
 .scr{padding:18px clamp(14px,2.4vw,26px) 22px}
 .scr .top{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;margin-bottom:12px}
 .scr .top h3{font-size:22px;margin:0}
@@ -116,7 +118,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 .dec div{border-left:4px solid var(--ac);background:var(--s2);border-radius:0 12px 12px 0;padding:12px 16px}
 .tw{overflow-x:auto}
 @media(max-width:900px){.hero .grid,.two{grid-template-columns:minmax(0,1fr)}.why,.wave{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.row{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:640px){.app{grid-template-columns:minmax(0,1fr)}.app nav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}.app nav .brand,.app nav .help{display:none}.menus{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.app{grid-template-columns:minmax(0,1fr)}.app nav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}.app nav .brand,.app nav .help,.app nav .acct{display:none}.menus{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mu)}.stack td:empty{display:none}}
 @media print{.toc{display:none}.band{break-inside:auto}.app,.box,.k,.dec div,.wave div{break-inside:avoid}.phone{break-inside:avoid}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -130,7 +132,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 <section class="band hero">
  <div class="in grid">
   <div>
-   <p class="note">Предложение на согласование владельцу · 16.12.2026, редакция 2.2 · Claude, главный архитектор</p>
+   <p class="note">Предложение на согласование владельцу · 16.12.2026, редакция 2.3 · Claude, главный архитектор</p>
    <h1>Кабинет клиента: результат и вся аналитика в одном месте</h1>
    <p>Клиент видит, что мы сделали, что это дало и откуда пришли люди и заявки: Яндекс, Google и нейросети на одних графиках. Подключение остается отдельным разделом и ведет нового клиента за руку. Технические экраны уходят нашей команде.</p>
    <ul class="asks">
@@ -161,7 +163,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 </section>
 
 <nav class="toc scroll" aria-label="Разделы">
- <a href="#rules">Принципы</a><a href="#home">Главная</a><a href="#analytics">Аналитика</a><a href="#ai">Нейросети</a><a href="#articles">Статьи</a><a href="#connect">Подключения</a><a href="#moves">Что куда уходит</a><a href="#data">Откуда данные</a><a href="#lida">Что берем из кейса Лиды</a><a href="#decide">Решения владельца</a><a href="#plan">Порядок работ</a>
+ <a href="#rules">Принципы</a><a href="#home">Главная</a><a href="#analytics">Аналитика</a><a href="#ai">Нейросети</a><a href="#articles">Статьи</a><a href="#connect">Подключения</a><a href="#tariff">Тариф</a><a href="#moves">Что куда уходит</a><a href="#data">Откуда данные</a><a href="#lida">Что берем из кейса Лиды</a><a href="#decide">Решения владельца</a><a href="#plan">Порядок работ</a>
 </nav>
 
 <section class="band" id="rules">
@@ -188,7 +190,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Главная: экран владельца бизнеса</h2>
   <p>Сверху выполнение всего оплаченного пакета по месяцам. Под ним один блок «Результаты продвижения» с двумя переключателями: что считаем (весь сайт или только статьи Echo AI) и за какой период (28 дней, 90 дней, с начала работы). Числа статей входят в числа сайта, а не добавляются к ним, поэтому расхождений нет. Полоска «Нужно от вас» появляется, только когда от клиента что-то нужно.</p>
   <div class="app" aria-label="Макет Главной">
-   <nav><div class="brand">Echo AI</div><div class="mi on">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi on">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div><div class="acct"></div></nav>
    <div class="scr">
     <div class="act"><div><b>Нужно от вас: согласовать план на январь</b><span class="note"><span data-p="per">…</span> тем. Одна кнопка; если хотите, можно согласовать по одной.</span></div><button class="btn" type="button">Открыть план</button></div>
     <div class="box" style="margin-bottom:12px">
@@ -240,7 +242,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Аналитика: все данные поиска и сайта, с графиками</h2>
   <p>Главный раздел для тех, кто хочет разобраться. Яндекс и Google вместе и по отдельности, переключатели показателя, системы и периода. Пять вкладок. Устроено по прототипу и недельному отчету из кейса Лиды, но на наших данных и с изоляцией клиентов.</p>
   <div class="app" aria-label="Макет Аналитики">
-   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi on">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi on">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div><div class="acct"></div></nav>
    <div class="scr">
     <div class="top"><h3>Аналитика</h3><span class="chip">Данные на 15.12, Метрика и Вебмастер свежие, Search Console с задержкой 3 дня</span></div>
     <div class="tabs"><span class="on">Обзор</span><span>Запросы</span><span>Страницы и статьи</span><span>Источники и заявки</span><span>Индексация</span></div>
@@ -281,7 +283,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Нейросети: рекомендуют ли вас ответы ИИ</h2>
   <p>Отдельный раздел, потому что это часть того, что клиент купил. Устроен как в прототипе Лиды: постоянный набор вопросов клиента, регулярный замер в нескольких системах, доля ответов с упоминанием и ссылкой, сами ответы и источники, на которые они опираются. Плюс роботы ИИ на статьях там, где журнал у нас.</p>
   <div class="app" aria-label="Макет Нейросетей">
-   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi on">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi on">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div><div class="acct"></div></nav>
    <div class="scr">
     <div class="top"><h3>Нейросети</h3><span class="chip">Замер 14.12 · 40 вопросов · 4 системы</span></div>
     <div class="row" style="margin-top:0">
@@ -305,7 +307,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Статьи: пакет по месяцам, план, согласование, история работ</h2>
   <p>Объединяет нынешние «Статьи», «Вышедшие» и согласование плана из «Стратегии». Клиент видит весь оплаченный пакет по месяцам, согласует план месяца одной кнопкой (или по одной теме, если хочет) и читает историю всего, что мы сделали: статьи, обновления, правки сайта. Технические инструменты при этом остаются у команды: в истории только итог работы.</p>
   <div class="app" aria-label="Макет Статей">
-   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi on">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi on">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div><div class="acct"></div></nav>
    <div class="scr">
     <div class="top"><h3>Статьи</h3><span class="chip">Пакет: <span data-p="done">…</span> из <span data-p="total">…</span></span></div>
     <div class="tabs"><span class="on">Пакет и план</span><span>Готовим · 6</span><span>Вышли · <span data-p="done">…</span></span><span>История работ</span></div>
@@ -329,11 +331,29 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
    <h2>Подключения остаются на виду</h2>
    <p>Нынешний экран «Подключения» сохраняется как есть (сервисы в любом порядке, пропуск и возврат, мастер как помощник). Он становится отдельным разделом меню, а не прячется в настройки: у нового клиента рядом счетчик оставшихся шагов, а Главная показывает карточку запуска.</p>
    <p>Когда что-то отвалилось (отозван доступ Яндекса, устарел токен Google), Главная сама показывает «Нужно от вас: подключите заново» со ссылкой сюда.</p>
-   <p><b>Настройки</b>: о компании (анкета для статей), уведомления, аккаунт и вход, команда клиента, разрешение нам править сайт.</p>
+   <p><b>Настройки</b>: тариф (только просмотр), о компании (анкета для статей), уведомления, аккаунт и вход, команда клиента, разрешение нам править сайт.</p>
   </div>
   <div class="box" style="background:var(--card)">
    <h4>Подключения</h4>
    <table class="tbl"><tbody id="connT"></tbody></table>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="tariff">
+ <div class="in two">
+  <div>
+   <h2>Тариф: назначает администратор</h2>
+   <p>Срок у клиентов разный. Поэтому в админке появляется раздел «Тарифы»: статей в месяц и срок в месяцах. Администратор выбирает в карточке клиента тариф, который клиент купил, и дату начала. Из тарифа строится пакет на Главной и в «Статьях».</p>
+   <p>Клиент тариф не выбирает и не меняет. На компьютере он видит его внизу меню, у «Моего аккаунта», на телефоне и везде в «Настройках». Новых разделов в меню клиента нет.</p>
+   <p class="note">Смена тарифа или его условий не переписывает прошлые месяцы: пакет клиента хранит условия на момент назначения. Цены в кабинете клиента не показываем.</p>
+  </div>
+  <div class="box" style="background:var(--card)">
+   <h4>Админка → Тарифы <span class="note" style="font-weight:400">(пример, названия и числа выдуманы)</span></h4>
+   <table class="tbl"><thead><tr><th>Тариф</th><th>Статей в месяц</th><th>Срок</th><th>Клиентов</th></tr></thead><tbody id="tarT"></tbody></table>
+   <h4 style="margin-top:16px">Карточка клиента → Тариф</h4>
+   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="chip" id="tarPick" style="font-size:14px;padding:8px 12px"></span><span class="chip" style="font-size:14px;padding:8px 12px">с 01.11.2026</span><button class="btn" type="button">Назначить</button></div>
+   <p class="note" style="margin:8px 0 0">Запись в журнал действий: кто и когда назначил.</p>
   </div>
  </div>
 </section>
@@ -388,7 +408,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
    <div><h3>После окончательного согласования макетов</h3><ul><li>меню и «Работа по сайту» для команды</li><li>Главная с пакетом и блоком результатов</li><li>Аналитика с пятью вкладками</li><li>Статьи: пакет, план одной кнопкой, история работ</li><li>Нейросети: экран и пустое состояние</li></ul></div>
    <div><h3>После решений владельца</h3><ul><li>замер нейросетей по вопросам</li><li>недельный отчет в Telegram из тех же чисел</li></ul></div>
   </div>
-  <p class="note" style="margin-top:14px">Редакция 2.2: пакет за весь срок по месяцам, периоды 28 дней, 90 дней и с начала работы, один блок результатов с переключателем «Весь сайт / Статьи Echo AI», заявки по источникам, история работ в «Статьях», согласование плана одной кнопкой. Источник: код кабинета в репозитории на 16.12.2026 (web/src, app/echo_api), прототип и отчет из кейса Лиды. Сроки не обещаем до решений владельца.</p>
+  <p class="note" style="margin-top:14px">Редакция 2.3: тариф назначает администратор, клиент видит его у «Моего аккаунта». Редакция 2.2: пакет за весь срок по месяцам, периоды 28 дней, 90 дней и с начала работы, один блок результатов с переключателем «Весь сайт / Статьи Echo AI», заявки по источникам, история работ в «Статьях», согласование плана одной кнопкой. Источник: код кабинета в репозитории на 16.12.2026 (web/src, app/echo_api), прототип и отчет из кейса Лиды. Сроки не обещаем до решений владельца.</p>
  </div>
 </section>
 
@@ -420,6 +440,10 @@ const MS=[...Array(PKG.months)].map((_,i)=>i==0?[mon(i),PKG.per,PKG.per,'ok','в
 $('pkgM').innerHTML=MS.map(([m,p,d,s,t])=>`<div><b>${m[0].toUpperCase()+m.slice(1)}: ${d} из ${p}</b><div class="bar" style="margin:6px 0"><i style="width:${100*d/p}%;background:${s=='ok'?'var(--ok)':'var(--ac)'}"></i></div><span class="note">${t}</span></div>`).join('');
 rows('pkgT',MS.map(([m,p,d,s,t])=>[m[0].toUpperCase()+m.slice(1),p,d||'·',`<span class='st ${s}'>${t}</span>`]));
 $('hist').innerHTML=[["15.12","Вышла статья «Сколько стоит …»","статья"],["12.12","Обновили статью «Как выбрать …»: новые цены из вашего прайса","обновление"],["09.12","Исправили на сайте заголовки 14 страниц","сайт"],["01.12","Вы согласовали план на декабрь","план"],["30.11",`Итог ноября: вышло ${PKG.per} из ${PKG.per}`,"пакет"]].map(([d,t,k])=>`<div style="display:flex;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line)"><span class="note" style="min-width:44px">${d}</span><span>${t}</span><span class="st n" style="margin-left:auto">${k}</span></div>`).join('');
+const TN=m=>m==1?'Месяц':m==3?'Квартал':m==6?'Полгода':m+' мес.';
+document.querySelectorAll('.app nav .acct').forEach(e=>e.innerHTML=`<b>Мой аккаунт</b>Тариф «${TN(PKG.months)}»<br>${PKG.per} статей в месяц<br>${mon(0)} - ${mon(PKG.months-1)}`);
+rows('tarT',[[TN(1),PKG.per,'1 месяц','…'],[TN(3),PKG.per,'3 месяца','…'],[TN(6),PKG.per,'6 месяцев','…']].map(r=>r.map(String)));
+$('tarPick').textContent=`Тариф: «${TN(PKG.months)}» ▾`;
 const RES={
  site:{d28:[["Показы в поиске","48 250","+32%"],["Переходы из поиска","1 840","+24%"],["Визиты из поиска","2 600","+18%"],["Заявки из поиска","37","+12%"]],
   d90:[["Показы в поиске","131 400","+41%"],["Переходы из поиска","4 900","+35%"],["Визиты из поиска","7 100","+22%"],["Заявки из поиска","96","+19%"]],

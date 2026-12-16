@@ -489,7 +489,7 @@ def _connection_source(conn) -> dict:
                    items=item)
 
 
-def _webmaster_source(site: Site | None, conn) -> dict:
+def _webmaster_source(site: Site | None, conn, rights: str | None = None) -> dict:
     title, origin = "Права на сайт в Вебмастере", "Яндекс Вебмастер"
     if site is None:
         return _source("webmaster", title, origin, "no_data", reason="site_missing")
@@ -501,6 +501,14 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     state = v["state"]
     if v["host_mismatch"]:
         return _source("webmaster", title, origin, "action_required", reason="host_mismatch")
+    # последний сбор не смог читать сайт: «подтвержден» не утверждаем; своя причина проверки (not_started, failed)
+    # точнее общего отказа, а «сайта нет в Вебмастере» точнее любой
+    if rights == "host_missing" or (rights == "needs_confirm" and state not in ("not_started", "failed")):
+        return _source("webmaster", title, origin, "action_required",
+                       reason="verification_needed" if rights == "needs_confirm" else "host_not_found",
+                       observed_at=v["checked_at"])
+    if rights == "unavailable" and state != "yandex_error":
+        return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=v["checked_at"])
     if state is None:
         return _source("webmaster", title, origin, "no_data", reason="not_checked_yet")
     observed = v["checked_at"]
@@ -518,6 +526,45 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     if state == "checking":
         return _source("webmaster", title, origin, "pending", reason="verification_running", observed_at=observed)
     return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=observed)
+
+
+# Права на сайт в Вебмастере по последнему сбору (Issue #454, решение 132). Прогон клиента сначала читает права; отказ
+# (403, сайта нет в Вебмастере, Яндекс не ответил) сборщик пишет в строки трех источников Вебмастера кодом сбоя. Отсюда
+# кабинет берет честное состояние строки «Яндекс Вебмастер»: «Подключено» при отказе читать сайт было бы ложью.
+WM_SOURCES = ("indexing", "search", "diagnostics")
+# код сбоя сбора -> состояние прав в кабинете; порядок = что важнее показать, если у источников разные сбои
+RIGHTS_FAILURES = {"forbidden": "needs_confirm", "not_found": "host_missing", "yandex_unavailable": "unavailable"}
+# состояние, которое клиент или Яндекс выставил при проверке (wm.view) -> состояние прав в кабинете
+RIGHTS_BY_STATE = {"verified": "ok", "not_started": "needs_confirm", "failed": "needs_confirm", "checking": "checking",
+                   "yandex_error": "unavailable"}
+
+
+def webmaster_rights(db: Session, site: Site | None) -> str | None:
+    """Состояние прав на выбранный сайт Вебмастера для кабинета: ok, needs_confirm (права не подтверждены или Яндекс
+    не дал читать сайт), host_missing (сайта нет в Вебмастере), checking (Яндекс проверяет), unavailable (Яндекс не
+    ответил). None: нет данных (сайт Вебмастера не выбран, чужой сайт или проверки еще не было), ничего не утверждаем.
+    Свежее побеждает: отказ последнего сбора важнее прежнего «подтвержден», а нажатая позже проверка в кабинете
+    важнее прежнего отказа (она записывает wm_checked_at)."""
+    if site is None or not site.webmaster_host_id:
+        return None
+    view = wm.view(site)
+    if view["host_mismatch"]:
+        return None
+    subject = norm_subject(site.webmaster_host_id)
+    rows = db.scalars(select(SiteMetric).where(
+        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
+        SiteMetric.subject == subject)).all()
+    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
+    # «Яндекс не ответил» значит отказ проверки прав. У сайта с подтвержденными правами проверки в сборе нет
+    # (rights() возвращает True до вызова Яндекса), поэтому там это сбой обычного чтения чисел: на права не влияет.
+    verified = site.wm_state == "VERIFIED"
+    seen = {r.error for r in rows
+            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)
+            and not (verified and r.error == "yandex_unavailable")}
+    for code, state in RIGHTS_FAILURES.items():
+        if code in seen:
+            return state
+    return RIGHTS_BY_STATE.get(view["state"])
 
 
 # что значит неудачное чтение карты на сайте клиента: (статус источника, причина)
@@ -784,7 +831,7 @@ def build(db: Session, client_id) -> dict:
     makers = [
         ("probe", lambda: _probe_source(site, db, client_id)),
         ("connection", lambda: _connection_source(conn)),
-        ("webmaster", lambda: _webmaster_source(site, conn)),
+        ("webmaster", lambda: _webmaster_source(site, conn, webmaster_rights(db, site))),
         ("sitemap", lambda: _sitemap_source(db, client_id, site, conn)),
         *[(k, lambda k=k: stored(k)) for k in SOURCES],
     ]

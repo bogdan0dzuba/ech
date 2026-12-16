@@ -26,6 +26,18 @@ describe("шаги запуска", () => {
     expect(get(me, "metrika").state).toBe("done");
     expect(get(me, "webmaster").state).toBe("done");
   });
+  it.each([
+    ["needs_confirm", "attention"],
+    ["host_missing", "attention"],
+    ["checking", "todo"],
+    ["unavailable", "unknown"],
+    ["ok", "done"],
+    [null, "done"],
+  ] as const)("шаг Вебмастера при правах %s: %s, «Обзор» не говорит «сделано» вопреки отказу (Issue #454)", (rights, state) => {
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443", webmaster_rights: rights } };
+    expect(get(me, "webmaster").state).toBe(state);
+    if (rights && rights !== "ok") expect(get(me, "webmaster").note).toMatch(/Вебмастер|права|Яндекс/);
+  });
   it("шаг Вебмастера называет выбранный сайт (Issue #507)", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443" } };
     expect(get(me, "webmaster").note).toBe("a.ru");

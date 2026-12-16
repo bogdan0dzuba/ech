@@ -132,6 +132,20 @@ describe("Страница «Помощь»", () => {
   });
 });
 
+describe("Поле пояснения", () => {
+  it("длина ограничена 1000 знаками", async () => {
+    show(base, "/help?topic=site");
+    const note = (await screen.findByLabelText("Что не получается")) as HTMLTextAreaElement;
+    expect(note.maxLength).toBe(1000);
+  });
+  it("тема блога ведет в настройки, где карточка блога", async () => {
+    show(base, "/help?topic=blog");
+    await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
+    expect(screen.getByRole("link", { name: /Открыть «Настройки»/ }).getAttribute("href")).toBe("/settings");
+    expect(screen.getByText(/нажмите «Открыть настройки блога»/)).toBeTruthy();
+  });
+});
+
 describe("Состояние доступа к сайту и блога в помощи", () => {
   const wp = { ...base, site: { ...base.site!, engine: "wordpress" as const } };
   it("доступ WordPress «нужно действие» попадает в «Сейчас у вас» и в сообщение, «Загружаем» не остается", async () => {

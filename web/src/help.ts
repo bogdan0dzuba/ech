@@ -21,6 +21,7 @@ export type TopicId =
   | "strategy"
   | "articles"
   | "results"
+  | "sitework"
   | "notify"
   | "account";
 
@@ -271,7 +272,7 @@ export const TOPICS: readonly HelpTopic[] = [
     what: "Придумайте одно слово латиницей для адреса блога, например blog. Блог будет открываться как blog.ваш-сайт.ru.",
     why: "Если ваш сайт не WordPress, мы ведем блог на отдельном адресе. Доступ к вашему сайту не нужен, на сайте достаточно добавить ссылку «Блог».",
     steps: [
-      "Откройте «Подключения», строку «Блог на поддомене» (или карточку блога в «Настройках»), впишите одно слово латиницей и нажмите «Подключить блог».",
+      "Откройте «Подключения», в строке «Блог на поддомене» нажмите «Открыть настройки блога». В «Настройках» впишите одно слово латиницей и нажмите «Подключить блог».",
       "Кабинет покажет записи, которые нужно добавить там, где управляется ваш домен. Скопируйте значения целиком.",
       "Вернитесь в кабинет и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.",
       "Добавьте на основной сайт ссылку «Блог» на новый адрес.",
@@ -285,7 +286,7 @@ export const TOPICS: readonly HelpTopic[] = [
     next: "Блог появится после выхода первой согласованной статьи.",
     links: [{ label: "Блог на поддомене", guide: GUIDE.blogSubdomain }],
     services: ["blog"],
-    open: { to: "/connect", label: "Открыть «Подключения»" },
+    open: { to: "/settings", label: "Открыть «Настройки» (карточка блога)" },
   },
   {
     id: "brief",
@@ -369,6 +370,26 @@ export const TOPICS: readonly HelpTopic[] = [
     open: { to: "/published", label: "Открыть «Вышедшие»" },
   },
   {
+    id: "sitework",
+    title: "План оптимизации и безопасная правка сайта",
+    what: "В «Плане оптимизации» видно, что на сайте мешает поиску. В «Безопасной правке» можно исправить заголовок и краткое описание записей, которые опубликовали мы, на WordPress.",
+    why: "Чтобы вы видели, что исправить и кто это может сделать, а правки на сайте делались только с вашего разрешения.",
+    steps: [
+      "Откройте «План оптимизации»: для каждой находки написано, где она, почему важна и кто может ее исправить. Сайт при этом только читается.",
+      "Откройте «Безопасная правка», если сайт на WordPress и доступ к нему выдан. Правка идет только по вашему разрешению, с предпросмотром, проверкой после записи и откатом.",
+    ],
+    access: "Для правки нужен тот же ограниченный доступ к WordPress, что и для публикации. Пароль администратора не нужен.",
+    problems: [
+      { q: "План пуст или написано «нет данных»", a: "Сначала нужен адрес сайта, а проверка сайта занимает время. Это не значит, что ошибок нет: «нет данных» мы не выдаем за «все в порядке».", link: { label: "Открыть «Подключения»", to: "/connect" } },
+      { q: "«Безопасная правка» недоступна", a: "Она работает только для сайтов на WordPress с выданным доступом.", link: { label: "Доступ к сайту для публикации", to: "/help?topic=access" } },
+      { q: "Что-то записалось не так", a: "Правку можно откатить в том же экране. Если не получается, напишите нам." },
+    ],
+    next: "Исправленное кабинет проверит после записи, результат виден на экране.",
+    links: [],
+    services: ["access"],
+    open: { to: "/plan", label: "Открыть «План оптимизации»" },
+  },
+  {
     id: "notify",
     title: "Уведомления в Telegram",
     what: "Привяжите чат в Telegram: туда приходят сводки о статьях и подключениях. Настраивает только владелец кабинета.",
@@ -403,6 +424,7 @@ export const TOPICS: readonly HelpTopic[] = [
       { q: "Кабинет вернул меня на страницу входа", a: "Сессия закончилась. Войдите заново тем же способом." },
       { q: "Письмо с кодом не приходит", a: "Проверьте папку «Спам» и адрес. Код действует 15 минут, новый можно запросить через минуту." },
       { q: "Кабинет просит войти заново перед важным действием", a: "Привязку входа и подобные действия можно делать только в первые 10 минут после входа. Выйдите, войдите снова и сразу повторите." },
+      { q: "Где подключить блог на поддомене", a: "Карточка блога лежит в «Настройках». Подробная подсказка есть отдельно.", link: { label: "Блог на адресе вашего сайта", to: "/help?topic=blog" } },
       { q: "У меня два аккаунта", a: "Напишите нам: поможем объединить аккаунты." },
     ],
     next: "После входа вы попадете на «Обзор».",
@@ -419,6 +441,26 @@ export const topicById = (id: string | null | undefined): HelpTopic | null => (i
 /** Шаги мастера /connect?step=… → тема. Шага «done» отдельной темы нет: это общий обзор подключений. */
 const STEP_TOPIC: Record<string, TopicId> = { site: "site", metrika: "metrika", webmaster: "webmaster", google: "google", access: "access" };
 
+/** Инструкция кабинета → тема помощи: из инструкции «Нужна помощь» ведет к своему шагу. */
+const GUIDE_TOPIC: Record<string, TopicId> = {
+  [GUIDE.yandexLogin]: "yandex",
+  [GUIDE.foreignAccount]: "yandex",
+  [GUIDE.metrikaFind]: "metrika",
+  [GUIDE.metrikaCreate]: "metrika",
+  [GUIDE.metrikaInstall]: "metrika",
+  [GUIDE.webmasterVerify]: "webmaster",
+  [GUIDE.wordpress]: "access",
+  [GUIDE.tilda]: "access",
+  [GUIDE.bitrix]: "access",
+  [GUIDE.neverShare]: "access",
+  [GUIDE.blogSubdomain]: "blog",
+  "google-ga4-find": "google",
+  "google-ga4-create": "google",
+  "google-tag-install": "google",
+  "google-search-console-verify": "google",
+  "google-revoke-access": "google",
+};
+
 /** Тема по адресу страницы, с которой клиент нажал «Нужна помощь». Неизвестный адрес: «С чего начать». */
 export function topicForLocation(pathname: string, search: string): TopicId {
   const p = pathname.replace(/\/+$/, "") || "/";
@@ -431,6 +473,11 @@ export function topicForLocation(pathname: string, search: string): TopicId {
   if (p === "/strategy") return "strategy";
   if (p === "/articles" || p.startsWith("/articles/")) return "articles";
   if (p === "/published" || p === "/health") return "results";
+  if (p === "/plan" || p === "/edit") return "sitework";
+  if (p.startsWith("/guides/")) {
+    const g = p.slice("/guides/".length);
+    return Object.prototype.hasOwnProperty.call(GUIDE_TOPIC, g) ? GUIDE_TOPIC[g] : "start";
+  }
   if (p === "/notifications") return "notify";
   if (p === "/settings" || p === "/login") return "account";
   return "start";
@@ -454,7 +501,9 @@ export function safeFrom(raw: string | null | undefined): { pathname: string; se
 /** Адрес страницы помощи с запоминанием, откуда пришли. На самой странице помощи адрес не вкладывается. */
 export function helpUrl(pathname: string, search = ""): string {
   if (pathname === "/help" || pathname.startsWith("/help/")) return "/help";
-  const from = `${pathname}${search}`;
+  // Запоминаем путь и шаг, остальные параметры отбрасываем: адрес короче и в него не попадает лишнее.
+  const step = new URLSearchParams(search).get("step");
+  const from = `${pathname}${step && /^[a-z]{1,20}$/.test(step) ? `?step=${step}` : ""}`;
   return safeFrom(from) ? `/help?from=${encodeURIComponent(from)}` : "/help";
 }
 

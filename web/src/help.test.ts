@@ -95,13 +95,21 @@ describe("Тема по адресу страницы", () => {
     ["/health", "", "results"],
     ["/notifications", "", "notify"],
     ["/settings", "", "account"],
+    ["/plan", "", "sitework"],
+    ["/edit", "", "sitework"],
+    ["/guides/metrika-install-code", "?counter=1", "metrika"],
+    ["/guides/foreign-account", "", "yandex"],
+    ["/guides/never-share", "", "access"],
+    ["/guides/blog-subdomain", "", "blog"],
+    ["/guides/__proto__", "", "start"],
+    ["/guides/нет-такой", "", "start"],
     ["/неизвестно", "", "start"],
   ])("%s%s -> %s", (path, search, id) => {
     expect(topicForLocation(path, search)).toBe(id);
   });
 
   it("каждая тема из таблицы существует", () => {
-    for (const id of ["start", "connect", "site", "metrika", "webmaster", "google", "access", "brief", "strategy", "articles", "results", "notify", "account"]) {
+    for (const id of ["start", "connect", "sitework", "site", "metrika", "webmaster", "google", "access", "brief", "strategy", "articles", "results", "notify", "account"]) {
       expect(topicById(id), id).not.toBeNull();
     }
   });
@@ -117,6 +125,15 @@ describe("Откуда пришли: только свой адрес", () => {
   it("адрес помощи запоминает страницу и не вкладывается сам в себя", () => {
     expect(helpUrl("/connect", "?step=google")).toBe("/help?from=%2Fconnect%3Fstep%3Dgoogle");
     expect(helpUrl("/help", "?from=%2F")).toBe("/help");
+  });
+  it("длинный адрес с лишними параметрами сокращается до пути и шага", () => {
+    expect(helpUrl("/connect", `?step=metrika&x=${"a".repeat(500)}&code=zzz`)).toBe("/help?from=%2Fconnect%3Fstep%3Dmetrika");
+    expect(helpUrl("/guides/metrika-find-counter", "?counter=123")).toBe("/help?from=%2Fguides%2Fmetrika-find-counter");
+  });
+  it("шаг с переводом строки, пробелом или заглавными в адрес помощи не попадает", () => {
+    expect(helpUrl("/connect", "?step=metrika%0AАккаунт")).toBe("/help?from=%2Fconnect");
+    expect(helpUrl("/connect", "?step=Metrika")).toBe("/help?from=%2Fconnect");
+    expect(helpUrl("/connect", "?step=a%20b")).toBe("/help?from=%2Fconnect");
   });
   it("явная тема важнее адреса, неизвестная тема игнорируется", () => {
     expect(resolveTopic(new URLSearchParams("topic=google&from=/brief")).topic.id).toBe("google");
@@ -162,6 +179,21 @@ describe("Готовое сообщение нам", () => {
     expect(m).not.toContain("abc123");
   });
 
+  it("подставные строки в шаге не попадают в сообщение, «Где я» содержит только путь и безопасный шаг", () => {
+    for (const evil of ["metrika\nАккаунт: x@evil.example", "metrika Подключения: Подключено", "METRIKA", "a".repeat(21), ""]) {
+      const from = safeFrom(`/connect?step=${encodeURIComponent(evil)}`);
+      expect(from).not.toBeNull();
+      const m = buildHelpMessage({ me: me(), skipped: new Set(), topic, from });
+      const whereLine = m.split("\n").find((l) => l.startsWith("Где я:"))!;
+      expect(whereLine).toBe("Где я: Яндекс Метрика (/connect)");
+      expect(m.split("\n").filter((l) => l.startsWith("Аккаунт:"))).toEqual(["Аккаунт: ivan"]);
+      expect(m).not.toContain("evil.example");
+    }
+    // и прямой разбор шага с переводом строки в строке запроса
+    const m2 = buildHelpMessage({ me: me(), skipped: new Set(), topic, from: { pathname: "/connect", search: "?step=metrika%0Ax" } });
+    expect(m2).toContain("Где я: Яндекс Метрика (/connect)");
+  });
+
   it("пропущенный сервис назван пропущенным", () => {
     const m = buildHelpMessage({ me: me(), skipped: new Set(["metrika"]), topic, from });
     expect(m).toMatch(/Яндекс Метрика: Пропущено/);
@@ -183,6 +215,15 @@ describe("«Сейчас у вас»", () => {
     expect(attentionFor(topicById("metrika")!, views).map((v) => v.id)).toEqual(["metrika"]);
     expect(attentionFor(topicById("yandex")!, views).map((v) => v.id)).toEqual(["metrika", "webmaster"]);
     expect(attentionFor(topicById("google")!, views)).toEqual([]);
+  });
+  it("не показывает сервисы темы, которые не подключены, без данных, в процессе или загружаются", () => {
+    const states = ["not_connected", "no_data", "in_progress", "skipped", "loading", "connected"];
+    const views = states.map((state) => ({ id: "metrika", title: "Яндекс Метрика", state, note: "" })) as never;
+    expect(attentionFor(topicById("metrika")!, views)).toEqual([]);
+    expect(attentionFor(topicById("metrika")!, [{ id: "metrika", title: "М", state: "error", note: "" }] as never)).toHaveLength(1);
+  });
+  it("список разрешенных внешних сервисов точный: лишний хост не добавить молча", () => {
+    expect([...HELP_EXTERNAL_HOSTS].sort()).toEqual(["analytics.google.com", "metrika.yandex.ru", "myaccount.google.com", "search.google.com", "webmaster.yandex.ru"]);
   });
   it("следующий шаг: первый незаконченный или общий экран", () => {
     expect(nextConnectUrl("metrika")).toBe("/connect?step=metrika&guided=1");

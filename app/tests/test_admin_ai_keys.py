@@ -156,7 +156,10 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST")}
+              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
+              # калитка выпуска по индексации (Issue #609, решение 146 предв.), раздел «clients»
+              ("/api/admin/clients/{client_id}/index-gate", "GET"),
+              ("/api/admin/clients/{client_id}/index-gate", "PUT")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

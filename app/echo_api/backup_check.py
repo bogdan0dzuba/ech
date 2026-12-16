@@ -15,10 +15,10 @@ import sys
 
 from sqlalchemy import select, text
 
-from echo_api import ai_keys, crypto, wp_credentials
+from echo_api import ai_keys, crypto, repo_access, wp_credentials
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
-from echo_api.models import AuditReport, Connection, PlatformSecret, WpCredential
+from echo_api.models import AuditReport, Connection, PlatformSecret, RepoAccess, WpCredential
 from echo_api.notify import bot as notify_bot
 
 
@@ -26,7 +26,7 @@ def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
     out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0],
-           "wordpress": [0, 0]}
+           "wordpress": [0, 0], "repo_token": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -51,6 +51,8 @@ def check(db) -> dict:
     for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None))):  # решение 76
         probe("wordpress", row.app_password_enc, row.client_id, wp_credentials.PROVIDER,
               wp_credentials._aad_field(row.site_url, row.username))
+    for row in db.scalars(select(RepoAccess).where(RepoAccess.token_enc.is_not(None))):  # решение 131
+        probe("repo_token", row.token_enc, row.client_id, repo_access.PROVIDER, repo_access._aad_field(row.repo))
     for row in db.scalars(select(PlatformSecret)):
         if row.kind == ai_keys.KIND:
             probe("ai_gateway", row.key_enc, ai_keys.AAD_CLIENT, ai_keys.KIND, ai_keys._field(row.id, row.base_url))

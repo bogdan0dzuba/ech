@@ -165,6 +165,10 @@ jobs:
           else
             echo "echo-ctl еще нет"
           fi
+          echo "== доступ сервера к api.github.com (только чтение без токена, сведения, не провал; канал «репозиторий сайта», решение 131)"
+          gh=$(curl -sS -m 15 -o /dev/null -w '%{http_code} %{ssl_verify_result}' https://api.github.com/ 2>&1 | head -c 200)
+          echo "api.github.com: ${gh:-нет ответа}"
+          [[ "$gh" == "200 0" ]] && echo "api.github.com доступен" || echo "ВНИМАНИЕ: api.github.com недоступен или ответ неожиданный: канал «репозиторий сайта» не заработает"
           echo "== версии"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
           exit $fail
           REMOTE

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
@@ -24,7 +24,8 @@ from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, r
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-STARTED = ("publishing", "unknown", "published")  # пост мог выйти или вышел: новый текст не принимается
+# пост мог выйти или вышел, или PR со статьей ждет слияния (awaiting, решение 131): новый текст не принимается
+STARTED = ("publishing", "unknown", "published", "awaiting")
 
 
 def _started(pub) -> bool:
@@ -389,6 +390,33 @@ def resolve_unknown(db: Session, client_id, publication_id, outcome: str, *, use
     return bool(done)
 
 
+def resolve_awaiting(db: Session, client_id, publication_id, outcome: str, *, user_id, role: str, now: datetime,
+                     url: str = "") -> bool:
+    """Человек решил строку awaiting (решение 131): published (страница вышла, нужен https-адрес, версия текста не
+    подтверждена) или failed (не выйдет). Чужие и уже решенные строки не трогаются."""
+    if role not in ("client", "admin"):
+        raise ContentError("решает человек")
+    if outcome == "published":
+        if not re.fullmatch(r"https://[^\s]{4,990}", url or ""):
+            raise ContentError("нужен https-адрес статьи")
+        values = dict(status="published", url=url, published_sha256=None, published_at=now)
+    elif outcome == "failed":
+        values = dict(status="failed")
+    else:
+        raise ContentError("итог: published или failed")
+    lock_client(db, client_id)
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.status == "awaiting")
+        .values(needs_human=False, alert_pending=False, reconcile_after=None, last_reason="human:" + outcome,
+                updated_at=now, **values)
+    ).rowcount
+    if done:
+        audit(db, client_id, "publication_resolved", role=role, user_id=user_id, object_id=publication_id, now=now,
+              outcome=outcome, was="awaiting")
+    return bool(done)
+
+
 def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime) -> bool:
     """Ручной повтор из failed после исправления причины. Сбрасывает площадку строки: подключение могли сменить."""
     if role not in ("client", "admin"):
@@ -400,6 +428,9 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
         .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
                 auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
                 last_reason="human:retry", reconcile_first=Publication.maybe_posted, reconcile_errors=0,
+                # владелец сайта закрыл PR без слияния: повтор человеком идет новым раундом, новой веткой (решение 131)
+                repo_round=case((Publication.last_reason.contains("pr_closed"), Publication.repo_round + 1),
+                                else_=Publication.repo_round),
                 updated_at=now)
     ).rowcount
     if done:

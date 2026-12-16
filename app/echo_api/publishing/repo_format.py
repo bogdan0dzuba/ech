@@ -1,0 +1,230 @@
+"""Формат файла статьи в репозитории сайта клиента (канал «репозиторий сайта», решение 131, docs/SITE-REPO.md, раздел 3).
+
+Настройка хранится в `repo_access.format` (JSON) и проверяется строго: каталог только внутри репозитория и не в служебных
+каталогах, имя файла из короткого списка, адрес статьи на том же хосте, что сайт клиента в кабинете, ключи frontmatter
+из безопасного набора знаков. Файл собирается здесь целиком: frontmatter YAML, каждая строка в двойных кавычках с
+экранированием (заголовок с двоеточием, кавычкой или переводом строки не ломает файл), затем тело.
+Авторов, теги и картинки модуль не выдумывает: в файл идут только поля из таблицы и постоянные поля настройки.
+"""
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
+
+FILES = ("{slug}.md", "{slug}/index.md")  # .mdx до этапа 4 запрещен: тело в MDX компилируется как JSX (Б1)
+# соседние имена: Astro падает на повторе id коллекции, поэтому занят адрес, если есть любое из них
+NEIGHBORS = ("{slug}.md", "{slug}.mdx", "{slug}/index.md", "{slug}/index.mdx")
+GENERATORS = ("astro",)  # этап 2: только Astro .md, где тело статьи не исполняется шаблонизатором (Б1)
+OUR_FIELDS = ("title", "description", "date", "updated", "slug")
+DATE_FORMATS = ("date", "datetime")
+BODIES = ("html",)  # markdown: этап 4 (Hugo по умолчанию вырезает HTML)
+PRE_RE = re.compile(r"(<pre\b.*?</pre>)", re.S | re.I)
+DIR_PART = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,59}$")
+FORBIDDEN_DIRS = frozenset({".github", ".git", "node_modules", ".gitlab", ".circleci"})
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
+MAX_DIR_PARTS = 6
+MAX_STATIC = 10
+MAX_STATIC_STR = 200
+MAX_FILE_BYTES = 1024 * 1024  # больше: статья не уходит (Rejected), такой файл в блоге не нужен
+SLUG_PROBE = "echo-probe-slug"
+
+
+class FormatError(ValueError):
+    """Настройка формата не годится; code для кабинета и админки."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _host(url: str) -> str:
+    parts = urlsplit(url or "")
+    return (parts.hostname or "").lower() if parts.scheme == "https" else ""
+
+
+@dataclass(frozen=True)
+class RepoFormat:
+    dir: str
+    file: str
+    url: str
+    fields: tuple[tuple[str, str], ...]
+    generator: str = "astro"
+    date_format: str = "date"
+    static: tuple[tuple[str, object], ...] = ()
+    body: str = "html"
+
+    # ---------- разбор и проверка ----------
+    @classmethod
+    def parse(cls, raw, site_url: str) -> "RepoFormat":
+        """raw: dict из базы или запроса админа. site_url: адрес сайта клиента в кабинете (https://хост)."""
+        if not isinstance(raw, dict) or set(raw) - {"generator", "dir", "file", "url", "fields", "date_format", "static", "body"}:
+            raise FormatError("format_keys")
+        generator = raw.get("generator")
+        if generator not in GENERATORS:
+            raise FormatError("format_generator")
+        d = raw.get("dir")
+        if not isinstance(d, str):
+            raise FormatError("format_dir")
+        parts = d.strip("/").split("/") if d.strip("/") else []
+        if not 1 <= len(parts) <= MAX_DIR_PARTS or any(not DIR_PART.match(p) or p in ("..", ".") for p in parts) \
+                or any(p.lower() in FORBIDDEN_DIRS for p in parts):
+            raise FormatError("format_dir")
+        file = raw.get("file")
+        if file not in FILES:
+            raise FormatError("format_file")
+        body = raw.get("body", "html")
+        if body not in BODIES:
+            raise FormatError("format_body")
+        date_format = raw.get("date_format", "date")
+        if date_format not in DATE_FORMATS:
+            raise FormatError("format_date")
+        url = raw.get("url")
+        site_host = _host(site_url)
+        if not isinstance(url, str) or not site_host or url.count("{slug}") != 1 or len(url) > 300:
+            raise FormatError("format_url")
+        probe = urlsplit(url.replace("{slug}", SLUG_PROBE))
+        segments = probe.path.split("/")
+        if probe.scheme != "https" or (probe.hostname or "").lower() != site_host or probe.port is not None \
+                or probe.query or probe.fragment or probe.username or SLUG_PROBE not in segments \
+                or "{slug}" in urlsplit(url).netloc or "//" in probe.path:
+            raise FormatError("format_url")
+        fields = raw.get("fields")
+        if not isinstance(fields, dict) or "title" not in fields or set(fields) - set(OUR_FIELDS):
+            raise FormatError("format_fields")
+        keys = list(fields.values())
+        if any(not isinstance(k, str) or not KEY_RE.match(k) for k in keys) or len(set(keys)) != len(keys):
+            raise FormatError("format_fields")
+        static = raw.get("static", {}) or {}
+        if not isinstance(static, dict) or len(static) > MAX_STATIC:
+            raise FormatError("format_static")
+        for k, v in static.items():
+            if not isinstance(k, str) or not KEY_RE.match(k) or k in keys:
+                raise FormatError("format_static")
+            if isinstance(v, bool) or (isinstance(v, int) and abs(v) < 10 ** 12):
+                continue
+            if not isinstance(v, str) or len(v) > MAX_STATIC_STR or _bad_chars(v):
+                raise FormatError("format_static")
+        return cls(dir="/".join(parts), file=file, url=url, fields=tuple((k, fields[k]) for k in OUR_FIELDS if k in fields), generator=generator,
+                   date_format=date_format, static=tuple(sorted(static.items())), body=body)
+
+    def to_json(self) -> dict:
+        return {"generator": self.generator, "dir": self.dir, "file": self.file, "url": self.url, "fields": dict(self.fields),
+                "date_format": self.date_format, "static": dict(self.static), "body": self.body}
+
+    # ---------- адреса ----------
+    def path(self, slug: str) -> str:
+        return "%s/%s" % (self.dir, self.file.replace("{slug}", slug))
+
+    def neighbors(self, slug: str) -> tuple[str, ...]:
+        """Путь статьи первым, затем соседние имена того же id коллекции."""
+        own = self.path(slug)
+        rest = ["%s/%s" % (self.dir, n.replace("{slug}", slug)) for n in NEIGHBORS]
+        return (own,) + tuple(p for p in rest if p != own)
+
+    def page_url(self, slug: str) -> str:
+        return self.url.replace("{slug}", slug)
+
+    # ---------- файл ----------
+    def render(self, *, slug: str, title: str, description: str, when: datetime, html: str) -> bytes:
+        """Файл статьи. Ошибка (FormatError) до любого запроса к репозиторию, если файл получился бы испорченным."""
+        if _bad_chars(title) or _bad_chars(description):
+            raise FormatError("bad_text")
+        moment = when.astimezone(UTC)
+        stamp = moment.date().isoformat() if self.date_format == "date" else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        values = {"title": title.strip(), "description": description.strip(), "date": stamp, "updated": stamp,
+                  "slug": slug}
+        lines = ["---"]
+        for ours, key in self.fields:
+            if ours == "description" and not values["description"]:
+                continue  # пустое описание не пишем: «нет данных», а не пустая строка в разметке сайта
+            lines.append("%s: %s" % (key, _yaml_str(values[ours])))
+        for key, value in self.static:
+            lines.append("%s: %s" % (key, _yaml_scalar(value)))
+        lines.append("---")
+        body = inert_body(html)
+        data = ("\n".join(lines) + "\n\n" + body + "\n").encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise FormatError("too_big")
+        return data
+
+
+    def read_back(self, data: bytes) -> tuple[str, str]:
+        """Заголовок и тело из файла статьи, как он слит в ветку сайта (владелец мог поправить их в PR). Разбор только
+        того, что пишет render, и простых правок: строка `ключ: значение` в двойных или одинарных кавычках или без них.
+        Не разобралось: пустые строки (живая проверка идет по адресу и тому, что удалось прочитать)."""
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "", ""
+        text = text.replace("\r\n", "\n").lstrip("\ufeff")
+        if not text.startswith("---\n"):
+            return "", text
+        end = text.find("\n---", 3)
+        if end < 0:
+            return "", ""
+        head, body = text[4:end], text[end + 4:]
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+        key = dict(self.fields).get("title", "title")
+        title = ""
+        for line in head.split("\n"):
+            name, sep, value = line.partition(":")
+            if sep and name.strip() == key:
+                title = _yaml_read(value.strip())
+                break
+        return title, body
+
+
+def _yaml_read(value: str) -> str:
+    """Обратное к _yaml_str для простых случаев. Непонятное (многострочное, ссылки YAML): пусто."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        out, i, inner = [], 0, value[1:-1]
+        escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t", "/": "/"}
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\":
+                if i + 1 >= len(inner) or inner[i + 1] not in escapes:
+                    return ""
+                out.append(escapes[inner[i + 1]])
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if not value or value[0] in "|>&*!{[#":
+        return ""
+    return value.split(" #", 1)[0].strip()
+
+
+def inert_body(html: str) -> str:
+    """HTML тела без пустых строк: в CommonMark HTML-блок кончается на пустой строке, и дальше текст снова разбирался бы
+    как markdown. Пустая строка внутри <pre> становится сущностью перевода строки (текст кода не меняется)."""
+    text = html.replace("\r\n", "\n").replace("\r", "\n")
+    out = []
+    for i, part in enumerate(PRE_RE.split(text)):
+        if i % 2:  # содержимое <pre>
+            out.append(re.sub(r"\n(?=[ \t]*\n)", "&#10;", part))
+        else:
+            out.append(re.sub(r"\n[ \t]*(?=\n)", "", part))
+    return "".join(out).strip("\n")
+
+
+def _bad_chars(value: str) -> bool:
+    """Управляющие знаки, кроме перевода строки и табуляции (их экранирует _yaml_str), в заголовке не нужны."""
+    return any((ord(ch) < 32 and ch not in "\n\t") or 0x7F <= ord(ch) < 0xA0 or ch in "\u2028\u2029\ufeff"
+               for ch in value)  # 0x85 (NEL) входит в 0x7F-0x9F: YAML считает его переводом строки
+
+
+def _yaml_str(value: str) -> str:
+    """Строка YAML в двойных кавычках: обратная косая, кавычка, перевод строки и табуляция экранируются."""
+    out = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    return '"%s"' % out
+
+
+def _yaml_scalar(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    return _yaml_str(str(value))

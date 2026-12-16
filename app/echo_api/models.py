@@ -1792,3 +1792,46 @@ class ServicePackage(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     closed_at: Mapped[datetime | None] = _ts(nullable=True)
     closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class IndexGate(Base):
+    """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
+
+    Сигнал команде, а не остановка: публикатор эту таблицу не читает, паузу ставит человек существующей паузой клиента
+    (решение 35). enabled выключено по умолчанию (нет строки = выключено). min_share (проценты) и min_pages: пороги
+    клиента, NULL = значения по умолчанию (echo_api.index_gate). state, sample, in_search, no_data: итог последнего
+    расчета (open, closed, insufficient). closed_since: с какого расчета калитка закрыта; переживает insufficient
+    (пропали данные не значит «открылась»). alert_pending: оповещение команде о закрытии или открытии еще не принято
+    Telegram (снимается только после подтвержденной отправки, как у публикатора, решение 95)."""
+
+    __tablename__ = "index_gate"
+    __table_args__ = (
+        CheckConstraint("min_share IS NULL OR min_share BETWEEN 1 AND 100", name="ck_index_gate_share"),
+        CheckConstraint("min_pages IS NULL OR min_pages BETWEEN 5 AND 100", name="ck_index_gate_pages"),
+        CheckConstraint("state IS NULL OR state IN ('open', 'closed', 'insufficient')", name="ck_index_gate_state"),
+        CheckConstraint("alert_kind IS NULL OR alert_kind IN ('closed', 'reopened')", name="ck_index_gate_alert_kind"),
+        CheckConstraint("alert_pending IS FALSE OR alert_kind IS NOT NULL", name="ck_index_gate_alert"),
+        CheckConstraint("state IS NULL OR state <> 'closed' OR closed_since IS NOT NULL", name="ck_index_gate_closed"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    min_share: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    min_pages: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    state: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)  # код причины insufficient
+    sample: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    in_search: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    no_data: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    evaluated_at: Mapped[datetime | None] = _ts(nullable=True)
+    closed_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    alert_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    alert_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+    # числа расчета, на котором калитка закрылась или открылась: их пишет оповещение, а не последний расчет
+    alert_sample: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    alert_in_search: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    alert_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_index_gate_updated_by"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)

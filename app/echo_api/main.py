@@ -12,7 +12,9 @@ from echo_api import (
     admin_ai_probe_routes,
     admin_audit_routes,
     admin_baseline_routes,
+    admin_index_gate_routes,
     admin_leads_routes,
+    admin_publication_routes,
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
@@ -153,12 +155,14 @@ app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
+app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
+app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
 # (решение 102, Issue #438): список блогов берется из базы

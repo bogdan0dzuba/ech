@@ -9,7 +9,7 @@
 ech-content возвращается к отметке на диске, снятие запрета снова не требует импорта.
 
 Revision ID: 0060
-Revises: 0054
+Revises: 0055
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0060'
-down_revision: Union[str, Sequence[str], None] = '0054'
+down_revision: Union[str, Sequence[str], None] = '0055'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

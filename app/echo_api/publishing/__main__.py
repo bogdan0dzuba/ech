@@ -26,6 +26,13 @@ ECHO_IMPORT_COMMIT_TIME, время коммита ech-content) после по�
 ech-content решает, импортировать ли вершину. Без переменной отметки нет (ручной запуск, проба).
 `import-mark ext`: строка отметки для echo-ctl content-ext-prepare: `content-ext=<sha> ct=<время> missing=<N> rc=<0|3>`
 или `content-ext=нет`.
+
+Очередь «Ждет решения» (Issue #621, решение 150, attention.py) без админки: `attention` печатает счетчики и
+строки очереди (только id, канал, статус, признаки и код причины, без адресов, названий и текстов: вывод идет в
+журнал Actions публичного репозитория); `decide КЛИЕНТ ПУБЛИКАЦИЯ published|not_published|failed [--confirm]` (адрес
+для published одной строкой из stdin, чтобы его не было в аргументах и журнале) и `retry КЛИЕНТ ПУБЛИКАЦИЯ
+[--confirm]`. Коды: 0 решено, 2 неверные аргументы, 3 решение отклонено (код в stderr). В журнал клиента решение
+пишется с ролью admin без человека (команду запускает координатор через Actions).
 """
 import argparse
 import os
@@ -39,7 +46,7 @@ from sqlalchemy import func, select
 from echo_api.database import session_factory
 from echo_api.models import IndexnowSubmission, Publication
 
-from . import restore_guard
+from . import attention, restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, telegram_notifier, utcnow
@@ -74,6 +81,66 @@ def status() -> int:
         stuck = db.scalar(select(func.count()).select_from(IndexnowSubmission).where(
             IndexnowSubmission.status == "reserved", IndexnowSubmission.reserved_at < utcnow() - timedelta(hours=1)))
         print("indexnow_reserved_over_1h %d" % stuck)
+        for name, n in attention.counts(db).items():
+            print("attention_%s %d" % (name, n))
+    return 0
+
+
+def _reason_code(reason: str) -> str:
+    """Код причины без подробностей адаптера (там бывают адреса): до первого двоеточия или пробела."""
+    code = (reason or "").split(":", 1)[0].split(" ", 1)[0]
+    return code[:60] or "-"
+
+
+def attention_cmd() -> int:
+    now = utcnow()
+    with session_factory()() as db:
+        cnt = attention.counts(db)
+        pubs = attention.publications(db)
+        arts = attention.articles(db)
+    for name, n in cnt.items():
+        print("attention_%s %d" % (name, n))
+    for p in pubs:
+        age = "-"  # вывод только ASCII: echo-ctl пропускает в публичный журнал только белый список знаков
+        if p["updated_at"]:
+            age = "%d" % max(0, (now - datetime.fromisoformat(p["updated_at"])).total_seconds() // 3600)
+        print("publication %s client %s channel %s status %s needs_human %s maybe_posted %s reason %s age_h %s actions %s"
+              % (p["id"], p["client_id"], p["channel"], p["status"], "yes" if p["needs_human"] else "no",
+                 "yes" if p["maybe_posted"] else "no", _reason_code(p["reason"]), age, ",".join(p["actions"])))
+    for a in arts:
+        print("article %s client %s status %s comment %s" % (a["id"], a["client_id"], a["status"],
+                                                            "yes" if a["comment"].strip() else "no"))
+    return 0
+
+
+def decide_cmd(argv, kind: str) -> int:
+    import uuid
+
+    ap = argparse.ArgumentParser(prog="python -m echo_api.publishing " + kind)
+    ap.add_argument("client", type=uuid.UUID)
+    ap.add_argument("publication", type=uuid.UUID)
+    if kind == "decide":
+        ap.add_argument("outcome", choices=("published", "not_published", "failed"))
+    ap.add_argument("--confirm", action="store_true", help="площадка проверена человеком: повтор не создаст дубль")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+    url = ""
+    if kind == "decide" and args.outcome == "published":
+        url = sys.stdin.readline().strip()
+    try:
+        with session_factory()() as db, db.begin():
+            if kind == "decide":
+                status = attention.decide(db, args.client, args.publication, args.outcome, user_id=None, role="admin",
+                                          now=utcnow(), url=url, confirmed=args.confirm)
+            else:
+                status = attention.retry(db, args.client, args.publication, user_id=None, role="admin", now=utcnow(),
+                                         confirmed=args.confirm)
+    except attention.DecisionError as e:
+        print("%s: %s" % (kind, e.code), file=sys.stderr)
+        return 3
+    print("%s %s status %s" % (kind, args.publication, status))
     return 0
 
 
@@ -270,7 +337,12 @@ def main(argv=None) -> int:
         return import_release_cmd(argv[1:])
     if argv and argv[0] == "import-mark":
         return import_mark_cmd(argv[1:])
-    print("python -m echo_api.publishing status|run|import|import-release|import-mark|restore-hold", file=sys.stderr)
+    if argv == ["attention"]:
+        return attention_cmd()
+    if argv and argv[0] in ("decide", "retry"):
+        return decide_cmd(argv[1:], argv[0])
+    print("python -m echo_api.publishing status|run|import|import-release|import-mark|restore-hold|attention|decide|retry",
+          file=sys.stderr)
     return 2
 
 

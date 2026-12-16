@@ -62,7 +62,8 @@ CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, точка только как [.], без повторов {n}: mawk
-# на раннере их во вложенных группах не разбирает). Новый выключатель
+# на раннере их во вложенных группах не разбирает). Адреса (ECHO_BLOG_IP, ECHO_DNS_RESOLVERS: запись A клиентов и проверка
+# владения доменом) и версия согласия (ECHO_CONSENT_VERSION, юридическое) в перечень не входят: только root-код с приемками. Новый выключатель
 # ECHO_* добавляется сюда в том же PR, что и сам флаг (решение 160). Тот же перечень буква в букву: ops/redact-status.sh
 # (фильтр журнала) и варианты public_name в .github/workflows/launch-api.yml; сверяет ops/test-echo-ctl-set-public.sh.
 # ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST (логины) и ECHO_SUPERADMIN_YANDEX_LOGIN сюда не входят: у них свои правила ниже.
@@ -72,9 +73,6 @@ EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
 ECHO_AI_PROBE_MODE off
 ECHO_BLOG_CNAME on|off
-ECHO_BLOG_IP (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])
-ECHO_CONSENT_VERSION 20[0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])
-ECHO_DNS_RESOLVERS (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?(,(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?
 ECHO_EMAIL_LOGIN on|off
 ECHO_GOOGLE_SCOPES gsc|gsc,ga4
 ECHO_INDEXNOW 1|0
@@ -82,7 +80,8 @@ ECHO_SITE_AUTO_PLAN on|off
 ECHO_WM_QUERIES 1|0
 ECHO_YANDEX_ARTICLE_SEARCH on|off'
 # END PUBLIC_SWITCHES
-switch_rule() { awk -v n="$1" '$1 == n { print $2; f = 1 } END { exit !f }' <<< "$PUBLIC_SWITCHES"; }   # правило имени или код 1
+# Имя только ^ECHO_[A-Z0-9_]+$ и передается в awk через окружение: awk -v раскрывает \137 и подобное (приемка «сломай» PR 714, С1).
+switch_rule() { [[ "$1" =~ ^ECHO_[A-Z0-9_]+$ ]] || return 1; SW_NAME=$1 awk '$1 == ENVIRON["SW_NAME"] { print $2; f = 1 } END { exit !f }' <<< "$PUBLIC_SWITCHES"; }   # правило имени или код 1
 switch_value_ok() { local re; re=$(switch_rule "$1") || return 1; [[ "$2" =~ ^($re)$ ]]; }
 
 install -d -m 0750 -o root -g root "$LOGDIR"
@@ -722,6 +721,7 @@ case "$cmd" in
   set-public)
     [[ $# -eq 2 ]] || die "нужно имя настройки"
     name=$2
+    [[ "$name" =~ ^ECHO_[A-Z0-9_]+$ ]] || die "имя не из белого списка"
     IFS= read -r value || true
     case "$name" in
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
@@ -731,7 +731,8 @@ case "$cmd" in
          switch_value_ok "$name" "$value" || die "$name: допустимо только ^($rule)\$" ;;
     esac
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
-    { [[ -f $ETC/api-public.env ]] && grep -v "^$name=" "$ETC/api-public.env" || true; printf '%s=%s\n' "$name" "$value"; } > "$tmp"
+    if [[ -f $ETC/api-public.env ]]; then rc=0; grep -v "^$name=" "$ETC/api-public.env" > "$tmp" || rc=$?; (( rc <= 1 )) || die "set-public: не прочитан api-public.env (grep $rc), файл не изменен"; fi
+    printf '%s=%s\n' "$name" "$value" >> "$tmp"
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
     # значение не печатаем: список допуска содержит логины (Issue 180)
     if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi
@@ -740,10 +741,11 @@ case "$cmd" in
     # Снять выключатель из перечня: строка уходит из api-public.env, служба берет значение по умолчанию из кода.
     [[ $# -eq 2 ]] || die "нужно имя настройки"
     name=$2
-    switch_rule "$name" >/dev/null || die "снимать можно только выключатели из перечня PUBLIC_SWITCHES"
+    [[ "$name" =~ ^ECHO_[A-Z0-9_]+$ ]] && switch_rule "$name" >/dev/null || die "снимать можно только выключатели из перечня PUBLIC_SWITCHES"
     [[ -f $ETC/api-public.env ]] || { log "unset-public: $name не задан"; exit 0; }
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
-    { grep -v "^$name=" "$ETC/api-public.env" || true; } > "$tmp"
+    rc=0; grep -v "^$name=" "$ETC/api-public.env" > "$tmp" || rc=$?
+    (( rc <= 1 )) || die "unset-public: не прочитан api-public.env (grep $rc), файл не изменен"
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
     log "unset-public: $name снят"
     echo "служба API увидит изменение после перезапуска (start-api), таймеры при следующем запуске" ;;

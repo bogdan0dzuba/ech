@@ -113,11 +113,11 @@ printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out" || fail "status без строки: $out"
 
 # 7. Issue 636: каждый выключатель перечня ставится допустимым значением, показывается в status и снимается unset-public
-declare -A good=( [ECHO_ADMIN_INVITE_MAIL]=on [ECHO_AI_PROBE_MODE]=off [ECHO_BLOG_CNAME]=on [ECHO_BLOG_IP]=203.0.113.7
-  [ECHO_CONSENT_VERSION]=2026-12-20 [ECHO_DNS_RESOLVERS]='1.1.1.1,8.8.8.8' [ECHO_EMAIL_LOGIN]=off [ECHO_GOOGLE_SCOPES]=gsc
+declare -A good=( [ECHO_ADMIN_INVITE_MAIL]=on [ECHO_AI_PROBE_MODE]=off [ECHO_BLOG_CNAME]=on
+  [ECHO_EMAIL_LOGIN]=off [ECHO_GOOGLE_SCOPES]=gsc
   [ECHO_INDEXNOW]=1 [ECHO_SITE_AUTO_PLAN]=off [ECHO_WM_QUERIES]=1 [ECHO_YANDEX_ARTICLE_SEARCH]=on )
-declare -A bad=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live' [ECHO_BLOG_CNAME]='1' [ECHO_BLOG_IP]='256.1.1.1'
-  [ECHO_CONSENT_VERSION]='2026-13-01' [ECHO_DNS_RESOLVERS]='1.1.1.1,8.8.8.8,9.9.9.9,1.0.0.1,8.8.4.4' [ECHO_EMAIL_LOGIN]='OFF'
+declare -A bad=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live' [ECHO_BLOG_CNAME]='1'
+  [ECHO_EMAIL_LOGIN]='OFF'
   [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_INDEXNOW]='on' [ECHO_SITE_AUTO_PLAN]='no' [ECHO_WM_QUERIES]='on' [ECHO_YANDEX_ARTICLE_SEARCH]='1' )
 names=$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES")
 [[ "$(sort <<< "$names")" == "$(printf '%s\n' "${!good[@]}" | sort)" ]] || fail "тест не покрывает перечень: $names"
@@ -158,6 +158,23 @@ rm -f "$F"; unsetpub ECHO_BLOG_CNAME >/dev/null || fail "unset-public без ф�
 for n in 'ECHO_BLOG_CNAME.*' 'ECHO_BLOG_CNAM' 'echo_blog_cname' 'ECHO_BLOG_CNAME_X' 'on|off'; do
   setpub "$n" on >/dev/null && fail "set-public принял имя «$n»"
 done
+
+# С1 приемки PR 714: имя с экранированием (awk -v раскрывает \137 и \x5f в «_»), шаблоном или вне ECHO_[A-Z0-9_] отвергается,
+# файл не меняется; set-public и unset-public не стирают чужие строки
+printf 'ECHO_SUPERADMIN_YANDEX_LOGIN=fakeowner\nECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a\nECHO_BLOG_CNAME=off\n' > "$F"; before=$(cat "$F")
+for n in 'ECHO\137BLOG_CNAME' 'ECHO\x5fBLOG_CNAME' 'ECHO_BLOG\137CNAME' 'ECHO_BLOG_CNAME\' 'ECHO_BLOG_[C]NAME' 'ECHO_BLOG_CNAME$' 'ECHO_BLOG_IP' 'ECHO_DNS_RESOLVERS' 'ECHO_CONSENT_VERSION' 'ECHO_AUDIT_CONSENT_VERSION'; do
+  setpub "$n" on >/dev/null && fail "set-public принял имя «$n»"
+  [[ "$(cat "$F")" == "$before" ]] || fail "set-public «$n» изменил файл: $(cat "$F")"
+  unsetpub "$n" >/dev/null && fail "unset-public принял имя «$n»"
+  [[ "$(cat "$F")" == "$before" ]] || fail "unset-public «$n» изменил файл: $(cat "$F")"
+done
+switch_rule 'ECHO\137BLOG_CNAME' >/dev/null && fail "switch_rule опознал экранированное имя"
+# сбой чтения файла (grep код 2) фатален: файл не заменяется
+mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 2\n' > "$T/bin/grep"; chmod +x "$T/bin/grep"
+if PATH="$T/bin:$PATH" setpub ECHO_BLOG_CNAME on >/dev/null; then fail "set-public прошел при сбое grep"; fi
+[[ "$(cat "$F")" == "$before" ]] || fail "set-public при сбое grep изменил файл"
+if PATH="$T/bin:$PATH" unsetpub ECHO_BLOG_CNAME >/dev/null; then fail "unset-public прошел при сбое grep"; fi
+[[ "$(cat "$F")" == "$before" ]] || fail "unset-public при сбое grep изменил файл"
 
 # 8. один перечень: echo-ctl, redact-status.sh (буква в букву) и варианты public_name в launch-api.yml
 blk() { sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^# END PUBLIC_SWITCHES$/p' "$1"; }

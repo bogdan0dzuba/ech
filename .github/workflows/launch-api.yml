@@ -22,16 +22,12 @@ on:
       public_name:
         description: 'set-public, unset-public: ECHO_SIGNUP или выключатель из перечня PUBLIC_SWITCHES (ops/echo-ctl; логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_BLOG_IP, ECHO_CONSENT_VERSION, ECHO_DNS_RESOLVERS, ECHO_EMAIL_LOGIN, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_SITE_AUTO_PLAN, ECHO_WM_QUERIES, ECHO_YANDEX_ARTICLE_SEARCH]
+        options: [ECHO_SIGNUP, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_EMAIL_LOGIN, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_SITE_AUTO_PLAN, ECHO_WM_QUERIES, ECHO_YANDEX_ARTICLE_SEARCH]
         required: false
       public_value:
         description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW и ECHO_WM_QUERIES 1 или 0; ECHO_AI_PROBE_MODE только off; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
         options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', '1', '0']
-        required: false
-      public_text:
-        description: 'set-public только для ECHO_BLOG_IP (IPv4), ECHO_DNS_RESOLVERS (до 4 IPv4 через запятую) и ECHO_CONSENT_VERSION (ГГГГ-ММ-ДД): только цифры, точки, запятые и дефисы; значение видно в публичном журнале'
-        type: string
         required: false
 
 permissions:
@@ -54,7 +50,6 @@ jobs:
       PUBLIC_NAME: ${{ inputs.public_name }}
       RESTORED_DB: ${{ inputs.restored_db }}
       PUBLIC_VALUE: ${{ inputs.public_value }}
-      PUBLIC_TEXT: ${{ inputs.public_text }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,13 +110,11 @@ jobs:
             token-health-run) ssh $SSH_OPTS echo "$ctl token-health-run" ;;
             set-public)
               # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root.
-              # Здесь только грубый отбор формы, точное правило значения проверяет echo-ctl по перечню PUBLIC_SWITCHES (Issue 636).
+              # Имя и значение выбираются из списков; точное правило значения проверяет echo-ctl по перечню PUBLIC_SWITCHES (Issue 636).
               case "$PUBLIC_NAME" in
                 ECHO_SIGNUP) [[ "$PUBLIC_VALUE" == allowlist || "$PUBLIC_VALUE" == closed ]] || { echo "::error::ECHO_SIGNUP: только allowlist или closed"; exit 1; } ;;
-                ECHO_BLOG_IP|ECHO_DNS_RESOLVERS|ECHO_CONSENT_VERSION)
-                  [[ "$PUBLIC_TEXT" =~ ^[0-9.,-]{1,80}$ ]] || { echo "::error::$PUBLIC_NAME: значение в public_text (цифры, точки, запятые, дефисы)"; exit 1; }
-                  PUBLIC_VALUE=$PUBLIC_TEXT ;;
-                ECHO_*) [[ -z "$PUBLIC_TEXT" ]] || { echo "::error::$PUBLIC_NAME: значение выбирается в public_value, public_text оставьте пустым"; exit 1; } ;;
+                ECHO_SUPERADMIN_YANDEX_LOGIN|ECHO_SIGNUP_ALLOWLIST) echo "::error::$PUBLIC_NAME через workflow не задается"; exit 1 ;;
+                ECHO_*) [[ "$PUBLIC_NAME" =~ ^ECHO_[A-Z0-9_]+$ ]] || { echo "::error::имя выключателя: только ECHO_[A-Z0-9_]"; exit 1; } ;;
                 *) echo "::error::через workflow задаются только ECHO_SIGNUP и выключатели из перечня; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
               esac
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;

@@ -146,6 +146,12 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
     except ApiError as e:
         if e.code != "bad_response":
             raise
+    if robots_free is not None:
+        try:
+            # границы каталога: иначе record отказал бы всему прогону из-за одного числа
+            robots_free = sh._number(robots_free, True, 0, 10**12)
+        except sh.MetricError:
+            robots_free = None
     if robots_free is not None and values[0] is not None and robots_free > values[0]:
         robots_free = None  # без роботов больше, чем всех: ответ противоречив, этого числа не показываем
         log.info("метрика: визитов без роботов больше всех визитов, число отброшено")

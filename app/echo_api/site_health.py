@@ -78,8 +78,8 @@ SOURCES = {
             # визиты без роботов и с ними: фильтр роботов Метрики (Issue #606, B5.26) по справочнику, живая проверка на
             # счетчике Лиды решает, нужна ли вторая строка; None = Метрика не приняла фильтр или не дала число
             ("visits_no_robots", "Визиты на сайт без роботов (все источники трафика)", "шт.", True, 0, 10**12),
-            ("visits", "Визиты на сайт с роботами (все источники трафика)", "шт.", True, 0, 10**12),
-            # заявки: достижения целей, которые клиент отметил заявками (Issue #603, B14.7, решение 137 предв.)
+            ("visits", "Все визиты на сайт без фильтра роботов (все источники трафика)", "шт.", True, 0, 10**12),
+            # заявки: достижения целей, которые клиент отметил заявками (Issue #603, B14.7, решение 138 предв.)
             ("leads", "Заявки (достижения целей, отмеченных заявками)", "шт.", True, 0, 10**12),
             # служебный отпечаток набора целей, по которому посчитаны заявки (lead_goals.fingerprint): в ответ не идет
             ("leads_set", "Набор целей-заявок (служебный)", "", True, 0, 2**32),
@@ -126,7 +126,7 @@ SOURCES = {
 }
 # показатели, которые в ответ кабинета не идут (служебные), и прежние ключи, которые читаются, но не показываются
 INTERNAL_METRICS = {"goals": frozenset({"leads_set"})}
-LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма достижений ВСЕХ целей до решения 137: это не заявки
+LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма достижений ВСЕХ целей до решения 138: это не заявки
 LEADS_NOT_CHOSEN = "Цели заявок не выбраны"
 LEADS_NO_DATA = ("Нет данных по выбранным целям. Если вы недавно меняли цели, число появится после ближайшего сбора; "
                  "если цель удалили в Метрике, выберите цели заново в «Настройках»")
@@ -579,7 +579,9 @@ def goals_for_capture(site: Site, data: dict) -> dict:
     """Числа источника goals для исходного среза (решение 85): без прежнего goal_reaches и без заявок, которых кабинет
     не показывает (цели не выбраны или число посчитано по другому набору). Заявки вместе с отпечатком набора целей
     остаются, чтобы «до» и «после» сравнивались только при том же наборе."""
-    stored = {k: v for k, v in (data or {}).items() if k not in LEGACY_METRICS["goals"]}
+    if not isinstance(data, dict):
+        return data  # непонятное содержимое не разбираем: add_item откажет с кодом, а не упадет срез целиком
+    stored = {k: v for k, v in data.items() if k not in LEGACY_METRICS["goals"]}
     shown, _ = _lead_numbers(site, stored)
     if shown.get("leads") is None:
         shown.pop("leads_set", None)
@@ -628,6 +630,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     if row.subject != subject_of(key, site):
         return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
     try:
+        if not isinstance(row.data or {}, dict):
+            raise MetricError("unknown_key")  # не словарь (ручная правка, старый код): «нет данных», не сбой страницы
         stored = {k: v for k, v in (row.data or {}).items() if k not in LEGACY_METRICS.get(key, ())}
         data = _clean(key, stored)
         _check_row(spec, row)

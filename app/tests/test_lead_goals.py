@@ -1,4 +1,4 @@
-"""Цели Метрики как заявки (Issue #603, B14.7, решение 137 предв.): выбор клиента, сброс при смене счетчика, показ."""
+"""Цели Метрики как заявки (Issue #603, B14.7, решение 138 предв.): выбор клиента, сброс при смене счетчика, показ."""
 import threading
 from datetime import timedelta
 
@@ -268,7 +268,7 @@ def test_collect_during_choice_change_cannot_leave_old_leads_visible(db, gw, web
 
 
 def test_not_chosen_text_and_legacy_goal_reaches_row(db, web, world):
-    """Строка старого вида (сумма всех целей, до решения 137) читается без ошибки, но суммой не показывается."""
+    """Строка старого вида (сумма всех целей, до решения 138) читается без ошибки, но суммой не показывается."""
     cid = setup_client(db, web, world)
     site = site_of(db, cid)
     got = now()
@@ -387,3 +387,28 @@ def test_choose_locks_the_site_row_before_writing(web, db, world):
     locks = [i for i, st in enumerate(seen) if "FROM site " in st and "FOR UPDATE" in st]
     writes = [i for i, st in enumerate(seen) if st.lstrip().upper().startswith("UPDATE SITE ")]
     assert locks and writes and locks[0] < writes[0]  # строка сайта заблокирована до записи выбора
+
+
+@pytest.mark.parametrize("bad", [-1, 12.5, 10**13])
+def test_robot_free_number_out_of_bounds_is_dropped_and_the_rest_is_written(db, gw, web, world, bad):
+    cid = setup_client(db, web, world, goals=(1,))
+    assert choose(web, "555", [1]).status_code == 200
+    world.counters[555]["human"] = bad
+    assert collect(gw, world, cid) == "ok"  # плохое число без роботов не губит визиты и заявки прогона
+    data = row(db, cid).data
+    assert data["visits_no_robots"] is None and data["visits"] == 300 and data["leads"] == 1
+
+
+@pytest.mark.parametrize("junk", [[1, 2], "abc", 5])
+def test_non_dict_data_of_a_goals_row_is_unreadable_not_a_crash(db, web, world, junk):
+    cid = setup_client(db, web, world)
+    got = now()
+    db.execute(sh.SiteMetric.__table__.insert().values(
+        client_id=cid, source="goals", subject="555", status="ok", data=junk,
+        period_from=got - timedelta(days=31), period_to=got - timedelta(days=4), fetched_at=got, attempted_at=got))
+    db.commit()
+    assert view(db, cid)["status"] == "error" and view(db, cid)["reason"] == "data_unreadable"
+    assert web.get("/api/site/health").status_code == 200
+    assert sh.goals_for_capture(site_of(db, cid), junk) == junk  # срез откажет кодом в add_item, а не упадет
+    line = next(ln for ln in "\n".join(numbers_summary.run()).splitlines() if "metrika/goals" in ln)
+    assert "robots=-" in line  # сводка не падает на одном источнике

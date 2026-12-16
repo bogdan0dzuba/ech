@@ -295,7 +295,7 @@ class Site(Base):
     # Google (Issue #332, миграция 0040): выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4
     gsc_site_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     ga4_property_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    # цели Метрики, которые клиент считает заявками (Issue #603, решение 137 предв., миграция 0050): номера целей и
+    # цели Метрики, которые клиент считает заявками (Issue #603, решение 138 предв., миграция 0051): номера целей и
     # счетчик, для которого выбор сделан. Выбор действует, только пока lead_goals_counter = metrika_counter_id;
     # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
     lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)

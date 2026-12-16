@@ -129,6 +129,7 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
         # признаки без значений (решение 110): отличаются ли визиты без роботов от визитов с роботами (живая проверка
         # фильтра роботов, Issue #606) и что с заявками (Issue #603): число есть, цели не выбраны или нет данных
         stored = (row.data if row is not None else None) or {}
+        stored = stored if isinstance(stored, dict) else {}
         with_robots, without = stored.get("visits"), stored.get("visits_no_robots")
         out["robots"] = ("-" if with_robots is None or without is None
                          else "differ" if with_robots != without else "same")

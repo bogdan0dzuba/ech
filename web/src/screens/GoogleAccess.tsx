@@ -533,7 +533,9 @@ export function GoogleStep({
   const partial = googlePartialText(g, offers);
   const grants = googleGrants(g);
   // GA4 не подключен и выбирать нечего: прямо говорим, что делать (ничего или создать по шагам). Нет данных о проверке ресурсов: новый создавать не советуем.
-  const gaSkippable = connected && data !== null && reach.ga4 && grants.ga4 === true && savedGa === null && gaSplit.pickable.length === 0;
+  // Блок только когда есть шаг GA4 под выбором (googleNeeds: missing, unchecked), совет «создайте» только при missing: при сбое, «не выдано» и ресурсе другого проекта их нет, новый ресурс разрезал бы статистику.
+  const gaNeed = data !== null ? googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 : null;
+  const gaSkippable = connected && data !== null && reach.ga4 && grants.ga4 === true && savedGa === null && gaNeed !== null;
   const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
   const canConnect = me.google_available === true;
 
@@ -629,7 +631,7 @@ export function GoogleStep({
           />
           {gaSkippable && (
             <p className="small" data-ga4-skip>
-              {gaUnchecked
+              {gaNeed === "unchecked"
                 ? "GA4 пока не подключен. Он по желанию: если счетчик посещаемости Google вам не нужен, ничего делать не надо."
                 : "GA4 пока не подключен. Он по желанию: если счетчик посещаемости Google вам не нужен, ничего делать не надо. Если нужен, создайте ресурс по шагам ниже и поставьте тег на сайт."}
             </p>

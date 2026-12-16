@@ -109,7 +109,7 @@ describe("мастер подключений: шаг Google", () => {
     await show({ ...base, google_available: true, connections: [...base.connections, google], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }, "/connect");
     const card = document.querySelector('[data-service="google"]') as HTMLElement;
     expect(card.dataset.state).toBe("connected");
-    expect(within(card).getByText("Подключено частично")).toBeTruthy();
+    expect(within(card).getByText("Подключено частично").className).toContain("st-partial"); // свой класс: на телефоне метку не прячем, как у st-connected
     expect(within(card).queryByText("Подключено", { exact: true })).toBeNull();
     expect(card.querySelector(".cx-ico.ok")).toBeNull(); // зеленой галочки нет
     expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию)");

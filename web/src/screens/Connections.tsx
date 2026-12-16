@@ -376,7 +376,7 @@ function ServiceRow({
   }
 
   return (
-    <li className={`cx-row${open ? " is-open" : ""}`} data-service={row.id} data-state={state}>
+    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : ""}`} data-service={row.id} data-state={state}>
       {icon}
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
@@ -386,7 +386,7 @@ function ServiceRow({
           {row.note}
         </p>
       )}
-      <span className={`badge ${row.badge.tone ?? ""} st-${state}`}>{row.badge.label}</span>
+      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state}`}>{row.badge.label}</span>
       <span className="cx-act">
         {action}
         {onRetry && (

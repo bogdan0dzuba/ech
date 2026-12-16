@@ -459,7 +459,6 @@ def test_unreadable_merged_title_never_publishes_on_foreign_page(db, case):
     env.run(minutes=31)
     p = row(db, aid)
     assert p.status == "awaiting" and p.published_at is None
-    assert all(title for _, title, _ in [(None, t, None) for t in ["x"]])
 
 
 def test_follow_never_checks_page_without_title(db):
@@ -557,6 +556,9 @@ def test_awaiting_counts_toward_daily_limit(db):
     env = Env(db, gh)
     for _ in range(3):
         env.run(minutes=1)
+        # сам статус awaiting держит место, а не только отметка «пост мог выйти»
+        db.execute(text("UPDATE publication SET maybe_posted = false WHERE status = 'awaiting'"))
+        db.commit()
     assert len(gh.prs) == 2
 
 
@@ -610,6 +612,8 @@ def test_awaiting_counts_as_site_changed_for_baseline(db):
     new_article(db, cid)
     assert not sb.site_changed(db, cid)
     Env(db, gh).run()
+    db.execute(text("UPDATE publication SET maybe_posted = false WHERE status = 'awaiting'"))  # сам статус
+    db.commit()
     assert sb.site_changed(db, cid)
 
 

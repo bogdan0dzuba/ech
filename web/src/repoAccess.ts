@@ -9,6 +9,9 @@ export const GITHUB_TOKEN_URL = "https://github.com/settings/personal-access-tok
 export const EXPIRY_WARN_DAYS = 14;
 
 // consent-text:begin (хеш этого блока закреплен в app/tests/test_repo_routes.py: правка текста требует новой CONSENT_VERSION)
+/** Версия текста ниже: кабинет отправляет ее, а не ту, что отдал сервер (сервер сверяет с CONSENT_VERSION в app/echo_api/repo_access.py). */
+export const CONSENT_VERSION = "2026-12-16.3";
+
 /**
  * Риски до выдачи токена (SITE-REPO.md, раздел 2): показываются над галочкой согласия. Изменили текст: поднимите
  * CONSENT_VERSION в app/echo_api/repo_access.py и хеш в app/tests/test_repo_routes.py, иначе открытые вкладки сохранят
@@ -72,9 +75,9 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
 }
 
 /** Состояние статьи для клиента на карточке: PR открыт, слит или «вышла с правками». null: ничего особенного. */
-export function articleSiteNote(state: { kind: string; merged?: boolean; note?: string } | null | undefined): string | null {
+export function articleSiteNote(state: { kind: string; merged?: boolean | null; note?: string } | null | undefined): string | null {
   if (!state) return null;
-  if (state.kind === "awaiting") return state.merged ? "Слито, ждем выкладку сайта" : "Ждет слияния в вашем репозитории";
+  if (state.kind === "awaiting") return state.merged === true ? "Слито, ждем выкладку сайта" : state.merged === false ? "Ждет слияния в вашем репозитории" : "Состояние запроса на слияние нам неизвестно: проверьте его в репозитории";
   if (state.kind === "published_note") {
     return state.note === "owner_edited"
       ? "Вышла с правками владельца сайта: это не та версия, которую вы согласовали"

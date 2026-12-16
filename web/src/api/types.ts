@@ -534,7 +534,7 @@ export interface ArticleSummary {
    */
   publish_target?: PublishTarget | null;
   /**
-   * Состояние строки сайта канала «репозиторий сайта» (решение 131). awaiting: PR открыт (merged false) или слит, ждем выкладку
+   * Состояние строки сайта канала «репозиторий сайта» (решение 131). awaiting: PR открыт (merged false), слит (merged true) или состояние неизвестно (merged null: причина строки о PR не говорит), ждем выкладку
    * сайта (merged true); pr_url null, если доступ отключен (нет данных). published_note: статья вышла не согласованной версией
    * (owner_edited: владелец сайта поправил текст в PR, version_unchecked: версию нечем сравнить). Нет поля или null: ничего
    * особенного.
@@ -542,7 +542,7 @@ export interface ArticleSummary {
   site_state?: ArticleSiteState | null;
 }
 export type ArticleSiteState =
-  | { kind: "awaiting"; merged: boolean; pr_url: string | null }
+  | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;

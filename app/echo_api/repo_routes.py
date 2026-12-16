@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
+from echo_api import service_hold
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 
@@ -50,6 +51,9 @@ def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
 def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
                checker: ra.Checker = Depends(ra.get_checker)):
     """Проверить доступ чтением и сохранить. Непроверенный доступ не сохраняется, прежний остается как был."""
+    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # заявка на удаление, закрытый клиент (#627)
+        db.rollback()
+        return _error("service_hold", 409)
     try:
         ra.connect(db, checker, cur.client.id, cur.user.id, body.repo, body.token, consent=body.consent,
                    consent_version=body.consent_version)

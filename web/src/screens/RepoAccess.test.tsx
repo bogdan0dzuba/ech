@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type RepoAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { CONSENT_LABEL, CONSENT_RISKS } from "../repoAccess";
+import { CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION } from "../repoAccess";
 import { RepoAccess } from "./RepoAccess";
 
 // Доступ к репозиторию сайта в кабинете (решение 131, Issue #589, этап 3): токен не хранится на экране, согласие обязательно,
@@ -21,7 +21,7 @@ const owner: Me = {
   site: { url: "https://a.ru", engine: "static", metrika_counter_id: null, webmaster_host_id: null },
 };
 const member: Me = { ...owner, membership_role: "member" };
-const VERSION = "2026-12-16";
+const VERSION = CONSENT_VERSION;
 const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: VERSION };
 const noFormat: Access = { ...none, status: "no_format", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z", checked_at: "2026-12-14T10:00:00Z" };
 const active: Access = { ...noFormat, status: "active", format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
@@ -99,15 +99,37 @@ describe("доступ к репозиторию сайта", () => {
     expect(screen.queryByText(TOKEN)).toBeNull();
   });
 
-  it("устаревший текст согласия: просит обновить, согласие снимается, состояние перечитывается", async () => {
+  it("страница со старым текстом: сервер ждет другую версию, сохранять нельзя, есть «Обновить страницу»", async () => {
+    const save = vi.fn();
+    await show(owner, { saveRepoAccess: save, getRepoAccess: vi.fn().mockResolvedValue({ ...none, consent_version: "2099-01-01" }) });
+    expect(await screen.findByText(/Текст согласия обновился, а эта страница открыта со старым/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Обновить страницу" })).toBeTruthy();
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("версия согласия берется из текста сборки, а не из ответа сервера", async () => {
+    const save = vi.fn().mockResolvedValue(noFormat);
+    // сервер отдал ту же версию, что в сборке: уходит версия сборки
+    await show(owner, { saveRepoAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].consent_version).toBe(CONSENT_VERSION);
+  });
+
+  it("устаревший текст согласия (409): согласие снимается, форма заменена кнопкой «Обновить страницу»", async () => {
     const save = vi.fn().mockRejectedValue(new ApiRequestError("consent_outdated", 409));
     const { api } = await show(owner, { saveRepoAccess: save });
     await fill();
     await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
     await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
-    expect(await screen.findByText(/Текст согласия обновился/)).toBeTruthy();
-    expect((screen.getByLabelText(CONSENT_LABEL) as HTMLInputElement).checked).toBe(false);
-    await waitFor(() => expect(api.getRepoAccess).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText(/Текст согласия обновился/)).length).toBeGreaterThan(0);
+    expect(await screen.findByRole("button", { name: "Обновить страницу" })).toBeTruthy();
+    expect(screen.queryByLabelText(CONSENT_LABEL)).toBeNull();
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+    expect(api.getRepoAccess).toHaveBeenCalledTimes(1); // повторное чтение не должно подменить версию под старым текстом
   });
 
   it("повторное нажатие во время проверки не отправляет запрос дважды", async () => {
@@ -227,5 +249,26 @@ describe("доступ к репозиторию сайта", () => {
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...none, reason: "site_changed" }) });
     expect(await screen.findByText(/Адрес сайта в кабинете изменился, старый доступ удален/)).toBeTruthy();
     expect(screen.getByLabelText("Токен")).toBeTruthy();
+  });
+});
+
+describe("RepoAccess в шагах WordPress и блога (hideWhenNone)", () => {
+  it("сбой чтения: у того, у кого репозитория не было, красной плашки нет", async () => {
+    const getRepoAccess = vi.fn().mockRejectedValue(new ApiRequestError("unexpected", 500));
+    const { view } = await show(owner, { getRepoAccess }, true);
+    const container = view.container;
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalled());
+    expect(container.textContent).not.toMatch(/репозитор/i);
+  });
+});
+
+describe("проверка при отказе записи", () => {
+  it("репозиторий читается, но запись не подтверждена: так и сказано, а не просто «доступ читается»", async () => {
+    const forbidden: Access = { ...none, status: "needs_action", reason: "forbidden", repo: "acme/site", token_mask: "…abcd" };
+    const check = vi.fn().mockResolvedValue({ ...forbidden, problem: null });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(forbidden), checkRepoAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText(/запись не подтверждена/)).toBeTruthy();
+    expect(screen.queryByText("Проверили: доступ читается.")).toBeNull();
   });
 });

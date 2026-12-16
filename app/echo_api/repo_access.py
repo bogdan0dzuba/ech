@@ -30,7 +30,7 @@ from echo_api.publishing.repo_format import FormatError, RepoFormat
 PROVIDER = "github"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16.2"
+CONSENT_VERSION = "2026-12-16.3"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -302,10 +302,15 @@ def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
 
 def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | None:
     """Стереть доступ у нас. Возвращает токен до стирания (для отзыва в GitHub) или None. Нечитаемый токен стирается."""
+    return _revoke(db, client_id, user_id, reason)[1]
+
+
+def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None]:
+    """(был ли доступ, токен). «Был ли» решается под блокировкой строки: два отключения подряд дают одно «был»."""
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
-        return None
+        return False, None
     try:
         token = _decrypt(row)
     except crypto.KeyUnavailable:
@@ -316,16 +321,13 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
     _erase(db, row, reason)
     _audit(db, client_id, user_id, "repo.disconnect", reason=reason)
     db.commit()
-    return token
+    return True, token
 
 
 def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     """Отключение клиентом: стереть у нас, затем отозвать токен в GitHub (необратимо, GitHub уведомит
     владельца токена)."""
-    row = get(db, client_id)
-    had = row is not None and row.status != "revoked"
-    db.rollback()
-    token = revoke(db, client_id, user_id)
+    had, token = _revoke(db, client_id, user_id, "client")
     if not had:
         return {"disconnected": False, "remote_revoked": False}
     remote = False

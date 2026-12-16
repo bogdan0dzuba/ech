@@ -598,12 +598,92 @@ def test_site_target_for_static_site_without_access_asks_for_repository(web, db,
     assert web.get("/api/articles").json()[0]["publish_target"]["ready"] is True
 
 
+# ---- приемка 736: состояния PR, остановка, повторное отключение, пробелы проверки -----------------------------
+
+@pytest.mark.parametrize("reason,merged", [
+    ("awaiting_merge", False),
+    ("merged_waiting_live", True), ("merged_not_live_48h", True), ("pr_files_foreign", True),
+    # причина не говорит, слит ли PR: «неизвестно», а не «открыт» (PR мог быть слит после 7 суток ожидания)
+    ("pr_open_7d", None), ("pr_open_14d", None), ("restore_awaiting", None), ("awaiting_no_access_7d", None),
+    ("follow_failing: network", None), ("", None),
+])
+def test_pr_merged_flag_follows_only_reasons_that_know_it(web, db, remote, reason, merged):
+    owner_with_site(web)
+    connect(web)
+    _article_with_pub(db, "awaiting", reason)
+    assert web.get("/api/articles").json()[0]["site_state"]["merged"] is merged
+
+
+def test_save_is_refused_under_full_service_hold(web, db, remote):
+    owner_with_site(web)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    r = connect(web)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    assert remote.gh.calls == [] and saved_nothing(db)
+
+
+def test_second_disconnect_does_not_claim_a_failed_revoke(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    assert web.delete(URL, headers=H).json() == {"remote_revoked": True}
+    r = web.delete(URL, headers=H)  # доступа уже нет: не «отзыв не подтвержден»
+    assert (r.status_code, r.json()) == (409, {"error": "not_connected"})
+    assert len(remote.revoked) == 1
+
+
+def test_disconnect_decides_whether_access_existed_under_the_lock(db):
+    """Два отключения подряд: «был доступ» только у первого (иначе второе вернуло бы remote_revoked False)."""
+    from echo_api.models import Client
+
+    cid = db.scalar(select(Client.id))
+    assert repo_access._revoke(db, cid, None, "client") == (False, None)
+
+
+def test_check_updates_token_expiry_and_writes_audit(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    unlimit(db)
+    remote.gh.expiration = "2027-06-01 12:00:00 UTC"
+    j = web.post(URL + "/check", headers=H).json()
+    assert j["expires_at"].startswith("2027-06-01")
+    logs = db.scalars(select(AuditLog).where(AuditLog.action == "repo.check")).all()
+    assert len(logs) == 1 and logs[0].detail.get("problem") is None
+
+
+def test_check_without_encryption_key_is_our_failure_not_reconnect(web, db, remote, monkeypatch):
+    owner_with_site(web)
+    connect(web)
+    unlimit(db)
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    r = web.post(URL + "/check", headers=H)
+    assert r.status_code == 503 and r.json().get("error") != "reconnect_needed"
+    assert row(db).status == "active"
+
+
+def test_check_busy_slots_do_not_call_github(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    unlimit(db)
+    calls = len(remote.gh.calls)
+    taken = [repo_access._SLOTS.acquire(blocking=False) for _ in range(repo_access.MAX_PARALLEL)]
+    try:
+        r = web.post(URL + "/check", headers=H)
+    finally:
+        for ok in taken:
+            if ok:
+                repo_access._SLOTS.release()
+    assert (r.status_code, r.json()) == (503, {"error": "busy"})
+    assert len(remote.gh.calls) == calls
+
+
 # ---- текст согласия привязан к версии (приемка 736, Ж5) -----------------------------------------------------------
 
 # Хеш текста согласия (блок consent-text в web/src/repoAccess.ts) по версии. Правка текста без новой версии роняет тест:
 # открытые вкладки иначе сохранили бы согласие со старым текстом. Новая версия: добавьте строку, старые не удаляйте.
 CONSENT_TEXT_SHA = {
     "2026-12-16.2": "9cac4492e4cc1b1ce3b869408ce904a4c7ef57f01a67e41575d000ab12ba1d6d",
+    "2026-12-16.3": "df24720458acf00055e01f1360ed6e135a1461fe5d9ba7828d6c5a2a2efab68a",
 }
 
 
@@ -618,4 +698,7 @@ def test_consent_text_is_pinned_to_its_version():
     m = re.search(r"// consent-text:begin.*?\n(.*?)// consent-text:end", src.read_text(encoding="utf-8"), re.S)
     assert m, "в repoAccess.ts нет блока consent-text"
     digest = hashlib.sha256(m.group(1).encode()).hexdigest()
+    # кабинет отправляет версию из этого же блока, а не ту, что отдал сервер (приемка 736, Б1)
+    sent = re.search(r'export const CONSENT_VERSION = "([^"]+)"', m.group(1))
+    assert sent and sent.group(1) == repo_access.CONSENT_VERSION, "версия в repoAccess.ts и на сервере разные"
     assert CONSENT_TEXT_SHA.get(repo_access.CONSENT_VERSION) == digest, "текст согласия изменен: поднимите версию"

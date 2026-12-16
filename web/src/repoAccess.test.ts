@@ -101,3 +101,14 @@ describe("текст согласия называет то, что мы дел�
     expect(DISCONNECT_NOTE).toMatch(/письмо/);
   });
 });
+
+describe("состояние запроса на слияние: неизвестное не выдается за «открыт» (приемка 736, Б2)", () => {
+  it("false: ждет слияния; true: слито; null: неизвестно, проверьте в репозитории", async () => {
+    const { articleSiteNote } = await import("./repoAccess");
+    expect(articleSiteNote({ kind: "awaiting", merged: false })).toMatch(/Ждет слияния/);
+    expect(articleSiteNote({ kind: "awaiting", merged: true })).toMatch(/Слито/);
+    const unknown = articleSiteNote({ kind: "awaiting", merged: null })!;
+    expect(unknown).toMatch(/неизвестно/);
+    expect(unknown).not.toMatch(/Ждет слияния/);
+  });
+});

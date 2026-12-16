@@ -190,6 +190,19 @@ def _status(art: Article, site: Publication | None) -> str:
     return "approved"
 
 
+# Причины строки awaiting, по которым состояние PR известно точно. Остальные (pr_open_7d: после слияния публикатор
+# при needs_human оставляет прежнюю причину; restore_awaiting, awaiting_no_access, follow_failing: …) состояния PR
+# не говорят: merged null, «неизвестно».
+_PR_MERGED = frozenset({"merged_waiting_live", "merged_not_live_48h", "pr_files_foreign"})
+_PR_OPEN = frozenset({"awaiting_merge"})
+
+
+def _pr_merged(reason: str | None) -> bool | None:
+    if reason in _PR_MERGED:
+        return True
+    return False if reason in _PR_OPEN else None
+
+
 def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     """Что клиенту сказать о строке сайта канала «репозиторий сайта» (решение 131, SITE-REPO.md, раздел 5).
 
@@ -204,7 +217,7 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
         # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет
         same = bool(repo) and (site.target or "").startswith("repo:github:%s/" % repo.lower())
         url = "https://github.com/%s/pull/%s" % (repo, number) if same and number else None
-        return {"kind": "awaiting", "merged": site.last_reason.startswith("merged"), "pr_url": url}
+        return {"kind": "awaiting", "merged": _pr_merged(site.last_reason), "pr_url": url}
     if site.status == "published" and site.last_reason in ("owner_edited", "version_unchecked"):
         return {"kind": "published_note", "note": site.last_reason}
     return None

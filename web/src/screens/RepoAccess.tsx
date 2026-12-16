@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type RepoAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { repoErrorText, repoReasonText } from "../errors";
-import { CONSENT_LABEL, CONSENT_RISKS, DISCONNECT_NOTE, expiryNote, GITHUB_TOKEN_URL, REMOTE_MANUAL, REMOTE_OK } from "../repoAccess";
+import { CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION, DISCONNECT_NOTE, expiryNote, GITHUB_TOKEN_URL, REMOTE_MANUAL, REMOTE_OK } from "../repoAccess";
 import { isOwner } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
@@ -37,6 +37,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [note, setNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [outdated, setOutdated] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -57,13 +58,15 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
 
   const data = load.status === "ready" ? load.data : null;
   const has = data !== null && data.status !== "none";
+  // Страница открыта со старым текстом согласия (сервер ждет другую версию): сохранять с ним нельзя, нужна свежая страница
+  const stale = outdated || (data !== null && data.consent_version !== CONSENT_VERSION);
   if (hideWhenNone && data !== null && !has) return null;
-  if (hideWhenNone && data === null && load.status === "loading") return null;
+  if (hideWhenNone && data === null) return null; // загрузка и сбой чтения: у кого репозитория не было, плашку не показываем
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!data) return;
-    const input = { repo: repo.trim(), token: token.trim(), consent, consent_version: data.consent_version };
+    if (!data || stale) return;
+    const input = { repo: repo.trim(), token: token.trim(), consent, consent_version: CONSENT_VERSION };
     setToken(""); // стираем сразу: и при успехе, и при ошибке
     setBusy(true);
     setError(null);
@@ -80,8 +83,8 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       if (!alive.current) return;
       setError(repoErrorText(err));
       if (err instanceof ApiRequestError && err.code === "consent_outdated") {
-        setConsent(false); // согласие относилось к старому тексту
-        fetchState();
+        setConsent(false); // согласие относилось к старому тексту: повторять с этой страницы нельзя, только обновить ее
+        setOutdated(true);
       }
     } finally {
       if (alive.current) setBusy(false);
@@ -99,7 +102,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       const { problem: p, ...rest } = r;
       setLoad({ status: "ready", data: rest });
       if (p) setProblem(repoReasonText(p));
-      else setNote("Проверили: доступ читается.");
+      else setNote(rest.status === "needs_action" && rest.reason === "forbidden" ? "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи." : "Проверили: доступ читается.");
     } catch (err) {
       if (alive.current) setError(repoErrorText(err));
     } finally {
@@ -125,7 +128,8 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   }
 
   const expiry = data && has ? expiryNote(data.expires_at) : null;
-  const showForm = owner && data !== null && (formOpen || !has) && !confirm;
+  const showForm = owner && data !== null && (formOpen || !has) && !confirm && !stale;
+  const showStale = owner && data !== null && (formOpen || !has) && !confirm && stale;
 
   return (
     <section className="card stack" aria-labelledby="repo-h">
@@ -185,6 +189,15 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {error && <Banner kind="crit">{error}</Banner>}
 
           {!owner && <p className="small muted">Доступ к репозиторию меняет только владелец проекта.</p>}
+
+          {showStale && (
+            <Banner kind="warn">
+              Текст согласия обновился, а эта страница открыта со старым. Обновите страницу, прочитайте новый текст и сохраните токен заново.{" "}
+              <button className="btn sm" type="button" onClick={() => window.location.reload()}>
+                Обновить страницу
+              </button>
+            </Banner>
+          )}
 
           {owner && has && !confirm && (
             <div className="row">

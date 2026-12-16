@@ -3,11 +3,11 @@
 Только расширяющая: две новые таблицы, существующие не меняются; прежний код (откат релиза) их не читает и не пишет.
 Откат (downgrade) удаляет обе таблицы: числа пересоберутся сборщиком Метрики из ее истории.
 
-Номер 0056 назначен координатором 16.12.2026; родитель 0055 (калитка выпуска, PR #678); голова одна
+Номер 0062 назначен координатором 16.12.2026 (был 0056); родитель 0061 (запросы Вебмастера, PR #699); голова одна
 (docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0056
-Revises: 0055
+Revision ID: 0062
+Revises: 0061
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -15,8 +15,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0056'
-down_revision: Union[str, Sequence[str], None] = '0055'
+revision: str = '0062'
+down_revision: Union[str, Sequence[str], None] = '0061'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

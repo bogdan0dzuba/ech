@@ -12,19 +12,20 @@
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
 | Telegram | бот выходит из групп и каналов, чаты отвязываются, сводки отменяются | {left, failed, private}, none |
 
-Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов. Повторный вызов (исполнение, раздел 5.2,
-шаг 1, если флаг включили уже после одобрения) не затирает прежний итог словом none: стертый токен второй раз не
-отзовешь, и акт должен показать первый итог.
+Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
+Повторный вызов (команда revoke до сухого прогона) не затирает прежний итог словом none: стертый токен второй раз
+не отзовешь, и акт должен показать первый итог; итоги Telegram складываются. Доступ, подключенный после отзыва,
+находит live_access, и исполнение без нового отзыва отказывает.
 """
 import logging
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import connections, crypto, repo_access
 from echo_api import wp_credentials as wpc
-from echo_api.models import AuditLog, DeletionRequest, NotifyChat, now
+from echo_api.models import AuditLog, Connection, DeletionRequest, NotifyChat, RepoAccess, WpCredential, now
 from echo_api.notify import bot as notify_bot
 from echo_api.notify import link as notify_link
 from echo_api.telegram_publisher import OK
@@ -155,18 +156,43 @@ def _telegram(db: Session, client_id, gw: Gateways):
 
 
 def _merge(old: dict | None, new: dict) -> dict:
-    """Новый итог, но none не затирает прежний итог отзыва того же доступа."""
+    """Новый итог, но none не затирает прежний итог отзыва того же доступа; итоги Telegram складываются."""
     merged = dict(old or {})
     for key, value in new.items():
-        if value != NONE or key not in merged:
+        prev = merged.get(key)
+        if isinstance(value, dict) and isinstance(prev, dict):
+            merged[key] = {k: prev.get(k, 0) + value.get(k, 0) for k in sorted(set(prev) | set(value))}
+        elif value != NONE or key not in merged:
             merged[key] = value
     return merged
 
 
+def _save(db: Session, request_id, key: str, value) -> None:
+    """Итог одного вида пишется сразу после его шага: сбой на следующем виде не теряет уже сделанное (приемка PR 680,
+    С2: стертый у нас токен Яндекса второй раз не найдешь, и пометка «клиент отзывает сам» пропала бы)."""
+    req = db.scalar(select(DeletionRequest).where(DeletionRequest.id == request_id).with_for_update())
+    req.revoke_state = _merge(req.revoke_state, {key: value})
+    db.commit()
+
+
+def live_access(db: Session, client_id) -> list:
+    """Виды доступа клиента, которые сейчас действуют у нас (подключены после прошлого отзыва или отзыва не было).
+    Исполнение с таким доступом отказывает: строку стерло бы у нас, а у внешнего сервиса доступ остался бы."""
+    out = []
+    for kind, model, column, gone in (("connection", Connection, Connection.status, "revoked"),
+                                      ("wordpress", WpCredential, WpCredential.status, "revoked"),
+                                      ("repo", RepoAccess, RepoAccess.status, "revoked"),
+                                      ("telegram", NotifyChat, NotifyChat.status, "unlinked")):
+        if db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, column != gone)):
+            out.append(kind)
+    return out
+
+
 def revoke_all(db: Session, request_id, gw: Gateways | None = None, at: datetime | None = None) -> dict:
     """Отозвать все внешние доступы клиента заявки и записать итог в заявку. Заявка должна быть approved.
-    Каждый доступ стирается своей транзакцией до внешнего вызова (внешний сервис не держит блокировки базы).
-    KeyUnavailable (нет ключа шифрования) поднимается наружу до любого стирания этого доступа."""
+    Каждый доступ стирается своей транзакцией до внешнего вызова (внешний сервис не держит блокировки базы), итог
+    вида пишется сразу после него. KeyUnavailable (нет ключа шифрования) поднимается наружу до стирания этого доступа;
+    revoked_at ставится, только когда прошли все виды."""
     gw = gw or Gateways()
     req = db.get(DeletionRequest, request_id)
     if req is None or req.status != "approved" or req.client_id is None:
@@ -174,21 +200,24 @@ def revoke_all(db: Session, request_id, gw: Gateways | None = None, at: datetime
         raise ValueError("revoke: заявка не одобрена или клиента нет")
     client_id = req.client_id
     db.rollback()
-    state = {"google": _google(db, client_id, gw), "yandex": _yandex(db, client_id),
-             "wordpress": _wordpress(db, client_id, gw), "repo": _repo(db, client_id, gw),
-             "telegram": _telegram(db, client_id, gw)}
+    steps = (("google", lambda: _google(db, client_id, gw)), ("yandex", lambda: _yandex(db, client_id)),
+             ("wordpress", lambda: _wordpress(db, client_id, gw)), ("repo", lambda: _repo(db, client_id, gw)),
+             ("telegram", lambda: _telegram(db, client_id, gw)))
+    state = {}
+    for key, step in steps:
+        state[key] = step()
+        _save(db, request_id, key, state[key])
     req = db.scalar(select(DeletionRequest).where(DeletionRequest.id == request_id).with_for_update())
-    req.revoke_state = _merge(req.revoke_state, state)
-    req.revoked_at = req.revoked_at or at or now()
+    req.revoked_at = at or now()
     db.add(AuditLog(client_id=client_id, actor_user_id=None, actor_role="system", action="deletion.revoke",
                     object_id=str(request_id), detail={k: (v if isinstance(v, str) else "chats")
                                                        for k, v in state.items()}))
     db.commit()
-    log.info("deletion revoke %s: %s", request_id, {k: v for k, v in state.items()})
+    log.info("deletion revoke %s: %s", request_id, state)
     return dict(req.revoke_state)
 
 
-def needs_retry(state: dict | None) -> bool:
-    """Нужен ли отзыв перед исполнением: только если его еще не было (флаг исполнения включили после одобрения).
-    Повтор неудач бессмысленен: токены у нас уже стерты, чаты отвязаны; неудачи видны в акте и на экране заявки."""
-    return not state
+def needs_retry(req: DeletionRequest) -> bool:
+    """Нужен ли отзыв перед исполнением: полного отзыва еще не было (флаг включили после одобрения или отзыв сорвался
+    на середине). Действующий доступ, подключенный после отзыва, проверяет live_access."""
+    return req.revoked_at is None

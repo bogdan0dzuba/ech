@@ -49,7 +49,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access
 from echo_api.database import Base
-from echo_api.deletion_revoke import Gateways, needs_retry, revoke_all
+from echo_api.deletion_revoke import Gateways, live_access, needs_retry, revoke_all
 from echo_api.deletion_rules import (
     DELETE,
     DELETE_ORDER,
@@ -151,11 +151,16 @@ class People:
     identities: list = field(default_factory=list)
 
 
-def people(db: Session, client_id) -> People:
-    """Человек удаляется целиком, только если он обычный клиент (не админ) и не состоит в других клиентах."""
+def people(db: Session, client_id, lock: bool = False) -> People:
+    """Человек удаляется целиком, только если он обычный клиент (не админ) и не состоит в других клиентах.
+    lock (исполнение): строки людей под FOR UPDATE до подсчета других членств. Вступление в другого клиента ждет эту
+    блокировку (внешний ключ на app_user), поэтому человек, вступивший в другого клиента, не удалится каскадом
+    вместе с новым членством (приемка PR 680, С3): либо он виден подсчету, либо ждет конца исполнения."""
     out = People()
     members = db.scalars(select(Membership.user_id).where(Membership.client_id == client_id)
                          .order_by(Membership.user_id)).all()
+    if lock and members:
+        db.execute(select(AppUser.id).where(AppUser.id.in_(members)).order_by(AppUser.id).with_for_update())
     for uid in members:
         user = db.get(AppUser, uid)
         others = db.scalar(select(func.count()).select_from(Membership).where(
@@ -181,7 +186,9 @@ def _table(name: str):
     return Base.metadata.tables[name]
 
 
-_AUDIT_MATCH = "(object_id = :cid OR detail->>'client_id' = :cid)"
+# записи журнала платформы о клиенте; у записей ввода оплат (payment.*) подробности остаются: в них нет ПДн (id клиента,
+# флаги), а деньги хранятся по сроку группы И и след ввода не должен терять связь с заглушкой (приемка PR 680, С5)
+_AUDIT_MATCH = "(object_id = :cid OR detail->>'client_id' = :cid) AND action NOT LIKE 'payment.%'"
 
 
 def _platform_rows(db: Session, client_id) -> int:
@@ -245,7 +252,8 @@ def dry_run(db: Session, client_ref: str, at: datetime | None = None, save: bool
         raise DeleteError("already_deleted", "клиент уже заглушка")
     plan = {"schema": 1, "request_id": str(req.id), "client_ref": client_ref, "made_at": _iso(at),
             "counts": counts(db, req), "window": dict(zip(("start", "last_day"), map(_iso, window(req)))),
-            "revoked": bool(req.revoke_state), "execution_enabled": execution_enabled()}
+            "revoked": req.revoked_at is not None, "live_access": live_access(db, req.client_id),
+            "execution_enabled": execution_enabled()}
     db.rollback()
     if save:
         path = _private_dir(_plans_dir()) / ("%s.json" % req.id)
@@ -382,9 +390,11 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
 
     req = approved_request(db, client_ref)
     timing = check_window(req, at, overdue)
-    if needs_retry(req.revoke_state):  # отзыв меняет строки клиента: он идет до сухого прогона, отдельной командой
+    live = live_access(db, req.client_id)
+    if needs_retry(req) or live:  # отзыв меняет строки клиента: он идет до сухого прогона, отдельной командой
         db.rollback()
-        raise DeleteError("revoke_required", "сначала revoke (одобрение было при выключенном флаге), затем dry-run")
+        raise DeleteError("revoke_required", "сначала revoke, затем dry-run (полного отзыва не было%s)" % (
+            "" if not live else "; действующий доступ: " + ", ".join(live)))
     plan = load_plan(req, at)
     request_id = req.id
 
@@ -395,7 +405,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
         db.rollback()
         raise DeleteError("already_deleted", "клиент уже заглушка")
     cid = client.id
-    ppl = people(db, cid)
+    ppl = people(db, cid, lock=True)
     now_counts = counts(db, req, ppl)
     if _stable(now_counts) != _stable(plan["counts"]):
         db.rollback()

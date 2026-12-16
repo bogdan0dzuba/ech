@@ -208,7 +208,7 @@ def test_dry_run_counts_only_and_changes_nothing(db, world, tmp_path):
     t = plan["counts"]["tables"]
     assert t["site"] == 1 and t["brief"] == 1 and t["audit_log"] == 1 and t["support_session"] == 1
     assert t["membership"] == 2 and t["app_user"] == 1 and t["consent"] == 1 and t["access_grant"] == 1
-    assert t["brief_export"] == 2 and t["platform_audit_log"] == 3 and t["deletion_request"] == 2
+    assert t["brief_export"] == 2 and t["platform_audit_log"] == 2 and t["deletion_request"] == 2
     assert t["finance.client_payment"] == 1 and t["finance.fin_counterparty_rule"] == 1
     assert plan["counts"]["people"] == {"delete": 1, "membership_only": 1}
     text = json.dumps(plan, ensure_ascii=False) + (tmp_path / "plans" / ("%s.json" % world["req"])).read_text()
@@ -255,8 +255,10 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert db.scalar(select(BriefExport.path).where(BriefExport.client_id == b)) == "content/sosed/brief-public.md"
     pal = db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id)).all()
     kept = [r for r in pal if r.detail and r.action != "deletion.executed"]
-    assert len(kept) == 2 and all(r.object_id == str(b) or r.detail.get("client_id") == str(b) for r in kept)
-    assert len([r for r in pal if r.detail == {}]) == 3  # три записи о клиенте A: подробности стерты
+    # у соседа все цело; у A подробности остались только у ввода оплаты (ПДн нет, деньги хранятся)
+    assert sorted((r.action, r.object_id == str(b) or r.detail.get("client_id") == str(b)) for r in kept) == [
+        ("payment.create", False), ("payment.create", True), ("support.start", True)]
+    assert sorted(r.action for r in pal if r.detail == {}) == ["client.slug", "support.start"]  # подробности A стерты
     executed = [r for r in pal if r.action == "deletion.executed"]
     assert len(executed) == 1 and executed[0].object_id == str(a)
     assert executed[0].detail == {"request_id": str(world["req"])}
@@ -473,3 +475,60 @@ def test_stub_status_cannot_be_changed_by_finance(boss, db):
     db.expire_all()
     assert db.get(Client, c.id).status == "deleted"
 
+
+
+# ------------------------------------------------------------------ отзыв: повтор и сбой (приемка PR 680, С1, С2)
+
+
+def _google(db, cid, uid, token):
+    db.add(Connection(client_id=cid, provider="google", provider_uid=uid, status="active",
+                      refresh_token_enc=crypto.encrypt(token, cid, "google", "refresh")))
+    db.commit()
+
+
+def test_access_connected_after_revoke_blocks_apply_until_revoked_again(db, world):
+    cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=2))
+    _google(db, world["a"], "g2", "g-new-refresh")  # клиент подключил Google снова за окно
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    assert e.value.code == "revoke_required" and "connection" in str(e.value)
+    google = FakeGoogle()
+    state = cd.revoke(db, world["ref"], gw=Gateways(google=google, telegram=FakeTelegram()), at=AT - timedelta(hours=1))
+    assert google.revoked == ["g-new-refresh"] and state["google"] == "revoked"
+    assert state["yandex"] == "erased_client_must_revoke"  # первый итог не затерт словом none
+    with pytest.raises(cd.DeleteError) as e:  # отзыв изменил журнал клиента: старый план не годится
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    assert e.value.code == "plan_mismatch"
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=4))
+    out = cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    act = json.loads(decrypt(world, next(f for f in world["acts"].iterdir() if f.name.endswith(".json.age"))))
+    assert out["residual"] == {} and act["revoke"]["google"] == "revoked"
+
+
+def test_partial_revoke_failure_keeps_done_kinds(db, world, monkeypatch):
+    from echo_api import deletion_revoke as rv
+
+    _google(db, world["a"], "g1", "g-refresh")
+    google = FakeGoogle()
+
+    def boom(*a, **kw):
+        raise crypto.KeyUnavailable("нет ключа")
+
+    real = rv._wordpress
+    monkeypatch.setattr(rv, "_wordpress", boom)
+    with pytest.raises(crypto.KeyUnavailable):
+        cd.revoke(db, world["ref"], gw=Gateways(google=google, telegram=FakeTelegram()), at=AT - timedelta(hours=2))
+    db.expire_all()
+    req = db.get(DeletionRequest, world["req"])
+    assert google.revoked == ["g-refresh"]
+    assert req.revoke_state == {"google": "revoked", "yandex": "erased_client_must_revoke"}
+    assert req.revoked_at is None  # отзыв не закончен: исполнение откажет
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    assert e.value.code == "revoke_required"
+    monkeypatch.setattr(rv, "_wordpress", real)
+    state = cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=1))
+    assert state["google"] == "revoked" and state["yandex"] == "erased_client_must_revoke"
+    assert state["telegram"] == {"failed": 0, "left": 1, "private": 0}

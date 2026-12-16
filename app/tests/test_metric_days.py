@@ -413,6 +413,7 @@ def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatc
     order = []
     for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a")):
         monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (#609) отдельно
     monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)

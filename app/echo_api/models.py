@@ -762,7 +762,7 @@ class SiteMetric(Base):
     __tablename__ = "site_metric"
     __table_args__ = (
         # diagnostics добавлен миграцией 0044 (Issue #36, решение 117), google_* миграцией 0042 (решение 110):
-        # google_genai миграцией 0052 (решение 140, Issue #605); список только расширяется (решение 6)
+        # google_genai миграцией 0053 (решение 140, Issue #605); список только расширяется (решение 6)
         CheckConstraint(
             ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
             "'google_genai')"),

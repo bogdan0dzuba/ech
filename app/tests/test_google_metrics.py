@@ -914,14 +914,14 @@ def test_catalog_keeps_generative_apart_from_search_numbers():
     assert "google_genai" in sh.GOOGLE_KEYS and sh.history_grain("google_genai") == "window"
 
 
-def test_migration_0052_lists_match_models_and_database_accepts_genai(genv, web, db, gw, ggw, api):
+def test_migration_0053_lists_match_models_and_database_accepts_genai(genv, web, db, gw, ggw, api):
     import importlib.util
     import pathlib
 
     from echo_api.models import SiteMetricHistory
 
-    path = next((pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions").glob("0052_*.py"))
-    spec = importlib.util.spec_from_file_location("m0052", path)
+    path = next((pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions").glob("0053_*.py"))
+    spec = importlib.util.spec_from_file_location("m0053", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     for table, name in ((SiteMetric, "ck_site_metric_source"), (SiteMetricHistory, "ck_site_metric_history_source")):

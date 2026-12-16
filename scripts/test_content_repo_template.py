@@ -25,6 +25,20 @@ class Template(unittest.TestCase):
         self.assertIn("^[0-9a-f]{40}$", self.code)
         self.assertIn("merge-base --is-ancestor HEAD origin/main", self.code)
 
+    def test_parses_as_yaml_and_step_names_survive(self):
+        # GitHub не запускает проверку вовсе, если файл не разбирается (повтор PR 6 ech-content); незакрытая кавычка,
+        # табуляция, двоеточие в name и " #" (начало комментария, обрезает name) ловятся настоящим разборщиком
+        import yaml
+        doc = yaml.safe_load(self.text)
+        self.assertIn("jobs", doc)
+        raw = re.findall(r"^\s*(?:- )?name: (.+?)\s*$", self.code, re.M)
+        raw = [r[1:-1] if r[:1] in "\"'" and r[-1:] == r[:1] else r for r in raw]
+        parsed = [doc["name"]]
+        for job in doc["jobs"].values():
+            parsed.append(job["name"])
+            parsed += [s["name"] for s in job["steps"] if "name" in s]
+        self.assertEqual(parsed, raw)
+
     def test_runs_this_checker_with_its_flags(self):
         m = re.search(r"python -I ech/scripts/check_articles\.py (.+)", self.code)
         self.assertIsNotNone(m)
@@ -564,7 +578,7 @@ class GenBranchTemplate(unittest.TestCase):
     def setUp(self):
         text = TEMPLATE.read_text(encoding="utf-8")
         self.code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-        self.step = self.code.split("      - name: Граница клиента")[1].split("\n      - ")[0]
+        self.step = self.code.split('      - name: "Граница клиента')[1].split("\n      - ")[0]
 
     def test_step_runs_script_from_pinned_ech_with_env_only_branch(self):
         self.assertIn("HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}", self.step)
@@ -589,11 +603,11 @@ class GenBranchTemplate(unittest.TestCase):
         on = self.code.split("\non:\n")[1].split("\npermissions:")[0]
         self.assertRegex(on, r"(?m)^  push:\n    branches: \[main\]\s*$")
         self.assertNotIn("paths", on)
-        base = self.code.split("      - name: Основа сравнения")[1].split("\n      - name:")[0]
+        base = self.code.split('      - name: "Основа сравнения')[1].split("\n      - name:")[0]
         self.assertIn("BEFORE: ${{ github.event.before }}", base)
         self.assertNotIn("${{", base.split("run: |")[1])               # значения событий только через env
         self.assertIn("0000000000000000000000000000000000000000", base)  # новая ветка: все дерево, а не ошибка
-        rng = self.code.split("      - name: Диапазон main")[1].split("\n      - name:")[0]
+        rng = self.code.split('      - name: "Диапазон main')[1].split("\n      - name:")[0]
         self.assertIn("github.event_name == 'push'", rng)
         self.assertIn('python3 -I ech/scripts/check_content_range.py --repo . --base "$BASE"', rng)
         self.assertIn("[ -f ech/scripts/check_content_range.py ] ||", rng)

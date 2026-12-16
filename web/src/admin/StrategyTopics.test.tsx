@@ -26,6 +26,7 @@ const view = (over: Partial<AdminStrategyTopics> = {}): AdminStrategyTopics => (
   topic_set: null,
   month_articles: null,
   brief_sha: "a".repeat(64),
+  review: { version: null, stale: [], topics: [], pages: null },
   ...over,
 });
 
@@ -144,6 +145,53 @@ describe("Набор тем стратегии (админка)", () => {
       expect(n.blocked).toEqual({ code: "x", message: "m" });
       expect(n.topics[0]).toEqual({ key: "k", slug: "s", primary_query: "q", decision: "новая", closest: "нет", demand: "нет данных" });
       expect(n.pages).toBe(0);
+    });
+  });
+
+  describe("решение человека по «нужна проверка» (Issue #624)", () => {
+    const review = {
+      version: 3,
+      stale: [],
+      pages: { complete: false, total: 431, read: 100, unreadable: 2, pending: 329, sitemap_state: "complete", running: false },
+      topics: [
+        { key: "k1", query: "ремонт котла", cluster: "Ремонт", decision: "check" as const, rule_decision: "check" as const, decision_reason: "список неполный", nearest: null, review: null },
+        { key: "k2", query: "чистка дымохода", cluster: "Ремонт", decision: "refuse" as const, rule_decision: "update" as const, decision_reason: "решение Echo AI: отказ", nearest: { url: "https://shop.ru/p", title: "Чистка" }, review: { decision: "refuse" as const, reason: "нет услуги", at: null } },
+      ],
+    };
+
+    it("показывает полноту списка страниц и ставит «новая» только теме «нужна проверка»", async () => {
+      const api = open({
+        getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review })),
+        reviewClientStrategyTopic: vi.fn().mockResolvedValue(view({ review })),
+        unreviewClientStrategyTopic: vi.fn().mockResolvedValue(view({ review })),
+      });
+      expect(await screen.findByText(/прочитано 100 из 431, не ответили 2, ждут чтения 329/)).toBeTruthy();
+      const buttons = screen.getAllByRole("button", { name: "Новая статья" });
+      expect(buttons).toHaveLength(1); // у темы с решением правила «обновление» кнопки нет
+      fireEvent.click(buttons[0]);
+      await waitFor(() => expect(api.reviewClientStrategyTopic).toHaveBeenCalledWith("c1", "k1", "new", ""));
+      fireEvent.click(screen.getByRole("button", { name: "Снять решение" }));
+      await waitFor(() => expect(api.unreviewClientStrategyTopic).toHaveBeenCalledWith("c1", "k2"));
+    });
+
+    it("отказ без причины не отправляется", async () => {
+      const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review })), reviewClientStrategyTopic: vi.fn().mockResolvedValue(view({ review })) });
+      const refuse = await screen.findByRole("button", { name: "Отказ" });
+      expect((refuse as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(screen.getByLabelText("Причина: ремонт котла"), { target: { value: "не наша услуга" } });
+      fireEvent.click(refuse);
+      await waitFor(() => expect(api.reviewClientStrategyTopic).toHaveBeenCalledWith("c1", "k1", "refuse", "не наша услуга"));
+    });
+
+    it("отказ сервера not_check словами", () => {
+      expect(strategyTopicsErrorText(new ApiRequestError("not_check", 409))).toMatch(/свою страницу или статью/);
+    });
+
+    it("нормализация: незнакомое решение не показывается, индекс страниц читается", () => {
+      const n = normalizeAdminStrategyTopics({ review: { version: 1, topics: [{ key: "k", decision: "check", rule_decision: "check", review: { decision: "maybe" } }], pages: { complete: true, total: 5, read: 5 } } });
+      expect(n.review.topics[0].review).toBeNull();
+      expect(n.review.pages?.complete).toBe(true);
+      expect(normalizeAdminStrategyTopics({}).review).toEqual({ version: null, stale: [], pages: null, topics: [] });
     });
   });
 });

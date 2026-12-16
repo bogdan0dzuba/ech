@@ -31,7 +31,7 @@ from echo_api import brief as brief_mod
 from echo_api import client_slug, pii
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
-from echo_api.models import Article, Client, SitePlan
+from echo_api.models import Article, Client
 
 RECIPIENT = "ech-content"
 YMYL = ("нет", "медицина", "право", "финансы", "безопасность")  # как YMYL в scripts/check_articles.py
@@ -181,16 +181,14 @@ def prepare(db: Session, client: Client) -> dict:
 
 
 def site_pages(db: Session, client_id) -> list:
-    """Индекс страниц последнего плана оптимизации того же адреса: [(url, title, h1)]. Нет индекса: пусто."""
+    """Свои страницы того же адреса: индекс обхода плана оптимизации и индекс страниц сайта по карте сайта (Issue #624),
+    тот же список, что видит стратегия: [(url, title, h1)]. Нет индекса: пусто."""
     site = svc.site_of(db, client_id)
-    row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
-    if site is None or row is None or not isinstance(row.result, dict) or row.site_url != site.url:
-        return []
-    if row.result.get("status") != "ok" or not isinstance(row.result.get("pages"), list):
+    if site is None:
         return []
     out = []
-    for p in row.result["pages"]:
-        if isinstance(p, dict) and isinstance(p.get("url"), str) and field(p["url"]) and " " not in field(p["url"]):
+    for p in svc.site_pages(db, client_id, site):
+        if field(p["url"]) and " " not in field(p["url"]):
             out.append((field(p["url"]), field(p.get("title")), field(p.get("h1"))))
     return out
 

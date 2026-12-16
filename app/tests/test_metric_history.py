@@ -110,14 +110,15 @@ def test_snapshot_point_day_ignores_real_observation_date_of_indexing(web, db, c
     """Issue #607: у indexing period_to это дата последнего реального наблюдения (застывшая история): точка снимка
     датируется днем получения, а не этой датой, иначе ежедневные сборы затирали бы одну давнюю точку."""
     site = db.scalar(select(Site))
-    got = datetime.combine(today(), time(10, 0), sh.MSK)
+    got = datetime.combine(today() - timedelta(days=1), time(10, 0), sh.MSK)  # вчера: не зависит от часа запуска теста
     frozen = got - timedelta(days=40)
-    for pages in (50, 77):  # два сбора в один день: остается поздний, день сегодняшний
+    for pages in (50, 77):  # два сбора в один день: остается поздний, день вчерашний
         numbers = {**INDEXING, "pages_in_search": pages}
         assert sh.record(db, client, "indexing", sh.subject_of("indexing", site), numbers, period_to=frozen,
                          fetched_at=got + timedelta(minutes=pages))
     rows = db.scalars(select(SiteMetricHistory)).all()
-    assert [(r.day, r.grain, r.data["pages_in_search"]) for r in rows] == [(today(), "snapshot", 77)]
+    yesterday = today() - timedelta(days=1)
+    assert [(r.day, r.grain, r.data["pages_in_search"]) for r in rows] == [(yesterday, "snapshot", 77)]
     assert rows[0].period_to is not None  # дата наблюдения хранится в точке как есть
 
 

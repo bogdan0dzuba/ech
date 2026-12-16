@@ -80,7 +80,7 @@ def test_set_null_and_restrict_links_always_block():
 def test_only_restorable_tables_are_dropped_with_the_client():
     """С клиентом удаляется лишь то, что человек восстановит сам: кнопка «Подключить», проба, код, план."""
     dropped = {t for t, rule in ALL_RULES.items() if rule == svc.DROP}
-    assert dropped == {"connection", "site_probe", "site_plan", "notify_link_code"}
+    assert dropped == {"connection", "site_probe", "site_plan", "site_index", "site_index_page", "notify_link_code"}
     for table, _, ondelete in client_foreign_keys():
         if table in dropped:
             assert ondelete == "CASCADE", table

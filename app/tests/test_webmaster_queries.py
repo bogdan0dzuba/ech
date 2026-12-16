@@ -1,18 +1,25 @@
 """Популярные запросы Яндекс Вебмастера (Issue #679, решение 153 предв.): разбор ответа Яндекса, сбор под флагом,
 хранение снимка, «нет данных» не ноль, ПДн не сохраняются, стирание при отключении, просмотр в админке, признак и
 балл в стратегии. Яндекс подменен, живых вызовов нет; форма ответа по справочнику и клиентам npm и PyPI."""
+import threading
+import time
 from datetime import date, timedelta
 
 import pytest
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import create_engine, delete, select, update
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+from test_strategy import BRIEF_SHA, TODAY, body, site_plan_row, topic
 from test_strategy_api import admin_import, setup_site, sign_boss, t, topics_body
 from test_webmaster_collect import HOST, FakeWm, collect, setup_client
 from test_webmaster_sitemap_api import BASE, api_with
 
 from echo_api import connections as conn_svc
+from echo_api import strategy as st
 from echo_api import webmaster_queries as wq
-from echo_api.models import Connection, PlatformAuditLog, Site, WmQuery, now
+from echo_api.database import database_url
+from echo_api.models import Connection, PlatformAuditLog, Site, Strategy, WmQuery, now
 from echo_api.yandex_api import POPULAR_LIMIT, ApiError
 
 H = {"Origin": ORIGIN}
@@ -270,8 +277,8 @@ def test_strategy_marks_topics_with_yandex_shows_and_adds_point(web, db, gw, mon
     site = db.scalar(select(Site).where(Site.client_id == cid))
     site.webmaster_host_id = "https:shop.ru:443"
     db.add(WmQuery(client_id=cid, host_id="https:shop.ru:443", status="ok", dropped_pii=0,
-                   rows=[{"query": "кухонный уголок купить", "shows": 80, "clicks": 4, "position": 6.1},
-                         {"query": "кухонный уголок москва", "shows": 20, "clicks": None, "position": 8.0},
+                   rows=[{"query": "кухонный уголок купить", "shows": 80, "clicks": 4, "position": 14.0},
+                         {"query": "кухонный уголок москва", "shows": 20, "clicks": None, "position": 22.0},
                          {"query": "кухонные уголки", "shows": 500, "clicks": 9, "position": 4.0}],
                    period_from=date(2026, 11, 16), period_to=date(2026, 12, 13), fetched_at=now(), attempted_at=now()))
     conn = db.scalar(select(Connection).where(Connection.client_id == cid))
@@ -282,9 +289,10 @@ def test_strategy_marks_topics_with_yandex_shows_and_adds_point(web, db, gw, mon
     res = web.post("/api/strategy", headers=H).json()["strategy"]
     cards = {c["query"]: c for c in res["result"]["topics"]}
     shown, other = cards["кухонный уголок"], cards["шкаф купе на заказ"]
-    assert shown["yandex"] == {"shows": 100, "clicks": None, "queries": 2, "top": "кухонный уголок купить"}
-    assert any(r.startswith("есть показы в Яндексе: 100, клики: нет данных (2026-11-16..2026-12-13, запросов: 2")
-               for r in shown["reasons"])
+    # текста запросов Яндекса в карточке нет (только ключ темы из набора); позиция взвешена показами: (80*14+20*22)/100
+    assert shown["yandex"] == {"shows": 100, "clicks": None, "queries": 2, "position": 15.6}
+    assert any(r.startswith("есть показы в Яндексе: показов 100, клики: нет данных, средняя позиция 15,6 "
+                            "(2026-11-16..2026-12-13, запросов: 2") for r in shown["reasons"])
     assert other["yandex"] is None and not any("Яндексе" in r for r in other["reasons"])
     # «кухонные уголки» другая основа (Snowball: уголк): тот же ключ, что у дублей тем, не совпадает
     # без спроса: покупка 1 + показы 1 = 2 (средний) против 1 (низкий)
@@ -306,3 +314,210 @@ def test_strategy_without_snapshot_is_no_data(web, db, gw, monkeypatch):
     res = web.post("/api/strategy", headers=H).json()["strategy"]
     assert res["result"]["yandex_queries"] == {"status": "no_data"}
     assert all(c["yandex"] is None for c in res["result"]["topics"])
+
+
+# ---- приемка PR 699: ПДн строчными, суррогаты, гонки, смена сайта и аккаунта, стирание из стратегий, первая страница
+
+
+P = (date(2026, 1, 1), date(2026, 1, 28))
+
+
+def test_lowercase_names_cards_and_handles_are_not_stored(web, db, gw, on):
+    """Запросы поиска строчные: ФИО с отчеством строчными, номер карты и ник ловятся; город и имя в названии нет."""
+    cid, _ = setup_client(web, db, gw)
+    personal = ["иванов иван иванович стоматолог", "петрова анна сергеевна юрист",
+                "врач петров сергей николаевич отзывы", "оплата 4111 1111 1111 1111", "4111111111111111",
+                "@ivan_petrov телеграм"]
+    kept = ["юрист по банкротству владимир", "ремонт квартир в иваново", "салон красоты анна", "диван 160 200 см",
+            "гостиница николаевская"]
+    rows = [{"query": q, "shows": 50 - i, "clicks": 1, "position": 2.0} for i, q in enumerate(personal + kept)]
+    collect(gw, QWm(rows))
+    row = snap(db, cid)
+    assert sorted(r["query"] for r in row.rows) == sorted(kept)
+    assert row.dropped_pii == len(personal)
+    assert not wq.looks_personal("4111 1111 1111 1112")  # не проходит проверку Луна: артикул, не карта
+
+
+def test_lone_surrogate_query_is_skipped_not_a_failed_write(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    rows = [{"query": "котел\ud800", "shows": 9, "clicks": 0, "position": 2.0},
+            {"query": "ремонт котла", "shows": 5, "clicks": 0, "position": 2.0}]
+    counts = collect(gw, QWm(rows))
+    assert counts["queries_ok"] == 1
+    assert [r["query"] for r in snap(db, cid).rows] == ["ремонт котла"]
+
+
+def test_race_collector_first_then_revoke_waits_and_erases(web, db, gw, on):
+    """Без блокировки строки подключения в _connected отзыв прошел бы мимо незафиксированного снимка, и тот остался бы
+    после отключения."""
+    cid, _ = setup_client(web, db, gw)
+    engine = create_engine(database_url(), poolclass=NullPool)
+    c = Session(engine)
+    assert wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now()) == "ok"  # держит FOR SHARE, не зафиксировано
+    done = {}
+
+    def revoke():
+        with Session(engine) as r:
+            done["ok"] = conn_svc.revoke(r, cid)
+
+    th = threading.Thread(target=revoke)
+    th.start()
+    time.sleep(1.0)
+    waited = th.is_alive()
+    c.commit()  # и при провале проверки: иначе открытая транзакция держит очистку базы после теста
+    c.close()
+    th.join(10)
+    engine.dispose()
+    assert waited, "отзыв не ждал записи снимка"
+    assert done["ok"] is True and snap(db, cid) is None
+
+
+def test_race_revoke_first_then_collector_waits_and_refuses(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())
+    engine = create_engine(database_url(), poolclass=NullPool)
+    r = Session(engine)
+    r.execute(update(Connection).where(Connection.client_id == cid).values(status="revoked"))
+    r.execute(delete(WmQuery).where(WmQuery.client_id == cid))
+    out = {}
+
+    def write():
+        with Session(engine) as c:
+            out["rec"] = wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now())
+            out["err"] = wq.record_error(c, cid, HOST, "error", now())
+            c.commit()
+
+    th = threading.Thread(target=write)
+    th.start()
+    time.sleep(1.0)
+    waited = th.is_alive()
+    r.commit()
+    r.close()
+    th.join(10)
+    engine.dispose()
+    assert waited, "сборщик не ждал отзыва"
+    assert out == {"rec": "revoked", "err": False} and snap(db, cid) is None
+
+
+def test_error_for_other_host_clears_previous_rows(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())
+    assert wq.record_error(db, cid, "https:other.ru:443", "forbidden", now()) is True
+    db.commit()
+    row = snap(db, cid)
+    assert row.host_id == "https:other.ru:443" and row.error == "forbidden"
+    assert row.rows is None and row.total is None and row.fetched_at is None and row.period_from is None
+
+
+def test_same_host_error_keeps_rows(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())
+    assert wq.record_error(db, cid, HOST, "timeout", now()) is True
+    db.commit()
+    assert len(snap(db, cid).rows) == 2
+
+
+def test_stale_or_disconnected_snapshot_is_not_used_by_strategy(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())
+    assert wq.by_key(db, cid) is not None
+    db.rollback()
+    db.execute(update(Connection).where(Connection.client_id == cid).values(status="needs_action"))
+    db.commit()
+    assert wq.by_key(db, cid) is not None  # снимок собран, пока доступ был
+    db.rollback()
+    db.execute(update(WmQuery).where(WmQuery.client_id == cid)
+               .values(fetched_at=now() - timedelta(days=wq.STALE_DAYS)))
+    db.commit()
+    assert wq.by_key(db, cid) is None  # старые числа в стратегию не идут
+    assert wq.view(db, cid)["stale"] is True
+
+
+def test_other_yandex_account_erases_snapshot(web, db, gw, on):
+    from echo_api import yandex_oauth as y
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    conn_svc.save_tokens(db, cid, conn.created_by, conn.provider_uid, y.Tokens("T2", "R2", 9999999999, None))
+    db.commit()
+    assert snap(db, cid) is not None  # тот же аккаунт: снимок остается
+    conn_svc.save_tokens(db, cid, conn.created_by, "other-uid", y.Tokens("T3", "R3", 9999999999, None))
+    db.commit()
+    assert snap(db, cid) is None
+
+
+def _strategy_with_shows(web, db, gw, monkeypatch, position=14.0):
+    sign_in(web)
+    cid = setup_site(web, db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id = "https:shop.ru:443"
+    db.add(WmQuery(client_id=cid, host_id="https:shop.ru:443", status="ok", dropped_pii=0,
+                   rows=[{"query": "кухонный уголок купить", "shows": 80, "clicks": 4, "position": position}],
+                   period_from=date(2026, 11, 16), period_to=date(2026, 12, 13), fetched_at=now(), attempted_at=now()))
+    db.commit()
+    b = sign_boss(gw, monkeypatch)
+    assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"))).status_code == 201
+    web.post("/api/strategy", headers=H)
+    return cid
+
+
+def test_disconnect_scrubs_yandex_data_from_saved_strategies(web, db, gw, monkeypatch):
+    cid = _strategy_with_shows(web, db, gw, monkeypatch)
+    before = db.scalar(select(Strategy).where(Strategy.client_id == cid))
+    card = before.result["topics"][0]
+    assert card["yandex"]["shows"] == 80 and any("Яндекс" in r for r in card["reasons"])
+    sha, decision = before.plan_sha, card["decision"]
+    conn_svc.revoke(db, cid)
+    db.expire_all()
+    after = db.scalar(select(Strategy).where(Strategy.client_id == cid))
+    card = after.result["topics"][0]
+    assert card["yandex"] is None and not any("Яндекс" in r for r in card["reasons"])
+    assert after.result["yandex_queries"] == {"status": "erased"}
+    assert "80" not in str(after.result["topics"])
+    # решение темы и хеш плана не меняются: согласование остается в силе
+    assert card["decision"] == decision and after.plan_sha == sha == st.plan_sha(after.result)
+
+
+def _build_unit(position, reviews=None):
+    topic_set = st.validate_topic_set(body(topic("установка бойлера", intent="покупка", asset="калькулятор объема")),
+                                      today=TODAY)
+    topic_set["imported_at"] = "2026-12-15T09:00:00Z"
+    key = st.topic_key("установка бойлера")
+    yandex = None if position == "none" else {
+        "keys": {key: {"shows": 40, "clicks": 3, "queries": 1, "position": position}},
+        "meta": {"period_from": "2026-11-16", "period_to": "2026-12-13", "fetched_at": "2026-12-15T00:00:00+00:00",
+                 "status": "ok", "count": 1}}
+    res = st.build(brief={"services": "Ремонт котлов"}, site_url="https://shop.ru", health=None,
+                   plan_row=site_plan_row(), topic_set=topic_set, articles=[], vetoes={}, month_articles=5,
+                   brief_sha=BRIEF_SHA, yandex=yandex, reviews={key: reviews} if reviews else None)
+    return res["topics"][0]
+
+
+def test_first_page_in_yandex_needs_human_check_and_gets_no_point():
+    """Тест допуска: под запрос, по которому сайт уже на первой странице, новая статья без решения человека не идет."""
+    base = _build_unit("none")
+    assert base["decision"] == "new"
+    top = _build_unit(3.0)
+    assert top["decision"] == "check" and top["rule_decision"] == "check"
+    assert "первой странице Яндекса" in top["decision_reason"]
+    assert any(r.startswith("сайт уже на первой странице Яндекса: показов 40") for r in top["reasons"])
+    assert top["priority"] == base["priority"]  # балла нет
+    far = _build_unit(15.0)
+    assert far["decision"] == "new" and any(r.startswith("есть показы в Яндексе") for r in far["reasons"])
+    unknown = _build_unit(None)
+    assert unknown["decision"] == "new" and any("средняя позиция: нет данных" in r for r in unknown["reasons"])
+    human = _build_unit(3.0, reviews={"decision": "new", "reason": "страница услуги, статья о другом", "at": "x"})
+    assert human["decision"] == "new" and human["review"]["applied"] is True
+
+
+def test_failed_snapshot_write_is_contained(web, db, gw, on, monkeypatch):
+    cid, _ = setup_client(web, db, gw)
+
+    def broken(*a, **kw):
+        raise ValueError("запись")
+
+    monkeypatch.setattr(wq, "record", broken)
+    api = QWm()
+    counts = collect(gw, api)
+    assert counts["error"] == 1 and snap(db, cid).error == "error"
+    assert counts["queries_error"] == 1 and any(k.startswith("sitemap") for k in counts)  # шаги после запросов идут

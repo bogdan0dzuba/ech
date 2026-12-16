@@ -15,8 +15,10 @@ token_health, тем же токеном и правом webmaster:hostinfo, ч�
   юриста (локализация и трансграничная передача), выгрузки в коде нет;
 - в публичные журналы (итог token-health-run) идут только счетчики исходов, без запросов и чисел (решение 110).
 """
+import copy
 import os
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -24,7 +26,7 @@ from sqlalchemy.orm import Session
 from echo_api import pii
 from echo_api import site_health as sh
 from echo_api import strategy as st
-from echo_api.models import Connection, Site, WmQuery, now
+from echo_api.models import Connection, Site, Strategy, WmQuery, now
 
 MAX_ROWS = 500
 MAX_QUERY = 200  # как запрос темы в наборе (strategy.LIMITS)
@@ -42,6 +44,39 @@ class QueryError(Exception):
     pass
 
 
+# Сверх pii.kinds (приемка PR 699, С2): запросы поиска строчные, а правила ФИО в pii.py ищут заглавные буквы; номер
+# карты и ник в соцсети pii.kinds не ищет.
+CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
+HANDLE_RE = re.compile(r"(?<![\w@])@[A-Za-z0-9_.]{3,}")
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def looks_personal(text: str) -> bool:
+    """Запрос похож на ПДн: pii.kinds как есть; он же с заглавными буквами слов без словарных имен (names=False:
+    «юрист владимир» это город, а «иванов иван иванович» ловится отчеством); номер карты (13-19 цифр с проверкой
+    Луна); ник «@имя». Первая ступень, а не гарантия (pii.py)."""
+    if pii.kinds(text) or pii.kinds(text.title(), names=False) or HANDLE_RE.search(text):
+        return True
+    return any(_luhn(re.sub(r"\D", "", m.group(0))) for m in CARD_RE.finditer(text))
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # одиночный суррогат (\ud800) ломает запись в базу и разбор JSON
+        return False
+    return True
+
+
 def clean_rows(raw: list) -> tuple[list, int]:
     """Строки ответа Яндекса -> (строки для записи, число отброшенных как похожие на ПДн). Запрос чистится как тема
     набора (strategy.clean: управляющие и невидимые знаки), пустой и длиннее MAX_QUERY отбрасывается (не обрезается:
@@ -49,9 +84,9 @@ def clean_rows(raw: list) -> tuple[list, int]:
     out, seen, dropped = [], set(), 0
     for row in raw[:MAX_ROWS]:
         text = " ".join(st.clean(row["query"]).split())
-        if not text or len(text) > MAX_QUERY:
+        if not text or len(text) > MAX_QUERY or not _encodable(text):
             continue
-        if pii.kinds(text):
+        if looks_personal(text):
             dropped += 1
             continue
         low = text.lower()
@@ -70,13 +105,16 @@ def _day(value: str | None) -> date | None:
         return None
 
 
+def _status(db: Session, client_id) -> str | None:
+    return db.scalar(select(Connection.status).where(Connection.client_id == client_id,
+                                                     Connection.provider == "yandex").with_for_update(read=True))
+
+
 def _connected(db: Session, client_id) -> bool:
     """Подключение Яндекса активно; строка подключения берется на чтение под блокировкой до конца транзакции: отзыв
     (connections.revoke, UPDATE этой строки) ждет записи снимка и стирает его, а записанный после отзыва снимок не
     ляжет (сборщик видит revoked)."""
-    status = db.scalar(select(Connection.status).where(Connection.client_id == client_id,
-                                                       Connection.provider == "yandex").with_for_update(read=True))
-    return status == "active"
+    return _status(db, client_id) == "active"
 
 
 def _row(db: Session, client_id) -> WmQuery | None:
@@ -139,9 +177,44 @@ def last_attempt(db: Session, client_id, host_id: str) -> datetime | None:
     return row.attempted_at if row is not None and row.host_id == sh.norm_subject(host_id) else None
 
 
+YANDEX_REASONS = ("есть показы в Яндексе", "сайт уже на первой странице Яндекса")
+
+
+def _scrub(result: dict) -> dict | None:
+    """Копия результата стратегии без данных Вебмастера: карточка yandex, причины приоритета из запросов, сводка
+    yandex_queries. None: стирать нечего. Решение темы и план месяца не меняются (plan_sha и согласование остаются)."""
+    out = copy.deepcopy(result)
+    changed = False
+    for card in out.get("topics") or []:
+        if not isinstance(card, dict):
+            continue
+        if card.get("yandex") is not None:
+            card["yandex"] = None
+            changed = True
+        reasons = card.get("reasons")
+        if isinstance(reasons, list):
+            kept = [r for r in reasons if not (isinstance(r, str) and r.startswith(YANDEX_REASONS))]
+            if len(kept) != len(reasons):
+                card["reasons"] = kept
+                changed = True
+    yq = out.get("yandex_queries")
+    if isinstance(yq, dict) and yq.get("status") not in (None, "no_data", "erased"):
+        out["yandex_queries"] = {"status": "erased"}
+        changed = True
+    return out if changed else None
+
+
 def erase(db: Session, client_id) -> None:
-    """Стереть снимок клиента (отключение Яндекса, connections.revoke). Не фиксирует транзакцию."""
+    """Стереть запросы Вебмастера клиента: снимок и их следы в сохраненных версиях стратегии (показы, клики, позиция в
+    карточке и причинах). Вызывается при отключении Яндекса и смене аккаунта Яндекса (connections). Версии стратегии
+    иначе не меняются: это единственное исключение из «после записи меняется только согласование» (приемка PR 699,
+    С1). Не фиксирует транзакцию."""
     db.execute(delete(WmQuery).where(WmQuery.client_id == client_id))
+    for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
+        cleaned = _scrub(row.result) if isinstance(row.result, dict) else None
+        if cleaned is not None:
+            row.result = cleaned
+    db.flush()
 
 
 def _current(db: Session, client_id) -> tuple[WmQuery | None, str | None]:
@@ -207,22 +280,36 @@ def view(db: Session, client_id) -> dict:
 
 
 def by_key(db: Session, client_id) -> dict | None:
-    """Для стратегии: {"keys": ключ темы (strategy.topic_key) -> {"shows", "clicks", "queries", "top"}, "meta":
+    """Для стратегии: {"keys": ключ темы (strategy.topic_key) -> {"shows", "clicks", "queries", "position"}, "meta":
     период, дата и статус снимка} по запросам последнего снимка нынешнего сайта. Запросы с одним ключом (словоформы,
-    город, «цена») складываются: клики только если они известны у всех. None: снимка нет (стратегия пишет
-    «нет данных»)."""
+    город, «цена») складываются: клики только если они известны у всех; позиция средняя, взвешенная показами, по
+    запросам, где она известна (нет ни одной = None). Текст запросов Яндекса в стратегию не попадает (только ключ темы
+    из набора). None: снимка нет или он старше STALE_DAYS (стратегия пишет «нет данных», а не старые числа), или
+    Яндекс отключен. Строка подключения читается под блокировкой, как в record: отзыв, начатый во время сборки
+    стратегии, ждет ее записи и стирает следы запросов и в новой версии (erase)."""
+    if _status(db, client_id) not in ("active", "needs_action"):  # needs_action: снимок собран, пока доступ был
+        return None
     row, _why = _current(db, client_id)
     if row is None or row.status == "error" and not row.rows:
         return None
+    if row.fetched_at is None or now() - row.fetched_at >= timedelta(days=STALE_DAYS):
+        return None
     keys: dict = {}
+    weights: dict = {}
     for r in row.rows or []:
         key = st.topic_key(r["query"])
         if not key:
             continue
-        agg = keys.setdefault(key, {"shows": 0, "clicks": 0, "queries": 0, "top": r["query"]})
+        agg = keys.setdefault(key, {"shows": 0, "clicks": 0, "queries": 0, "position": None})
         agg["shows"] += r["shows"]
         agg["clicks"] = None if agg["clicks"] is None or r.get("clicks") is None else agg["clicks"] + r["clicks"]
         agg["queries"] += 1
+        if r.get("position") is not None and r["shows"]:
+            w = weights.setdefault(key, [0.0, 0])
+            w[0] += r["position"] * r["shows"]
+            w[1] += r["shows"]
+    for key, (total, shows) in weights.items():
+        keys[key]["position"] = round(total / shows, 1)
     return {"keys": keys, "meta": {"period_from": _iso(row.period_from), "period_to": _iso(row.period_to),
                                    "fetched_at": _iso(row.fetched_at), "status": row.status,
                                    "count": len(row.rows or [])}}

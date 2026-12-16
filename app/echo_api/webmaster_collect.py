@@ -411,9 +411,17 @@ class ClientRun:
                 self.counts["error"] += 1
                 self._queries_error("error", started)
                 return
-            with self.factory() as db:
-                outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started)
-                db.commit()
+            try:
+                with self.factory() as db:
+                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started)
+                    db.commit()
+            except (Stop, crypto.KeyUnavailable, ClientTimeout):
+                raise
+            except Exception as e:  # noqa: BLE001 - запись снимка не роняет остальные шаги клиента (приемка PR 699, С4)
+                log.error("Вебмастер, запросы: запись не удалась (%s)", type(e).__name__)
+                self.counts["error"] += 1
+                self._queries_error("error", started)
+                return
             self.counts["queries_" + outcome] += 1
 
     def _queries_error(self, code: str, started: datetime) -> None:

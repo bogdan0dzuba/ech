@@ -23,6 +23,9 @@ VERSION = 1
 INTENTS = {"обучение": "Узнать или научиться", "сравнение": "Сравнить и выбрать", "покупка": "Купить или заказать",
            "навигация": "Найти компанию или страницу"}
 YANDEX_POINTS = 1.0  # тема, по запросу которой сайт уже показывается в Яндексе (Issue #679)
+# средняя позиция не хуже: сайт уже на первой странице Яндекса по запросу темы, балла нет, а новая статья идет на
+# проверку человеку (тест допуска: нет близкой страницы под тот же запрос; приемка PR 699, С3)
+FIRST_PAGE = 10.0
 INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучение": 0.5, "навигация": 0.0}
 # намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
 # быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
@@ -319,12 +322,19 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
     return pages, status, checked, why
 
 
+def _first_page(y: dict | None) -> bool:
+    return bool(y) and bool(y.get("shows")) and y.get("position") is not None and y["position"] <= FIRST_PAGE
+
+
 def _shown_text(y: dict, meta: dict) -> str:
     period = ("%s..%s" % (meta.get("period_from"), meta.get("period_to")) if meta.get("period_from")
               else "период не указан")
     clicks = "клики: нет данных" if y.get("clicks") is None else "кликов %s" % "{:,}".format(y["clicks"]).replace(",", " ")
-    return "есть показы в Яндексе: %s, %s (%s, запросов: %d, Вебмастер)" % (
-        "{:,}".format(y["shows"]).replace(",", " "), clicks, period, y["queries"])
+    position = ("средняя позиция: нет данных" if y.get("position") is None
+                else "средняя позиция %s" % ("%.1f" % y["position"]).replace(".", ","))
+    head = "сайт уже на первой странице Яндекса" if _first_page(y) else "есть показы в Яндексе"
+    return "%s: показов %s, %s, %s (%s, запросов: %d, Вебмастер)" % (
+        head, "{:,}".format(y["shows"]).replace(",", " "), clicks, position, period, y["queries"])
 
 
 def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: dict | None = None) -> tuple[float, list]:
@@ -344,8 +354,10 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
         reasons.append("связана с услугами из анкеты")
     if yandex is not None and yandex.get("shows"):
         # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 153 предв.):
-        # спрос подтвержден данными самого клиента; один балл, как связь с услугами
-        score += YANDEX_POINTS
+        # спрос подтвержден данными самого клиента; один балл, как связь с услугами, если сайт еще не на первой
+        # странице (там новая статья спорна: решение темы в build)
+        if not _first_page(yandex):
+            score += YANDEX_POINTS
         reasons.append(_shown_text(yandex, meta or {}))
     return score, reasons
 
@@ -443,7 +455,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "priority": None, "reasons": [], "vetoed": None, "page_check": page_status,
                 "pages_checked": pages_checked}
         shown = y_keys.get(key) if key else None
-        card["yandex"] = None if shown is None else {k: shown[k] for k in ("shows", "clicks", "queries", "top")}
+        card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
         score, reasons = _points(t, services, shown, y_meta)
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
         if not key:
@@ -460,6 +472,13 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
             else:
                 _decide(card, stems, pages, page_status, why)
+                if card["decision"] == "new" and _first_page(shown):
+                    # своей страницы в индексе не нашли, но Яндекс уже показывает сайт по этому запросу на первой
+                    # странице: страница, вероятно, есть; до решения человека (Issue #624) новая статья не допускается
+                    card["decision"] = "check"
+                    card["decision_reason"] = ("сайт уже на первой странице Яндекса по этому запросу (Вебмастер), "
+                                               "хотя своей страницы под него не нашли: решает человек, писать ли "
+                                               "отдельную статью")
             kept.append((card, stems))
         _apply_review(card, reviews.get(key) if key else None)
         veto = vetoes.get(key) if key else None

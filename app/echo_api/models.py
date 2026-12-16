@@ -2248,6 +2248,70 @@ class WeeklySignal(Base):
     is_new: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rules_version: Mapped[int] = mapped_column(SmallInteger)
     built_at: Mapped[datetime] = _ts()
+class ArticleWindow(Base):
+    """Вклад статей за период (Issue #604, B14.8, миграция 0063): строка на клиента, источник и период. Вариант
+    «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
+
+    source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika
+    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты). period:
+    28, 90 дней или start (с даты начала работы, metric_days.start_date). Числа и day_from..day_to это последний
+    удачный сбор (снимок целиком, частичных сумм нет); status и error это последняя попытка: при сбое прежний снимок
+    остается со своими датами. pages_fp: отпечаток набора статей снимка (вышла новая или снята: снимок пересобирается).
+    Пишет только echo_api.article_contribution; строки Google стираются при отключении Google
+    (connections.erase_google_data)."""
+
+    __tablename__ = "article_window"
+    __table_args__ = (
+        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_window_source"),
+        CheckConstraint("period IN ('28', '90', 'start')", name="ck_article_window_period"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_article_window_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_window_error"),
+        CheckConstraint("(fetched_at IS NULL) = (day_from IS NULL) AND (day_from IS NULL) = (day_to IS NULL)",
+                        name="ck_article_window_snapshot"),
+        CheckConstraint("site_leads IS NULL OR leads_set IS NOT NULL", name="ck_article_window_leads_set"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Search Console или номер счетчика снимка
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    day_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    day_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    pages_fp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    articles: Mapped[int | None] = mapped_column(Integer, nullable=True)  # статей в снимке
+    site_impressions: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # NULL: цели-заявки не выбраны
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # lead_goals.fingerprint снимка
+
+
+class ArticleWindowPage(Base):
+    """Числа одной статьи в снимке article_window (Issue #604): строка только у статьи с данными; статьи снимка без
+    строки в полном отчете имеют ноль визитов (Метрика) или не показывались (Search Console). Без адресов посетителей
+    и поисковых фраз."""
+
+    __tablename__ = "article_window_page"
+    __table_args__ = (
+        CheckConstraint("impressions >= 0 AND clicks >= 0 AND visits >= 0 AND (leads IS NULL OR leads >= 0)",
+                        name="ck_article_window_page_counts"),
+        ForeignKeyConstraint(["client_id", "source", "period"],
+                             ["article_window.client_id", "article_window.source", "article_window.period"],
+                             ondelete="CASCADE", name="fk_article_window_page_window"),
+        Index("ix_article_window_page_publication", "publication_id"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    impressions: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    clicks: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    visits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class IndexGate(Base):

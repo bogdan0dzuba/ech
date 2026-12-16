@@ -190,6 +190,8 @@ jobs:
             ufw status | grep -q "Status: active"
             ufw status
             systemctl is-active postgresql fail2ban caddy
+            systemctl is-active echo-ai-bots.socket
+            test "$(systemctl is-enabled echo-ai-bots.socket)" = enabled
             test "$(systemctl is-enabled caddy postgresql fail2ban | sort -u)" = enabled
             # sudo: только switch с 40 hex, rollback, status; чужие аргументы запрещены
             id=$(printf "a%.0s" {1..40})

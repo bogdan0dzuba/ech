@@ -79,7 +79,7 @@ find "$BK_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n 
   if [[ "$d" =~ ^[0-9TZ]+\.[A-Za-z0-9]+$ && "$keep_snap" != "$BK_ROOT/$d/"* && "$BK_ROOT/$d" != "$work" ]]; then rm -rf -- "${BK_ROOT:?}/$d"; fi
 done || true
 # ---- снимок (до изменений) ----
-units_list() { find /etc/systemd/system -maxdepth 1 -type f \( -name 'echo-*.service' -o -name 'echo-*.timer' \) -printf '%f\n' | sort; }
+units_list() { find /etc/systemd/system -maxdepth 1 -type f \( -name 'echo-*.service' -o -name 'echo-*.timer' -o -name 'echo-*.socket' \) -printf '%f\n' | sort; }
 managed_list() {  # пути, которые обновление может менять и снимок возвращает
   find /opt/echo/bin /opt/echo/lib -xdev \( -type f -o -type l \) -print 2>/dev/null
   units_list | sed 's#^#/etc/systemd/system/#'
@@ -174,9 +174,13 @@ restore() {  # restore [guard] : без остановки на ошибках; 
   set +e
   log "apply: возврат снимка $snap"
   # 1) файлы, которых не было до обновления, убрать; 2) вернуть прежние; 3) доступы вернуть, если тронуты
+  local new_sockets=()
+  mapfile -t new_sockets < <(managed_list | sort | comm -13 "$snap/files" - | grep '^/etc/systemd/system/echo-.*\.socket$' || true)
   managed_list | sort | comm -13 "$snap/files" - | while IFS= read -r f; do
-    # новый unit сначала выключить и остановить: systemd держит загруженный unit и после удаления файла
-    if [[ "$f" == /etc/systemd/system/echo-* ]]; then systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; fi
+    # новый unit сначала выключить и остановить: systemd держит загруженный unit и после удаления файла.
+    # Новый сокет останавливается только после возврата Caddyfile (ниже): он держит адрес журнала Caddy (Issue 611).
+    if [[ "$f" == /etc/systemd/system/echo-*.socket ]]; then systemctl disable "$(basename "$f")" >/dev/null 2>&1 || true
+    elif [[ "$f" == /etc/systemd/system/echo-* ]]; then systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; fi
     rm -f -- "$f"; log "apply: удален новый файл $f"
   done
   tar -C / --numeric-owner -xpf "$snap/files.tar" || { errs=$((errs+1)); log "ВНИМАНИЕ: распаковка снимка $snap/files.tar с ошибками"; }
@@ -194,6 +198,7 @@ restore() {  # restore [guard] : без остановки на ошибках; 
   done < "$snap/unit-states"
   # таймеры, появившиеся в этом запуске, уже без unit-файла: daemon-reload выше их убирает
   if [[ -f /etc/caddy/Caddyfile ]]; then systemctl reload caddy.service || systemctl restart caddy.service || true; fi
+  for f in "${new_sockets[@]}"; do [[ -n "$f" ]] && { systemctl stop "$(basename "$f")" >/dev/null 2>&1 || true; }; done
   if [[ "$api_before" == active ]] && ! systemctl is-active --quiet echo-api.service; then systemctl restart echo-api.service || true; fi
   (( errs == 0 )) || log "ВНИМАНИЕ: возврат снимка с ошибками: $errs"
   set -e

@@ -311,6 +311,15 @@ systemctl daemon-reload
 # Адрес журнала роботов занимается до замены Caddyfile: Caddy с журналом роботов без держателя адреса пишет записи в journald.
 systemctl enable echo-ai-bots.socket || fail "не удалось включить echo-ai-bots.socket; Caddyfile не изменен"
 systemctl start echo-ai-bots.socket && systemctl is-active --quiet echo-ai-bots.socket || fail "echo-ai-bots.socket не запущен (адрес 127.0.0.1:9124 занят? ss -ulpn); Caddyfile не изменен"
+# Запущенный сокет держит адрес из прежнего unit-файла: start его не меняет. Адрес журнала в новом Caddyfile должен совпасть
+# с тем, что сокет держит сейчас; иначе сокет перезапускается (служба остановится вместе с ним и перезапустится ниже).
+aibots_want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$src/Caddyfile" | head -n1)
+aibots_listen() { systemctl show -p Listen --value echo-ai-bots.socket 2>/dev/null | awk '{ print $1 }' | head -n1; }
+if [[ -n $aibots_want && "$(aibots_listen)" != "$aibots_want" ]]; then
+  log "echo-ai-bots.socket держит $(aibots_listen), журнал роботов в Caddyfile идет на $aibots_want: перезапуск сокета"
+  systemctl restart echo-ai-bots.socket || fail "echo-ai-bots.socket не перезапущен; Caddyfile не изменен"
+fi
+[[ -z $aibots_want || "$(aibots_listen)" == "$aibots_want" ]] || fail "echo-ai-bots.socket держит $(aibots_listen), а журнал роботов в новом Caddyfile идет на $aibots_want; Caddyfile не изменен"
 
 log "3/4. Каталог блогов клиентов и Caddyfile (проверка, reload, откат)"
 if [[ -e /var/lib/echo-blogs ]]; then

@@ -55,4 +55,5 @@ TasksMax=50
 [Install]
 # Автозапуск после перезагрузки: без этого раздела systemctl enable ничего не делает (приемка PR 684, Б2).
 WantedBy=multi-user.target
-Also=echo-ai-bots.socket
+# Also=echo-ai-bots.socket здесь нельзя: тогда systemctl disable службы выключил бы и сокет, и после перезагрузки адрес
+# журнала был бы свободен (записи Caddy в journald). Сокет включает root-apply.sh отдельной командой.

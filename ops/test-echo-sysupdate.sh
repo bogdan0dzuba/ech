@@ -38,7 +38,17 @@ case "$verb" in
       cp /etc/caddy/Caddyfile $ST/loaded_caddyfile
     fi
     [[ $unit == *.timer ]] && touch "$ST/active_$unit"
+    if [[ $unit == *.socket ]]; then  # перезапуск сокета берет адрес из текущего unit-файла
+      [[ -f $ST/fail_start_$unit ]] && { rm -f "$ST/active_$unit"; exit 1; }
+      sed -n 's/^ListenDatagram=//p' "/etc/systemd/system/$unit" > "$ST/listen_$unit"; touch "$ST/active_$unit"
+    fi
     exit 0 ;;
+  start)  # запущенный unit start не меняет; сокет при запуске запоминает адрес из unit-файла
+    [[ -f $ST/fail_start_$unit ]] && exit 1
+    if [[ ! -f $ST/active_$unit && $unit == *.socket ]]; then sed -n 's/^ListenDatagram=//p' "/etc/systemd/system/$unit" > "$ST/listen_$unit"; fi
+    touch "$ST/active_$unit"; exit 0 ;;
+  show)  # только «show -p Listen --value UNIT» для сокета
+    u=${args[$((${#args[@]} - 1))]}; [[ -f $ST/listen_$u ]] && echo "$(cat "$ST/listen_$u") (Datagram)"; exit 0 ;;
   stop) rm -f "$ST/active_$unit"; exit 0 ;;
   enable) touch "$ST/enabled_$unit"; [[ "$*" == *--now* ]] && touch "$ST/active_$unit"; exit 0 ;;
   disable) rm -f "$ST/enabled_$unit"; exit 0 ;;
@@ -125,7 +135,7 @@ bundle() {
   (cd "$stage" && for e in "$@"; do eval "$e"; done)
   printf 'commit=%s\ncommit_time=%s\n' "$(printf "$c%.0s" {1..40})" "$t" > "$stage/ops/BUILD"
   (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/Caddyfile \
-    ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer)
+    ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer ops/systemd/*.socket)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
   mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
   chown echo-deploy:echo-deploy /home/echo-deploy/sysupdate/token
@@ -157,6 +167,12 @@ sed -i "s#^jwks=.*#jwks=$S/jwks.json#" /etc/echo/sysupdate-policy
 chmod 755 "$S"; chmod 644 "$S/jwks.json"
 rc=0; bash "$inst/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 ]] && grep -q "политика доверия отличается от архива и не изменена" "$ST/out" && grep -q "jwks=$S" /etc/echo/sysupdate-policy' "повтор root-apply не трогает измененную политику"
+
+# Журнал роботов (Issue 611): адрес держит сокет, и он запущен раньше, чем Caddy перечитал Caddyfile с журналом роботов
+first_line() { grep -n -m1 -F "$1" "$ST/calls" | cut -d: -f1; }
+chk '[[ -e $ST/enabled_echo-ai-bots.socket && -e $ST/active_echo-ai-bots.socket && "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9124 ]]' "echo-ai-bots.socket включен и держит 127.0.0.1:9124"
+chk 'a=$(first_line "systemctl start echo-ai-bots.socket"); b=$(first_line "systemctl reload caddy.service"); [[ -n $a && -n $b ]] && (( a < b ))' "сокет журнала роботов запущен раньше перезагрузки Caddy"
+chk '! grep -q "^Also=" /etc/systemd/system/echo-ai-bots.service' "у службы нет Also= (disable службы не выключает сокет)"
 
 echo "== 2. применение проверенного архива"
 bundle v2 b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl' 'echo "# v2" >> ops/deploy-switch'
@@ -205,11 +221,13 @@ chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "выключено владел�
 echo "== 8. сбой root-apply.sh после изменений: откат снимка"
 before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
 bundle fail d $((NOW-40)) 'echo "# v4" >> ops/echo-ctl' \
-  'before_units "printf \"[Unit]\\n\" > /etc/systemd/system/echo-evil.service; exit 9"'
+  'before_units "printf \"[Unit]\\n\" > /etc/systemd/system/echo-evil.service; printf \"[Socket]\\n\" > /etc/systemd/system/echo-evil.socket; exit 9"'
+: > "$ST/calls"
 ctl sysupdate-apply
 chk '[[ $rc != 0 ]] && grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out"' "сбой -> откат, проверка после отката пройдена"
 chk '[[ "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]]' "echo-ctl возвращен"
 chk '[[ ! -e /etc/systemd/system/echo-evil.service ]]' "новый unit-файл удален"
+chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "systemctl stop echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b ]] && (( a < b ))' "новый сокет удален и остановлен только после возврата Caddyfile (Issue 611)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка не продвинута"
 
 echo "== 9. сайт не отвечает после применения: откат"
@@ -505,6 +523,27 @@ rc=0; bash "$man/ops/root-apply.sh" --dry-run > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(cat $mark)" == "pending=$(cc 3)" ]]' "ручной --dry-run чужую pending не удаляет"
 rc=0; bash "$man/ops/root-apply.sh" --enable-token-health > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "ручной --enable-token-health поверх неподтвержденной pending: done и таймер включен"
+
+echo "== 26 (Issue 611). сокет журнала роботов: не запустился или держит другой адрес"
+sk=$(mktemp -d); cp -a "$repo/ops" "$sk/ops"; chown -R root:root "$sk"; chmod -R go-w "$sk"
+echo "# sk1" >> "$sk/ops/Caddyfile"
+cp /etc/caddy/Caddyfile "$S/caddy-before"
+rm -f "$ST/active_echo-ai-bots.socket"; touch "$ST/fail_start_echo-ai-bots.socket"
+rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "echo-ai-bots.socket не запущен" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "сокет не запустился: запуск остановлен, Caddyfile прежний"
+rm -f "$ST/fail_start_echo-ai-bots.socket"; touch "$ST/active_echo-ai-bots.socket"  # сокет снова работает на прежнем адресе
+chk '[[ "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9124 ]]' "до смены адреса сокет держит 127.0.0.1:9124"
+# адрес сменили в обоих файлах: сокет перезапускается на новый адрес до замены Caddyfile
+sed -i 's#udp/127.0.0.1:9124#udp/127.0.0.1:9125#' "$sk/ops/Caddyfile"; sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9125#' "$sk/ops/systemd/echo-ai-bots.socket"
+: > "$ST/calls"
+rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9125 ]] && grep -q "udp/127.0.0.1:9125" /etc/caddy/Caddyfile' "адрес сменен в обоих файлах: сокет перезапущен на новый адрес"
+chk 'a=$(first_line "systemctl restart echo-ai-bots.socket"); b=$(first_line "systemctl reload caddy.service"); [[ -n $a && -n $b ]] && (( a < b ))' "перезапуск сокета раньше перезагрузки Caddy"
+# адрес сменили только в Caddyfile: сокет после перезапуска держит прежний, запуск остановлен до замены Caddyfile
+cp /etc/caddy/Caddyfile "$S/caddy-before"
+sed -i 's#udp/127.0.0.1:9125#udp/127.0.0.1:9126#' "$sk/ops/Caddyfile"
+rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "журнал роботов в новом Caddyfile идет на 127.0.0.1:9126" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "адрес только в Caddyfile: запуск остановлен, Caddyfile прежний"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

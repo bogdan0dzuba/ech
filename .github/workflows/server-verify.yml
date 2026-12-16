@@ -171,6 +171,10 @@ jobs:
           done
           # счет роботов нейросетей на блогах (Issue #611): постоянная служба, не таймер
           echo "echo-ai-bots.socket enabled=$(systemctl is-enabled echo-ai-bots.socket 2>&1) active=$(systemctl is-active echo-ai-bots.socket 2>&1)"
+          # Журнал роботов в Caddyfile без держателя адреса: Caddy пишет записи (адрес посетителя) в journald. Это провал.
+          if grep -q 'output net udp/' /etc/caddy/Caddyfile 2>/dev/null && ! systemctl is-active --quiet echo-ai-bots.socket; then
+            bad "журнал роботов в Caddyfile включен, а echo-ai-bots.socket не активен: записи Caddy уйдут в journald (docs/AI-BOTS.md, раздел 2)"
+          fi
           echo "echo-ai-bots.service enabled=$(systemctl is-enabled echo-ai-bots.service 2>&1) active=$(systemctl is-active echo-ai-bots.service 2>&1) restarts=$(systemctl show -p NRestarts --value echo-ai-bots.service 2>&1)"
           echo "== числа клиентов (echo-ctl numbers, Issue 553: статус источника, даты и итог последней попытки сбора; только сведения, не провал; значений, имен и адресов нет)"
           if [[ -x /opt/echo/bin/echo-ctl ]]; then

@@ -235,7 +235,6 @@ def _release(link: str) -> str | None:
         return None
 
 
-FAIL_PAUSE_SEC = 10
 SD_LISTEN_FDS_START = 3  # первый дескриптор, который передает systemd (sd_listen_fds)
 
 
@@ -315,19 +314,16 @@ def main() -> int:
 
 
 def run() -> int:
-    """Сбой не дает частых перезапусков.
+    """Запуск с записью сбоя в журнал службы (только тип ошибки, без данных).
 
-    Службу, запущенную сокетом, первая же датаграмма после выхода запускает снова (пауза RestartSec тогда не
-    действует); частые срабатывания закрыли бы сокет systemd и освободили адрес.
+    Частых перезапусков нет и без паузы внутри: пока служба ждет перезапуска (RestartSec=10), сокет systemd ее не
+    запускает, проверено на systemd 255 при 200 датаграммах в секунду (приемка PR 684).
     """
     try:
-        code = main()
-    except Exception as exc:  # noqa: BLE001 - любой сбой: запись в журнал службы без данных и пауза
+        return main()
+    except Exception as exc:  # noqa: BLE001 - любой сбой: тип ошибки в журнал службы, данные не печатаются
         log.error("сбой службы: %s", type(exc).__name__)
-        code = 1
-    if code:
-        time.sleep(FAIL_PAUSE_SEC)
-    return code
+        return 1
 
 
 if __name__ == "__main__":

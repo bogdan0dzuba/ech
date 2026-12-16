@@ -83,6 +83,9 @@ if ! awk '/^[[:space:]]*\[/ { sec = $0 } sec ~ /^\[Install\]/ && /^WantedBy=sock
   echo "ОШИБКА: у echo-ai-bots.socket нет [Install] WantedBy=sockets.target: после перезагрузки адрес не занят"; fail=1
 fi
 grep -q '^Requires=echo-ai-bots.socket' "$ab" || { echo "ОШИБКА: echo-ai-bots.service не требует echo-ai-bots.socket"; fail=1; }
+if grep -nE '^Also=' "$ab"; then
+  echo "ОШИБКА: Also= у echo-ai-bots.service: systemctl disable службы выключил бы и сокет, после перезагрузки адрес свободен"; fail=1
+fi
 if grep -nE '^(Condition|Assert)[A-Za-z]*=' "$ab"; then
   echo "ОШИБКА: у echo-ai-bots.service условия запуска: запущенная сокетом служба не читала бы его, сокет закрылся бы после предела срабатываний"; fail=1
 fi

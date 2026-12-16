@@ -8,6 +8,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import ArticleView from "./ArticleView";
+import Articles from "./Articles";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -155,5 +156,54 @@ describe("статья на утверждение", () => {
     await api.me();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await expect(api.decideArticle("a1", { decision: "approve" } as any)).rejects.toMatchObject({ code: "version_required", status: 400 });
+  });
+});
+
+describe("утвержденная статья без площадки (Issue #574)", () => {
+  function open(path: string, element: React.ReactNode, route: string) {
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter initialEntries={[path]}>
+              <Routes>
+                <Route path={route} element={element} />
+              </Routes>
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+  }
+
+  it("карточка: «Не выйдет, пока нет доступа к сайту», бейдж «Ждет доступа к сайту», кнопка на шаг «Доступ», даты «Выйдет» нет", async () => {
+    open("/articles/a6", <ArticleView />, "/articles/:id");
+    await screen.findByRole("heading", { name: /Как проверить вентиляцию склада/ });
+    expect(await screen.findByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/)).toBeTruthy();
+    expect(screen.getAllByText("Ждет доступа к сайту").length).toBeGreaterThan(0);
+    expect(screen.getByText("Не выйдет, пока нет доступа к сайту")).toBeTruthy();
+    expect(screen.queryByText(/Выйдет:/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Подключить доступ к сайту" }).getAttribute("href")).toBe("/connect?step=access");
+  });
+
+  it("карточка запланированной статьи с рабочей площадкой: дата «Выйдет», предупреждения нет", async () => {
+    open("/articles/a4", <ArticleView />, "/articles/:id");
+    await screen.findByRole("heading", { name: /Когда менять фильтры/ });
+    expect(screen.getByText(/Выйдет:/)).toBeTruthy();
+    expect(screen.queryByText(/не выйдет/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Подключить доступ к сайту" })).toBeNull();
+  });
+
+  it("список: у статьи без площадки «Не выйдет», у статьи с площадкой дата", async () => {
+    open("/articles", <Articles />, "/articles");
+    await screen.findByRole("tab", { name: /В работе/ });
+    await userEvent.click(screen.getByRole("tab", { name: /В работе/ }));
+    const blocked = (await screen.findByText(/Как проверить вентиляцию склада/)).closest("a")!;
+    expect(blocked.textContent).toContain("Не выйдет, пока нет доступа к сайту");
+    expect(blocked.textContent).toContain("Ждет доступа к сайту");
+    const planned = screen.getByText(/Когда менять фильтры/).closest("a")!;
+    expect(planned.textContent).toContain("Выйдет:");
+    expect(planned.textContent).toContain("В расписании");
   });
 });

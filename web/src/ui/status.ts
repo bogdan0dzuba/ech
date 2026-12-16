@@ -1,4 +1,4 @@
-import type { ArticleStatus, ConnectionStatus } from "../api/types";
+import type { ArticleStatus, ConnectionStatus, PublishTarget } from "../api/types";
 import type { Tone } from "./kit";
 
 export const CONNECTION_STATUS: Record<ConnectionStatus, { label: string; tone?: Tone }> = {
@@ -21,12 +21,30 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   withdrawn: { label: "Снята, ждет нового импорта", tone: "warn" },
 };
 
+/** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */
+export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
+  (status === "approved" || status === "scheduled") && target?.ready === false;
+
+/** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
+export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {
+  return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
+}
+
+/** Почему статья не выйдет и что сделать. Без выдуманных сроков. */
+export function publishBlockText(target: PublishTarget): string {
+  if (target.reason === "needs_attention") return "Статья утверждена, но не выйдет, пока не заработает доступ к сайту: проверка доступа WordPress не прошла. Обновите доступ, и статья выйдет по расписанию.";
+  if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Отключите прежний доступ и подключите блог на поддомене.";
+  if (target.kind === "blog") return "Статья утверждена, но не выйдет, пока не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статья выйдет по расписанию.";
+  return "Статья утверждена, но не выйдет, пока нет доступа к сайту. Выдайте доступ WordPress, и статья выйдет по расписанию.";
+}
+
 /**
  * Честная подпись даты статьи (A-UI-01, Issue 379): «Выйдет» только для утвержденной
- * и запланированной статьи; для остальных дата плановая, у отклоненной даты нет.
+ * и запланированной статьи при рабочей площадке (Issue #574); для остальных дата плановая, у отклоненной даты нет.
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
-export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string): string | null {
+export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null): string | null {
+  if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
   if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;

@@ -357,9 +357,9 @@ function articles(): ArticleDetail[] {
     mk("a1", "raschet-vozdukhoobmena-sklada", "Расчет воздухообмена склада: таблица и пример", "in_review", null),
     mk("a2", "kak-vybrat-pritochnuyu-ventilyaciyu", "Как выбрать приточную вентиляцию для цеха", "in_review", null),
     mk("a3", "shablon-tz-na-ventilyaciyu", "Шаблон технического задания на вентиляцию", "revision_requested", null, { client_comment: "Уточните единицы измерения в таблице." }),
-    mk("a4", "kogda-menyat-filtry", "Когда менять фильтры вентиляции: график обслуживания", "scheduled", "2026-12-15T09:00:00Z"),
+    mk("a4", "kogda-menyat-filtry", "Когда менять фильтры вентиляции: график обслуживания", "scheduled", "2026-12-15T09:00:00Z", { publish_target: { ready: true, kind: "wordpress", reason: null } }),
     mk("a5", "zvukoizolyaciya-ventilyatsii", "Шум вентиляции: как снизить без замены оборудования", "published", "2026-12-01T09:00:00Z"),
-    mk("a6", "kak-proverit-ventilyaciyu-sklada", "Как проверить вентиляцию склада самостоятельно: чек-лист", "approved", null),
+    mk("a6", "kak-proverit-ventilyaciyu-sklada", "Как проверить вентиляцию склада самостоятельно: чек-лист", "approved", null, { publish_target: { ready: false, kind: "wordpress", reason: "no_access" } }),
   ];
 }
 

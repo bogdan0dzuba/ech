@@ -18,6 +18,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, Publication, now
 from echo_api.publishing import content
+from echo_api.publishing.live import site_target
 
 router = APIRouter(prefix="/api/articles")
 
@@ -186,23 +187,26 @@ def _status(art: Article, site: Publication | None) -> str:
     return "approved"
 
 
-def _summary(art: Article, site: Publication | None) -> dict:
+def _summary(art: Article, site: Publication | None, target: dict | None = None) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
+    status = _status(art, site)
     return {
         "id": str(art.id),
         "slug": art.slug,
         "title": art.title,
-        "status": _status(art, site),
+        "status": status,
         "publish_at": when.isoformat() if when else None,
         "updated_at": art.updated_at.isoformat(),
+        # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
+        "publish_target": target if status in ("approved", "scheduled") else None,
     }
 
 
-def _detail(art: Article, site: Publication | None) -> dict:
+def _detail(art: Article, site: Publication | None, target: dict | None = None) -> dict:
     status = _status(art, site)
     return {
-        **_summary(art, site),
+        **_summary(art, site, target),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks_of(art.html),
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
@@ -230,7 +234,9 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
         .where(Article.client_id == cur.client.id)
         .order_by(Article.updated_at.desc(), Article.id)
     ).all()
-    return [_summary(a, p) for a, p in rows]
+    # один раз на клиента, и только если есть утвержденная статья
+    target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
+    return [_summary(a, p, target) for a, p in rows]
 
 
 @router.get("/{article_id}")
@@ -238,7 +244,7 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    return _detail(art, _site_pub(db, art.id))
+    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))
 
 
 class Decision(BaseModel):
@@ -293,4 +299,4 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
-    return _detail(art, _site_pub(db, art.id))
+    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))

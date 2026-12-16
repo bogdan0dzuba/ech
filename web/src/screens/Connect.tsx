@@ -7,7 +7,7 @@ import { useMe, useSession } from "../auth/session";
 import { CONTACT_URL } from "../config";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
-import { errorText, sourceErrorText } from "../errors";
+import { connectErrorText, errorText, sourceErrorText } from "../errors";
 import { WebmasterVerify } from "./WebmasterVerify";
 import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
@@ -17,11 +17,12 @@ import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
-import { google, googleGrants, googleVisible, gscLabel } from "../google";
+import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
+import { googleReturnText, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
-import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
+import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
 
 const ALL_STEPS = [
@@ -45,20 +46,30 @@ function useDiscover(enabled: boolean) {
   const api = useApi();
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
-  const run = useCallback(() => {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const run = useCallback((auto = false) => {
+    if (timer.current) clearTimeout(timer.current);
     setState({ status: "loading" });
     api.discover().then(
       (data) => setState({ status: "ready", data }),
-      (e) => setState({ status: "failed", message: errorText(e) }),
+      (e) => {
+        // Поиск запускали секунды назад (например, сразу после смены аккаунта, Issue #578): один раз повторяем сами, когда пройдет срок.
+        if (!auto && e instanceof ApiRequestError && e.code === "rate_limited") {
+          timer.current = setTimeout(() => run(true), 16000);
+          return;
+        }
+        setState({ status: "failed", message: errorText(e) });
+      },
     );
   }, [api]);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
       run();
     }
   }, [enabled, run]);
-  return { state, retry: run };
+  return { state, retry: () => run() };
 }
 
 /** Последняя проба сайта: с сервера при открытии мастера (не проверять сайт заново при каждом заходе). */
@@ -217,9 +228,31 @@ export default function Connect() {
 }
 
 function ConnectRoute() {
-  const [params] = useSearchParams();
+  const me = useMe();
+  const [params, setParams] = useSearchParams();
   const step = params.get("step");
-  return step && ALL_STEPS.some((s) => s.id === step) ? <ConnectWizard /> : <Connections />;
+  // Возврат с согласия Яндекса или Google на этот экран (Issue #577): итог показываем плашкой и убираем параметры из адреса.
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const wizard = Boolean(step && ALL_STEPS.some((s) => s.id === step));
+  useEffect(() => {
+    const provider = returnProvider(params);
+    if (!provider) return;
+    const err = params.get("connect_error");
+    const where = wizard ? "wizard" : "home";
+    if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, where));
+    else if (params.get("connected") === "google") setNotice(googleReturnText(me, where));
+    else if (err) setNotice({ ok: false, text: (provider === "google" ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });
+    const rest = new URLSearchParams(params);
+    for (const k of RETURN_PARAMS) rest.delete(k);
+    setParams(rest, { replace: true });
+  }, [params, setParams, me, wizard]);
+  if (wizard) return <ConnectWizard notice={notice} />;
+  return (
+    <>
+      {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      <Connections />
+    </>
+  );
 }
 
 /** Строки про Google в итогах: что выбрано, без догадок. Подключенность Google и выбор показываем раздельно по сервисам. */
@@ -239,7 +272,7 @@ function GoogleLines({ me }: { me: Me }) {
   );
 }
 
-function ConnectWizard() {
+function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | null }) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -253,6 +286,8 @@ function ConnectWizard() {
   const guided = params.get("guided") === "1";
   const skipped = useSkipped(me.client.id);
   const go = (s: StepId) => setParams(guided ? { step: s, guided: "1" } : { step: s }, { replace: false });
+  // Куда вернуться после согласия Яндекса или Google: на этот же шаг, а не на «Обзор» (Issue #577).
+  const back = wizardPath(step, guided);
   const advance = (next: StepId, text = "Сохранено") => {
     if (guided) go(next);
     else {
@@ -386,6 +421,9 @@ function ConnectWizard() {
   // Сохраненный раньше выбор, не относящийся к сайту, повторно не сохраняем: сначала замена.
   const counterStale = counterValue !== null && Boolean(counterSplit?.stale.some((x) => x.id === counterValue));
   const hostStale = hostValue !== null && Boolean(hostSplit?.stale.some((x) => x.id === hostValue));
+  // Подходящего нет (список пуст или в нем только чужое): возможно, вошли не в тот аккаунт (Issue #578). Сбой поиска сюда не относится.
+  const metrikaNoFit = yaOk && (metrikaRes?.status === "none" || (metrikaRes?.status === "ok" && counterSplit !== null && counterSplit.pickable.length === 0 && counterSplit.stale.length === 0));
+  const webmasterNoFit = yaOk && (webmasterRes?.status === "none" || (webmasterRes?.status === "ok" && hostSplit !== null && hostSplit.pickable.length === 0 && hostSplit.stale.length === 0 && wv.kind !== "unverified"));
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
 
@@ -396,13 +434,14 @@ function ConnectWizard() {
           Все подключения
         </Link>
       </PageHead>
+      {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <div className="wizard">
         {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} onGo={go} />}
 
         {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
             Доступ к Яндексу сейчас не действует ({ya ? (ya.status === "revoked" ? "отозван" : "нужно действие или ошибка") : "не подключен"}).{" "}
-            <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api).catch((e) => setSaveError(errorText(e)))}>
+            <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))}>
               Подключить Яндекс
             </button>
             {needsYandexHint(me) && (
@@ -499,7 +538,10 @@ function ConnectWizard() {
                   result={disc.data.metrika}
                   title="Счетчики на вашем аккаунте"
                   none={
-                    metrikaGuide(mv) ? (
+                    mv.kind === "foreign" ? (
+                      // Что счетчик стоит на сайте, но не на этом аккаунте, уже сказано в плашке выше.
+                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                    ) : metrikaGuide(mv) ? (
                       // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
                       <>Счетчиков на этом Яндекс-аккаунте нет. Метрика по желанию: можно подключить без нее и вернуться позже.</>
                     ) : (
@@ -510,9 +552,14 @@ function ConnectWizard() {
                     )
                   }
                   noFit={
-                    <>
-                      В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже. Метрика по желанию, остальные шаги от нее не зависят.
-                    </>
+                    mv.kind === "foreign" ? (
+                      // Счетчик стоит на сайте, но его нет на аккаунте: ставить второй счетчик не нужно, скорее всего вошли не в тот аккаунт.
+                      <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
+                    ) : (
+                      <>
+                        В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже. Метрика по желанию, остальные шаги от нее не зависят.
+                      </>
+                    )
                   }
                   value={counterValue}
                   onPick={setCounter}
@@ -528,6 +575,7 @@ function ConnectWizard() {
                     </>
                   )}
                 />
+                {metrikaNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
                 {disc.data.metrika.status === "error" && (
                   <div className="row">
                     <button className="btn" onClick={retry}>
@@ -602,6 +650,7 @@ function ConnectWizard() {
                     </>
                   )}
                 />
+                {webmasterNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
                 {disc.data.webmaster.status === "error" && (
                   <div className="row">
                     <button className="btn" onClick={retry}>
@@ -640,6 +689,7 @@ function ConnectWizard() {
             key={hostOf(me.site.url)}
             discover={googleDiscover}
             guided={guided}
+            back={back}
             onNext={(saved) => advance("access", saved ? "Сохранено" : "Ничего не изменилось")}
             onSkip={() => skip("google", "access")}
             onBack={() => (guided ? go("webmaster") : leave())}
@@ -731,7 +781,12 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
         </Banner>
       );
     default:
-      return <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>;
+      // Сайт прочитан, но счетчика в коде не видно: это не «сайт проверить не удалось» (Issue #578).
+      return probe?.status === "ok" ? (
+        <Banner kind="info">{verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+      ) : (
+        <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>
+      );
   }
 }
 

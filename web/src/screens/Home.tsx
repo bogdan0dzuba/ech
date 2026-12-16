@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type SetupStep } from "../setup";
 import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "../connections";
 import { connectErrorText } from "../errors";
-import { googleConnectErrorText, googleOffers, googleReturnNotice } from "../google";
+import { googleConnectErrorText, googleOffers } from "../google";
+import { googleReturnText, pathWithReturn, returnProvider, takeReturn, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
 import FirstDiagnostics from "./FirstDiagnostics";
 
@@ -36,12 +37,26 @@ export default function Home() {
   // Возврат с подключения Яндекса (?connected=1) или Google (?connected=google) и ошибка ?connect_error=<код> (у Google еще &provider=google).
   // Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
+  const nav = useNavigate();
+  const taken = useRef<{ key: string; back: string | null } | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const err = params.get("connect_error");
     const fromGoogle = params.get("provider") === "google";
-    if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения»." });
-    else if (params.get("connected") === "google") setNotice(googleReturnNotice(me));
+    // Подключали с шага мастера: возвращаем на него, итог покажет сам мастер (Issue #577).
+    // Шаг забираем один раз на адрес: эффект может сработать дважды (StrictMode), второй раз забирать было бы нечего.
+    const key = params.toString();
+    if (taken.current?.key !== key) {
+      const provider = returnProvider(params);
+      taken.current = { key, back: provider ? takeReturn(provider) : null };
+    }
+    const back = taken.current.back;
+    if (back) {
+      nav(pathWithReturn(back, params), { replace: true });
+      return;
+    }
+    if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, "home"));
+    else if (params.get("connected") === "google") setNotice(googleReturnText(me, "home"));
     else if (err) setNotice({ ok: false, text: (fromGoogle ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });
     else return;
     const rest = new URLSearchParams(params);
@@ -49,7 +64,7 @@ export default function Home() {
     rest.delete("connect_error");
     rest.delete("provider");
     setParams(rest, { replace: true });
-  }, [params, setParams, me]);
+  }, [params, setParams, me, nav]);
   const brief = useAsync(() => api.getBrief(), [api]);
   const articles = useAsync(() => api.listArticles(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».

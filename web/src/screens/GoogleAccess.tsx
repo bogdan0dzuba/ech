@@ -13,7 +13,7 @@ import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { guideUrl } from "../guides";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
-import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
+import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
@@ -29,7 +29,7 @@ function GooglePolicyLink() {
 }
 
 /** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
-function useGoogleConnect() {
+function useGoogleConnect(back?: string | null) {
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +43,7 @@ function useGoogleConnect() {
     setBusy(true);
     setError(null);
     try {
-      await beginGoogleConnect(api);
+      await beginGoogleConnect(api, back);
     } catch (e) {
       setError(googleErrorText(e));
       setBusy(false);
@@ -428,6 +428,7 @@ export function GoogleStep({
   onSkip,
   discover,
   guided = true,
+  back = null,
 }: {
   /** saved: сохранили выбор (false: сохранять было нечего). */
   onNext: (saved: boolean) => void;
@@ -437,13 +438,15 @@ export function GoogleStep({
   discover: GoogleDiscover;
   /** Помощник по шагам ведет дальше; открытый напрямую шаг сохраняет и возвращает на экран «Подключения». */
   guided?: boolean;
+  /** Шаг мастера, на который вернуться после согласия Google (Issue #577). */
+  back?: string | null;
 }) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
   const g = google(me);
   const connected = g?.status === "connected";
-  const connect = useGoogleConnect();
+  const connect = useGoogleConnect(back);
   const { state, retry } = discover;
   const [gscPick, setGscPick] = useState<string | null | undefined>(undefined);
   const [gaPick, setGaPick] = useState<string | null | undefined>(undefined);
@@ -462,6 +465,11 @@ export function GoogleStep({
   const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa);
   const gscValue = gscPick !== undefined ? gscPick : initialPick(gscSplit.pickable, savedGsc, (x) => x.site_url, () => true, () => fresh);
   const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => fresh);
+
+  // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
+  const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
+  const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0);
+  const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && gaNoFit;
 
   // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
   const body: GoogleSiteInput = {};
@@ -591,6 +599,7 @@ export function GoogleStep({
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
           />
+          {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start()} />}
           {(data.search_console.status === "error" || data.analytics.status === "error") && (
             <div className="row">
               <button className="btn" onClick={retry}>

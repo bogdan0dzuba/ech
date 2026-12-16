@@ -1,0 +1,119 @@
+"""Есть ли у утвержденной статьи куда выйти (Issue #574): `site_target` совпадает с выбором адаптера публикатора,
+кабинет получает `publish_target` у утвержденной и запланированной статьи и не обещает «выйдет» без площадки.
+
+База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет."""
+from sqlalchemy import select
+from test_articles_api import URL, add_article, decide, owner  # noqa: F401
+from test_publisher import SECRET, make_client
+from test_publishing_blog import blog_client
+from test_publishing_live import connect
+
+from echo_api import wp_credentials as wpc
+from echo_api.models import Site, WpCredential
+from echo_api.publishing.live import LiveSource, site_target
+
+
+def parity(db, cid):
+    """site_target и LiveSource.get отвечают одинаково: готов только тот, у кого публикатор получит адаптер."""
+    got = site_target(db, cid)
+    adapter = LiveSource(SECRET).get(db, cid, "site")
+    return got, adapter is not None
+
+
+def test_no_access_wordpress_site(db):
+    cid = make_client(db, slug="w", site="https://w.example")  # движок wordpress, доступа нет
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "wordpress", "reason": "no_access"} and not has
+
+
+def test_no_access_other_engine_points_to_blog(db):
+    cid = make_client(db, slug="t", site="https://t.example")
+    db.scalar(select(Site).where(Site.client_id == cid)).engine = "tilda"
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "no_access"} and not has
+
+
+def test_active_wordpress_is_ready(db):
+    cid = make_client(db, slug="a", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    got, _ = parity(db, cid)  # адаптер строит настоящий WordPressAdapter без сети: проверяем только готовность
+    assert got == {"ready": True, "kind": "wordpress", "reason": None}
+
+
+def test_needs_action_wordpress_not_ready(db):
+    cid = make_client(db, slug="n", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    row = db.scalar(select(WpCredential).where(WpCredential.client_id == cid))
+    row.status, row.reason = "needs_action", "excessive_rights"
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "wordpress", "reason": "needs_attention"} and not has
+
+
+def test_revoked_wordpress_hands_over_to_blog(db):
+    cid = blog_client(db, slug="rev", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    wpc.revoke(db, cid, None)
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": True, "kind": "blog", "reason": None} and has
+
+
+def test_blog_only_is_ready_and_unverified_blog_is_not(db):
+    ready = blog_client(db, slug="b1", host="blog.b1.ru", site="https://b1.ru")
+    got, has = parity(db, ready)
+    assert got == {"ready": True, "kind": "blog", "reason": None} and has
+    waiting = blog_client(db, slug="b2", host="blog.b2.example", site="https://b2.example", verified=False)
+    got, has = parity(db, waiting)
+    assert got["ready"] is False and not has and got["reason"] == "no_access"
+
+
+def test_engine_changed_with_wordpress_access_waits(db):
+    cid = make_client(db, slug="e", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    db.query(Site).filter(Site.client_id == cid).update({"engine": "tilda"})
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "engine_changed"} and not has
+
+
+# ---------- ответ API ----------
+
+def own_site(db, client, engine="wordpress", url="https://client.example"):
+    row = db.scalar(select(Site).where(Site.client_id == client.id))
+    if row is None:
+        db.add(Site(client_id=client.id, url=url, engine=engine))
+    else:
+        row.url, row.engine = url, engine
+    db.commit()
+
+
+def test_api_approved_article_without_site_target_says_so(owner, db):  # noqa: F811
+    web, client = owner
+    own_site(db, client)
+    aid = add_article(db, client)
+    assert web.get(f"{URL}/{aid}").json()["publish_target"] is None  # на согласовании площадка не важна
+    assert decide(web, aid, "approve").status_code == 200
+    d = web.get(f"{URL}/{aid}").json()
+    assert d["status"] == "approved"
+    assert d["publish_target"] == {"ready": False, "kind": "wordpress", "reason": "no_access"}
+    item = web.get(URL).json()[0]
+    assert item["publish_target"] == d["publish_target"]
+
+
+def test_api_approved_article_with_wordpress_access_is_ready(owner, db):  # noqa: F811
+    web, client = owner
+    own_site(db, client)
+    connect(db, client.id, site_url="https://client.example")
+    aid = add_article(db, client)
+    decide(web, aid, "approve")
+    assert web.get(f"{URL}/{aid}").json()["publish_target"] == {"ready": True, "kind": "wordpress", "reason": None}
+
+
+def test_api_other_statuses_have_no_target(owner, db):  # noqa: F811
+    web, client = owner
+    own_site(db, client)
+    aid = add_article(db, client)
+    decide(web, aid, "reject", comment="не подходит")
+    assert web.get(URL).json()[0]["publish_target"] is None

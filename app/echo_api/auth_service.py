@@ -267,6 +267,8 @@ MERGE_RULES = {
     "article_variant": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
+    "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
+    "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
     "audit_report": BLOCK,  # привязанный отчет аудита, ON DELETE SET NULL (Issue #360, решение 70)

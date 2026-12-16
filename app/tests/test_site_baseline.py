@@ -653,7 +653,7 @@ def test_list_states_no_site_changed_and_moved(db):
     sb.seal(db, a, u)
     db.commit()
     assert sb.list_states(db, [a, b, c]) == {a: {"state": "sealed", "waiting": 0},
-                                              b: {"state": "not_needed", "waiting": 0},
+                                              b: {"state": "late", "waiting": 0},
                                               c: {"state": "no_site", "waiting": 0}}
     site = db.scalar(select(Site).where(Site.client_id == a))
     site.url = "https://novyi.ru"  # переезд: срез прежнего адреса текущий не открывает
@@ -693,3 +693,51 @@ def test_admin_screen_flow_start_capture_no_data_seal(web, db, gw, monkeypatch):
     v = b.put(url + "/control", json={"control_url": "https://srez.ru/kontakty"}, headers=H).json()
     v = b.post(url + "/seal", headers=H).json()
     assert v["state"] == "sealed" and v["gate"] is None and v["waiting"] == 0
+
+
+def test_list_states_sealed_stays_sealed_after_first_article_and_draft_turns_late(db):
+    """Приемка PR 702, С1: печать проверяется раньше изменения сайта; черновик после изменения сайта это «поздно»."""
+    u = admin_user(db)
+    a = site_client(db, "aaa")
+    sb.create(db, a, u, control_reason="single_page_site")
+    for source in sb.REQUIRED_SOURCES:
+        item(db, a, u, source)
+    sb.seal(db, a, u)
+    b = site_client(db, "bbb")
+    sb.create(db, b, u, control_reason="single_page_site")
+    db.commit()
+    for cid in (a, b):
+        pub(db, new_article(db, cid)).status = "published"
+    db.commit()
+    assert sb.list_states(db, [a, b]) == {a: {"state": "sealed", "waiting": 0}, b: {"state": "late", "waiting": 0}}
+    assert sb.view(db, a)["state"] == "sealed" and sb.publish_gate(db, b) is None
+
+
+def test_waiting_counts_only_what_the_publisher_would_take_now(db):
+    """Приемка PR 702, С2 и С3: клиент без сайта тоже ждет среза; пауза, будущая дата, отсрочка и сверка после
+    восстановления не «ждут среза»."""
+    from echo_api.models import Article, Client
+
+    cid = site_client(db)
+    for n, slug in enumerate(("a1", "a2", "a3", "a4", "a5")):
+        new_article(db, cid, slug=slug, body="b%d" % n)
+    db.commit()
+    assert sb.list_states(db, [cid])[cid]["waiting"] == 5
+    rows = db.scalars(select(Publication).where(Publication.client_id == cid, Publication.channel == "site")
+                      .order_by(Publication.id)).all()
+    rows[0].not_before = now() + timedelta(hours=1)
+    rows[1].restore_check = True
+    db.get(Article, rows[2].article_id).publish_after = now() + timedelta(days=2)
+    db.commit()
+    assert sb.list_states(db, [cid])[cid]["waiting"] == 2
+    assert sb.view(db, cid)["waiting"] == 2
+    client = db.get(Client, cid)
+    client.publishing_paused_at, client.publishing_paused_reason = now(), "x"
+    db.commit()
+    assert sb.list_states(db, [cid])[cid]["waiting"] == 0
+    client.publishing_paused_at = None
+    db.delete(db.scalar(select(Site).where(Site.client_id == cid)))
+    db.commit()
+    assert sb.publish_gate(db, cid) == "baseline_missing"  # без сайта стоп тоже стоит
+    assert sb.list_states(db, [cid])[cid] == {"state": "no_site", "waiting": 2}
+    assert sb.view(db, cid)["waiting"] == 2

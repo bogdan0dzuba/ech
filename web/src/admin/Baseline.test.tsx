@@ -47,8 +47,10 @@ describe("Исходный срез (админка, Issue #625)", () => {
     expect(baselineBadge({ state: "none", waiting: 2 })).toEqual({ label: "Не снят, ждут статей: 2", tone: "crit" });
     expect(baselineBadge({ state: "draft", waiting: 0 })).toEqual({ label: "Не запечатан", tone: "warn" });
     expect(baselineBadge({ state: "sealed", waiting: 0 }).tone).toBe("ok");
-    expect(baselineBadge({ state: "not_needed", waiting: 0 }).label).toBe("Не нужен: сайт уже менялся");
-    expect(normalizeClientBaseline(undefined)).toEqual({ state: "not_needed", waiting: 0 });
+    expect(baselineBadge({ state: "late", waiting: 0 }).label).toBe("Поздно: сайт уже менялся");
+    expect(baselineBadge({ state: "no_site", waiting: 1 })).toEqual({ label: "Нет сайта, ждут статей: 1", tone: "crit" });
+    expect(baselineBadge({ state: "unknown", waiting: 0 }).label).toBe("Нет данных");
+    expect(normalizeClientBaseline(undefined)).toEqual({ state: "unknown", waiting: 0 }); // нет данных не значит «не нужен»
     expect(normalizeClientBaseline({ state: "draft", waiting: -3 })).toEqual({ state: "draft", waiting: 0 });
   });
 
@@ -58,8 +60,9 @@ describe("Исходный срез (админка, Issue #625)", () => {
     expect(v.items.map((i) => i.source)).toEqual(["indexing"]);
     expect(v.missing).toEqual(["goals"]);
     expect(v.hints.goals?.suggest).toBe("not_connected");
-    expect(listState({ ...v, changed: true })).toEqual({ state: "not_needed", waiting: 0 });
-    expect(listState({ ...v, site_url_now: null })).toEqual({ state: "no_site", waiting: 0 });
+    expect(listState({ ...v, changed: true })).toEqual({ state: "late", waiting: 0 });
+    expect(listState({ ...v, state: "sealed", changed: true })).toEqual({ state: "sealed", waiting: 0 }); // печать раньше изменения
+    expect(listState({ ...v, site_url_now: null, waiting: 2 })).toEqual({ state: "no_site", waiting: 2 });
   });
 
   it("«Начать срез и взять числа»: два шага сервера, итог по источникам словами", async () => {
@@ -67,12 +70,12 @@ describe("Исходный срез (админка, Issue #625)", () => {
     const captureClientBaseline = vi.fn().mockResolvedValue(view({ state: "draft", items: [okItem], missing: ["search", "goals", "speed"], result: { indexing: "added", search: "stale", goals: "target_version_required", speed: "no_data" } }));
     const onChanged = vi.fn();
     panel({ getClientBaseline: vi.fn().mockResolvedValue(view()), startClientBaseline, captureClientBaseline }, onChanged);
-    expect(await screen.findByText(/Ждут выхода согласованных статей: 1/)).toBeTruthy();
+    expect(await screen.findByText(/ждут выхода только из-за среза: 1/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Начать срез и взять числа" }));
     expect(await screen.findByText(/Индексация статей: числа взяты/)).toBeTruthy();
     expect(screen.getByText("Страниц сайта в поиске: 30")).toBeTruthy();
     expect(screen.getByText(/Показы и клики в Яндексе: числа устарели/)).toBeTruthy();
-    expect(screen.getByText(/не выбран счетчик Метрики/)).toBeTruthy();
+    expect(screen.getByText(/Цели и визиты: нужна версия целей/)).toBeTruthy();
     expect(startClientBaseline).toHaveBeenCalledWith("7");
     expect(captureClientBaseline).toHaveBeenCalledWith("7");
     expect(onChanged).toHaveBeenLastCalledWith({ state: "draft", waiting: 1 });
@@ -149,5 +152,34 @@ describe("Исходный срез (админка, Issue #625)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Срез" }));
     expect(await screen.findByText("Исходный срез: Лида")).toBeTruthy();
     expect(api.getClientBaseline).toHaveBeenCalledWith("1");
+  });
+});
+
+describe("Исходный срез: устаревший вид и сбой второго шага (приемка PR 702)", () => {
+  it("«нет данных» не пишется, если незаполненные показатели успели измениться", async () => {
+    const before = view({ state: "draft", items: [okItem], missing: ["search", "goals", "speed"] });
+    const after = view({ state: "draft", items: [okItem, { ...okItem, id: "i2", source: "search" }], missing: ["goals", "speed"] });
+    const getClientBaseline = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after);
+    const addClientBaselineNoData = vi.fn();
+    panel({ getClientBaseline, addClientBaselineNoData });
+    fireEvent.change(await screen.findByLabelText("Причина: Показы и клики в Яндексе"), { target: { value: "provider_no_history" } });
+    fireEvent.change(screen.getByLabelText("Причина: Скорость главной страницы"), { target: { value: "provider_no_history" } });
+    fireEvent.click(screen.getByRole("button", { name: "Записать «нет данных» по незаполненным" }));
+    expect(await screen.findByText(/Срез успел измениться/)).toBeTruthy();
+    expect(addClientBaselineNoData).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Причина: Показы и клики в Яндексе")).toBeNull(); // показан нынешний вид
+  });
+
+  it("срез уже начат: «Начать» берет числа в него; сбой второго шага показывает то, что на сервере", async () => {
+    const startClientBaseline = vi.fn().mockRejectedValue(new ApiRequestError("exists", 409));
+    const captureClientBaseline = vi.fn().mockResolvedValueOnce(view({ state: "draft", result: { indexing: "no_data" } })).mockRejectedValue(new ApiRequestError("network", 0));
+    const getClientBaseline = vi.fn().mockResolvedValueOnce(view()).mockResolvedValue(view({ state: "draft" }));
+    panel({ getClientBaseline, startClientBaseline, captureClientBaseline });
+    fireEvent.click(await screen.findByRole("button", { name: "Начать срез и взять числа" }));
+    expect(await screen.findByText(/Индексация статей: в «Здоровье сайта» чисел нет/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Взять свежие числа еще раз" }));
+    await vi.waitFor(() => expect(getClientBaseline).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "Обновить" })).toBeTruthy();
+    expect(screen.getByText("Черновик")).toBeTruthy();
   });
 });

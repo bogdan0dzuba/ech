@@ -1048,7 +1048,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 } },
-    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "not_needed", waiting: 0 } },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 } },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -1071,7 +1071,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const c = demoClients.find((x) => x.id === clientId);
     if (!c) throw new ApiRequestError("not_found", 404);
     const b = demoBaselines[clientId] ?? { state: "none", items: [], control: { url: null, reason: null }, sealed_at: null, created_at: null };
-    const changed = c.baseline.state === "not_needed";
+    const changed = c.id === "c1"; // у демо Echo AI статьи уже выходили
     const gate = changed ? null : b.state === "sealed" ? null : b.state === "draft" ? "baseline_unsealed" : "baseline_missing";
     const have = new Set(b.items.map((i) => i.source));
     return {
@@ -1103,7 +1103,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const syncListBaseline = (clientId: string) => {
     const c = demoClients.find((x) => x.id === clientId);
     const b = demoBaselines[clientId];
-    if (c && b && c.baseline.state !== "not_needed") c.baseline = { state: b.state, waiting: b.state === "sealed" ? 0 : c.baseline.waiting };
+    if (c && b && c.id !== "c1") c.baseline = { state: b.state, waiting: b.state === "sealed" ? 0 : c.baseline.waiting };
   };
   // Тарифы и пакет услуги (Issue #601): в демо один пакет на клиента, счетчики условные (на месяц по одной статье меньше оплаченного).
   let demoPlans: ServicePlan[] = [

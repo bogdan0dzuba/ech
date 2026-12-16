@@ -125,7 +125,7 @@ export default function Clients() {
                     <td>
                       <span className="stack">
                         <Badge tone={bl.tone} plain={!bl.tone}>{bl.label}</Badge>
-                        {baselineOf(c).state !== "no_site" && (
+                        {baselineOf(c).state !== "no_site" && baselineOf(c).state !== "unknown" && (
                           <button className="btn sm" onClick={() => setBaselineFor({ id: c.id, name: c.name })}>
                             Срез
                           </button>

@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import site_health as sh
-from echo_api.models import Article, Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
+from echo_api.models import Article, Client, Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
 from echo_api.publishing import content
 
 REQUIRED_SOURCES = ("indexing", "search", "goals", "speed")  # по каждому нужно наблюдение или недоступность
@@ -269,8 +269,10 @@ def add_item(db: Session, client_id, user, *, source: str, origin: str, status: 
 
 def default_target_version(site: Site, data) -> str | None:
     """Версия целей по умолчанию для копии чисел Метрики (Issue #625): счетчик и отпечаток набора целей-заявок
-    (leads_set), если число заявок посчитано по нынешнему выбору. «До» и «после» сравнимы только при той же версии;
-    человек может задать свою. Без счетчика версии нет (None): копия целей пропускается с target_version_required."""
+    (leads_set), если число заявок посчитано по нынешнему выбору, иначе metrika-<счетчик>-visits. «До» и «после»
+    сравнимы только при той же версии. Предел: отпечаток это набор номеров целей, правку условий цели в самой Метрике
+    он не видит; для этого человек задает свою версию. Без счетчика None (до этого capture не доходит: без счетчика
+    объект целей не выбран, копия дает subject_changed или no_data)."""
     if not site.metrika_counter_id:
         return None
     fp = data.get("leads_set") if isinstance(data, dict) else None
@@ -383,18 +385,29 @@ def _changed_filter():
 
 
 def _waiting_query():
-    """Строки сайта, которые ждут выхода: статья согласована в нынешней версии и не снята (как у публикатора)."""
+    """Строки сайта, которые публикатор взял бы сейчас, если бы не срез: статья согласована в нынешней версии, не
+    снята, дата выхода наступила, строка не отложена (not_before) и не ждет сверки после восстановления, клиент не на
+    паузе (условия выборки publisher._claim; приемка PR 702, С3). Остановку service_hold и запрет после
+    восстановления базы не учитывает: это редкие состояния со своими экранами."""
+    t = now()
     return (select(Publication.client_id, func.count()).join(Article, Article.id == Publication.article_id)
+            .join(Client, Client.id == Publication.client_id)
             .where(Publication.channel == "site", Publication.status == "pending", Article.status == "approved",
-                   Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None))
+                   Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
+                   Publication.restore_check.is_(False),
+                   (Publication.not_before.is_(None)) | (Publication.not_before <= t),
+                   (Article.publish_after.is_(None)) | (Article.publish_after <= t),
+                   Client.publishing_paused_at.is_(None))
             .group_by(Publication.client_id))
 
 
 def list_states(db: Session, client_ids: list) -> dict:
-    """Состояние среза для списка клиентов в админке (Issue #625), тремя-четырьмя запросами на страницу:
-    {client_id: {"state", "waiting"}}. state: no_site (адреса нет), not_needed (сайт уже менялся нашей стороной:
-    стоп не ставится, решение 85), sealed, draft, none. waiting: строки сайта с согласованной статьей, которые
-    стоят из-за среза (0, если срез не мешает)."""
+    """Состояние среза для списка клиентов в админке (Issue #625), четырьмя запросами на страницу:
+    {client_id: {"state", "waiting"}}. state: no_site (адреса нет), sealed (срез текущего адреса запечатан, в том
+    числе после первой статьи), late (не запечатан, а сайт уже менялся нашей стороной: срез «до» снять поздно, стоп
+    не ставится, решение 85), draft, none. Печать проверяется раньше изменения сайта (приемка PR 702, С1).
+    waiting: строки сайта, которые публикатор взял бы сейчас, но держит срез (_waiting_query; 0, если срез не
+    мешает). У клиента без сайта стоп тоже стоит (publish_gate: baseline_missing), его строки считаются."""
     if not client_ids:
         return {}
     sites = dict(db.execute(select(Site.client_id, Site.url).where(Site.client_id.in_(client_ids))).all())
@@ -408,13 +421,15 @@ def list_states(db: Session, client_ids: list) -> dict:
     for cid in client_ids:
         if cid not in sites:
             state = "no_site"
+        elif current.get(cid) is not None:
+            state = "sealed"
         elif cid in changed:
-            state = "not_needed"
-        elif cid not in current:
-            state = "none"
+            state = "late"
         else:
-            state = "sealed" if current[cid] is not None else "draft"
-        out[cid] = {"state": state, "waiting": waiting.get(cid, 0) if state in ("none", "draft") else 0}
+            state = "draft" if cid in current else "none"
+        # стоит ли публикация, решает то же правило, что publish_gate: сайт не менялся и печати нет
+        blocked = cid not in changed and state != "sealed"
+        out[cid] = {"state": state, "waiting": waiting.get(cid, 0) if blocked else 0}
     return out
 
 

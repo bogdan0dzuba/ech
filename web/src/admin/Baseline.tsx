@@ -28,6 +28,7 @@ const CODES: Record<string, string> = {
   bad_origin: "Этот поставщик не дает такой показатель.",
   subject_mismatch: "Числа относятся не к тому объекту, что выбран в кабинете клиента.",
   not_found: "Среза или клиента нет: обновите экран.",
+  baseline_moved: "Срез успел измениться (другой админ или вкладка): ниже его нынешний вид, проверьте и повторите.",
 };
 
 /** Итоги «Взять свежие числа» по источнику. */
@@ -35,8 +36,8 @@ const CAPTURE: Record<string, string> = {
   added: "числа взяты",
   no_data: "в «Здоровье сайта» чисел нет",
   stale: "числа устарели, сборщик давно не обновлял их",
-  subject_changed: "числа относятся к другому объекту, чем выбран в кабинете",
-  target_version_required: "у сайта не выбран счетчик Метрики",
+  subject_changed: "числа относятся к другому объекту, чем выбран в кабинете (или объект не выбран)",
+  target_version_required: "нужна версия целей",
 };
 
 export function baselineErrorText(e: unknown): string {
@@ -57,17 +58,20 @@ export function baselineBadge(b: AdminClientBaseline): { label: string; tone?: "
       return { label: `Не запечатан${wait}`, tone: b.waiting > 0 ? "crit" : "warn" };
     case "none":
       return { label: `Не снят${wait}`, tone: b.waiting > 0 ? "crit" : "warn" };
-    case "not_needed":
-      return { label: "Не нужен: сайт уже менялся" };
+    case "late":
+      return { label: "Поздно: сайт уже менялся" };
+    case "no_site":
+      return b.waiting > 0 ? { label: `Нет сайта${wait}`, tone: "crit" } : { label: "Нет сайта" };
     default:
-      return { label: "Нет сайта" };
+      return { label: "Нет данных" };
   }
 }
 
 /** То же состояние, что сервер дает списку клиентов (site_baseline.list_states): строка списка обновляется без перезагрузки. */
 export function listState(v: AdminBaseline): AdminClientBaseline {
-  if (!v.site_url_now) return { state: "no_site", waiting: 0 };
-  if (v.changed) return { state: "not_needed", waiting: 0 };
+  if (!v.site_url_now) return { state: "no_site", waiting: v.waiting };
+  if (v.state === "sealed") return { state: "sealed", waiting: 0 }; // печать раньше изменения сайта (приемка PR 702, С1)
+  if (v.changed) return { state: "late", waiting: 0 };
   return { state: v.state, waiting: v.waiting };
 }
 
@@ -117,16 +121,29 @@ export default function BaselinePanel({ clientId, name, onClose, onChanged }: { 
       onChanged?.(listState(next));
     } catch (e) {
       setError(baselineErrorText(e));
+      // часть шагов могла пройти (срез начат, а числа не взяты): показываем то, что сейчас на сервере
+      try {
+        const fresh = await api.getClientBaseline(clientId);
+        setView(fresh);
+        onChanged?.(listState(fresh));
+      } catch {
+        /* оставляем прежний вид и текст ошибки */
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  /** Начать срез и сразу взять свежие числа: два шага сервера, второй можно повторить кнопкой. */
+  /** Начать срез и сразу взять свежие числа: два шага сервера. Уже начатый срез (вторая вкладка, сбой второго шага)
+   * не ошибка: берем числа в него. */
   function start() {
     void run(
       async () => {
-        await api.startClientBaseline(clientId);
+        try {
+          await api.startClientBaseline(clientId);
+        } catch (e) {
+          if (!(e instanceof ApiRequestError && e.code === "exists")) throw e;
+        }
         return api.captureClientBaseline(clientId);
       },
       (next) => `Срез начат. ${captureText(next) ?? ""}`.trim(),
@@ -143,6 +160,13 @@ export default function BaselinePanel({ clientId, name, onClose, onChanged }: { 
   function recordMissing() {
     void run(
       async () => {
+        // перед записью перечитываем срез: если другой админ или вторая вкладка уже заполнили показатель, «нет
+        // данных» по старому виду легло бы поверх свежих чисел (приемка PR 702, С4)
+        const fresh = await api.getClientBaseline(clientId);
+        if (fresh.state !== "draft" || fresh.missing.join() !== v.missing.join()) {
+          setView(fresh);
+          throw new ApiRequestError("baseline_moved", 409);
+        }
         let next = v;
         for (const s of v.missing) {
           const h = v.hints[s];
@@ -166,13 +190,16 @@ export default function BaselinePanel({ clientId, name, onClose, onChanged }: { 
     void run(() => api.sealClientBaseline(clientId), () => "Срез запечатан. Первая статья на сайт может выходить.").then(() => setAskSeal(false));
   }
 
-  const badge = v.changed && v.state === "none" ? { label: "Не нужен", tone: undefined } : v.state === "sealed" ? { label: "Запечатан", tone: "ok" as const } : v.state === "draft" ? { label: "Черновик", tone: "warn" as const } : { label: "Не снят", tone: "warn" as const };
+  const badge = v.changed && v.state !== "sealed" ? { label: "Поздно", tone: undefined } : v.state === "sealed" ? { label: "Запечатан", tone: "ok" as const } : v.state === "draft" ? { label: "Черновик", tone: "warn" as const } : { label: "Не снят", tone: "warn" as const };
 
   return (
     <section className="card stack" aria-labelledby={`bl-title-${clientId}`}>
       <div className="panel-title">
         <h2 id={`bl-title-${clientId}`}>Исходный срез: {name}</h2>
         <Badge tone={badge.tone}>{badge.label}</Badge>
+        <button className="btn ghost sm" disabled={busy} onClick={() => void run(() => api.getClientBaseline(clientId), () => "Обновлено.")}>
+          Обновить
+        </button>
         <button className="btn ghost sm" onClick={onClose}>
           Закрыть
         </button>
@@ -182,7 +209,7 @@ export default function BaselinePanel({ clientId, name, onClose, onChanged }: { 
       </p>
       {error && <Banner kind="crit">{error}</Banner>}
       {done && <Banner kind="info">{done}</Banner>}
-      {v.waiting > 0 && <Banner kind="warn">Ждут выхода согласованных статей: {v.waiting}. Первая выйдет после печати среза.</Banner>}
+      {v.waiting > 0 && <Banner kind="warn">Согласованы и ждут выхода только из-за среза: {v.waiting}. Первая выйдет после печати.</Banner>}
       {!v.site_url_now && <p className="small">У клиента не сохранен сайт: срез снимать не с чего.</p>}
       {v.site_url_now && v.changed && v.state !== "sealed" && (
         <Banner kind="info">Сайт уже менялся нашей стороной: срез «до» снять поздно, публикации им не останавливаются.</Banner>

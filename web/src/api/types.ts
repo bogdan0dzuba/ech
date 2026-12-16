@@ -1012,11 +1012,11 @@ export interface AdminClient {
   /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
   baseline: AdminClientBaseline;
 }
-/** no_site: адреса нет; not_needed: сайт уже менялся нашей стороной, стоп не ставится; none, draft, sealed: срез текущего адреса. */
-export type BaselineListState = "no_site" | "not_needed" | "none" | "draft" | "sealed";
+/** no_site: адреса нет; sealed: срез текущего адреса запечатан (и после первой статьи); late: не запечатан, а сайт уже менялся нашей стороной, срез «до» снять поздно, стоп не ставится; none, draft: срез не снят или не запечатан; unknown: ответ без состояния. */
+export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
 export interface AdminClientBaseline {
   state: BaselineListState;
-  /** Строки сайта с согласованной статьей, которые стоят из-за среза (0, если срез не мешает). */
+  /** Строки сайта с согласованной статьей, которые публикатор взял бы сейчас, но держит срез (0, если срез не мешает). */
   waiting: number;
 }
 export type BaselineSource = "indexing" | "search" | "goals" | "speed";
@@ -1958,7 +1958,6 @@ export interface Api {
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
-  /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
   getClientBaseline(clientId: string): Promise<AdminBaseline>;
   /** POST .../baseline: начать срез (черновик) текущего адреса сайта. 409 exists, already_changed, site_missing. */
@@ -1971,6 +1970,7 @@ export interface Api {
   setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline>;
   /** POST .../baseline/seal: печать; после нее срез неизменен. 409 incomplete, control_missing, already_changed. */
   sealClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;

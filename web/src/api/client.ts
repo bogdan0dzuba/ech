@@ -641,11 +641,11 @@ export function normalizeAuditConsent(raw: unknown): AuditConsent {
     can_edit: r.can_edit === true,
   };
 }
-const BASELINE_LIST_STATES: BaselineListState[] = ["no_site", "not_needed", "none", "draft", "sealed"];
-/** Неизвестное или пустое состояние среза читается как «не нужен»: в списке это только подсказка, стоп держит сервер. */
+const BASELINE_LIST_STATES: BaselineListState[] = ["no_site", "late", "none", "draft", "sealed"];
+/** Неизвестное или пустое состояние среза читается как «нет данных» (unknown), а не как «не нужен»: стоп держит сервер. */
 export function normalizeClientBaseline(raw: unknown): AdminClientBaseline {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const state = BASELINE_LIST_STATES.includes(o.state as BaselineListState) ? (o.state as BaselineListState) : "not_needed";
+  const state = BASELINE_LIST_STATES.includes(o.state as BaselineListState) ? (o.state as BaselineListState) : "unknown";
   return { state, waiting: countOr0(o.waiting) };
 }
 

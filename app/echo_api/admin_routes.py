@@ -377,9 +377,20 @@ def team_chat_test(response: Response, admin: Admin = Depends(require_super_fres
 
 
 @router.delete("/telegram-bot/team-chat")
-def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
-    """Отвязать чат и погасить код. Оповещения вернутся к TELEGRAM_ALERT_CHAT_ID, а без него останутся в журнале."""
+def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                     transport=Depends(get_notify_transport)):
+    """Отвязать чат и погасить код. Оповещения вернутся к TELEGRAM_ALERT_CHAT_ID, а без него останутся в журнале.
+    Прежний чат получает сообщение об отключении: тихо отключить оповещения (решение 112) нельзя."""
+    from echo_api import alerts
+
+    old = notify_team.chat_id(db)
+    row = notify_bot.get_row(db)
     notify_team.unlink(db, admin.user)
     db.commit()
+    if old is not None and row is not None:
+        try:
+            alerts.send_to(str(old), notify_team.UNLINKED_TEXT, api_provider=lambda: notify_bot.api_for(row, transport))
+        except Exception:  # noqa: BLE001 - отвязка уже выполнена, сообщение о ней вторично
+            pass
     return {"linked": False}
 

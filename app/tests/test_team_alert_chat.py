@@ -20,6 +20,16 @@ def admin(web, gw, monkeypatch, tg):
     monkeypatch.delenv("TELEGRAM_ALERT_CHAT_ID", raising=False)
     sign_in(web)
     app.dependency_overrides[admin_routes.get_notify_transport] = lambda: tg.transport
+
+    def deliver(chat, text):  # вместо потока с настоящей сетью: тот же путь, поддельный Telegram, сразу
+        from echo_api.database import session_factory
+        from echo_api.notify import bot as bot_mod
+
+        with session_factory()() as s:
+            row = bot_mod.get_row(s)
+            return alerts.send_to(chat, text, api_provider=lambda: bot_mod.api_for(row, tg.transport))
+
+    monkeypatch.setattr(alerts, "send_async_to", deliver)
     return web
 
 
@@ -190,3 +200,105 @@ def test_table_is_minimal_and_check_constraints(db):
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+
+
+def test_group_becoming_supergroup_moves_team_chat(admin, db, tg):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["group_link"])
+    post_update(admin, group_msg(1, "/start@%s %s" % (BOT, code), chat_id=-777))
+    assert db.get(TeamAlertChat, "team").chat_type == "group"
+    migrate = {"update_id": 2, "message": {"message_id": 5, "chat": {"id": -777, "type": "group"}, "date": 1,
+                                           "migrate_to_chat_id": -1001234567890}}
+    assert post_update(admin, migrate).status_code == 200
+    db.expire_all()
+    row = db.get(TeamAlertChat, "team")
+    assert (row.tg_chat_id, row.chat_type) == (-1001234567890, "supergroup")
+    # чужой id (не супергруппа) чат не переносит; личный чат с тем же числом не трогается
+    bad = {"update_id": 3, "message": {"message_id": 6, "chat": {"id": -1001234567890, "type": "group"}, "date": 1,
+                                       "migrate_to_chat_id": -5}}
+    post_update(admin, bad)
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id == -1001234567890
+
+
+def sent_to(tg, chat):
+    return [m["text"] for m in tg.sent() if m["chat_id"] == str(chat)]
+
+
+def test_rebind_tells_previous_chat_without_ids(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    tg.calls.clear()
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(5, "/start " + code, chat_id=222))
+    old = sent_to(tg, 111)
+    assert len(old) == 1 and "перенесены в другой чат" in old[0] and "222" not in old[0] and "111" not in old[0]
+    assert sent_to(tg, 222) == []  # ответ новому чату идет в теле webhook, а не отдельным сообщением
+    # тот же чат повторно: переноса нет
+    tg.calls.clear()
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(6, "/start " + code, chat_id=222))
+    assert tg.sent() == []
+
+
+def test_rebind_tells_env_chat_when_it_was_the_previous_one(admin, db, tg, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100777888")
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    tg.calls.clear()
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(1, "/start " + code, chat_id=333))
+    assert len(sent_to(tg, "-100777888")) == 1
+
+
+def test_unlink_tells_previous_chat(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    tg.calls.clear()
+    assert admin.delete(URL, headers=HEADERS).json() == {"linked": False}
+    texts = sent_to(tg, 111)
+    assert len(texts) == 1 and "отключены в админке" in texts[0]
+    tg.calls.clear()
+    admin.delete(URL, headers=HEADERS)  # нечего отвязывать: тишина
+    assert tg.sent() == []
+
+
+def test_bot_change_and_removal_tell_previous_chat(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    tg.calls.clear()
+    tg.on("getMe", (200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": "other_notify_bot"}}))
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    assert any("заменен или удален" in t for t in sent_to(tg, 111))
+    link_chat(admin, tg, uid=50, chat_id=112)
+    tg.calls.clear()
+    admin.delete(BOT_URL, headers=HEADERS)
+    assert any("заменен или удален" in t for t in sent_to(tg, 112))
+
+
+def test_blocked_bot_drops_team_binding(admin, db, tg):
+    from notify_support import member_update
+
+    link_chat(admin, tg, chat_id=111)
+    post_update(admin, member_update(9, 111, "kicked"))
+    db.expire_all()
+    assert admin.get(URL).json()["linked"] is False
+    # запоздавшее событие не гасит свежую привязку
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(10, "/start " + code, chat_id=111))
+    post_update(admin, member_update(11, 111, "kicked", date=1))
+    db.expire_all()
+    assert admin.get(URL).json()["linked"] is True
+
+
+def test_code_does_not_work_after_issuer_loses_super_admin(admin, db, tg):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["link"])
+    db.execute(text("UPDATE app_user SET platform_role = 'client'"))
+    db.commit()
+    assert "не подошел" in post_update(admin, private_msg(1, "/start " + code, chat_id=5)).json()["text"]
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id is None
+
+
+def test_status_in_team_chat_says_so(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    answer = post_update(admin, private_msg(7, "/status", chat_id=111)).json()
+    assert "оповещения команды" in answer["text"]
+    assert "ничего не привязано" in post_update(admin, private_msg(8, "/status", chat_id=999)).json()["text"]

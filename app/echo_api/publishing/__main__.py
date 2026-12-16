@@ -11,7 +11,7 @@
 Без ECHO_MARKER_SECRET публикатор не стартует.
 
 Оповещения нам о `unknown` и `failed` (Issue #322, A-INT-01, решение 95) уходят в Telegram через `telegram_notifier`
-(alerts.send: токен бота из кабинета, чат TELEGRAM_ALERT_CHAT_ID). Доставкой считается только подтвержденный ответ Telegram:
+(alerts.send: токен бота из кабинета, чат привязан в админке, иначе TELEGRAM_ALERT_CHAT_ID). Доставкой считается только подтвержденный ответ Telegram:
 вывод в stderr, False и исключение не снимают флаг строки. `status` печатает `alerts_pending N oldest_age_s S max_tries K`:
 ждущие оповещения, возраст самого старого (в секундах) и наибольшее число неудачных отправок.
 

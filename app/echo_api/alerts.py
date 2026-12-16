@@ -47,8 +47,15 @@ def resolve_chat() -> str:
 
 def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
+    return send_to(resolve_chat(), text, api_provider)
+
+
+def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None) -> bool:
+    """То же в указанный чат (прежний чат при замене, решение 162). api_provider None: бот из кабинета."""
+    if api_provider is None:
+        api_provider = cabinet_api
     try:
-        chat = resolve_chat()
+        chat = (chat or "").strip()
         chat = normalize_chat_id(chat, private_ok=True) if chat else ""
     except TelegramError as e:
         log.warning("Оповещение не отправлено: TELEGRAM_ALERT_CHAT_ID: %s. Текст: %s", e, text)
@@ -71,6 +78,11 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
     return True
+
+
+def send_async_to(chat: str, text: str) -> None:
+    """send_to из отдельного потока (после commit webhook: обработчик сам исходящих запросов не делает)."""
+    threading.Thread(target=send_to, args=(chat, text), name="echo-alert-moved", daemon=True).start()
 
 
 def send_async(text: str) -> None:

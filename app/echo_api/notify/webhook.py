@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import crypto
 from echo_api.database import get_db
-from echo_api.models import Client, NotifyChat, NotifyTgUpdate, now
+from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, link, team
 from echo_api.publishing.content import audit as client_audit
@@ -38,9 +38,10 @@ TEXT_STOP_OTHER_TOPIC = ("В этой теме сводок нет. Сводки
 TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
-TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации, входы админов. "
-                "Отключить можно в админке: Telegram-бот.")
+TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
+                "на удаление, входы админов. Отключить можно в админке: Telegram-бот.")
 TEXT_TEAM_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Подключить оповещения»."
+TEXT_TEAM_STATUS = "Этот чат получает оповещения команды Echo AI. Отключить можно в админке: Telegram-бот."
 TEXT_STOPPED = "Сводки в этот чат остановлены. Включить снова можно новым кодом из кабинета"
 TEXT_NOTHING = "К этому чату ничего не привязано."
 FREQUENCY_LABELS = {"daily1": "раз в день", "daily2": "два раза в день", "daily3": "три раза в день",
@@ -115,6 +116,12 @@ def process(db: Session, body: bytes, bot: str) -> Optional[dict]:
     # повторит доставку (и после разумного числа попыток сам прекратит, core.telegram.org/bots/api, setWebhook).
     reply = dispatch(db, update_obj, bot)
     db.commit()
+    # то, что можно делать только после commit (сообщение прежнему чату оповещений команды, решение 162): сбой не мешает
+    for action in db.info.pop("after_commit", []):
+        try:
+            action()
+        except Exception:  # noqa: BLE001 - уведомление о переносе не должно ломать webhook
+            pass
     return reply
 
 
@@ -169,6 +176,7 @@ def on_member(db: Session, member: dict) -> None:
         return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
     block(db, chat_id, reason, since=since)
+    team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение 162)
 
 
 def _date(obj: dict) -> Optional[datetime]:
@@ -217,6 +225,9 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
     на id супергруппы: иначе поддельное обновление перенаправило бы сводки в чужой чат. Возвращает число привязок."""
     if not isinstance(new_id, int) or new_id > SUPERGROUP_MAX_ID:
         return 0
+    # чат оповещений команды (решение 162): группа стала супергруппой, иначе оповещения уходили бы по старому id
+    db.execute(update(TeamAlertChat).where(TeamAlertChat.chat_type == "group", TeamAlertChat.tg_chat_id == old_id)
+               .values(tg_chat_id=new_id, chat_type="supergroup", updated_at=now()))
     rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id,
                                                                         NotifyChat.chat_type == "group")).all()
     for chat_id, client_id in rows:
@@ -300,6 +311,8 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
                       .where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status != "unlinked")
                       .order_by(NotifyChat.linked_at)).all()
     if not rows:
+        if chat_type == "private" and team.chat_id(db) == chat_id:
+            return TEXT_TEAM_STATUS
         return TEXT_NOTHING if chat_type == "private" else None
     if chat_type != "private":
         # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем

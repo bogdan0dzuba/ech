@@ -102,6 +102,20 @@ def _safe(value, token: Optional[str] = None, limit: int = 200) -> str:
     return redact(value, token)[:limit]
 
 
+def _tell_team(db: Session, row: PlatformSecret, transport, text: str) -> None:
+    """Чату оповещений команды сообщить о смене или удалении бота (решение 162, вывод приемки: тихая подмена опасна).
+    Сбой отправки ничего не меняет. Без id чата и токена в тексте."""
+    from echo_api import alerts
+
+    chat = team.effective_chat(db)
+    if chat is None:
+        return
+    try:
+        alerts.send_to(chat, text, api_provider=lambda: api_for(row, transport))
+    except Exception:  # noqa: BLE001 - токен не читается и т.п.: оповещать нечем, смена бота идет дальше
+        pass
+
+
 def view(row: Optional[PlatformSecret], webhook: Optional[dict] = None) -> dict:
     """Ответ админки. Токена и шифртекста здесь нет и быть не должно."""
     if row is None:
@@ -133,6 +147,7 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
                              created_by=actor.id)
         db.add(row)
     if row.model and row.model != "@" + username:  # другой бот: личный чат или группа с прежним ботом ему не подходит
+        _tell_team(db, row, transport, team.BOT_CHANGED_TEXT)  # прежним токеном, пока он не заменен
         team.unlink(db, actor)
     row.model = "@" + username
     row.updated_by, row.updated_at = actor.id, now()
@@ -166,6 +181,7 @@ def remove(db: Session, actor, transport=None) -> bool:
     row = get_row(db)
     if row is None:
         return False
+    _tell_team(db, row, transport, team.BOT_CHANGED_TEXT)  # пока токен еще читается: потом сообщить будет нечем
     deleted = False
     try:
         deleted = api_for(row, transport).call("deleteWebhook", {"drop_pending_updates": True}).kind == OK

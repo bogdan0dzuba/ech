@@ -6,6 +6,7 @@ import { fmtDateTime } from "./aiKeys";
 import { isReauth, notifyBotErrorText } from "./notifyBot";
 
 const POLL_MS = 3000;
+const CODE_TTL_MS = 30 * 60_000; // срок кода на сервере (notify.team.CODE_TTL)
 const CHAT_LABEL: Record<string, string> = { private: "личный чат", group: "группа", supergroup: "группа" };
 
 /**
@@ -49,10 +50,13 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   useEffect(() => {
     if (!code) return;
     const expires = Date.parse(code.expires_at);
+    const issued = expires - CODE_TTL_MS;
     const timer = window.setInterval(() => {
       void load().then((s) => {
-        if (!alive.current || !s) return;
-        if (s.linked && !s.code_pending) {
+        if (!alive.current) return;
+        // привязка считается новой, только если она сделана после выдачи этого кода: старый чат не должен
+        // выдать истекший код за успех
+        if (s?.linked && !s.code_pending && s.linked_at !== null && Date.parse(s.linked_at) >= issued - 2000) {
           setCode(null);
           toast("Чат для оповещений подключен");
         } else if (Date.now() > expires) {
@@ -89,7 +93,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       const r = await api.testTeamAlertChat();
       if (!alive.current) return;
       if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
-      else setNotice("Telegram не принял сообщение. Подключите чат заново: нажмите «Подключить оповещения» и Start.");
+      else setNotice("Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «Подключить оповещения» и Start.");
     } catch (e) {
       if (alive.current) fail(e);
     } finally {
@@ -124,7 +128,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         {state && <Badge tone={linked ? "ok" : "warn"}>{linked ? "Подключены" : "Не подключены"}</Badge>}
       </div>
       <p className="small muted">
-        Сюда бот пишет нам, не клиентам: сбои публикации статей и входы новых админов. Номера чата искать не нужно: откройте ссылку и нажмите Start.
+        Сюда бот пишет нам, не клиентам: сбои публикации и сбора данных, заявки на удаление, входы админов. Номера чата искать не нужно: откройте ссылку и нажмите Start.
       </p>
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
@@ -155,7 +159,11 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       )}
       {canEdit && confirmUnlink && (
         <Banner kind="warn">
-          <b>Отключить оповещения?</b> Сбои публикации будут попадать только в журнал сервера. Подключить снова можно в любой момент.
+          <b>Отключить оповещения?</b>{" "}
+          {state?.env_fallback
+            ? "Оповещения пойдут в чат, который вручную задан на сервере."
+            : "Оповещения будут попадать только в журнал сервера, в Telegram они приходить перестанут."}{" "}
+          Подключить снова можно в любой момент.
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void unlink()} disabled={busy !== null}>
               {busy === "unlink" ? "Отключаем…" : "Да, отключить"}

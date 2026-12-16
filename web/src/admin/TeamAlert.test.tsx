@@ -61,7 +61,8 @@ describe("админка: оповещения команды", () => {
 
   it("после выдачи кода страница сама видит чат и убирает шаги", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(off).mockResolvedValue(on) });
+    const fresh = { ...on, linked_at: new Date().toISOString() };
+    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(off).mockResolvedValue(fresh) });
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Подключить оповещения" }));
     await screen.findByText(/Осталось два шага/);
@@ -74,6 +75,19 @@ describe("админка: оповещения команды", () => {
     expect(screen.getByRole("button", { name: "Отправить проверку" })).toBeTruthy();
   });
 
+  it("уже был привязан другой чат, код истек без Start: успехом это не считается", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const issue = vi.fn().mockResolvedValue({ ...CODE, expires_at: new Date(Date.now() + 5_000).toISOString() });
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, linked_at: "2020-01-01T00:00:00Z" }), issueTeamAlertCode: issue }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить другой чат" }));
+    await screen.findByText(/Осталось два шага/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(await screen.findByText(/Время кода вышло/)).toBeTruthy();
+    expect(screen.queryByText(/Осталось два шага/)).toBeNull();
+  });
+
   it("подключен: проверка и отключение с подтверждением", async () => {
     const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(on).mockResolvedValue(off) });
     await show(api);
@@ -84,6 +98,18 @@ describe("админка: оповещения команды", () => {
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
     await waitFor(() => expect(api.unlinkTeamAlertChat).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText("Не подключены")).toBeTruthy());
+  });
+
+  it("отключение: текст зависит от запасного чата на сервере", async () => {
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, env_fallback: true }) }));
+    await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
+    expect(screen.getByText(/пойдут в чат, который вручную задан на сервере/)).toBeTruthy();
+  });
+
+  it("отключение без запасного чата: только журнал", async () => {
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on) }));
+    await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
+    expect(screen.getByText(/только в журнал сервера/)).toBeTruthy();
   });
 
   it("Telegram не принял проверку: говорит, что делать", async () => {

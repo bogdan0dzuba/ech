@@ -28,7 +28,14 @@ METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
 METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # единственный фильтр отчета, который мы передаем (Issue #606, B5.26)
 METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS})
+METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете по дням: догрузка просит не больше metric_days.DAYS_MAX
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
+# группировки отчета, которые мы просим (Issue #613): дата визита, источник визита по последнему переходу, адрес
+# ссылающейся страницы. Имена взяты из движка кейса Лиды (docs/LIDA-ANALYTICS-CASE.md), где отчеты с ними шли на
+# живом счетчике; другие группировки не принимаются (bad_dimension)
+METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer")
+METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
+METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -98,6 +105,31 @@ class ApiError(RuntimeError):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+
+
+def _metrika_numbers(values, count: int) -> list:
+    """Показатели строки отчета: ровно count чисел или None; иное (строка, bool, бесконечность, за пределами
+    METRIKA_MAX_VALUE, другое количество) это ValueError, вызывающий превращает его в bad_response."""
+    if not isinstance(values, list) or len(values) != count:
+        raise ValueError("metrics")
+    for v in values:
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                              or (isinstance(v, float) and not math.isfinite(v)) or abs(v) > METRIKA_MAX_VALUE):
+            raise ValueError("metric")
+    return list(values)
+
+
+def _metrika_dim(value) -> dict:
+    """Значение группировки: {"id", "name"}, каждое строка (не длиннее METRIKA_DIM_MAX) или None."""
+    if not isinstance(value, dict):
+        raise TypeError("dimension")
+    out = {}
+    for key in ("id", "name"):
+        v = value.get(key)
+        if isinstance(v, bool) or (v is not None and not isinstance(v, str | int)):
+            raise TypeError(key)
+        out[key] = None if v is None else str(v)[:METRIKA_DIM_MAX]
+    return out
 
 
 def _positive_id(value):
@@ -464,6 +496,109 @@ class YandexApi:
                 raise ApiError("bad_response")
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
+
+    def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
+                      limit=METRIKA_TABLE_LIMIT):
+        """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
+        dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
+        ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
+        по справочнику, не проверен); metrics и filters как у metrika_totals; offset с 1, limit до METRIKA_TABLE_LIMIT.
+        Возвращает {"rows": [{"dims": [{"id", "name"} по каждой группировке], "values": [...]}], "total_rows",
+        "totals", "sampled"}; id и name это строка или None (визит без ссылающейся страницы). Строка, у которой число
+        показателей или группировок не то, и число вне границ это bad_response: частичного отчета не отдаем."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(METRIKA_DIMENSIONS)
+                or len(set(dimensions)) != len(dimensions) or any(d not in METRIKA_DIMENSIONS for d in dimensions)):
+            raise ApiError("bad_dimension")
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to:
+            raise ApiError("bad_period")
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        for n, high in ((offset, 10**9), (limit, METRIKA_TABLE_LIMIT)):
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= high:
+                raise ApiError("bad_page")
+        params = {"ids": cid, "dimensions": ",".join(dimensions), "metrics": ",".join(metrics),
+                  "date1": date_from.isoformat(), "date2": date_to.isoformat(), "accuracy": "full",
+                  "offset": offset, "limit": limit}
+        if filters is not None:
+            params["filters"] = filters
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        try:
+            raw_rows, total = data["data"], data.get("total_rows")
+            if not isinstance(raw_rows, list) or len(raw_rows) > limit:
+                raise TypeError("data")
+            if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
+                raise TypeError("total_rows")
+            totals = data.get("totals")
+            if totals is not None:
+                totals = _metrika_numbers(totals, len(metrics))
+            rows = []
+            for r in raw_rows:
+                dims = r["dimensions"]
+                if not isinstance(dims, list) or len(dims) != len(dimensions):
+                    raise TypeError("dimensions")
+                rows.append({"dims": [_metrika_dim(d) for d in dims],
+                             "values": _metrika_numbers(r["metrics"], len(metrics))})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+        return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
+
+    def metrika_daily(self, token, counter_id, metrics, date_from, date_to, filters=None):
+        """GET /stat/v1/data с группировкой ym:s:date: те же показатели, что у metrika_totals, по дням
+        date_from..date_to (догрузка и числа одного дня, Issue #643). Возвращает
+        {"days": {"YYYY-MM-DD": [число или None по каждому показателю]}, "sampled": bool}. Дня без визитов Метрика
+        строкой не присылает (по справочнику, не проверено): такого дня в ответе нет, и вызывающий нулем его не
+        считает. Проверки аргументов те же, что у metrika_totals; строк не больше METRIKA_DAILY_LIMIT (диапазон
+        длиннее отклоняется до запроса, bad_period)."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to or (date_to - date_from).days + 1 > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_period")
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        params = {"ids": cid, "metrics": ",".join(metrics), "dimensions": "ym:s:date", "date1": date_from.isoformat(),
+                  "date2": date_to.isoformat(), "accuracy": "full", "limit": METRIKA_DAILY_LIMIT, "sort": "ym:s:date"}
+        if filters is not None:
+            params["filters"] = filters
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        rows = data.get("data")
+        if not isinstance(rows, list) or len(rows) > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_response")
+        days = {}
+        for row in rows:
+            try:
+                name = row["dimensions"][0]["name"]
+                values = row["metrics"]
+            except (KeyError, TypeError, IndexError):
+                raise ApiError("bad_response") from None
+            if not (isinstance(name, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", name)) \
+                    or not date_from.isoformat() <= name <= date_to.isoformat() or name in days \
+                    or not isinstance(values, list) or len(values) != len(metrics):
+                raise ApiError("bad_response")
+            for v in values:
+                if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                      or (isinstance(v, float) and not math.isfinite(v))
+                                      or abs(v) > METRIKA_MAX_VALUE):
+                    raise ApiError("bad_response")
+            days[name] = list(values)
+        return {"days": days, "sampled": data.get("sampled") is True}
 
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
     def forget_tokens(self):

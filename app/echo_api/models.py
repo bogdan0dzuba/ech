@@ -66,7 +66,7 @@ class Client(Base):
     channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
     # статус аккаунта (docs/ADMIN.md, раздел 4а; Issue #93): меняет админ с разделом «finance». NULL: не задан,
     # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
-    # deleted (миграция 0063, Issue #627): строка стала обезличенной заглушкой после исполнения удаления
+    # deleted (миграция 0064, Issue #627): строка стала обезличенной заглушкой после исполнения удаления
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -1195,7 +1195,7 @@ class DeletionRequest(Base):
         Index("ux_deletion_request_active", "client_id", unique=True,
               postgresql_where=text("status IN ('new', 'approved')")),
         Index("ix_deletion_request_status", "status", "created_at"),
-        # done ставит только исполнение удаления вместе с датой (миграция 0063, echo_api.client_delete)
+        # done ставит только исполнение удаления вместе с датой (миграция 0064, echo_api.client_delete)
         CheckConstraint("(status = 'done') = (executed_at IS NOT NULL)", name="ck_deletion_request_done"),
     )
     id: Mapped[uuid.UUID] = _id()
@@ -1210,7 +1210,7 @@ class DeletionRequest(Base):
     decided_at: Mapped[datetime | None] = _ts(nullable=True)
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
-    # исполнение (миграция 0063, docs/DATA-DELETION.md, раздел 5): дата исполнения; когда отозваны внешние доступы
+    # исполнение (миграция 0064, docs/DATA-DELETION.md, раздел 5): дата исполнения; когда отозваны внешние доступы
     # и итог отзыва по видам доступа (только коды, без токенов, адресов и имен; echo_api.deletion_revoke)
     executed_at: Mapped[datetime | None] = _ts(nullable=True)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -1867,6 +1867,69 @@ class ServicePackage(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     closed_at: Mapped[datetime | None] = _ts(nullable=True)
     closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class SiteTrafficDay(Base):
+    """Визиты и заявки по источнику визита за один день (Issue #613, B14.17, решение 149, миграция 0064):
+    вкладка «Источники и заявки» Аналитики. Строка на клиента, счетчик Метрики (subject), день, группу источника и
+    систему ИИ. Только агрегаты: ни адресов ссылающихся страниц, ни данных посетителей здесь нет.
+
+    Пишет только сборщик Метрики (echo_api.traffic_sources.refresh под блокировкой клиента): за каждый собранный день
+    есть строка bucket = 'total' (итог дня), по ней видно, что день собран; дня без нее нет в данных, сумма окна с таким
+    днем не показывается (нет данных, а не ноль). Строки групп за собранный день, которых нет, означают ноль визитов
+    этой группы по полному отчету Метрики. leads: достижения целей, которые клиент отметил заявками (lead_goals.chosen),
+    по визитам без роботов; NULL = цели не выбраны или отмеченной цели больше нет в счетчике; leads_set: отпечаток
+    набора целей (lead_goals.fingerprint), заявки другого набора кабинет не показывает. Смена счетчика стирает строки
+    прежнего счетчика при следующем сборе; срок хранения site_health.HISTORY_DAYS."""
+
+    __tablename__ = "site_traffic_day"
+    __table_args__ = (
+        UniqueConstraint("client_id", "subject", "day", "bucket", "system", name="uq_site_traffic_day"),
+        CheckConstraint(
+            ("bucket IN ('total', 'search_yandex', 'search_google', 'search_other', 'ai', 'ads', 'direct', 'links', "
+             "'other')"),
+            name="ck_site_traffic_day_bucket"),
+        # система ИИ только у группы ai, у остальных пустая строка (ключ уникальности без NULL)
+        CheckConstraint("(bucket = 'ai') = (system <> '')", name="ck_site_traffic_day_system"),
+        CheckConstraint("visits >= 0 AND (leads IS NULL OR leads >= 0)", name="ck_site_traffic_day_counts"),
+        CheckConstraint("leads IS NULL OR leads_set IS NOT NULL", name="ck_site_traffic_day_leads_set"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    subject: Mapped[str] = mapped_column(String(300))  # номер счетчика Метрики (site_health.subject_of)
+    day: Mapped[date] = mapped_column(Date)  # день визита по часовому поясу счетчика (так считает Метрика)
+    bucket: Mapped[str] = mapped_column(String(16))
+    system: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    visits: Mapped[int] = mapped_column(BigInteger)
+    leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    fetched_at: Mapped[datetime] = _ts()
+
+
+class SiteTrafficState(Base):
+    """Итог последнего сбора разрезов по источнику визита (Issue #613): одна строка на клиента. Статус ok или error с
+    кодом из закрытого списка site_health.ERROR_CODES; при сбое прежние дни в site_traffic_day остаются. Служебные
+    счетчики для живой сверки (echo-ctl numbers): сколько строк отчета пришло с неизвестным источником, сколько
+    переходов из поиска без ссылающегося домена и сколько рекламных переходов с домена нейросети (число строк отчета,
+    не визитов)."""
+
+    __tablename__ = "site_traffic_state"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'error')", name="ck_site_traffic_state_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_site_traffic_state_error"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()  # начало прогона сборщика
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)  # последний удачный сбор этого счетчика
+    day_from: Mapped[date | None] = mapped_column(Date, nullable=True)  # какие дни переписал последний удачный сбор
+    day_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    unknown_sources: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    unknown_engines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    ai_ads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # строк «реклама» с домена нейросети
+    domains_version: Mapped[str | None] = mapped_column(String(16), nullable=True)  # версия списка доменов ИИ
 
 
 class IndexGate(Base):

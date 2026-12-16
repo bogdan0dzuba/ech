@@ -964,7 +964,7 @@ export interface AdminClient {
   name: string;
   /** Имя папки статей content/<slug>/ (Issue #457). */
   slug: string;
-  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, наш сайт). */
+  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, публичный репозиторий). */
   slug_locked: string | null;
   site_url: string | null;
   created_at: string;

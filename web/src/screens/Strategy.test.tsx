@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type StrategyState, type StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Strategy from "./Strategy";
-import { staleText, strategyErrorText } from "./strategy";
+import { nearestMissingText, staleText, strategyErrorText } from "./strategy";
 
 const topic = (over: Partial<StrategyTopic> = {}): StrategyTopic => ({
   key: "калькулятор котл",
@@ -249,5 +249,13 @@ describe("список страниц и решения Echo AI (Issue #624)", (
     expect(pagesText({ status: "none", checked: 0, index: null })).toBe("список страниц сайта не получен");
     expect(staleText(["reviews_changed", "index_changed"])).toBe("Echo AI принял решение по теме, дочитан список страниц сайта");
     expect(noDataText("google_not_connected")).toBe("Google не подключен");
+  });
+});
+
+describe("похожая страница без находки (E2E #558)", () => {
+  it("«не нашли» только при полном списке страниц, иначе нет данных", () => {
+    expect(nearestMissingText("ok")).toBe("не нашли");
+    expect(nearestMissingText("partial")).toBe("не нашли среди прочитанных");
+    expect(nearestMissingText("none")).toBe("нет данных: список страниц не получен");
   });
 });

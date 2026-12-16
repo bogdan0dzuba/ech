@@ -508,3 +508,13 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
   .found-row { grid-template-columns: minmax(0, 1fr) auto; }
   .found-row .badge { grid-row: 1; grid-column: 2; }
 }
+
+/* Помощь клиенту (Issue #560) */
+.help-h { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
+.help-steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+.help-links { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.help-qs { display: grid; gap: 6px; }
+.help-q { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); padding: 0 14px; }
+.help-q summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 500; }
+.help-q[open] { padding-bottom: 6px; }
+.help-msg { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; min-height: 200px; }

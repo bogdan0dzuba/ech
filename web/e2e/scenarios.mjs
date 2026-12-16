@@ -168,7 +168,13 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check((await page.getByText("Готово").count()) >= 4, "на обзоре готовы вход, сайт, Метрика, Вебмастер");
+    // Метки сайта, Метрики и Вебмастера те же, что на «Подключениях» (Issue #568): «Подключено»; у входа «Готово».
+    const stepBadge = (id) => page.locator(`[data-step="${id}"]`);
+    check(
+      (await stepBadge("login").getByText("Готово", { exact: true }).count()) === 1 &&
+        (await Promise.all(["site", "metrika", "webmaster"].map((id) => stepBadge(id).getByText("Подключено", { exact: true }).count()))).every((n) => n === 1),
+      "на обзоре готовы вход, сайт, Метрика, Вебмастер",
+    );
   },
 
   async connectFailing({ page, check, go, start }) {

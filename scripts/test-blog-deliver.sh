@@ -271,10 +271,10 @@ no_leaks
 # Сбой echo-ctl и обрыв канала: ошибка (код 1), прежний блог остается
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой «блог не готов»"
 mkexport "$EXPORT" "$(ready)" "disabled:vtoroj:blog.vtoroj.ru"
-STUB_CTL_RC=3 deliver; [[ $rc -eq 0 ]] && grep -q 'блог не готов на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "код 3: нет сообщения или блог снят"; }
+STUB_CTL_RC=3 deliver; [[ $rc -eq 0 ]] && grep -q 'тексты не готовы на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "код 3: нет сообщения или блог снят"; }
 no_leaks
 mkexport "$EXPORT" "$(ready kuhni2 blog.kuhni2.ru)"; deliver
-[[ $rc -eq 0 ]] && grep -q 'блог перестал быть готовым' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет выгрузки клиента: нет сообщения или лишнее не снято"; }
+[[ $rc -eq 0 ]] && grep -q 'выгрузка текстов на сервере не готова' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет выгрузки клиента: нет сообщения или лишнее не снято"; }
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver
 STUB_CTL_RC=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'статьи с сервера не получены' "$T/out" || { cat "$T/out"; fail "сбой echo-ctl принят за порядок"; }
 STUB_SSH_DOWN=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] || fail "обрыв чтения статей принят за порядок"

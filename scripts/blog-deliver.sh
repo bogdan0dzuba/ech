@@ -245,7 +245,7 @@ while IFS=$'\t' read -r idx slug host ip n_approved; do
   src_rc=0
   # shellcheck disable=SC2029  # slug проверен выше, раскрытие на стороне раннера нужно
   remote "$CTL blog-articles $slug" >"$WORK/posts.json" 2>/dev/null </dev/null || src_rc=$?
-  if [[ $src_rc -eq 3 ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "блог перестал быть готовым к доставке, повторится"; continue; fi
+  if [[ $src_rc -eq 3 ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "выгрузка текстов на сервере не готова, повторится"; continue; fi
   if [[ $src_rc -ne 0 || ! -s "$WORK/posts.json" ]]; then A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи с сервера не получены (код $src_rc)"; continue; fi
   (( $(stat -c %s "$WORK/posts.json") <= 67108864 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи слишком велики"; continue; }
 
@@ -299,5 +299,5 @@ if (( ${#EMPTIES[@]} > 0 )); then
   fi
 fi
 
-echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, блог не готов на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, неисправных статей $A_BROKEN, имя занято $A_TAKEN, ошибок $A_ERRORS"
+echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, тексты не готовы на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, неисправных статей $A_BROKEN, имя занято $A_TAKEN, ошибок $A_ERRORS"
 [[ $((A_TAKEN + A_ERRORS + A_BROKEN)) -eq 0 ]] || exit 1

@@ -8,7 +8,7 @@ tls_front.py).
 Что идет по настоящему коду: подключение доступа (wp_credentials.connect с проверкой прав и пароля приложения),
 публикатор (LiveSource, WordPressChannel, WordPressAdapter), безопасная правка (site_edit: предложение, согласие,
 запись, сверка, откат).
-Поддельным остается только база: PostgreSQL настоящая, WordPress настоящий. Чужих сайтов тест не касается: адрес только
+Поддельного нет: PostgreSQL настоящая, WordPress настоящий. Чужих сайтов тест не касается: адрес только
 localhost, сертификат стенда доверяется только этим тестам (общие списки доверия не меняются).
 
 Каждый тест берет уникальный slug, поэтому повторные запуски на одном стенде не мешают друг другу. Пароль приложения
@@ -44,11 +44,20 @@ def _ctx():
     return ssl.create_default_context(cafile=CERT)
 
 
+class CountingTransport(httpx.HTTPTransport):
+    """Настоящий транспорт, который считает отправленные запросы (доказательство «запроса к сайту не было»)."""
+    sent = 0
+
+    def handle_request(self, request):
+        CountingTransport.sent += 1
+        return super().handle_request(request)
+
+
 def factory(creds):
     """Настоящий адаптер на стенд: проверка адреса отключена только для localhost (allow_local), сертификат стенда
     доверенный."""
     assert urlsplit(creds.site_url).hostname in ("127.0.0.1", "localhost"), "тест ходит только на стенд"
-    return WordPressAdapter(creds, marker_secret=SECRET, allow_local=True, transport=httpx.HTTPTransport(verify=_ctx()))
+    return WordPressAdapter(creds, marker_secret=SECRET, allow_local=True, transport=CountingTransport(verify=_ctx()))
 
 
 def editor():
@@ -234,9 +243,11 @@ def test_safe_edit_title_then_excerpt_then_rollback(db, pw, admin):
 def test_safe_edit_without_permission_makes_no_request_to_site(db, pw, admin):
     cid, rid, post, slug = published(db, pw, admin)
     before = admin.one(post["id"])["modified_gmt"]
+    sent = CountingTransport.sent
     with pytest.raises(se.Refused) as e:
         propose(db, cid, rid, "title", "Новый заголовок")
-    assert e.value.code == "permission_off" and admin.one(post["id"])["modified_gmt"] == before
+    assert e.value.code == "permission_off" and CountingTransport.sent == sent  # ни чтения, ни записи
+    assert admin.one(post["id"])["modified_gmt"] == before
 
 
 def test_safe_edit_refuses_post_changed_by_client_meanwhile(db, pw, admin):

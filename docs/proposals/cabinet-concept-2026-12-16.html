@@ -89,9 +89,15 @@ a{color:var(--ac)}
 .tbl tr:last-child td{border-bottom:0}
 .st{font-size:12px;padding:2px 8px;border-radius:999px;white-space:nowrap}
 .st.ok{background:var(--oks);color:var(--ok)}.st.w{background:var(--warns);color:var(--warn)}.st.n{background:var(--s2);color:var(--mu)}
+.seg{display:inline-flex;background:var(--s2);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:none;font:500 14px Onest,system-ui,sans-serif;color:var(--fg);padding:6px 12px;border-radius:999px;min-height:32px;cursor:pointer}
+.seg button.on{background:var(--card);color:var(--ac);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.months{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.months>div{background:var(--s2);border-radius:12px;padding:8px 10px;font-size:13px}
+.months>div>b{display:block;font-size:14px}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
-.tabs span{padding:7px 12px;border-radius:999px;background:var(--s2);font-size:14px}
-.tabs span.on{background:var(--acs);color:var(--ac);font-weight:600}
+.tabs>span{padding:7px 12px;border-radius:999px;background:var(--s2);font-size:14px}
+.tabs>span.on{background:var(--acs);color:var(--ac);font-weight:600}
 svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 .phone{width:300px;max-width:100%;border:10px solid var(--fg);border-radius:38px;overflow:hidden;background:var(--card);margin-inline:auto}
 .phone .scr{padding:14px 12px}
@@ -124,14 +130,14 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 <section class="band hero">
  <div class="in grid">
   <div>
-   <p class="note">Предложение на согласование владельцу · 16.12.2026, редакция 2.1 · Claude, главный архитектор</p>
+   <p class="note">Предложение на согласование владельцу · 16.12.2026, редакция 2.2 · Claude, главный архитектор</p>
    <h1>Кабинет клиента: результат и вся аналитика в одном месте</h1>
    <p>Клиент видит, что мы сделали, что это дало и откуда пришли люди и заявки: Яндекс, Google и нейросети на одних графиках. Подключение остается отдельным разделом и ведет нового клиента за руку. Технические экраны уходят нашей команде.</p>
    <ul class="asks">
-    <li><b>Главная</b>: результаты продвижения за месяц и что нужно от вас</li>
+    <li><b>Главная</b>: выполнение пакета, результаты за 28 дней, 90 дней и с начала работы, что нужно от вас</li>
     <li><b>Аналитика</b>: графики, запросы, страницы, источники, заявки, индексация</li>
     <li><b>Нейросети</b>: упоминания по системам, вопросы и ответы, роботы ИИ</li>
-    <li><b>Статьи</b>: план месяца, согласование, вышедшие с результатами</li>
+    <li><b>Статьи</b>: пакет по месяцам, план одной кнопкой, вышедшие, история работ</li>
     <li><b>Подключения</b> и <b>Настройки</b></li>
    </ul>
   </div>
@@ -163,8 +169,8 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Четыре правила, по которым все разложено</h2>
   <div class="why" style="grid-template-columns:repeat(4,minmax(0,1fr))">
    <div><b>Результат первым</b>Главная и Аналитика открываются числами и графиками, а не списком задач.</div>
-   <div><b>Минимум действий</b>Клиент только согласует и подключает. Все остальное делает платформа и команда.</div>
-   <div><b>Наша работа видна, но честно</b>Переходы и заявки по каждой нашей статье и рост поиска к точке «до нас». Рекламу и прямые заходы своими не называем.</div>
+   <div><b>Минимум действий</b>Клиент подключает и согласует план месяца одной кнопкой. Все остальное делает платформа и команда.</div>
+   <div><b>Наша работа видна, но честно</b>Один блок результатов с переключателем «Весь сайт / Статьи Echo AI» и рост поиска к точке «до нас». Рекламу и прямые заходы своими не называем.</div>
    <div><b>Ничего не удаляем</b>Технические экраны остаются и помогают команде. Код и данные переиспользуем.</div>
   </div>
   <div class="flow" aria-label="Пять вопросов клиента" style="grid-template-columns:repeat(5,minmax(0,1fr))">
@@ -180,40 +186,52 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 <section class="band" id="home" style="background:var(--s2)">
  <div class="in">
   <h2>Главная: экран владельца бизнеса</h2>
-  <p>Как в присланном макете: опубликовано из оплаченного, показы, переходы, заявки из поиска с изменением за месяц, переходы Яндекса и Google на одном графике, самые результативные статьи и план на следующий месяц. Сверху полоска «Нужно от вас», только когда от клиента что-то нужно. Один блок результатов, без дублей: вклад каждой статьи виден в таблице лучших статей и в Аналитике, вкладка «Страницы и статьи».</p>
+  <p>Сверху выполнение всего оплаченного пакета по месяцам. Под ним один блок «Результаты продвижения» с двумя переключателями: что считаем (весь сайт или только статьи Echo AI) и за какой период (28 дней, 90 дней, с начала работы). Числа статей входят в числа сайта, а не добавляются к ним, поэтому расхождений нет. Полоска «Нужно от вас» появляется, только когда от клиента что-то нужно.</p>
   <div class="app" aria-label="Макет Главной">
-   <nav><div class="brand">Echo AI</div><div class="mi on">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи <small>6</small></div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi on">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
    <div class="scr">
-    <div class="act"><div><b>Нужно от вас: согласовать план на январь</b><span class="note">30 тем, около 5 минут.</span></div><button class="btn" type="button">Открыть план</button></div>
-    <div class="top"><h3>Результаты продвижения</h3><span class="chip">Последние 28 дней</span></div>
-    <div class="cards">
-     <div class="k"><div class="l">Опубликовано статей</div><div class="v">24 / 30</div><div class="bar" style="margin-top:8px"><i style="width:80%;background:var(--ac)"></i></div><div class="d no">6 на согласовании у вас</div></div>
-     <div class="k"><div class="l">Показы в поиске</div><div class="v">48 250</div><div class="d">+32% за месяц</div></div>
-     <div class="k"><div class="l">Переходы из поиска</div><div class="v">1 840</div><div class="d">+24% за месяц</div></div>
-     <div class="k"><div class="l">Заявки из поиска</div><div class="v">37</div><div class="d">+12% за месяц</div></div>
+    <div class="act"><div><b>Нужно от вас: согласовать план на январь</b><span class="note"><span data-p="per">…</span> тем. Одна кнопка; если хотите, можно согласовать по одной.</span></div><button class="btn" type="button">Открыть план</button></div>
+    <div class="box" style="margin-bottom:12px">
+     <div class="top" style="margin-bottom:8px"><h4 style="margin:0">Оплаченный пакет: <span data-p="done">…</span> из <span data-p="total">…</span> статей вышли</h4><span class="chip" id="pkgChip"></span></div>
+     <div class="months" id="pkgM"></div>
     </div>
+    <div class="top"><h3>Результаты продвижения</h3>
+     <div class="seg" id="scope" role="group" aria-label="Что считаем"><button type="button" class="on" data-v="site">Весь сайт</button><button type="button" data-v="ours">Статьи Echo AI</button></div>
+    </div>
+    <div class="top" style="margin-top:-4px">
+     <div class="seg" id="period" role="group" aria-label="Период"><button type="button" class="on" data-v="d28">28 дней</button><button type="button" data-v="d90">90 дней</button><button type="button" data-v="all">С начала работы</button></div>
+     <span class="chip" id="cmp"></span>
+    </div>
+    <p class="note" id="scopeNote" style="margin:0 0 8px"></p>
+    <div class="cards" id="res"></div>
     <div class="box" style="margin-top:12px">
-     <h4>Переходы из поиска по дням</h4>
-     <svg class="ch" data-k="home" width="100%" height="180" role="img" aria-label="Пример графика переходов из Яндекса и Google по дням"></svg>
-     <div class="legend"><span style="--c:var(--ac)">Google</span><span style="--c:#d9531e">Яндекс</span><span style="--c:var(--s2)">серым: дни без данных, линия рвется, а не падает в ноль</span></div>
+     <h4 id="chT">Переходы из поиска</h4>
+     <svg class="ch" id="resCh" data-k="d28" width="100%" height="180" role="img" aria-label="Пример графика переходов из Яндекса и Google"></svg>
+     <div class="legend"><span style="--c:var(--ac)">Google</span><span style="--c:#d9531e">Яндекс</span><span style="--c:var(--s2)">серым: дни без данных</span></div>
     </div>
     <div class="row">
      <div class="box"><h4>Самые результативные статьи</h4>
       <table class="tbl"><thead><tr><th>Статья</th><th>Переходы</th><th>Заявки</th></tr></thead><tbody>
        <tr><td>Как выбрать …</td><td>324</td><td>8</td></tr><tr><td>Сколько стоит …</td><td>218</td><td>5</td></tr><tr><td>Чек-лист …</td><td>156</td><td>3</td></tr>
-      </tbody></table><p class="note" style="margin:6px 0 0">Статьи старше 28 дней; заявки после входа через статью.</p></div>
-     <div class="box"><h4>План на январь</h4><p style="margin:0 0 10px">30 тем подготовлено к согласованию</p><button class="btn ghost" type="button">Посмотреть план</button>
+      </tbody></table><p class="note" style="margin:6px 0 0">За выбранный период; заявки после входа на сайт через статью.</p></div>
+     <div class="box"><h4>План на январь</h4><p style="margin:0 0 10px"><span data-p="per">…</span> тем ждут согласования</p><button class="btn ghost" type="button">Посмотреть план</button>
       <h4 style="margin-top:14px">Нейросети</h4><p class="note" style="margin:0">Упомянули сайт в 9 из 40 ответов (декабрь).</p></div>
     </div>
    </div>
   </div>
+  <div class="tw" style="margin-top:16px"><table class="tbl stack"><thead><tr><th>Переключатель</th><th>Что показывает</th><th>С чем сравниваем</th></tr></thead><tbody>
+   <tr><td>Весь сайт</td><td>показы и переходы из Яндекса и Google, визиты из поиска и заявки из поиска по всему сайту</td><td>28 и 90 дней: с прошлым таким же периодом. С начала работы: средний месяц сейчас и средний месяц до нас (нулевая точка, снятая до первой статьи)</td></tr>
+   <tr><td>Статьи Echo AI</td><td>то же, но только по нашим статьям: показы и переходы на их адреса, визиты и заявки людей, вошедших на сайт через статью, и доля от всего сайта</td><td>с прошлым периодом; рост к «до нас» не считаем: до нас этих статей не было</td></tr>
+   <tr><td>Заявки</td><td>только цели Метрики, которые клиент отметил как заявки; одна заявка считается один раз, по источнику визита</td><td>реклама, прямые заходы и прочие источники видны в Аналитике, «Источники и заявки», и не попадают в «из поиска»</td></tr>
+  </tbody></table></div>
+  <p class="note" style="margin-top:8px">В PDF виден один вариант: «Весь сайт, 28 дней». На странице переключатели работают.</p>
   <h3 style="margin-top:28px">Новый клиент: Главная ведет по запуску</h3>
   <p>Пока подключение не закончено, вместо результатов наверху Главной карточка запуска. Каждый шаг ведет в раздел «Подключения» на нужное место. Результаты появляются по мере подключения источников.</p>
   <div class="box" style="background:var(--card);max-width:760px">
    <h4>Запуск: 3 шага из 5 · около 10 минут</h4>
    <div id="launch"></div>
   </div>
-  <p class="note" style="margin-top:10px">Числа на всех макетах выдуманы для примера. У каждого настоящего числа будет источник и дата; нет данных означает «нет данных», а не ноль.</p>
+  <p class="note" style="margin-top:10px">Числа на всех макетах выдуманы для примера, размер пакета тоже. У каждого настоящего числа будет источник и дата; нет данных означает «нет данных», а не ноль.</p>
  </div>
 </section>
 
@@ -226,7 +244,8 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
    <div class="scr">
     <div class="top"><h3>Аналитика</h3><span class="chip">Данные на 15.12, Метрика и Вебмастер свежие, Search Console с задержкой 3 дня</span></div>
     <div class="tabs"><span class="on">Обзор</span><span>Запросы</span><span>Страницы и статьи</span><span>Источники и заявки</span><span>Индексация</span></div>
-    <div class="tabs"><span class="on">Переходы</span><span>Показы</span><span>Посещения</span><span>Заявки</span><span style="margin-left:auto">Все системы</span><span>Яндекс</span><span>Google</span><span class="on">90 дней</span></div>
+    <div class="tabs"><span class="on">Переходы</span><span>Показы</span><span>Посещения</span><span>Заявки</span><span style="margin-left:auto">Все системы</span><span>Яндекс</span><span>Google</span></div>
+    <div class="tabs"><span class="on">Весь сайт</span><span>Статьи Echo AI</span><span style="margin-left:auto">28 дней</span><span class="on">90 дней</span><span>С начала работы</span></div>
     <div class="cards" id="spark"></div>
     <div class="box" style="margin-top:12px">
      <h4>Переходы из поиска по неделям</h4>
@@ -238,7 +257,7 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
       <div class="tw"><table class="tbl"><thead><tr><th>Запрос</th><th>Система</th><th>Показы</th><th>Клики</th><th>Позиция</th></tr></thead><tbody id="qT"></tbody></table></div>
       <p class="note" style="margin:6px 0 0">Фильтр по системе, сортировка по показам, кликам, позиции, изменению.</p></div>
      <div class="box"><h4>Вкладка «Источники и заявки»</h4><div id="srcB"></div>
-      <p class="note" style="margin:8px 0 0">Посещения и заявки по источникам из Метрики: видно, сколько дает поиск рядом с рекламой и прямыми заходами.</p></div>
+      <p class="note" style="margin:8px 0 0">Источник визита по Метрике. Заявка считается один раз, по источнику визита, в котором она случилась. Только цели, отмеченные как заявки. В «из поиска» на Главной идут только строки Яндекса и Google.</p></div>
     </div>
     <div class="row">
      <div class="box"><h4>Вкладка «Страницы и статьи»</h4>
@@ -283,19 +302,22 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 
 <section class="band" id="articles">
  <div class="in">
-  <h2>Статьи: план месяца, согласование, вышедшие</h2>
-  <p>Объединяет нынешние «Статьи», «Вышедшие» и согласование плана из «Стратегии». План месяца для клиента это и есть 30 тем будущих статей, поэтому он здесь, рядом с согласованием.</p>
+  <h2>Статьи: пакет по месяцам, план, согласование, история работ</h2>
+  <p>Объединяет нынешние «Статьи», «Вышедшие» и согласование плана из «Стратегии». Клиент видит весь оплаченный пакет по месяцам, согласует план месяца одной кнопкой (или по одной теме, если хочет) и читает историю всего, что мы сделали: статьи, обновления, правки сайта. Технические инструменты при этом остаются у команды: в истории только итог работы.</p>
   <div class="app" aria-label="Макет Статей">
-   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi on">Статьи <small>6</small></div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
+   <nav><div class="brand">Echo AI</div><div class="mi">Главная</div><div class="mi">Аналитика</div><div class="mi">Нейросети</div><div class="mi on">Статьи</div><div class="mi">Подключения</div><div class="mi">Настройки</div><div class="help">Помощь</div></nav>
    <div class="scr">
-    <div class="top"><h3>Статьи</h3><span class="chip">Декабрь: вышло 24 из 30</span></div>
-    <div class="tabs"><span class="on">План на январь · 30</span><span>На согласовании · 6</span><span>Готовим · 0</span><span>Вышли · 24</span></div>
-    <div class="act" style="background:var(--acs)"><div><b>План на январь собран</b><span class="note">Темы из вашей анкеты, спроса и данных Аналитики. Уберите лишнее и согласуйте одной кнопкой.</span></div><button class="btn" type="button">Согласовать план</button></div>
+    <div class="top"><h3>Статьи</h3><span class="chip">Пакет: <span data-p="done">…</span> из <span data-p="total">…</span></span></div>
+    <div class="tabs"><span class="on">Пакет и план</span><span>Готовим · 6</span><span>Вышли · <span data-p="done">…</span></span><span>История работ</span></div>
+    <div class="tw"><table class="tbl stack"><thead><tr><th>Месяц</th><th>По пакету</th><th>Вышло</th><th>Состояние</th></tr></thead><tbody id="pkgT"></tbody></table></div>
+    <div class="act" style="background:var(--acs);margin-top:12px"><div><b>План на январь собран</b><span class="note">Темы из вашей анкеты, спроса и данных Аналитики. Статьи по согласованному плану выходят сами; любую можно остановить до выхода.</span></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button">Согласовать весь план</button><button class="btn ghost" type="button">Согласовать по одной</button></div></div>
     <table class="tbl stack"><thead><tr><th>Тема</th><th>Зачем</th><th>Спрос</th><th></th></tr></thead><tbody>
      <tr><td>Как выбрать … для дома</td><td>новая: на сайте нет ответа</td><td>1 200 в месяц, Вордстат, 12.2026</td><td><button class="btn ghost" type="button">Убрать</button></td></tr>
      <tr><td>Сравнение … и …</td><td>запрос уже дает показы, позиция 12: подтянуть</td><td>нет данных</td><td><button class="btn ghost" type="button">Убрать</button></td></tr>
      <tr><td>Цены на … в 2027 году</td><td>новая: цены из вашего прайса</td><td>480 в месяц</td><td><button class="btn ghost" type="button">Убрать</button></td></tr>
     </tbody></table>
+    <div class="box" style="margin-top:12px"><h4>Вкладка «История работ»</h4><div id="hist"></div>
+     <p class="note" style="margin:8px 0 0">Собирается из журналов публикаций, обновлений статей и правок сайта, которые уже ведет платформа. Фильтр по месяцу.</p></div>
    </div>
   </div>
  </div>
@@ -347,12 +369,12 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
 
 <section class="band" id="decide" style="background:var(--acs)">
  <div class="in">
-  <h2>Что решает владелец</h2>
+  <h2>Что решено и что решает владелец</h2>
   <div class="dec">
-   <div><b>1. Структура и макеты.</b> Шесть разделов этой редакции или правки к ним. Можно оставить комментарий прямо на этой странице.</div>
-   <div><b>2. Если за месяц вышло меньше оплаченного.</b> Слабые статьи ради числа не выпускаем, но клиент заплатил за 30. Варианты: перенос остатка на следующий месяц, продление срока на недостающие статьи, другое. До решения кабинет честно показывает «вышло 24 из 30» и причину.</div>
-   <div><b>3. Бюджет замера нейросетей.</b> Каждый вопрос к нейросети через routerai.ru стоит денег. Нужен месячный лимит на клиента, например 40 вопросов в 4 системах раз в две недели. Без него раздел покажет только бесплатное: роботов ИИ и данные поисковиков, если они их отдают.</div>
-   <div><b>4. Минимум действий.</b> Сейчас клиент согласует и план, и каждую статью. Вариант: только план месяца, статьи по нему выходят сами, клиент может остановить любую до выхода. Рекомендую так по умолчанию, с возможностью включить согласование каждой статьи.</div>
+   <div><b>Решено 16.12: структура.</b> Шесть разделов сохраняем, новых разделов меню не добавляем. Технические инструменты остаются команде. Подключение и публикацию не останавливаем. Окончательное согласование после этой редакции.</div>
+   <div><b>Решено 16.12: согласование.</b> Клиент согласует план месяца одной кнопкой; при желании согласует темы по одной. Статьи по согласованному плану выходят сами, любую можно остановить до выхода.</div>
+   <div><b>Решено 16.12: если за месяц вышло меньше, чем в пакете.</b> Слабые статьи ради числа не выпускаем. Недостающие статьи переносятся на следующий месяц, клиент видит перенос открыто; остаток на конец оплаченного срока выпускаем после срока без доплаты.</div>
+   <div><b>Решает владелец: бюджет замера нейросетей.</b> Каждый вопрос к нейросети стоит денег. Нужен месячный лимит на клиента. Без него раздел покажет только бесплатное: роботов ИИ на наших блогах и данные поисковиков, если они их отдают.</div>
   </div>
  </div>
 </section>
@@ -362,11 +384,11 @@ svg text{font:12px Onest,system-ui,sans-serif;fill:var(--mu)}
   <h2>Порядок работ: подключение и публикацию не останавливаем</h2>
   <p>Идет параллельно с прогоном Лиды и выпуском статей. Каждая задача отдельным PR с двумя независимыми проверками.</p>
   <div class="wave">
-   <div><h3>Сразу</h3><ul><li>история чисел для графиков</li><li>разрезы: запросы, страницы, источники трафика</li><li>учет оплаченного пакета статей</li><li>выбор целей-заявок, визиты без роботов</li><li>переходы и заявки по каждой статье</li><li>проверка API видимости в ИИ у Яндекса и Google</li></ul></div>
-   <div><h3>После согласования макетов</h3><ul><li>меню и «Работа по сайту» для команды</li><li>Главная владельца и карточка запуска</li><li>Аналитика с пятью вкладками</li><li>Статьи с планом месяца</li><li>Нейросети: экран и пустое состояние</li></ul></div>
-   <div><h3>После решений 2-4</h3><ul><li>перенос недовыпущенных статей</li><li>режим согласования</li><li>замер нейросетей по вопросам</li><li>недельный отчет в Telegram из тех же чисел</li></ul></div>
+   <div><h3>Сразу, уже в работе</h3><ul><li>история чисел и догрузка прошлых данных: периоды 28, 90 дней и с начала работы</li><li>учет всего оплаченного пакета по месяцам и перенос недостающих статей</li><li>цели-заявки и разрез заявок по источникам, визиты без роботов</li><li>переходы и заявки по каждой статье: вариант «Статьи Echo AI»</li><li>разрезы: запросы, страницы, источники</li><li>проверка API видимости в ИИ у Яндекса и Google</li></ul></div>
+   <div><h3>После окончательного согласования макетов</h3><ul><li>меню и «Работа по сайту» для команды</li><li>Главная с пакетом и блоком результатов</li><li>Аналитика с пятью вкладками</li><li>Статьи: пакет, план одной кнопкой, история работ</li><li>Нейросети: экран и пустое состояние</li></ul></div>
+   <div><h3>После решений владельца</h3><ul><li>замер нейросетей по вопросам</li><li>недельный отчет в Telegram из тех же чисел</li></ul></div>
   </div>
-  <p class="note" style="margin-top:14px">Редакция 2.1: убран дубль блока «Что принесли наши статьи». Источник: код кабинета в репозитории на 16.12.2026 (web/src, app/echo_api), прототип и отчет из кейса Лиды. Сроки не обещаем до решений владельца.</p>
+  <p class="note" style="margin-top:14px">Редакция 2.2: пакет за весь срок по месяцам, периоды 28 дней, 90 дней и с начала работы, один блок результатов с переключателем «Весь сайт / Статьи Echo AI», заявки по источникам, история работ в «Статьях», согласование плана одной кнопкой. Источник: код кабинета в репозитории на 16.12.2026 (web/src, app/echo_api), прототип и отчет из кейса Лиды. Сроки не обещаем до решений владельца.</p>
  </div>
 </section>
 
@@ -380,16 +402,49 @@ const K=[["Показы","48 250","+32%",[30,32,35,33,38,41,44,48]],["Перех
 $('spark').style.gridTemplateColumns='repeat(auto-fit,minmax(140px,1fr))';
 $('spark').innerHTML=K.map(([l,v,d,s])=>{const f=s.filter(x=>x!=null),mx=Math.max(...f),mn=Math.min(...f);let p='',pen=false;s.forEach((x,i)=>{if(x==null){pen=false;return}const X=i*100/7,Y=26-22*(x-mn)/((mx-mn)||1);p+=(pen?'L':'M')+X.toFixed(1)+' '+Y.toFixed(1);pen=true});return `<div class="k"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d}</div><svg viewBox="0 0 100 30" preserveAspectRatio="none" style="width:100%;height:30px"><path d="${p}" fill="none" stroke="var(--ac)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`}).join('');
 rows('qT',[["купить … в москве","Яндекс","4 120","162","6,1"],["… цена","Google","3 300","96","8,4"],["как выбрать …","Яндекс","2 870","140","4,2"],["… или …: что лучше","Google","1 950","71","5,7"]]);
-$('srcB').innerHTML=[["Поиск",44,"2 600 посещений · 37 заявок"],["Прямые заходы",23,"1 360 · 21"],["Реклама",21,"1 240 · 30"],["Соцсети и ссылки",12,"700 · 4"]].map(([t,w,d])=>`<div style="margin:6px 0"><div style="display:flex;justify-content:space-between;font-size:14px"><span>${t}</span><span class="note">${d}</span></div><div class="bar"><i style="width:${w}%;background:${t=='Поиск'?'var(--ac)':'var(--mu)'}"></i></div></div>`).join('');
+$('srcB').innerHTML='<table class="tbl"><thead><tr><th>Источник</th><th>Посещения</th><th>Заявки</th></tr></thead><tbody>'+[["Поиск: Яндекс","1 520","22"],["Поиск: Google","1 080","15"],["Нейросети","40","1"],["Реклама","1 240","30"],["Прямые заходы","1 360","21"],["Ссылки и соцсети","660","3"]].map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')+'</tbody></table>';
 rows('pT',[["Как выбрать … <span class='st ok'>наша</span>","31 дн.","324","+41%"],["Главная","","290","+3%"],["Сколько стоит … <span class='st ok'>наша</span>","29 дн.","218","+27%"],["Чек-лист … <span class='st ok'>наша</span>","6 дн.","12","рано судить"]]);
 $('aiB').innerHTML=[["Алиса AI",30],["GigaChat",20],["ChatGPT",25],["Perplexity",15]].map(([t,w])=>`<div style="margin:6px 0"><div style="display:flex;justify-content:space-between;font-size:14px"><span>${t}</span><span class="note">${w}% ответов</span></div><div class="bar"><i style="width:${w}%;background:var(--ac)"></i></div></div>`).join('');
 rows('aiT',[["Где купить … в Москве?","Алиса AI","<span class='st ok'>да</span>","есть"],["Какой … лучше для дома?","ChatGPT","<span class='st ok'>да</span>","нет"],["Сколько стоит …?","GigaChat","<span class='st n'>нет</span>","нет"]]);
 rows('connT',[["Сайт и движок","<span class='st ok'>подключено</span>"],["Яндекс Метрика","<span class='st ok'>подключено</span>"],["Яндекс Вебмастер","<span class='st ok'>подключено</span>"],["Доступ для публикации","<span class='st w'>нужно действие</span>"],["Google Search Console","<span class='st n'>по желанию</span>"],["Google Analytics 4","<span class='st n'>по желанию</span>"],["Цели-заявки в Метрике","<span class='st w'>выберите цели</span>"]]);
 rows('movesT',[["Обзор","Главная (новый экран, заменяет PR 550)","клиент"],["Статьи","Статьи, «На согласовании»","клиент"],["Вышедшие","Статьи, «Вышли»; результаты в Аналитике, «Страницы и статьи»","клиент"],["Стратегия","план месяца в Статьях; цели и кластеры в «Работе по сайту»","клиент и команда"],["Подключения","Подключения (без изменений)","клиент"],["О компании","Настройки","клиент"],["Здоровье сайта","числа в Аналитике; свежесть, сбои, скорость в «Работе по сайту»","команда"],["План оптимизации","«Работа по сайту»","команда"],["Безопасная правка","«Работа по сайту»; разрешение в Настройках, рискованные правки через «Нужно от вас»","команда"],["Аудит сайта","«Работа по сайту»; отчет бесплатного аудита по ссылке у клиента","команда"],["Аналитика · скоро","Аналитика, пять вкладок","клиент"],["Нейросети · скоро","Нейросети","клиент"]]);
-rows('dataT',[["Графики и изменение к прошлому периоду","Метрика, Вебмастер, Search Console, GA4 каждый день","хранить историю: сейчас только последнее значение"],["Запросы","доступ на чтение к Вебмастеру и Search Console","собирать запросы с показами, кликами, позицией"],["Страницы и статьи","клики Google по адресам наших статей до и после выхода","все страницы сайта, переходы Яндекса по адресу, когорты возраста"],["Источники и заявки","Метрика: визиты и сумма всех целей","разрез по источникам; выбор целей-заявок; визиты без роботов"],["Переходы и заявки по статьям","адреса статей, точка «до нас» до первой публикации","разрез Метрики по странице входа"],["Индексация","Вебмастер по сайту и по статьям","свежесть по реальным данным, а не по дате запроса"],["Нейросети","каркас замера с лимитом расходов ноль","бюджет владельца, панель вопросов, журнал роботов на блогах, проверка API Алисы и Google"],["Опубликовано из оплаченного","статусы статей и выхода","пакет клиента: статей в месяц и срок"]]);
+rows('dataT',[["Графики, периоды 28, 90 дней и с начала работы","Метрика, Вебмастер, Search Console, GA4 каждый день","хранить историю по дням: сейчас только последнее значение; при подключении догружать прошлые данные, где сервис их отдает"],["Запросы","доступ на чтение к Вебмастеру и Search Console","собирать запросы с показами, кликами, позицией"],["Страницы и статьи","клики Google по адресам наших статей до и после выхода","все страницы сайта, переходы Яндекса по адресу, когорты возраста"],["Источники и заявки","Метрика: визиты и сумма всех целей","выбор целей-заявок; посещения и заявки по источникам: Яндекс, Google, нейросети, реклама, прямые, ссылки; визиты без роботов"],["Переходы и заявки по статьям","адреса статей, точка «до нас» до первой публикации","разрез Метрики по странице входа"],["Индексация","Вебмастер по сайту и по статьям","свежесть по реальным данным, а не по дате запроса"],["Нейросети","каркас замера с лимитом расходов ноль","бюджет владельца, панель вопросов, журнал роботов на блогах, проверка API Алисы и Google"],["Оплаченный пакет по месяцам","статусы статей и выхода","пакет клиента: статей в месяц, срок, дата начала работы"],["История работ","журналы публикаций, правок сайта, плана оптимизации","лента для клиента из тех же журналов, без технических экранов"]]);
+
+const PKG={per:16,months:6,start:10};
+const MN=['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
+const mon=i=>MN[(PKG.start+i)%12];
+const P={per:PKG.per,total:PKG.per*PKG.months,months:PKG.months,done:PKG.per*2-6};
+document.querySelectorAll('[data-p]').forEach(e=>e.textContent=P[e.dataset.p]);
+$('pkgChip').textContent=`месяц 2 из ${PKG.months} · ${mon(0)} - ${mon(PKG.months-1)}`;
+const MS=[...Array(PKG.months)].map((_,i)=>i==0?[mon(i),PKG.per,PKG.per,'ok','выполнен']:i==1?[mon(i),PKG.per,PKG.per-6,'w','идет: 6 готовим; что не выйдет до конца месяца, перейдет в следующий']:i==2?[mon(i),PKG.per,0,'n','план ждет согласования']:[mon(i),PKG.per,0,'n','впереди']);
+$('pkgM').innerHTML=MS.map(([m,p,d,s,t])=>`<div><b>${m[0].toUpperCase()+m.slice(1)}: ${d} из ${p}</b><div class="bar" style="margin:6px 0"><i style="width:${100*d/p}%;background:${s=='ok'?'var(--ok)':'var(--ac)'}"></i></div><span class="note">${t}</span></div>`).join('');
+rows('pkgT',MS.map(([m,p,d,s,t])=>[m[0].toUpperCase()+m.slice(1),p,d||'·',`<span class='st ${s}'>${t}</span>`]));
+$('hist').innerHTML=[["15.12","Вышла статья «Сколько стоит …»","статья"],["12.12","Обновили статью «Как выбрать …»: новые цены из вашего прайса","обновление"],["09.12","Исправили на сайте заголовки 14 страниц","сайт"],["01.12","Вы согласовали план на декабрь","план"],["30.11",`Итог ноября: вышло ${PKG.per} из ${PKG.per}`,"пакет"]].map(([d,t,k])=>`<div style="display:flex;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line)"><span class="note" style="min-width:44px">${d}</span><span>${t}</span><span class="st n" style="margin-left:auto">${k}</span></div>`).join('');
+const RES={
+ site:{d28:[["Показы в поиске","48 250","+32%"],["Переходы из поиска","1 840","+24%"],["Визиты из поиска","2 600","+18%"],["Заявки из поиска","37","+12%"]],
+  d90:[["Показы в поиске","131 400","+41%"],["Переходы из поиска","4 900","+35%"],["Визиты из поиска","7 100","+22%"],["Заявки из поиска","96","+19%"]],
+  all:[["Показы в поиске","73 900","до нас 31 200"],["Переходы из поиска","2 780","до нас 610"],["Визиты из поиска","3 900","до нас 1 450"],["Заявки из поиска","55","до нас 17"]]},
+ ours:{d28:[["Показы статей","29 400","61% показов сайта"],["Переходы на статьи","1 120","61% переходов из поиска"],["Визиты через статьи","1 310","50% визитов из поиска"],["Заявки через статьи","23","из 37 заявок из поиска"]],
+  d90:[["Показы статей","62 100","47% показов сайта"],["Переходы на статьи","2 310","47% переходов из поиска"],["Визиты через статьи","2 700","38% визитов из поиска"],["Заявки через статьи","41","из 96 заявок из поиска"]],
+  all:[["Показы статей","41 400","56% показов сайта"],["Переходы на статьи","1 560","56% переходов из поиска"],["Визиты через статьи","1 830","47% визитов из поиска"],["Заявки через статьи","28","из 55 заявок из поиска"]]}};
+const CMP={d28:'к прошлым 28 дням',d90:'к прошлым 90 дням',all:'с 01.11, в среднем за месяц; до нас: месяц до первой статьи, без контрольного сравнения'};
+let S={scope:'site',period:'d28'};
+const showRes=()=>{const r=RES[S.scope][S.period];
+ $('res').innerHTML=r.map(([l,v,d])=>`<div class="k"><div class="l">${l}</div><div class="v">${v}</div><div class="d${/^[+]|^до нас/.test(d)?'':' no'}">${d}</div></div>`).join('');
+ $('cmp').textContent=S.scope=='ours'&&S.period=='all'?'с 01.11, в среднем за месяц; доля от всего сайта':S.scope=='ours'?'доля от всего сайта':CMP[S.period];
+ $('scopeNote').textContent=S.scope=='ours'?'Только наши статьи: показы и переходы на их адреса, визиты и заявки людей, вошедших через них. Эти числа уже входят в «Весь сайт».':'Весь поиск сайта: все страницы, бренд, старые материалы и сезон, а не только наша работа. Нашу часть показывает «Статьи Echo AI».';
+ $('chT').textContent=S.scope=='ours'?'Переходы из поиска на статьи Echo AI':'Переходы из поиска, весь сайт';
+ const c=$('resCh');c.dataset.k=S.period+(S.scope=='ours'?'o':'');draw(c)};
+['scope','period'].forEach(g=>$(g).addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;$(g).querySelectorAll('button').forEach(x=>x.classList.toggle('on',x==b));S[g]=b.dataset.v;showRes()}));
 const SER={home:[[38,44,41,55,50,60,57,70,64,77,72,88,null,96,104],[26,31,28,38,35,44,42,52,49,58,55,64,null,71,80],120,['1 дек','8 дек','15 дек','22 дек','29 дек'],[0,4,8,11,14]],
  week:[[180,190,205,198,230,260,250,290,320,340,365,410,430],[120,125,130,140,150,170,165,190,205,220,240,262,280],500,['сен','окт','ноя','дек'],[0,4,8,12],[4,6,8,9,10,11,12]],
  ai:[[null,null,10,15,18,22],null,40,['окт','ноя','дек'],[1,3,5]]};
+const sc=(a,k)=>a.map(v=>v==null?null:Math.round(v*k));
+SER.d28=SER.home;SER.d90=SER.week;
+SER.all=[[60,62,70,85,110,140,170,210,250,300,340,410,430],[40,42,45,55,70,90,110,135,160,190,220,262,280],500,['ноя','дек'],[0,7],[1,2,3,4,5,6,7,8,9,10,11,12]];
+SER.d28o=[sc(SER.home[0],.6),sc(SER.home[1],.6),120,SER.home[3],SER.home[4],SER.home[5]];
+SER.d90o=[sc(SER.week[0],.47),sc(SER.week[1],.47),500,SER.week[3],SER.week[4],SER.week[5]];
+SER.allo=[[0,2,8,20,40,65,90,120,150,185,215,260,270],[0,1,5,14,28,45,60,80,98,118,135,160,170],500,['ноя','дек'],[0,7],SER.all[5]];
 const draw=svg=>{const [G,Y,max,labs,pos,mk]=SER[svg.dataset.k];const w=svg.clientWidth||600,h=+svg.getAttribute('height'),l=34,b=22,t=8,n=G.length;
  const x=i=>l+(w-l-12)*i/(n-1),y=v=>t+(h-t-b)*(1-v/max);
  const path=a=>{let d='',pen=false;a.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1);pen=true});return d};
@@ -402,6 +457,7 @@ const draw=svg=>{const [G,Y,max,labs,pos,mk]=SER[svg.dataset.k];const w=svg.clie
  svg.innerHTML=s};
 const ro=new ResizeObserver(es=>es.forEach(e=>draw(e.target)));
 document.querySelectorAll('svg.ch').forEach(svg=>{ro.observe(svg);draw(svg)});
+showRes();
 }
 </script>
 </body>

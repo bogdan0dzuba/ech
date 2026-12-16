@@ -169,6 +169,17 @@ health() {  # печатает первую найденную проблему;
   [[ "$(invariant_hash)" == "$inv_before" ]] || { echo "изменены sudoers, SSH, пользователи или политика доверия"; return 1; }
 }
 
+udp_held() {  # адрес UDP занят (пробный bind получает EADDRINUSE)
+  /usr/bin/python3 -I -c 'import errno, socket, sys
+h, _, p = sys.argv[1].rpartition(":")
+s = socket.socket(socket.AF_INET6 if ":" in h else socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.bind((h.strip("[]"), int(p)))
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EADDRINUSE else 2)
+sys.exit(1)' "$1"
+}
+
 restore() {  # restore [guard] : без остановки на ошибках; доступы возвращаются только с guard (тот же запуск, приемка 1, Б6)
   local f u en ac errs=0 with_guard=${1:-}
   set +e
@@ -177,10 +188,11 @@ restore() {  # restore [guard] : без остановки на ошибках; 
   local new_sockets=()
   mapfile -t new_sockets < <(managed_list | sort | comm -13 "$snap/files" - | grep '^/etc/systemd/system/echo-.*\.socket$' || true)
   managed_list | sort | comm -13 "$snap/files" - | while IFS= read -r f; do
-    # новый unit сначала выключить и остановить: systemd держит загруженный unit и после удаления файла.
-    # Новый сокет останавливается только после возврата Caddyfile (ниже): он держит адрес журнала Caddy (Issue 611).
-    if [[ "$f" == /etc/systemd/system/echo-*.socket ]]; then systemctl disable "$(basename "$f")" >/dev/null 2>&1 || true
-    elif [[ "$f" == /etc/systemd/system/echo-* ]]; then systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; fi
+    # Новый сокет не трогать до возврата Caddyfile (ниже): он держит адрес журнала Caddy, а systemd 255 после удаления
+    # файла и daemon-reload адрес отпускает (Issue 611, приемка PR 684 на 16d5ad7)
+    [[ "$f" == /etc/systemd/system/echo-*.socket ]] && continue
+    # новый unit сначала выключить и остановить: systemd держит загруженный unit и после удаления файла
+    if [[ "$f" == /etc/systemd/system/echo-* ]]; then systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; fi
     rm -f -- "$f"; log "apply: удален новый файл $f"
   done
   tar -C / --numeric-owner -xpf "$snap/files.tar" || { errs=$((errs+1)); log "ВНИМАНИЕ: распаковка снимка $snap/files.tar с ошибками"; }
@@ -198,7 +210,22 @@ restore() {  # restore [guard] : без остановки на ошибках; 
   done < "$snap/unit-states"
   # таймеры, появившиеся в этом запуске, уже без unit-файла: daemon-reload выше их убирает
   if [[ -f /etc/caddy/Caddyfile ]]; then systemctl reload caddy.service || systemctl restart caddy.service || true; fi
-  for f in "${new_sockets[@]}"; do [[ -n "$f" ]] && { systemctl stop "$(basename "$f")" >/dev/null 2>&1 || true; }; done
+  # новые сокеты убираются только теперь, когда прежний Caddyfile уже загружен
+  if (( ${#new_sockets[@]} )) && [[ -n "${new_sockets[0]}" ]]; then
+    for f in "${new_sockets[@]}"; do
+      systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; rm -f -- "$f"; log "apply: удален новый файл $f"
+    done
+    systemctl daemon-reload || true
+  fi
+  # Журнал роботов прежнего Caddyfile: его адрес должен быть занят сокетом; сокет активен, но адрес свободен (после
+  # daemon-reload с иным файлом), значит перезапуск сокета
+  local want; want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' /etc/caddy/Caddyfile 2>/dev/null | head -n1)
+  if [[ -n "$want" && -f /etc/systemd/system/echo-ai-bots.socket ]] && ! udp_held "$want"; then
+    systemctl restart echo-ai-bots.socket >/dev/null 2>&1 || true
+    sleep 1
+    udp_held "$want" && log "apply: адрес журнала роботов $want снова занят сокетом" \
+      || { errs=$((errs+1)); log "ВНИМАНИЕ: адрес журнала роботов $want никто не держит: записи Caddy уходят в journald, нужен агент"; }
+  fi
   if [[ "$api_before" == active ]] && ! systemctl is-active --quiet echo-api.service; then systemctl restart echo-api.service || true; fi
   (( errs == 0 )) || log "ВНИМАНИЕ: возврат снимка с ошибками: $errs"
   set -e

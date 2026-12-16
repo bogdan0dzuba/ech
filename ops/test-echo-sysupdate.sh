@@ -14,7 +14,7 @@ if [[ "${1:-}" != inner ]]; then
   mkdir -p "$S/repo"; cp -a "$repo/ops" "$S/repo/ops"   # /home закрывается tmpfs, рабочая копия может лежать там
   placeholders=()
   for b in /usr/bin/caddy /usr/bin/logger; do [[ -e $b ]] || { : > "$b"; placeholders+=("$b"); }; done
-  trap 'rm -rf "$S"; for p in "${placeholders[@]}"; do rm -f "$p"; done' EXIT
+  trap 'for h in "$S"/state/holder_*; do [[ -f $h ]] && kill "$(cat "$h")" 2>/dev/null; done; rm -rf "$S"; for p in "${placeholders[@]}"; do rm -f "$p"; done' EXIT
   unshare -m "$0" inner
   exit $?
 fi
@@ -30,28 +30,49 @@ echo "systemctl $*" >> $ST/calls
 args=(); for a in "$@"; do [[ $a == --quiet || $a == --now || $a == --no-pager ]] || args+=("$a"); done
 verb=${args[0]:-}; unit=${args[1]:-}
 q=0; [[ "$*" == *--quiet* ]] && q=1
+# Сокет как в systemd 255 (приемка PR 684 на 16d5ad7): адрес держит настоящий процесс-держатель; daemon-reload при смене
+# ListenDatagram или удалении unit-файла оставляет сокет активным, но адрес отпускает, а Listen показывает адрес из файла.
+file_addr() { sed -n 's/^ListenDatagram=//p' "/etc/systemd/system/$1" 2>/dev/null | head -n1; }
+drop() { [[ -f $ST/holder_$1 ]] && kill "$(cat "$ST/holder_$1")" 2>/dev/null; rm -f "$ST/holder_$1"; }
+hold() {  # hold UNIT: занять адрес из unit-файла; не вышло (адрес занят): ошибка запуска
+  local a; a=$(file_addr "$1"); drop "$1"; echo "$a" > "$ST/listen_$1"
+  [[ -n $a ]] || return 0
+  # дескрипторы вызывающего (блокировка root-apply на fd 9, каналы echo-sysupdate) держатель закрывает сразу
+  setsid python3 -I -c 'import os, signal, socket, sys
+os.closerange(3, 1024)
+h, _, p = sys.argv[1].rpartition(":"); s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((h, int(p))); signal.pause()' "$a" </dev/null >/dev/null 2>&1 &
+  echo $! > "$ST/holder_$1"; sleep 0.3; kill -0 "$(cat "$ST/holder_$1")" 2>/dev/null
+}
 case "$verb" in
-  daemon-reload) exit 0 ;;
+  daemon-reload)
+    for f in "$ST"/active_*.socket; do
+      [[ -f $f ]] || continue; u=${f#"$ST"/active_}
+      if [[ ! -f /etc/systemd/system/$u || "$(file_addr "$u")" != "$(cat "$ST/listen_$u" 2>/dev/null)" ]]; then drop "$u"; file_addr "$u" > "$ST/listen_$u"; fi
+    done
+    exit 0 ;;
   reload|restart)
     if [[ $unit == caddy.service ]]; then
       grep -q '#INVALID' /etc/caddy/Caddyfile && { echo "stub: caddy invalid" >&2; exit 1; }
       cp /etc/caddy/Caddyfile $ST/loaded_caddyfile
     fi
     [[ $unit == *.timer ]] && touch "$ST/active_$unit"
-    if [[ $unit == *.socket ]]; then  # перезапуск сокета берет адрес из текущего unit-файла
-      [[ -f $ST/fail_start_$unit ]] && { rm -f "$ST/active_$unit"; exit 1; }
-      sed -n 's/^ListenDatagram=//p' "/etc/systemd/system/$unit" > "$ST/listen_$unit"; touch "$ST/active_$unit"
+    if [[ $unit == *.socket ]]; then  # перезапуск сокета занимает адрес из текущего unit-файла
+      [[ -f $ST/fail_start_$unit ]] && { drop "$unit"; rm -f "$ST/active_$unit"; exit 1; }
+      hold "$unit" || { rm -f "$ST/active_$unit"; exit 1; }; touch "$ST/active_$unit"
     fi
     exit 0 ;;
-  start)  # запущенный unit start не меняет; сокет при запуске запоминает адрес из unit-файла
+  start)  # запущенный unit start не меняет (и не возвращает отпущенный адрес); сокет при запуске занимает адрес из файла
     [[ -f $ST/fail_start_$unit ]] && exit 1
-    if [[ ! -f $ST/active_$unit && $unit == *.socket ]]; then sed -n 's/^ListenDatagram=//p' "/etc/systemd/system/$unit" > "$ST/listen_$unit"; fi
+    if [[ ! -f $ST/active_$unit && $unit == *.socket ]]; then hold "$unit" || exit 1; fi
     touch "$ST/active_$unit"; exit 0 ;;
   show)  # только «show -p Listen --value UNIT» для сокета
     u=${args[$((${#args[@]} - 1))]}; [[ -f $ST/listen_$u ]] && echo "$(cat "$ST/listen_$u") (Datagram)"; exit 0 ;;
-  stop) rm -f "$ST/active_$unit"; exit 0 ;;
-  enable) touch "$ST/enabled_$unit"; [[ "$*" == *--now* ]] && touch "$ST/active_$unit"; exit 0 ;;
-  disable) rm -f "$ST/enabled_$unit"; exit 0 ;;
+  stop) drop "$unit"; rm -f "$ST/active_$unit"; exit 0 ;;
+  enable)
+    touch "$ST/enabled_$unit"
+    if [[ "$*" == *--now* && ! -f $ST/active_$unit ]]; then [[ $unit == *.socket ]] && { hold "$unit" || exit 1; }; touch "$ST/active_$unit"; fi
+    exit 0 ;;
+  disable) rm -f "$ST/enabled_$unit"; [[ "$*" == *--now* ]] && { drop "$unit"; rm -f "$ST/active_$unit"; }; exit 0 ;;
   is-enabled) if [[ -f $ST/enabled_$unit ]]; then ((q)) || echo enabled; exit 0; fi; ((q)) || echo disabled; exit 1 ;;
   is-active)
     case $unit in
@@ -170,7 +191,15 @@ chk '[[ $rc == 0 ]] && grep -q "политика доверия отличает
 
 # Журнал роботов (Issue 611): адрес держит сокет, и он запущен раньше, чем Caddy перечитал Caddyfile с журналом роботов
 first_line() { grep -n -m1 -F "$1" "$ST/calls" | cut -d: -f1; }
-chk '[[ -e $ST/enabled_echo-ai-bots.socket && -e $ST/active_echo-ai-bots.socket && "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9124 ]]' "echo-ai-bots.socket включен и держит 127.0.0.1:9124"
+held() { python3 -I -c 'import errno, socket, sys
+h, _, p = sys.argv[1].rpartition(":"); s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.bind((h, int(p)))
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EADDRINUSE else 2)
+sys.exit(1)' "$1"; }
+chk '[[ -e $ST/enabled_echo-ai-bots.socket && -e $ST/active_echo-ai-bots.socket && "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9124 ]]' "echo-ai-bots.socket включен, Listen 127.0.0.1:9124"
+chk 'held 127.0.0.1:9124' "адрес 127.0.0.1:9124 действительно занят (пробный bind)"
 chk 'a=$(first_line "systemctl start echo-ai-bots.socket"); b=$(first_line "systemctl reload caddy.service"); [[ -n $a && -n $b ]] && (( a < b ))' "сокет журнала роботов запущен раньше перезагрузки Caddy"
 chk '! grep -q "^Also=" /etc/systemd/system/echo-ai-bots.service' "у службы нет Also= (disable службы не выключает сокет)"
 
@@ -227,7 +256,7 @@ ctl sysupdate-apply
 chk '[[ $rc != 0 ]] && grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out"' "сбой -> откат, проверка после отката пройдена"
 chk '[[ "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]]' "echo-ctl возвращен"
 chk '[[ ! -e /etc/systemd/system/echo-evil.service ]]' "новый unit-файл удален"
-chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "systemctl stop echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b ]] && (( a < b ))' "новый сокет удален и остановлен только после возврата Caddyfile (Issue 611)"
+chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "echo-evil.socket" "$ST/calls" | head -1 | cut -d: -f1); c=$(grep -n -E "systemctl (stop|disable --now) echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b && -n $c ]] && (( a < b && a < c ))' "новый сокет не тронут до возврата Caddyfile, затем выключен и удален (Issue 611)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка не продвинута"
 
 echo "== 9. сайт не отвечает после применения: откат"
@@ -524,26 +553,33 @@ chk '[[ $rc == 0 && "$(cat $mark)" == "pending=$(cc 3)" ]]' "ручной --dry-
 rc=0; bash "$man/ops/root-apply.sh" --enable-token-health > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "ручной --enable-token-health поверх неподтвержденной pending: done и таймер включен"
 
-echo "== 26 (Issue 611). сокет журнала роботов: не запустился или держит другой адрес"
+echo "== 26 (Issue 611). сокет журнала роботов: не запустился, отпустил адрес, смена адреса"
 sk=$(mktemp -d); cp -a "$repo/ops" "$sk/ops"; chown -R root:root "$sk"; chmod -R go-w "$sk"
 echo "# sk1" >> "$sk/ops/Caddyfile"
 cp /etc/caddy/Caddyfile "$S/caddy-before"
-rm -f "$ST/active_echo-ai-bots.socket"; touch "$ST/fail_start_echo-ai-bots.socket"
+stop_sock() { [[ -f $ST/holder_echo-ai-bots.socket ]] && kill "$(cat "$ST/holder_echo-ai-bots.socket")"; rm -f "$ST/holder_echo-ai-bots.socket" "$ST/active_echo-ai-bots.socket"; sleep 0.3; }
+stop_sock; touch "$ST/fail_start_echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]] && grep -q "echo-ai-bots.socket не запущен" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "сокет не запустился: запуск остановлен, Caddyfile прежний"
-rm -f "$ST/fail_start_echo-ai-bots.socket"; touch "$ST/active_echo-ai-bots.socket"  # сокет снова работает на прежнем адресе
-chk '[[ "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9124 ]]' "до смены адреса сокет держит 127.0.0.1:9124"
-# адрес сменили в обоих файлах: сокет перезапускается на новый адрес до замены Caddyfile
-sed -i 's#udp/127.0.0.1:9124#udp/127.0.0.1:9125#' "$sk/ops/Caddyfile"; sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9125#' "$sk/ops/systemd/echo-ai-bots.socket"
+rm -f "$ST/fail_start_echo-ai-bots.socket"
+rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 ]] && held 127.0.0.1:9124' "следующий запуск поднял сокет, адрес занят"
+# сокет активен, но адрес отпущен (как после daemon-reload с иным файлом): root-apply видит пробным bind и перезапускает
+kill "$(cat "$ST/holder_echo-ai-bots.socket")"; sleep 0.3
+chk '! held 127.0.0.1:9124 && [[ -e $ST/active_echo-ai-bots.socket ]]' "модель: сокет активен, адрес свободен"
 : > "$ST/calls"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
-chk '[[ $rc == 0 && "$(cat $ST/listen_echo-ai-bots.socket)" == 127.0.0.1:9125 ]] && grep -q "udp/127.0.0.1:9125" /etc/caddy/Caddyfile' "адрес сменен в обоих файлах: сокет перезапущен на новый адрес"
+chk '[[ $rc == 0 ]] && held 127.0.0.1:9124 && grep -q "адрес 127.0.0.1:9124 никто не держит: перезапуск сокета" "$ST/out"' "адрес был свободен при активном сокете: сокет перезапущен, адрес занят"
 chk 'a=$(first_line "systemctl restart echo-ai-bots.socket"); b=$(first_line "systemctl reload caddy.service"); [[ -n $a && -n $b ]] && (( a < b ))' "перезапуск сокета раньше перезагрузки Caddy"
-# адрес сменили только в Caddyfile: сокет после перезапуска держит прежний, запуск остановлен до замены Caddyfile
-cp /etc/caddy/Caddyfile "$S/caddy-before"
-sed -i 's#udp/127.0.0.1:9125#udp/127.0.0.1:9126#' "$sk/ops/Caddyfile"
+# смена адреса в обоих файлах: автоматика отказывает до unit-файлов, ничего не меняется
+cp /etc/caddy/Caddyfile "$S/caddy-before"; cp /etc/systemd/system/echo-ai-bots.socket "$S/sock-before"
+sed -i 's#udp/127.0.0.1:9124#udp/127.0.0.1:9125#' "$sk/ops/Caddyfile"; sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9125#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
-chk '[[ $rc != 0 ]] && grep -q "журнал роботов в новом Caddyfile идет на 127.0.0.1:9126" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "адрес только в Caddyfile: запуск остановлен, Caddyfile прежний"
+chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняет" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile && cmp -s "$S/sock-before" /etc/systemd/system/echo-ai-bots.socket && held 127.0.0.1:9124' "смена адреса сокета автоматикой: отказ, Caddyfile и сокет прежние, адрес занят"
+# адрес только в Caddyfile: архив несогласован, отказ
+sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9124#' "$sk/ops/systemd/echo-ai-bots.socket"
+rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "журнал роботов в Caddyfile идет на 127.0.0.1:9125, а echo-ai-bots.socket держит 127.0.0.1:9124" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "адрес только в Caddyfile: отказ, Caddyfile прежний"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

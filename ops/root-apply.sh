@@ -304,6 +304,27 @@ else
   log "ВНИМАНИЕ: политика доверия отличается от архива и не изменена (замена только вручную: --replace-trust-policy)"
 fi
 
+# Адрес журнала роботов (Issue 611): автоматика его не меняет. systemd 255 после смены ListenDatagram и daemon-reload
+# оставляет сокет активным, но адрес не держит ни прежний, ни новый (приемка PR 684 на 16d5ad7), и записи Caddy уходят в
+# journald. Смена адреса только вручную по docs/AI-BOTS.md, раздел 7. В архиве адрес сокета и журнала в Caddyfile совпадают.
+aibots_want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$src/Caddyfile" | head -n1)
+aibots_file_addr() { sed -n 's/^ListenDatagram=//p' "$1" 2>/dev/null | head -n1; }
+aibots_new=$(aibots_file_addr "$src/systemd/echo-ai-bots.socket")
+[[ -z $aibots_want || $aibots_want == "$aibots_new" ]] || fail "в архиве журнал роботов в Caddyfile идет на $aibots_want, а echo-ai-bots.socket держит ${aibots_new:-ничего}; ничего не изменено"
+if [[ -f /etc/systemd/system/echo-ai-bots.socket ]]; then
+  aibots_old=$(aibots_file_addr /etc/systemd/system/echo-ai-bots.socket)
+  [[ $aibots_old == "$aibots_new" ]] || fail "адрес echo-ai-bots.socket меняется ($aibots_old -> $aibots_new): автоматика адрес не меняет (systemd после daemon-reload перестает его держать); ручной порядок: docs/AI-BOTS.md, раздел 7. Ничего не изменено"
+fi
+# Пробный bind: адрес занят (сокет держит его), иначе он свободен и Caddy писал бы журнал в journald
+aibots_held() { /usr/bin/python3 -I -c 'import errno, socket, sys
+h, _, p = sys.argv[1].rpartition(":")
+s = socket.socket(socket.AF_INET6 if ":" in h else socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.bind((h.strip("[]"), int(p)))
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EADDRINUSE else 2)
+sys.exit(1)' "$1"; }
+
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
 systemctl daemon-reload
@@ -311,15 +332,14 @@ systemctl daemon-reload
 # Адрес журнала роботов занимается до замены Caddyfile: Caddy с журналом роботов без держателя адреса пишет записи в journald.
 systemctl enable echo-ai-bots.socket || fail "не удалось включить echo-ai-bots.socket; Caddyfile не изменен"
 systemctl start echo-ai-bots.socket && systemctl is-active --quiet echo-ai-bots.socket || fail "echo-ai-bots.socket не запущен (адрес 127.0.0.1:9124 занят? ss -ulpn); Caddyfile не изменен"
-# Запущенный сокет держит адрес из прежнего unit-файла: start его не меняет. Адрес журнала в новом Caddyfile должен совпасть
-# с тем, что сокет держит сейчас; иначе сокет перезапускается (служба остановится вместе с ним и перезапустится ниже).
-aibots_want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$src/Caddyfile" | head -n1)
-aibots_listen() { systemctl show -p Listen --value echo-ai-bots.socket 2>/dev/null | awk '{ print $1 }' | head -n1; }
-if [[ -n $aibots_want && "$(aibots_listen)" != "$aibots_want" ]]; then
-  log "echo-ai-bots.socket держит $(aibots_listen), журнал роботов в Caddyfile идет на $aibots_want: перезапуск сокета"
+# Сокет может быть активным, но не держать адрес (например, после ручной смены unit-файла и daemon-reload): тогда
+# перезапуск (служба остановится вместе с ним и перезапустится ниже); адрес не занят и после него: Caddyfile не меняется.
+if [[ -n $aibots_want ]] && ! aibots_held "$aibots_want"; then
+  log "echo-ai-bots.socket активен, но адрес $aibots_want никто не держит: перезапуск сокета"
   systemctl restart echo-ai-bots.socket || fail "echo-ai-bots.socket не перезапущен; Caddyfile не изменен"
+  sleep 1
+  aibots_held "$aibots_want" || fail "адрес журнала роботов $aibots_want никто не держит и после перезапуска echo-ai-bots.socket; Caddyfile не изменен"
 fi
-[[ -z $aibots_want || "$(aibots_listen)" == "$aibots_want" ]] || fail "echo-ai-bots.socket держит $(aibots_listen), а журнал роботов в новом Caddyfile идет на $aibots_want; Caddyfile не изменен"
 
 log "3/4. Каталог блогов клиентов и Caddyfile (проверка, reload, откат)"
 if [[ -e /var/lib/echo-blogs ]]; then

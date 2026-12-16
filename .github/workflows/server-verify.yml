@@ -172,8 +172,24 @@ jobs:
           # счет роботов нейросетей на блогах (Issue #611): постоянная служба, не таймер
           echo "echo-ai-bots.socket enabled=$(systemctl is-enabled echo-ai-bots.socket 2>&1) active=$(systemctl is-active echo-ai-bots.socket 2>&1)"
           # Журнал роботов в Caddyfile без держателя адреса: Caddy пишет записи (адрес посетителя) в journald. Это провал.
-          if grep -q 'output net udp/' /etc/caddy/Caddyfile 2>/dev/null && ! systemctl is-active --quiet echo-ai-bots.socket; then
-            bad "журнал роботов в Caddyfile включен, а echo-ai-bots.socket не активен: записи Caddy уйдут в journald (docs/AI-BOTS.md, раздел 2)"
+          # Активный сокет еще не значит занятый адрес (после смены unit-файла и daemon-reload systemd 255 его отпускает):
+          # пробный bind на адрес журнала должен получить «адрес занят»
+          aw=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' /etc/caddy/Caddyfile 2>/dev/null | head -n1)
+          if [[ -n "$aw" ]]; then
+            if ! systemctl is-active --quiet echo-ai-bots.socket; then
+              bad "журнал роботов в Caddyfile включен, а echo-ai-bots.socket не активен: записи Caddy уйдут в journald (docs/AI-BOTS.md, раздел 2)"
+            elif ! python3 -I -c 'import errno, socket, sys
+          h, _, p = sys.argv[1].rpartition(":")
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.bind((h, int(p)))
+          except OSError as e:
+              sys.exit(0 if e.errno == errno.EADDRINUSE else 2)
+          sys.exit(1)' "$aw"; then
+              bad "адрес журнала роботов $aw никто не держит (сокет активен, но адрес свободен): записи Caddy уйдут в journald"
+            else
+              echo "адрес журнала роботов $aw занят сокетом"
+            fi
           fi
           echo "echo-ai-bots.service enabled=$(systemctl is-enabled echo-ai-bots.service 2>&1) active=$(systemctl is-active echo-ai-bots.service 2>&1) restarts=$(systemctl show -p NRestarts --value echo-ai-bots.service 2>&1)"
           echo "== числа клиентов (echo-ctl numbers, Issue 553: статус источника, даты и итог последней попытки сбора; только сведения, не провал; значений, имен и адресов нет)"

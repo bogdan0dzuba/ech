@@ -47,6 +47,7 @@ from echo_api import (
     strategy_routes,
     support_routes,
     team_routes,
+    traffic_sources_routes,
     webmaster_routes,
     wp_routes,
 )
@@ -134,6 +135,7 @@ app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
+app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)

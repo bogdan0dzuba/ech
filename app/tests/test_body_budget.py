@@ -71,7 +71,7 @@ def test_one_source_cannot_take_more_than_its_share():
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         status, body, headers = await call(layer, scope(length=1000))  # четвертый с того же адреса
-        assert status == 503 and json.loads(body) == {"error": "busy"} and headers[b"retry-after"] == b"5"
+        assert status == 503 and json.loads(body) == {"error": "server_busy"} and headers[b"retry-after"] == b"5"
         assert gate.entered == 3  # отказ без вызова приложения и без чтения тела
         other = asyncio.create_task(call(layer, scope(length=1000, ip="198.51.100.7")))
         await asyncio.sleep(0)
@@ -143,4 +143,29 @@ def test_over_limit_length_is_413_without_reservation():
         layer = BodyLimit(Gate(), default=1000, budget=5000, source_budget=5000)
         assert (await call(layer, scope(length=1001)))[0] == 413
         assert layer.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_chunked_with_zero_length_still_reserves_limit():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, budget=10_000, source_budget=1500)
+        sc = scope(length=0, chunked=True)
+        held = asyncio.create_task(call(layer, sc))
+        await asyncio.sleep(0)
+        assert layer.in_flight == 1000  # Content-Length: 0 рядом с chunked не дает пройти мимо бюджета
+        gate.release.set()
+        assert (await held)[0] == 200 and layer.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_large_single_request_can_still_be_refused_by_total_budget():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=10_000, source_budget=1000)
+        held = [asyncio.create_task(call(layer, scope(length=1000, ip=f"192.0.2.{i}"))) for i in range(3)]
+        await asyncio.sleep(0)
+        assert (await call(layer, scope(path="/big", length=8000, ip="198.51.100.1")))[0] == 503  # 3000 + 8000 > 10000
+        gate.release.set()
+        [await t for t in held]
     asyncio.run(asyncio.wait_for(go(), 5))

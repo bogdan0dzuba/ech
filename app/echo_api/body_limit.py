@@ -15,10 +15,11 @@ FastAPI читает тело в память целиком до проверк
 занимает до ~24 МиБ объектов Python (приемка PR 711: `[{},{},...]`), поэтому несколько десятков одновременных тел у
 предела выводили службу за MemoryMax=1G. Запрос с телом до чтения занимает место в общем бюджете: заявленный
 Content-Length, а без него (chunked) весь свой предел; место освобождается, когда приложение закончило запрос (разбор
-идет внутри). Не хватает места: сразу 503 `{"error": "busy"}` с Retry-After, тело не читается. Доля одного адреса
-(`scope["client"]`: uvicorn берет его из X-Forwarded-For только от 127.0.0.1, Caddy чужой заголовок переписывает)
-ограничена SOURCE_BUDGET, но один запрос до своего предела проходит всегда, если у адреса больше ничего не идет
-(выписка банка 12 МиБ). Запросы без тела (GET, /health) бюджет не трогают: служба отвечает им всегда.
+идет внутри). Не хватает места: сразу 503 `{"error": "server_busy"}` с Retry-After, тело не читается. Доля одного
+адреса (`scope["client"]`: uvicorn берет его из X-Forwarded-For только от 127.0.0.1, Caddy чужой заголовок
+переписывает) ограничена SOURCE_BUDGET; доля не мешает одному запросу до своего предела, если у адреса больше ничего
+не идет (выписка банка 12 МиБ), но общий бюджет может отказать и ему.
+Запросы без тела (GET, /health) бюджет не трогают: служба отвечает им всегда.
 Счетчики живут в одном процессе uvicorn (один цикл событий, проверка и резерв без await между ними).
 """
 import json
@@ -37,7 +38,7 @@ RETRY_AFTER = "5"
 OVERRIDES = {("POST", "/api/admin/finance/imports"): IMPORT_LIMIT}
 
 _BODY = json.dumps({"error": "too_large"}).encode()
-_BUSY = json.dumps({"error": "busy"}).encode()
+_BUSY = json.dumps({"error": "server_busy"}).encode()  # не «busy»: тот код кабинет читает как «идет много проверок»
 
 
 class BodyLimit:
@@ -75,7 +76,7 @@ class BodyLimit:
             await self.app(scope, receive, send)
             return
         limit = self.limit_for(scope)
-        declared, chunked = None, False
+        declared, chunked = None, False  # при chunked h11 читает тело по кускам, заявленная длина тогда не действует
         for name, value in scope.get("headers", ()):
             if name == b"content-length" and declared is None:
                 if value.isdigit() and int(value) > limit:
@@ -84,8 +85,8 @@ class BodyLimit:
                 declared = int(value) if value.isdigit() else limit
             elif name == b"transfer-encoding":
                 chunked = True
-        # вес в бюджете: заявленная длина; тело без длины может дойти до предела
-        weight = declared if declared is not None else (limit if chunked else 0)
+        # вес в бюджете: тело chunked (даже с Content-Length рядом) может дойти до предела, иначе заявленная длина
+        weight = limit if chunked else (declared or 0)
         if weight <= 0:
             await self._run(scope, receive, send, limit)
             return

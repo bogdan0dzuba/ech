@@ -90,6 +90,40 @@ class Range(unittest.TestCase):
         self.commit("squash")
         self.assertEqual(self.run_check()[0], 1)
 
+    def test_commit_that_only_deletes_articles_of_two_clients_passes(self):
+        """Приемка PR 646 (Б1): удаление не считается, иначе исправляющий коммит сам был бы нарушением."""
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        base = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        (self.repo / "content/c-1/2026-12/01-old.md").unlink()
+        (self.repo / "content/c-2/2026-12/01-a.md").unlink()
+        self.commit()
+        code, out = self.run_check(base)
+        self.assertEqual(code, 0, out)
+
+    def test_violating_commit_stays_in_range_until_reimport(self):
+        """Нарушение, затем исправление, затем повтор: пока отметка стоит до нарушителя, диапазон красный (выход:
+        ручной запуск с reimport, где нет базы и пункт 4 пропускается). Об этом сказано в ::error:: доставки и в документах."""
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        (self.repo / "content/c-1/2026-12/02-a.md").unlink()
+        (self.repo / "content/c-2/2026-12/01-a.md").unlink()
+        self.commit("fix")
+        self.assertEqual(self.run_check()[0], 1)
+        self.put("README.md", "еще коммит\n")
+        self.commit()
+        self.assertEqual(self.run_check()[0], 1)
+        self.assertEqual(self.run_check("")[0], 0)       # reimport: все дерево
+
+    def test_two_commits_bypass_rule_four(self):
+        """Оговорка пункта 4: защита от ошибки, не от умысла."""
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.commit()
+        self.put("content/c-2/2026-12/01-a.md", ART)
+        self.commit()
+        self.assertEqual(self.run_check()[0], 0)
+
     def test_merge_commit_is_one_unit_by_first_parent(self):
         git(self.repo, "checkout", "-q", "-b", "pr")
         self.put("content/c-1/2026-12/02-a.md", ART)

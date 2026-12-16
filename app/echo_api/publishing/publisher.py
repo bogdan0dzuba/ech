@@ -6,7 +6,7 @@
    found -> published; not_found -> pending, но не больше одного автоповтора на строку (второй раз решает человек);
    ambiguous -> решает человек. ReconcileTooEarly и ReconcileError оставляют unknown без оповещения.
    Площадки без автоматической сверки (Telegram, Тильда, WordPress с ролью «Автор»): unknown решает человек
-   (экран «Ждет решения» и команда decide, publishing/attention.py поверх `content.resolve_unknown`, решение 147).
+   (экран «Ждет решения» и команда decide, publishing/attention.py поверх `content.resolve_unknown`, решение 150).
 3. Захват: под `pg_advisory_xact_lock` клиента в одной транзакции проверяются согласование (approved = content),
    пауза клиента, дата календаря, суточный предел канала (скользящие 24 часа: publishing, unknown и published
    с началом попытки за сутки), для варианта канала еще вышедшая статья на сайте; затем условный UPDATE

@@ -1,4 +1,4 @@
-// Тексты и правила экрана «Ждет решения» (Issue #621, решение 147). Без React и без сети.
+// Тексты и правила экрана «Ждет решения» (Issue #621, решение 150). Без React и без сети.
 import { ApiRequestError, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
 import { REAUTH_TEXT } from "./totp";

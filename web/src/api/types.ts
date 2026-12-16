@@ -1082,7 +1082,7 @@ export type AttentionPublicationStatus = "unknown" | "failed" | "awaiting";
 export type AttentionAction = "published" | "not_published" | "failed" | "retry" | "retry_confirmed";
 export type AttentionOutcome = "published" | "not_published" | "failed";
 
-/** Публикация, которая ждет решения человека (Issue #621, решение 147). */
+/** Публикация, которая ждет решения человека (Issue #621, решение 150). */
 export interface AdminAttentionPublication {
   id: string;
   client_id: string;

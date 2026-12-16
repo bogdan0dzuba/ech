@@ -157,7 +157,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
-              # «Ждет решения» (Issue #621, решение 147): список и решения по публикациям, раздел «clients»
+              # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
               ("/api/admin/publications/attention", "GET"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST")}

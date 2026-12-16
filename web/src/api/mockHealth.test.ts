@@ -18,7 +18,8 @@ describe("демо «Здоровье сайта» повторяет ответ
 
   it("подписи и единицы как у сервера", async () => {
     const h = await health();
-    expect(item(h, "goals", "visits")?.label).toBe("Визиты на сайт (все источники)");
+    expect(item(h, "goals", "visits")?.label).toBe("Все визиты на сайт без фильтра роботов (все источники трафика)");
+    expect(item(h, "goals", "visits_no_robots")?.label).toBe("Визиты на сайт без роботов (все источники трафика)");
     expect(item(h, "indexing", "pages_in_search")).toMatchObject({ label: "Страниц сайта в поиске", unit: "шт.", value: null });
   });
 

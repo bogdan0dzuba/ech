@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Секреты только в защищенных окружениях (Issue #617, решение 139, docs/DEPLOY-SECURITY.md).
+"""Секреты только в защищенных окружениях (Issue #617, решение 143, docs/DEPLOY-SECURITY.md).
 
 Проверяет .github/workflows/*.yml без сети:
 1. задание, которое ссылается на любой секрет, кроме GITHUB_TOKEN, объявляет окружение из PROTECTED

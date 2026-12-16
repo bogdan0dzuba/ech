@@ -69,7 +69,7 @@ def days_ago(n):
 SEARCH = {"impressions": 1200, "clicks": 34, "avg_position": 12.4}
 INDEXING = {"articles_published": 10, "articles_in_search": 7, "articles_not_in_search_14d": 2,
             "pages_in_search": 55}
-GOALS = {"visits": 480, "goal_reaches": 9}
+GOALS = {"visits": 480, "visits_no_robots": 470}
 SPEED = {"perf_mobile": 71, "perf_desktop": 93, "lcp_ms": 2400, "cls": 0.04}
 
 
@@ -174,7 +174,8 @@ def test_one_failing_source_does_not_hide_the_others(web, db, gw):
     body = get(web)
     goals = src(body, "goals")
     assert goals["status"] == "error" and goals["reason"] == "yandex_unavailable"
-    assert {i["key"]: i["value"] for i in goals["items"]} == {"visits": 480, "goal_reaches": 9}  # прежние числа с датой
+    assert {i["key"]: i["value"] for i in goals["items"]} == {
+        "visits_no_robots": 470, "visits": 480, "leads": None}  # прежние числа с датой; цели заявок не выбраны
     assert src(body, "search")["status"] == "ok"
 
 

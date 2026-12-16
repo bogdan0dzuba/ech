@@ -94,6 +94,7 @@ DELETION_RULES: dict[str, Rule] = {
     # Д. Аналитика
     "site_metric": Rule(DELETE, "Д", "числа Метрики, Вебмастера, Google"),
     "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
+    "ai_bot_visit": Rule(DELETE, "Д", "визиты роботов нейросетей на блоге: агрегаты без адресов (Issue 611)"),
     "article_result": Rule(DELETE, "Д", "результаты статей"),
     "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
     # Е. Статьи и публикации
@@ -115,6 +116,7 @@ DELETION_RULES: dict[str, Rule] = {
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
     "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
+    "ai_bot_collector": Rule(NOT_CLIENT_DATA, "К", "состояние службы echo-ai-bots: одна строка на платформу"),
 }
 
 DELETION_RULES.update({name: Rule(*rule) for name, rule in DELETION_RULES_FINANCE.items()})
@@ -125,6 +127,7 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 # раньше таблиц, на которые она ссылается (тест по метаданным).
 # journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
 DELETE_ORDER: tuple[str, ...] = (
+    "ai_bot_visit",
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day", "audit_log",
     "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",

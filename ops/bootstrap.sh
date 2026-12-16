@@ -23,6 +23,7 @@ case "${1:-}" in
 - Ограничить PostgreSQL локальными адресами; создать базу и роль приложения.
 - Сохранить пароль только в закрытом файле на сервере.
 - Установить ограниченные правила sudo для echo-deploy; не менять SSH root.
+- До Caddyfile поставить echo-ai-bots.socket и echo-ai-bots.service и запустить сокет: он держит адрес журнала роботов 127.0.0.1:9124 (без держателя Caddy пишет записи журнала в journald, Issue 611).
 - Поставить Caddyfile для echo-ai.tech, www, app, api (HTTPS Let's Encrypt, Caddy выпускает сертификаты сам после запуска).
 - Установить /opt/echo/bin/deploy-switch (переключение и откат релиза) и sudoers только на него.
 - Не развертывать сайт и приложение.
@@ -40,7 +41,7 @@ esac
 id echo-deploy >/dev/null 2>&1 || fail "сначала создайте и проверьте SSH-пользователя echo-deploy"
 [[ $(id -u echo-deploy) -ne 0 ]] || fail "echo-deploy не должен быть root"
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" && -f "$src/sudoers-echo-deploy" ]] || fail "рядом со скриптом нет Caddyfile, deploy-switch или sudoers-echo-deploy (нужен весь каталог ops)"
+[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" && -f "$src/sudoers-echo-deploy" && -f "$src/systemd/echo-ai-bots.socket" && -f "$src/systemd/echo-ai-bots.service" ]] || fail "рядом со скриптом нет Caddyfile, deploy-switch, sudoers-echo-deploy или systemd/echo-ai-bots.{socket,service} (нужен весь каталог ops)"
 bash -n "$src/deploy-switch" || fail "deploy-switch с ошибкой синтаксиса"
 cd /
 exec 9>/run/lock/echo-bootstrap.lock
@@ -269,6 +270,14 @@ if [[ -s "$caddyfile" ]] && ! grep -q 'echo-managed\|Управляется ops/
   fail "в /etc/caddy/Caddyfile чужая конфигурация; требуется проверка владельцем"
 fi
 caddy validate --config "$src/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "Caddyfile не прошел проверку"
+# Журнал роботов в Caddyfile идет на 127.0.0.1:9124: адрес занимает сокет до Caddyfile (docs/AI-BOTS.md, раздел 2). Сокет без
+# unit-файла службы systemd не запускает, поэтому ставятся оба; служба до выката API только ждет, не читая сокет.
+write_file /etc/systemd/system/echo-ai-bots.service 0644 root root < "$src/systemd/echo-ai-bots.service"
+write_file /etc/systemd/system/echo-ai-bots.socket 0644 root root < "$src/systemd/echo-ai-bots.socket"
+systemctl daemon-reload
+systemctl enable echo-ai-bots.service
+systemctl enable --now echo-ai-bots.socket
+systemctl is-active --quiet echo-ai-bots.socket || fail "echo-ai-bots.socket не запущен; Caddyfile не изменен"
 write_file "$caddyfile" 0644 root root < "$src/Caddyfile"
 systemctl enable --now caddy.service
 systemctl reload caddy.service || systemctl restart caddy.service
@@ -279,5 +288,6 @@ systemctl is-active --quiet caddy.service
 for unit in postgresql fail2ban caddy ufw; do
   systemctl is-enabled --quiet "$unit.service" || fail "$unit не включен в автозапуск"
 done
+systemctl is-enabled --quiet echo-ai-bots.socket || fail "echo-ai-bots.socket не включен в автозапуск"
 log "Первичная настройка завершена. SSH root сохранен. Сайт и приложение не развернуты: выкат делает deploy.yml."
 log "Сертификаты Caddy получит сам при первом обращении к доменам (DNS уже указывает на сервер)."

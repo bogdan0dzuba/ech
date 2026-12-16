@@ -12,7 +12,16 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.models import ArticleResult, Connection, Site, SiteMetric, SiteMetricHistory, WeeklyReportPart, now
+from echo_api.models import (
+    ArticleResult,
+    Connection,
+    Site,
+    SiteMetric,
+    SiteMetricHistory,
+    WeeklyReportPart,
+    WeeklySignal,
+    now,
+)
 
 PROVIDER = "yandex"
 GOOGLE = "google"
@@ -300,6 +309,8 @@ def erase_google_data(db: Session, client_id) -> None:
     # части недельного отчета, прочитавшие данные Google (Issue #719, решение 110): одно условие по флагу; части Яндекса
     # и общие остаются
     db.execute(delete(WeeklyReportPart).where(WeeklyReportPart.client_id == client_id, WeeklyReportPart.google))
+    # находки сигналов на данных Google (Issue #720): тоже одно условие по флагу
+    db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.google))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 

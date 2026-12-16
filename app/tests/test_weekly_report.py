@@ -112,7 +112,7 @@ def test_part_names_and_google_flag_are_consistent(db, full):
     build(full)
     rows = parts_of(db, full)
     assert {n for n, r in rows.items() if r.google} == {"header_google", "summary_google", "start_google",
-                                                        "notes_google"}
+                                                        "notes_google", "signals_google"}
     with pytest.raises(Exception):  # база не принимает часть Google без флага и наоборот
         db.execute(text("INSERT INTO weekly_report_part (client_id, week_start, part, google, status, body, "
                         "rules_version, built_at) VALUES (:c, :w, 'x_google', false, 'ok', '{}', 1, now())"),

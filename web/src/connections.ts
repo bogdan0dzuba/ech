@@ -330,7 +330,8 @@ function googleState(me: Me): { state: ConnState; note: string } {
   const missing: string[] = [];
   if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push(hint("GA4: ресурс не выбран"));
   if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push(hint("Search Console: сайт не выбран"));
-  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), ...missing, ...stale, partial].filter(Boolean).join(". ") };
+  // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
+  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
   const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };

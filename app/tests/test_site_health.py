@@ -1,6 +1,7 @@
 """Здоровье сайта (Issue #114): GET /api/site/health. Яндекс и сайты не вызываются, числа записывает сборщик
 (site_health.record) с синтетическими значениями."""
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -92,7 +93,10 @@ def test_without_site_every_source_says_no_data_not_zero(web, db, gw):
         assert s["status"] == "no_data" and s["reason"] == "site_missing" and s["items"] == [], s
 
 
-def test_client_sees_only_own_numbers(web, db, gw):
+@pytest.mark.parametrize("microsecond", [0, 120018])  # 120018: в generated_at есть подстрока «1200» (флак PR 547)
+def test_client_sees_only_own_numbers(web, db, gw, monkeypatch, microsecond):
+    real_now = sh.now
+    monkeypatch.setattr(sh, "now", lambda: real_now().replace(microsecond=microsecond))
     sign_in(web)
     make_site(db)
     rec(db, client_id(db), "search", SEARCH)
@@ -110,7 +114,11 @@ def test_client_sees_only_own_numbers(web, db, gw):
     body = other.get("/api/site/health").json()
     assert body["site"] == "https://example.ru"
     assert src(body, "search")["reason"] == "not_collected_yet" and src(body, "search")["items"] == []
-    assert "1200" not in json.dumps(body)
+    # числа первого клиента нигде в полях ответа второго (значения, подписи, тексты): ищем число целым словом, а не
+    # подстроку JSON (в generated_at бывают микросекунды вроде 120018, это и красило тест)
+    leaked = re.findall(r"(?<![\d.])(?:1200|34|12\.4)(?![\d])", json.dumps([x["items"] for x in body["sources"]]))
+    assert leaked == []
+    assert src(body, "search")["observed_at"] is None
 
 
 # ---- числа и свежесть --------------------------------------------------------------------------------------

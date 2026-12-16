@@ -486,15 +486,29 @@ class ReviewRoundTest(unittest.TestCase):
             self.assertEqual(g.path_floor(p), "полный", p)
         self.assertIn("docs/EMAIL.md", g.FULL_FILES)
 
+    FORBIDDEN_IMPORT = (r"database|models|connections|ai_keys|mfa|wp_credentials|repo_access|blog_dns|urllib|httpx|requests|"
+                        r"socket|subprocess|smtplib")
+    BAD_IMPORT = re.compile(
+        r"^\s*(?:from\s+(?:echo_api\s*\.\s*|\.+\s*)?(?:%s)\b"          # from echo_api.database import x, from .models import y
+        r"|import\s+(?:[\w.]+\s*,\s*)*(?:echo_api\s*\.\s*)?(?:%s)\b"      # import urllib.request, import echo_api.models
+        r"|from\s+(?:echo_api|\.+)\s+import\s+(?:\([^)#]*?|[^#\n(]*?)\b(?:%s)\b)"     # from echo_api import blog_dns, from . import x, models
+        % (FORBIDDEN_IMPORT, FORBIDDEN_IMPORT, FORBIDDEN_IMPORT), re.MULTILINE)
+
     def test_listed_medium_modules_are_pure(self):
         # модуль списка не импортирует базу, модели, секреты, сеть (§1а: «никогда» для данных клиента и внешних вызовов)
-        bad = re.compile(r"^\s*(?:from|import)\s+\.?\s*(database|models|connections|ai_keys|mfa|wp_credentials|repo_access|"
-                         r"blog_dns|urllib|httpx|requests|socket|subprocess|smtplib)\b", re.MULTILINE)
         for m in sorted(g.MEDIUM_APP_MODULES):
             text = (ROOT / "app" / "echo_api" / (m + ".py")).read_text(encoding="utf-8")
-            self.assertIsNone(bad.search(text), m)
-        # проверка шаблона: он ловит то, что должен
-        self.assertIsNotNone(bad.search("import urllib.request\nfrom .database import x\n"))
+            self.assertIsNone(self.BAD_IMPORT.search(text), m)
+
+    def test_pure_import_pattern_catches_package_forms(self):
+        for bad in ("import urllib.request\n", "from .database import x\n", "from echo_api import blog_dns\n",
+                    "from echo_api.database import Session\n", "import echo_api.models\n", "    from echo_api import util, mfa\n",
+                    "from . import models\n", "from echo_api import (\n    util, repo_access)\n", "import os, subprocess\n",
+                    "from urllib.request import urlopen\n", "from echo_api import ( models,\n"):
+            self.assertIsNotNone(self.BAD_IMPORT.search(bad), bad)
+        for good in ("import re\n", "from echo_api import util\n", "from .text import norm\n", "import json, os\n",
+                     "# import urllib\n", "x = 'from echo_api import models'\n", "from echo_api.rewrap_helpers import x\n"):
+            self.assertIsNone(self.BAD_IMPORT.search(good), good)
 
     def test_allowlist_mechanism(self):
         # список пуст; если модуль внесен, средний у него и у тестов прямо в app/tests, но не у вложенных и соседних имен

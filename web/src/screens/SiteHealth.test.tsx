@@ -116,6 +116,7 @@ describe("Здоровье сайта", () => {
     expect(group.textContent).toMatch(/по желанию/);
     const card = within(group).getByRole("region", { name: "Google не подключен" });
     expect(within(card).getByText(/Показы и клики в Google, Генеративный поиск Google, Визиты по данным Google Analytics 4/)).toBeTruthy();
+    expect(within(card).queryByText(/Причина/)).toBeNull(); // заголовок уже называет причину
     expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
     expect(within(screen.getByRole("article", { name: "Показы и клики в Яндексе" })).getByText("Данные свежие")).toBeTruthy();
     // карточка Google стоит после блоков Яндекса

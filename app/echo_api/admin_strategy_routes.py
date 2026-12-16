@@ -23,6 +23,7 @@ from echo_api import strategy_service as svc
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
+from echo_api.service_package import month_cap
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
@@ -60,7 +61,9 @@ def _client_id(db: Session, raw: str):
 
 def _view(db: Session, cid) -> dict:
     out = svc.topic_set_view(db, cid)
-    out["month_articles"] = db.scalar(select(Client.strategy_month_articles).where(Client.id == cid))
+    out["month_articles"], out["month_articles_source"] = month_cap(db, cid)
+    # ручное значение отдельно: пока пакет действует, поле ввода админа держит его, а не потолок пакета
+    out["month_articles_manual"] = db.scalar(select(Client.strategy_month_articles).where(Client.id == cid))
     out["brief_sha"] = svc.cloud_brief_sha(db, cid)
     out["review"] = svc.review_view(db, cid)
     return out

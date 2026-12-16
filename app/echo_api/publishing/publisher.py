@@ -42,7 +42,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import site_baseline
+from echo_api import service_hold, site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
 
 from . import live_page, restore_guard
@@ -320,6 +320,7 @@ class Publisher:
                                       site_pub.status.in_(("pending", "publishing", "published"))).exists())
         claimable = and_(
             Publication.status == "pending", Publication.restore_check.is_(False), Client.publishing_paused_at.is_(None),
+            service_hold.not_held(Client.id, service_hold.LIGHT, now),  # остановка по заявке и статусу, не пауза (#627)
             or_(Publication.not_before.is_(None), Publication.not_before <= now),
             Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
@@ -728,6 +729,10 @@ class Publisher:
             client = db.get(Client, client_id, populate_existing=True)
             if client is None or client.publishing_paused_at is not None:
                 report.add("paused" if client is not None else "no_client")
+                return None
+            if service_hold.service_hold(db, client_id, now) is not None:
+                # остановка по заявке на удаление и статусу клиента (#627): ручную паузу админа это не трогает и ею не снимается
+                report.add("service_hold")
                 return None
             if restore_guard.is_held(db):  # запрет включили во время запуска (вручную): новых захватов нет
                 report.add("restore_hold_claim")

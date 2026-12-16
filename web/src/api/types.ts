@@ -1036,6 +1036,16 @@ export interface DeletionState {
   /** Срок хранения резервных копий, дней (docs/BACKUP.md). */
   backup_retention_days: number;
 }
+/** Процессы, которые останавливает service_hold (Issue #627, docs/DATA-DELETION.md, раздел 4.1). Закрытый список кодов. */
+export type HoldProcess = "publisher" | "site_edit" | "indexnow" | "generation" | "import" | "metrika" | "webmaster" | "google" | "article_results" | "token_health" | "notify";
+/** Что у клиента стоит и что еще работает по заявке. reason null и level null: клиент обслуживается. */
+export interface DeletionHold {
+  reason: string | null;
+  /** light: стоят публикатор, правки сайта, IndexNow, генерация, импорт; full: стоят и сборщики, токены, сводки. */
+  level: "light" | "full" | null;
+  stopped: HoldProcess[];
+  running: HoldProcess[];
+}
 /** Строка списка заявок для админов (раздел clients). Логинов и почт нет; название клиента может совпадать с именем человека. */
 export interface AdminDeletion {
   id: string;
@@ -1051,6 +1061,12 @@ export interface AdminDeletion {
   client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
   brief_copies: number;
+  /** С какой даты заявка без решения считается просроченной и остановка становится полной; только у заявки в статусе new. */
+  overdue_from: string | null;
+  /** Не позже какой даты суперадмин должен принять решение (18-й день от подачи); только у действующей заявки. */
+  decision_due_on: string | null;
+  /** Остановка процессов клиента; только у действующей заявки (new, approved). */
+  hold: DeletionHold | null;
 }
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
@@ -1711,6 +1727,8 @@ export interface Api {
   listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
+  /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин со свежим входом): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
+  reopenDeletion(id: string): Promise<AdminDeletion>;
   /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */
@@ -1747,6 +1765,22 @@ export interface Api {
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
+  /** GET /api/package (Issue #601): пакет услуги клиента по месяцам; только чтение, цен нет. package null: тариф не назначен. */
+  getPackage(): Promise<PackageView>;
+  /** GET /api/package/history: вышедшие статьи с месяцем пакета, от новых к старым. */
+  getPackageHistory(limit?: number, offset?: number): Promise<{ items: PackageHistoryItem[]; total: number }>;
+  /** GET /api/admin/tariffs (раздел «Финансы»): справочник тарифов. */
+  listTariffs(): Promise<ServicePlan[]>;
+  /** POST /api/admin/tariffs: новый тариф. 409 title_taken, 422 bad_title, bad_articles, bad_term. */
+  createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]>;
+  /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
+  updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean }>): Promise<ServicePlan[]>;
+  /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
+  getClientPackage(clientId: string): Promise<PackageView>;
+  /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
+  assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView>;
+  /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
+  endClientPackage(clientId: string): Promise<PackageView>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
   /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
@@ -1973,11 +2007,90 @@ export interface ApiErrorData {
   field?: string;
 }
 
+/** Тариф справочника (Issue #601): статей в месяц и срок; цен нет. */
+export interface ServicePlan {
+  id: string;
+  title: string;
+  articles_per_month: number;
+  term_months: number;
+  active: boolean;
+}
+
+/** Месяц пакета услуги. Счетчики null у месяца, который еще не начался: это «нет данных», не ноль. */
+export interface PackageMonth {
+  n: number;
+  from: string;
+  to: string;
+  state: "past" | "current" | "future";
+  paid: number;
+  /** null у месяца, который еще не начался: перенос зависит от прошлых месяцев и пока не известен. */
+  carried_in: number | null;
+  due: number | null;
+  prepared: number | null;
+  approved: number | null;
+  published: number | null;
+  shortfall: number | null;
+  carried_out: number | null;
+}
+
+export interface PackageInfo {
+  /** Только в ответе админа. */
+  id?: string;
+  title: string;
+  articles_per_month: number;
+  term_months: number;
+  started_on: string;
+  opening_balance: number;
+  closed: boolean;
+  closed_reason: string | null;
+  /** Только в ответе админа. */
+  plan_id?: string | null;
+  closed_at?: string;
+}
+
+export type PackageReason =
+  | "waiting_client_approval"
+  | "waiting_site_merge"
+  | "publication_problem"
+  | "approved_in_queue"
+  | "no_articles_prepared"
+  | "publishing_paused"
+  | "publishing_paused_client"
+  | "revision_requested"
+  | "no_publish_target";
+
+/** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
+export interface PackageView {
+  package: PackageInfo | null;
+  ends_on: string | null;
+  months: PackageMonth[];
+  totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null } | null;
+  after_term: { from: string; remaining_at_end: number; published_after: number; remaining: number } | null;
+  pipeline: { waiting_client: number; revision: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
+  reasons: PackageReason[];
+  /** Только в ответе админа: прежние назначения и справочник. */
+  previous: PackageInfo[];
+  plans: ServicePlan[];
+}
+
+export interface PackageHistoryItem {
+  title: string;
+  url: string | null;
+  published_at: string;
+  package: string | null;
+  month: number | null;
+  after_term: boolean;
+}
+
 /** Набор тем стратегии и потолок статей в админке (Issue #452, docs/STRATEGY.md). */
 export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
   month_articles: number | null;
+  /** Откуда потолок: открытый пакет услуги (Issue #601), ручное значение или не задан. */
+  month_articles_source: "package" | "manual" | "none";
+  /** Ручное значение потолка: отдельно от действующего, пока открыт пакет услуги. */
+  month_articles_manual: number | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */

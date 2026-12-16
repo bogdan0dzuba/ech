@@ -1,6 +1,6 @@
 """Заявка на удаление аккаунта и данных (Issue #195, решение 79): заявка ничего не удаляет."""
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +9,7 @@ from sqlalchemy import func, select, text
 from test_email_login import age, box, email_login, link_email, link_verify  # noqa: F401
 
 from echo_api import deletion_routes as dr
+from echo_api import service_hold as sh
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
@@ -257,7 +258,8 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     assert item["status"] == "new" and item["client_id"] == cid(petr) and item["overdue"] is False
     assert item["client_name"] and item["due_on"]
     assert set(item) == {"id", "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
-                         "note", "client_ref", "brief_copies", "revoked_at", "revoke_state", "executed_at"}
+                         "note", "client_ref", "brief_copies", "overdue_from", "decision_due_on", "hold",
+                         "revoked_at", "revoke_state", "executed_at"}
     assert item["client_ref"] == cid(petr) and item["brief_copies"] == 0  # копий брифа вне России нет (решение 87)
     # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
     assert "@" not in r.text and "yandex" not in r.text.lower() and "4004" not in r.text and "petr@" not in r.text
@@ -387,3 +389,149 @@ def test_overdue_only_for_open_requests():
     assert dr.overdue(row, date(2026, 12, 16)) is True
     row.status = "declined"
     assert dr.overdue(row, date(2027, 1, 1)) is False
+
+
+# --- остановка процессов по заявке (Issue #627, PR 1, docs/DATA-DELETION.md, раздел 4) ---
+
+def hold_of(db, client_id):
+    db.expire_all()
+    return sh.service_hold(db, uuid.UUID(str(client_id)))
+
+
+def age_requests(db, days):
+    db.execute(text("UPDATE deletion_request SET created_at = created_at - make_interval(days => :d)"), {"d": days})
+    db.commit()
+
+
+def test_new_request_holds_light_and_withdrawal_releases(petr, db):
+    assert hold_of(db, cid(petr)) is None
+    assert ask(petr).status_code == 201
+    assert hold_of(db, cid(petr)) == "deletion_request" and sh.level_of("deletion_request") == "light"
+    assert petr.delete(URL, headers=H).status_code == 200
+    assert hold_of(db, cid(petr)) is None  # отзыв владельцем возвращает легкую ступень в работу
+
+
+def test_decline_releases_and_approve_makes_it_full(boss, petr, anna, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    assert boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H).status_code == 200
+    assert hold_of(db, cid(petr)) == "deletion_approved" and sh.level_of("deletion_approved") == "full"
+    assert hold_of(db, cid(anna)) is None  # чужой клиент не затронут
+
+
+def test_declined_request_releases(boss, petr, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/decline", json={"note": "не владелец"}, headers=H)
+    assert r.status_code == 200 and hold_of(db, cid(petr)) is None
+
+
+def test_request_without_decision_becomes_overdue_on_the_eleventh_working_day(petr, db):
+    assert ask(petr).status_code == 201
+    assert hold_of(db, cid(petr)) == "deletion_request"
+    age_requests(db, 30)
+    assert hold_of(db, cid(petr)) == "deletion_overdue" and sh.level_of("deletion_overdue") == "full"
+    assert petr.delete(URL, headers=H).status_code == 200  # просроченную заявку владелец отозвать может
+    assert hold_of(db, cid(petr)) is None
+
+
+def test_admin_resume_button_does_not_lift_the_hold(boss, petr, db):
+    assert ask(petr).status_code == 201
+    c = cid(petr)
+    pause = boss.post(f"/api/admin/clients/{c}/publishing/pause", json={"reason": "проверка"}, headers=H)
+    assert pause.status_code == 200
+    assert boss.post(f"/api/admin/clients/{c}/publishing/resume", headers=H).status_code == 200
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(c)).publishing_paused_at is None  # ручная пауза снята
+    assert hold_of(db, c) == "deletion_request"  # остановка осталась
+    assert boss.post(f"/api/admin/clients/{c}/publishing/resume", headers=H).status_code == 409  # паузы не было
+
+
+def test_admin_view_shows_stage_dates_and_what_still_works(boss, petr, db):
+    assert ask(petr).status_code == 201
+    (item,) = listing(boss).json()["items"]
+    created = datetime.fromisoformat(item["created_at"]).astimezone(UTC).date()
+    assert item["decision_due_on"] == (created + timedelta(days=18)).isoformat()
+    assert item["overdue_from"] == (date.fromisoformat(item["due_on"]) + timedelta(days=1)).isoformat()
+    assert item["hold"]["reason"] == "deletion_request" and item["hold"]["level"] == "light"
+    assert item["hold"]["stopped"] == ["publisher", "site_edit", "indexnow", "generation", "import"]
+    assert "metrika" in item["hold"]["running"] and "notify" in item["hold"]["running"]
+    age_requests(db, 30)
+    (item,) = listing(boss).json()["items"]
+    assert item["overdue"] is True and item["hold"]["reason"] == "deletion_overdue" and item["hold"]["running"] == []
+    rid = item["id"]
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H)
+    assert r.json()["hold"]["reason"] == "deletion_approved" and r.json()["hold"]["level"] == "full"
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/reopen", headers=H)
+    assert r.json()["hold"]["reason"] == "deletion_overdue"  # срок идет от подачи: давняя заявка снова просрочена
+
+
+def test_finished_request_has_no_hold_block(boss, petr, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    boss.post(f"/api/admin/deletion-requests/{rid}/decline", json={"note": "не владелец"}, headers=H)
+    (item,) = listing(boss).json()["items"]
+    assert item["hold"] is None and item["decision_due_on"] is None and item["overdue_from"] is None
+
+
+def test_suspended_status_shows_in_hold_of_active_request(boss, petr, db):
+    assert ask(petr).status_code == 201
+    db.get(Client, uuid.UUID(cid(petr))).status = "closed"
+    db.commit()
+    (item,) = listing(boss).json()["items"]
+    assert item["hold"]["reason"] == "closed" and item["hold"]["level"] == "full"
+
+
+def test_reopen_returns_approved_request_to_review_and_releases_full_hold(boss, petr, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={"note": "ok"}, headers=H)
+    assert hold_of(db, cid(petr)) == "deletion_approved"
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/reopen", headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "new" and r.json()["note"] is None
+    assert r.json()["decided_at"] is None and hold_of(db, cid(petr)) == "deletion_request"
+    seen = petr.get(URL).json()["request"]
+    assert seen["status"] == "new" and seen["can_withdraw"] is True and seen["note"] is None
+    log = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "deletion.reopen")).one()
+    assert log.object_id == rid and log.actor_role == "super_admin" and log.detail == {"client_id": cid(petr)}
+    mine = db.scalars(select(AuditLog).where(AuditLog.action == "deletion.reopen")).one()
+    assert mine.detail == {} and str(mine.client_id) == cid(petr)
+    assert len(rows(db)) == 1  # новой строки нет, действующая заявка одна
+
+
+def test_reopen_only_for_approved_requests(boss, petr, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    url = f"/api/admin/deletion-requests/{rid}/reopen"
+    assert boss.post(url, headers=H).status_code == 409  # new: возвращать нечего
+    boss.post(f"/api/admin/deletion-requests/{rid}/decline", json={"note": "нет"}, headers=H)
+    assert boss.post(url, headers=H).json() == {"error": "bad_transition"}
+    assert boss.post("/api/admin/deletion-requests/not-an-id/reopen", headers=H).status_code == 404
+    assert boss.post(f"/api/admin/deletion-requests/{uuid.uuid4()}/reopen", headers=H).status_code == 404
+    assert hold_of(db, cid(petr)) is None
+
+
+def test_reopen_needs_super_admin_with_fresh_login(boss, petr, anna, gw, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H)
+    url = f"/api/admin/deletion-requests/{rid}/reopen"
+    anon = TestClient(app)
+    assert anon.post(url, headers=H).status_code == 401
+    assert petr.post(url, headers=H).json() == {"error": "admin_only"}  # владелец клиента вернуть заявку не может
+    olga = person(gw, "3003", "olga", "code-2")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert olga.post(url, headers=H).json() == {"error": "super_admin_only"}
+    stale(db)
+    r = boss.post(url, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert hold_of(db, cid(petr)) == "deletion_approved"  # остановка держится, пока вход не обновлен
+
+
+def test_reopen_of_request_of_vanished_client_is_409(boss, petr, db):
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H)
+    db.execute(text("UPDATE deletion_request SET client_id = NULL"))
+    db.commit()
+    assert boss.post(f"/api/admin/deletion-requests/{rid}/reopen", headers=H).json() == {"error": "client_gone"}

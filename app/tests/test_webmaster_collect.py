@@ -46,6 +46,9 @@ class FakeWm:
         self.history_days = None  # None: все дни окна; список строк: только они
         self.diag = {"FATAL": 0, "CRITICAL": 1, "POSSIBLE_PROBLEM": 2, "RECOMMENDATION": 3, "checked": 9}
         self.verified = True  # что Яндекс отвечает про права на сайт (GET сайта); None: поля нет
+        # истории «в поиске» и «индексации» (Issue #607): сколько дней назад последнее ненулевое значение (после него
+        # нули до конца окна); None: Яндекс прислал пустую историю
+        self.hist_ago = {"in_search": 1, "indexing": 1}
 
     def _hit(self, name, token, host, extra=()):
         self.calls.append((name, token, host) + tuple(extra))
@@ -80,6 +83,15 @@ class FakeWm:
         return {"TOTAL_SHOWS": {d: self.shows for d in days} if days else {},
                 "TOTAL_CLICKS": {d: self.clicks for d in days},
                 "AVG_SHOW_POSITION": {d: self.pos for d in days}}
+
+    def webmaster_history(self, token, host_id, kind, date_from, date_to):
+        self._hit("history_" + kind, token, host_id, (date_from, date_to))
+        ago = self.hist_ago[kind]
+        if ago is None:
+            return {}
+        last = date_to - timedelta(days=ago)
+        return {(date_from + timedelta(days=i)).isoformat(): (5 if date_from + timedelta(days=i) <= last else 0)
+                for i in range((date_to - date_from).days + 1)}
 
     def webmaster_diagnostics(self, token, host_id):
         self._hit("diagnostics", token, host_id)
@@ -177,7 +189,8 @@ def test_collects_all_sources_with_period_attempt_and_subject(web, db, gw):
     assert search.data == {"impressions": 2800, "clicks": 196, "avg_position": 4.5}
     assert diag.data == {"problems_fatal": 0, "problems_critical": 1, "problems_possible": 2,
                          "problems_recommendation": 3}
-    assert api.names() == ["summary", "history", "diagnostics"]  # без статей выборку страниц не просим
+    # без статей выборку страниц не просим; две истории (Issue #607) читаются после сводки
+    assert api.names() == ["summary", "history_in_search", "history_indexing", "history", "diagnostics"]
     assert all(c[1] == token and c[2] == HOST for c in api.calls)
 
 
@@ -464,7 +477,8 @@ def test_unrecorded_rights_are_read_from_yandex_and_collected(web, db, gw, old):
     before = now()
     counts = collect(gw, api)
     assert counts["rights_verified"] == 1 and counts["error"] == 0 and counts["search_ok"] == 1
-    assert api.names() == ["host_verified", "summary", "history", "diagnostics"]  # одно чтение прав, потом числа
+    assert api.names() == ["host_verified", "summary", "history_in_search", "history_indexing", "history",
+                           "diagnostics"]  # одно чтение прав, потом числа
     assert all(c[1] == token and c[2] == HOST for c in api.calls)
     site = site_row(db, cid)
     assert site.wm_state == "VERIFIED" and site.wm_checked_at is not None and site.wm_checked_at >= before
@@ -1179,3 +1193,244 @@ def test_unknown_submit_outcome_is_pending_not_our_failure(web, db, gw):
     db.commit()
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
     assert (src["status"], src["reason"]) == ("pending", "sitemap_send_unknown")
+
+
+# ---- свежесть по дате последнего реального наблюдения (Issue #607) -------------------------------------------------
+
+
+def midnight_ago(days):
+    d = (now() - timedelta(days=days)).date()
+    return wc._utc_midnight(d)
+
+
+def health_of(web):
+    return {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
+
+
+def test_live_histories_give_the_real_date_and_a_fresh_source(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    collect(gw, api)
+    row = metric(db, cid, "indexing")
+    assert row.period_to == midnight_ago(1) and row.period_from is None  # последний ненулевой день: вчера
+    src = health_of(web)["indexing"]
+    assert src["status"] == "ok" and src["reason"] is None
+    assert src["period"] is None  # одного края нет: подпись периода не ставится
+
+
+def test_frozen_histories_make_indexing_stale_even_after_a_fresh_collection(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 40, "indexing": 45}  # Яндекс отвечает, но новых ненулевых дней нет с 40 дней
+    counts = collect(gw, api)
+    assert counts["indexing_ok"] == 1 and counts["error"] == 0
+    row = metric(db, cid, "indexing")
+    assert row.status == "ok" and row.fetched_at > now() - timedelta(minutes=5)  # сбор сегодняшний
+    assert row.period_to == midnight_ago(40)  # поздняя из двух дат
+    src = health_of(web)["indexing"]
+    assert src["status"] == "stale" and src["reason"] == "history_stalled"
+    assert midnight_ago(40).strftime("%d.%m.%Y") in src["note"] and "отличить" in src["note"]
+    assert src["items"] and src["items"][0]["value"] == 0  # числа остаются, с датой; ноль это наши записи, не вывод
+
+
+def test_one_live_history_is_enough_for_fresh(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 60, "indexing": 2}
+    collect(gw, api)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(2)
+    assert health_of(web)["indexing"]["status"] == "ok"
+
+
+def test_history_failure_keeps_numbers_and_previous_real_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(40)
+    api.fail["history_in_search"] = ApiError("bad_response")  # путь и форма не проверены: сбой не стирает числа
+    api.fail["history_indexing"] = ApiError("unavailable")
+    api.summary = {"searchable_pages": 55, "excluded_pages": 3}
+    counts = collect(gw, api, force=True)
+    assert counts["history_in_search_bad_response"] == 1 and counts["history_indexing_yandex_unavailable"] == 1
+    assert counts["indexing_ok"] == 1 and counts["error"] == 0
+    row = metric(db, cid, "indexing")
+    assert row.data["pages_in_search"] == 55  # свежие числа записаны
+    assert row.period_to == midnight_ago(40)  # прежняя дата реального наблюдения не стерта и не заменена сегодняшней
+    assert health_of(web)["indexing"]["status"] == "stale"
+
+
+def test_no_history_at_all_keeps_the_old_rule_by_collection_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": None, "indexing": None}  # пустые истории: даты нет, выдумывать ее нельзя
+    counts = collect(gw, api)
+    assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1
+    assert metric(db, cid, "indexing").period_to is None
+    assert health_of(web)["indexing"]["status"] == "ok"  # как до #607: по дате сбора
+
+
+def test_history_rate_limit_stops_the_client_like_other_calls(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["history_in_search"] = ApiError("rate_limited", 90)
+    counts = collect(gw, api)
+    assert counts["stopped_rate_limited"] == 1
+    assert "history" not in api.names() and metric(db, cid, "indexing").status == "error"  # дальше клиента не трогаем
+
+
+def test_search_with_zero_days_is_unchanged_by_the_history_rule(web, db, gw):
+    """Источник search без изменений (Issue #607, замечание приемки): честные нули пишутся, период до последнего дня."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.shows = api.clicks = api.pos = 0.0
+    counts = collect(gw, api)
+    assert counts["search_ok"] == 1
+    row = metric(db, cid, "search")
+    assert row.data["impressions"] == 0 and row.period_to.date() == (now() - timedelta(days=3)).date()
+    assert health_of(web)["search"]["status"] == "ok"
+
+
+def test_previous_real_date_is_kept_when_found_one_is_older_or_site_changed(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 5, "indexing": 5}
+    collect(gw, api)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(5)
+    api.hist_ago = {"in_search": 9, "indexing": 9}  # история «откатилась»: прежняя, более поздняя дата остается
+    collect(gw, api, force=True)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(5)
+    # другой сайт Вебмастера: чужая дата не переносится, истории не получены -> даты нет
+    db.execute(text("UPDATE site SET webmaster_host_id = :h WHERE client_id = :c"),
+               {"h": "http:example.ru:80", "c": cid})
+    db.commit()
+    api2 = FakeWm()
+    api2.fail["history_in_search"] = ApiError("unavailable")
+    api2.fail["history_indexing"] = ApiError("unavailable")
+    collect(gw, api2, force=True)
+    row = metric(db, cid, "indexing")
+    assert row.subject == "http:example.ru:80" and row.period_to is None  # дата прежнего сайта не перенесена
+
+
+def test_future_history_days_are_ignored(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+
+    class Api(FakeWm):
+        def webmaster_history(self, token, host_id, kind, date_from, date_to):
+            self._hit("history_" + kind, token, host_id)
+            future = (date_to + timedelta(days=3)).isoformat()  # «завтра» по Москве и дальше: за окном
+            return {future: 7, date_to.isoformat(): 0, (date_to - timedelta(days=2)).isoformat(): 4}
+
+    counts = collect(gw, Api())
+    assert counts["indexing_ok"] == 1 and counts["error"] == 0  # день из будущего не превращается в сбой источника
+    assert metric(db, cid, "indexing").period_to == midnight_ago(2)
+
+
+def test_baseline_capture_skips_a_frozen_webmaster_source(web, db, gw):
+    from echo_api import site_baseline as sb
+    from echo_api.models import AppUser
+
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    user = db.scalars(select(AppUser)).first()
+    sb.create(db, cid, user, control_reason="single_page_site")
+    got = sb.capture_projection(db, cid, user)
+    assert got["indexing"] == "stale"  # застывшая история не становится срезом «до»
+    api.hist_ago = {"in_search": 1, "indexing": 1}
+    collect(gw, api, force=True)
+    assert sb.capture_projection(db, cid, user)["indexing"] == "added"
+
+
+def test_history_stalled_applies_only_to_webmaster_sources_without_period(web, db, gw):
+    from types import SimpleNamespace
+
+    from echo_api import site_health as sh
+
+    old = now() - timedelta(days=20)
+    fresh = SimpleNamespace(fetched_at=now(), period_to=old)  # сбор свежий, дата данных давняя
+    # diagnostics по правилу тоже без периода, но period_to у него не пишется никогда (проверка ниже в сборщике)
+    assert {k for k, spec in sh.SOURCES.items() if sh.history_stalled(spec, fresh)} == {"indexing", "diagnostics"}
+    # давний сбор: обычный stale без причины
+    long_ago = SimpleNamespace(fetched_at=now() - timedelta(days=20), period_to=old)
+    assert not any(sh.history_stalled(spec, long_ago) for spec in sh.SOURCES.values())
+    assert all(sh.data_old(spec, long_ago) for spec in sh.SOURCES.values())
+    # даты данных нет: свежесть по дате сбора
+    assert not any(sh.history_stalled(spec, SimpleNamespace(fetched_at=now(), period_to=None))
+                   for spec in sh.SOURCES.values())
+
+
+def test_diagnostics_never_gets_a_real_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    assert metric(db, cid, "diagnostics").period_to is None and metric(db, cid, "search").period_to is not None
+
+
+def test_search_with_old_period_stays_stale_without_the_new_reason_and_is_taken_into_baseline(web, db, gw):
+    """Источник search ведет себя как раньше (приемка Issue #607): причины history_stalled нет, срез его берет."""
+    from echo_api import site_baseline as sb
+    from echo_api.models import AppUser
+
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    db.execute(text("UPDATE site_metric SET period_to = now() - interval '10 days', "
+                    "period_from = now() - interval '38 days' WHERE client_id = :c AND source = 'search'"), {"c": cid})
+    db.commit()
+    src = health_of(web)["search"]
+    assert src["status"] == "stale" and src["reason"] is None
+    sb.create(db, cid, db.scalars(select(AppUser)).first(), control_reason="single_page_site")
+    assert sb.capture_projection(db, cid, db.scalars(select(AppUser)).first())["search"] == "added"
+
+
+def test_stalled_note_is_joined_with_the_14_day_signal(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Статья", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.listing = {"urls": [], "total": 0, "complete": True}  # статьи в поиске нет: сигнал «не в поиске 14 дней»
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    note = health_of(web)["indexing"]["note"]
+    assert "дольше %d дней" % 14 in note and midnight_ago(40).strftime("%d.%m.%Y") in note
+
+
+def test_history_days_before_the_window_are_ignored_and_all_zero_history_has_no_date(web, db, gw):
+    """Известное ограничение (docs/CABINET.md): застой дольше окна в 90 дней не отличить от истории, которой нет."""
+    cid, _ = setup_client(web, db, gw)
+
+    class Api(FakeWm):
+        def webmaster_history(self, token, host_id, kind, date_from, date_to):
+            self._hit("history_" + kind, token, host_id)
+            return {(date_from - timedelta(days=5)).isoformat(): 9, date_to.isoformat(): 0}
+
+    counts = collect(gw, Api())
+    assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1
+    assert metric(db, cid, "indexing").period_to is None
+    assert health_of(web)["indexing"]["status"] == "ok"  # по дате сбора, как раньше: даты у нас нет, выдумывать нельзя
+
+
+def test_previous_real_date_survives_error_row_and_failed_histories(web, db, gw):
+    """Цепочка: застывшая история, сбой сводки (строка error), затем сбой обеих историй: дата и «устарело» остаются."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    api.fail["summary"] = ApiError("unavailable")
+    collect(gw, api, force=True)
+    assert metric(db, cid, "indexing").status == "error" and metric(db, cid, "indexing").period_to == midnight_ago(40)
+    api.fail.pop("summary")
+    api.fail["history_in_search"] = ApiError("unavailable")
+    api.fail["history_indexing"] = ApiError("unavailable")
+    collect(gw, api, force=True)
+    row = metric(db, cid, "indexing")
+    assert row.status == "ok" and row.period_to == midnight_ago(40)  # дата не потеряна, свежим источник не стал
+    assert health_of(web)["indexing"]["status"] == "stale"
+
+
+def test_history_token_rejected_stops_the_client(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["history_indexing"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["stopped_token_rejected"] == 1
+    assert "history" not in api.names() and "diagnostics" not in api.names()

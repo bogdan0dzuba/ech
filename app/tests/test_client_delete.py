@@ -14,7 +14,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select
 
 from echo_api import client_delete as cd
-from echo_api import crypto
+from echo_api import crypto, service_hold
 from echo_api import deletion_routes as dr
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways
@@ -259,6 +259,7 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert req.status == "done" and req.executed_at == AT and req.note is None
     assert all(r.note is None for r in db.scalars(select(DeletionRequest).where(DeletionRequest.client_id == a)))
     assert cd.verify(db, str(a))["ok"] is True
+    assert service_hold.service_hold(db, a) == service_hold.DELETED  # заглушку не обрабатывает ни один процесс
 
 
 def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):

@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, crypto
+from echo_api import alerts, crypto, service_hold
 from echo_api import connections as conns
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
@@ -404,7 +404,14 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         # давно не проверенные первыми: если прогон упрется в срок, остальные будут первыми в следующий раз
         query = (select(Connection.id).where(Connection.status != "revoked", Connection.provider == svc.provider)
                  .order_by(Connection.checked_at.asc().nulls_first(), Connection.created_at))
-        ids = db.scalars(query).all()
+        # полная ступень остановки (#627: заявка одобрена или просрочена, клиент закрыт или удален): токены не
+        # проверяются и не обновляются; число таких подключений идет в итог, имен нет
+        stopped = db.scalar(select(func.count()).select_from(Connection).where(
+            Connection.status != "revoked", Connection.provider == svc.provider,
+            Connection.client_id.in_(service_hold.held_ids(service_hold.FULL)))) or 0
+        if stopped:
+            counts["service_hold"] = stopped
+        ids = db.scalars(query.where(service_hold.not_held(Connection.client_id, service_hold.FULL))).all()
     items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
     pending = []  # отказы API: статус ставится после прогона, если отказ не массовый
     for n, conn_id in enumerate(ids):

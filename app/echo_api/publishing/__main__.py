@@ -87,7 +87,20 @@ def restore_hold_cmd(argv) -> int:
     return 0
 
 
+def _deletion_alerts() -> None:
+    """Оповещения оператору по заявкам на удаление данных (Issue #627): проход публикатора раз в 5 минут единственный
+    частый таймер, отдельного нет. Независимо от публикации: сбой не меняет ни результат, ни код выхода."""
+    from echo_api import deletion_alerts
+
+    try:
+        for name, n in sorted(deletion_alerts.run(session_factory()).items()):
+            print("deletion_alerts_%s %d" % (name, n))
+    except Exception as e:  # noqa: BLE001 - база или Telegram недоступны: в журнал только тип
+        print("deletion_alerts_error %s" % type(e).__name__, file=sys.stderr)
+
+
 def run() -> int:
+    _deletion_alerts()
     try:
         secret = marker_secret_from_env()
     except MarkerSecretMissing as e:

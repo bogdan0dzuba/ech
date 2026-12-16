@@ -281,6 +281,7 @@ MERGE_RULES = {
     "strategy_topic_set": BLOCK,
     "strategy": BLOCK,
     "strategy_topic_veto": BLOCK,
+    "service_package": BLOCK,  # оплаченный объем и учет услуги (Issue #601): каскад стер бы его молча
     "strategy_topic_review": BLOCK,  # решения Echo AI по темам (Issue #624): каскад стер бы их молча
     # восстанавливает одна кнопка или человек сам: подключение Яндекса, проба сайта; одноразовый код привязки чата тоже
     # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается

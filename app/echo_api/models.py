@@ -1724,3 +1724,60 @@ class AiProbeSpend(Base):
     outcome: Mapped[str] = mapped_column(String(14), default="reserved", server_default="reserved")
     created_at: Mapped[datetime] = _ts(default=now)
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class ServicePlan(Base):
+    """Справочник тарифов (Issue #601, B14.5, решение 145 предв., миграция 0054): сколько статей в месяц и на сколько
+    месяцев. Это условия услуги, не цена: цен в кабинете клиента нет. Тариф не удаляется (active = false): на него
+    ссылаются пакеты клиентов. Правка тарифа пакеты не меняет: у пакета своя копия условий. Данные компании, не
+    клиента (client_id нет); клиент видит только копию условий своего пакета."""
+
+    __tablename__ = "service_plan"
+    __table_args__ = (
+        UniqueConstraint("title", name="uq_service_plan_title"),
+        CheckConstraint("articles_per_month BETWEEN 1 AND 60", name="ck_service_plan_articles"),
+        CheckConstraint("term_months BETWEEN 1 AND 36", name="ck_service_plan_term"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    title: Mapped[str] = mapped_column(String(80))
+    articles_per_month: Mapped[int] = mapped_column(SmallInteger)
+    term_months: Mapped[int] = mapped_column(SmallInteger)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ServicePackage(Base):
+    """Пакет услуги клиента: оплаченный объем статей (Issue #601, B14.5). Хранит копию условий тарифа на момент
+    назначения (изменение справочника прошлые месяцы не переписывает) и дату начала работы по Москве (начало периода
+    «с начала работы» в #602 и #604). Не больше одного открытого пакета (closed_at IS NULL) на клиента; закрытые
+    остаются историей (replaced: заменен новым, ended: снят админом). opening_balance: сколько статей перенесено из
+    закрытого пакета при замене по решению админа. Счетчики по месяцам и перенос здесь НЕ хранятся: их считает
+    echo_api.service_package по статьям и публикациям клиента, чтобы они не расходились с фактом. Ссылки на оплату
+    (схема finance) здесь нет: доступ к finance только через finance_db, связь тарифа с оплатой ведет админ вручную."""
+
+    __tablename__ = "service_package"
+    __table_args__ = (
+        CheckConstraint("articles_per_month BETWEEN 1 AND 60", name="ck_service_package_articles"),
+        CheckConstraint("term_months BETWEEN 1 AND 36", name="ck_service_package_term"),
+        CheckConstraint("opening_balance BETWEEN 0 AND 2160", name="ck_service_package_opening"),
+        CheckConstraint("(closed_at IS NULL) = (closed_reason IS NULL)", name="ck_service_package_closed"),
+        CheckConstraint("closed_reason IS NULL OR closed_reason IN ('replaced', 'ended')",
+                        name="ck_service_package_reason"),
+        Index("ux_service_package_open", "client_id", unique=True, postgresql_where=text("closed_at IS NULL")),
+        Index("ix_service_package_client", "client_id", "started_on"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("service_plan.id", ondelete="SET NULL"),
+                                                      nullable=True)
+    plan_title: Mapped[str] = mapped_column(String(80))
+    articles_per_month: Mapped[int] = mapped_column(SmallInteger)
+    term_months: Mapped[int] = mapped_column(SmallInteger)
+    started_on: Mapped[date] = mapped_column(Date)
+    opening_balance: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    closed_at: Mapped[datetime | None] = _ts(nullable=True)
+    closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)

@@ -1,0 +1,274 @@
+"""Лимиты расходов на контрольные замеры нейросетей и атомарный резерв попытки (Issue #661, docs/AI-VISIBILITY.md, 3.3;
+docs/AI-PROBE-PROVIDERS.md).
+
+Четыре лимита в копейках, по умолчанию ноль, а ноль это «запрос запрещен»:
+- `total_month`: общий в месяц по всем клиентам и системам (бюджет владельца по B14.16);
+- `client_month`: на одного клиента в месяц;
+- `system_month`: на систему в месяц по всем клиентам (свое значение у каждой системы);
+- `day_total`: общий в сутки (день и месяц по Москве, как `ai_probe_spend.day`).
+
+Предел от владельца. Владелец 16.12.2026 выбрал вариант «Сразу всем клиентам: пять систем, около 330-454 руб. на
+клиента в месяц» (карточка B14.16). Следствия, которые вывел архитектор (docs/AI-VISIBILITY.md, 6.4, это не слова
+владельца): предел на клиента в месяц `CLIENT_MONTH_CAP_KOP` 455 руб.; общий месячный лимит не больше 455 руб. на
+каждого клиента с утвержденной панелью. Значение вшито в код, а не в поле админки: поднять его можно только PR
+с решением.
+Лимиты, заданные выше предела, не действуют: проверка берет меньшее из заданного и предела.
+
+Лимиты и флаг `live` меняет только суперадмин (не admin и не клиент), каждое изменение пишется в журнал платформы
+(`ai_probe.limit`, `ai_probe.live`: имя лимита, система, прежнее и новое значение в копейках, ссылка B14.16).
+
+Атомарность. `reserve_attempt` берет блокировку `pg_advisory_xact_lock` на всю проверку и запись строки расхода: две
+одновременные попытки не пройдут обе, если остатка хватает только на одну. Блокировка держится до COMMIT, поэтому
+вызывающий фиксирует транзакцию сразу после резерва, до запроса к системе (запрос под блокировкой недопустим).
+
+Выключатель `ECHO_AI_PROBE_MODE`: `off` (по умолчанию и при любом неизвестном значении), `fake` (только тесты с
+поддельным адаптером) и `live` (опознается, но отказывает до запроса: платных адаптеров нет). Лимиты fake-замеров
+считаются отдельно от live: тесты лимитов идут с поддельным адаптером и не расходуют настоящий бюджет.
+"""
+import os
+from calendar import monthrange
+from dataclasses import dataclass, field
+from datetime import date
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from echo_api import ai_probe_store as st
+from echo_api.ai_providers import SYSTEM_RE
+from echo_api.models import AiPanel, AiProbeRun, AiProbeSpend, AppUser, PlatformAuditLog, PlatformSetting, now
+
+MODE_ENV = "ECHO_AI_PROBE_MODE"
+MODES = ("off", "fake", "live")
+CLIENT_MONTH_CAP_KOP = 45_500  # 455 руб. на клиента в месяц: вывод архитектора из карточки владельца (docs 6.4)
+ALERT_SHARE = 0.8  # оповещение нам при 80% месячного лимита
+MAX_LIMIT_KOP = 1_000_000_000
+LOCK_KEY = (661, 1)  # pg_advisory_xact_lock(int, int): замок резервов и лимитов
+PREFIX = "ai_probe.limit."
+LIVE_KEY = "ai_probe.live"
+ALERT_PREFIX = "ai_probe.alert80."
+DECISION = "B14.16"  # ссылка в журнале платформы: решение владельца о бюджете
+PLAIN_LIMITS = ("total_month", "client_month", "day_total")
+LIMIT_WORDS = {"total_month": "общий в месяц", "client_month": "на клиента в месяц",
+               "system_month": "на систему в месяц", "day_total": "общий в сутки"}
+
+
+class LimitError(Exception):
+    """Ошибка изменения лимитов: code латиницей (для API), status HTTP."""
+
+    def __init__(self, code: str, status: int = 422):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+class LimitExceeded(Exception):
+    """Лимит не позволяет попытку: which (имя лимита), need (нужно копеек), left (осталось копеек, не меньше нуля)."""
+
+    def __init__(self, which: str, need: int, left: int, system: str | None = None):
+        super().__init__(which)
+        self.which, self.need, self.left, self.system = which, need, left, system
+
+
+@dataclass
+class Limits:
+    total_month: int = 0
+    client_month: int = 0
+    day_total: int = 0
+    system_month: dict = field(default_factory=dict)  # система -> копейки; нет ключа = 0 = запрещено
+
+
+def mode(value=None) -> str:
+    """Режим из окружения (`ECHO_AI_PROBE_MODE`) или из аргумента: off, fake или live; любое другое значение, пустое
+    и неизвестное, это off (аварийный выключатель, docs/AI-VISIBILITY.md, 3.3)."""
+    raw = os.getenv(MODE_ENV, "") if value is None else value
+    raw = raw.strip().lower() if isinstance(raw, str) else ""
+    return raw if raw in MODES else "off"
+
+
+def month_bounds(day: date) -> tuple[date, date]:
+    return day.replace(day=1), day.replace(day=monthrange(day.year, day.month)[1])
+
+
+def _int(raw) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if 0 <= value <= MAX_LIMIT_KOP else 0
+
+
+def clients_with_panel(db: Session) -> int:
+    """Клиенты с утвержденной панелью: по ним считается общий предел месяца."""
+    return int(db.scalar(select(func.count(func.distinct(AiPanel.client_id))).where(AiPanel.status == "approved")))
+
+
+def total_cap(db: Session) -> int:
+    return CLIENT_MONTH_CAP_KOP * clients_with_panel(db)
+
+
+def load(db: Session) -> Limits:
+    """Заданные лимиты (без предела владельца). Нет строки или неверное значение: ноль, то есть запрещено."""
+    rows = db.execute(select(PlatformSetting.key, PlatformSetting.value)
+                      .where(PlatformSetting.key.like(PREFIX + "%"))).all()
+    limits = Limits()
+    for key, value in rows:
+        name = key[len(PREFIX):]
+        if name in PLAIN_LIMITS:
+            setattr(limits, name, _int(value))
+        elif name.startswith("system_month.") and SYSTEM_RE.fullmatch(name.split(".", 1)[1]):
+            limits.system_month[name.split(".", 1)[1]] = _int(value)
+    return limits
+
+
+def effective(db: Session) -> Limits:
+    """Лимиты, которые действуют: заданное не выше предела владельца (`CLIENT_MONTH_CAP_KOP` на клиента, общий не
+    выше 455 руб. на каждого клиента с панелью)."""
+    limits = load(db)
+    limits.client_month = min(limits.client_month, CLIENT_MONTH_CAP_KOP)
+    limits.total_month = min(limits.total_month, total_cap(db))
+    return limits
+
+
+def live_flag(db: Session) -> bool:
+    row = db.get(PlatformSetting, LIVE_KEY)
+    return row is not None and row.value == "on"
+
+
+def _super(actor) -> None:
+    if not isinstance(actor, AppUser) or actor.platform_role != "super_admin":
+        raise LimitError("super_admin_only", 403)
+
+
+def _put(db: Session, actor: AppUser, key: str, value: str) -> None:
+    stmt = insert(PlatformSetting).values(key=key, value=value, updated_by=actor.id, updated_at=now())
+    db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={
+        "value": stmt.excluded.value, "updated_by": actor.id, "updated_at": stmt.excluded.updated_at}))
+
+
+def set_limit(db: Session, actor, name: str, kop, system: str | None = None) -> dict:
+    """Задать лимит (копейки). Только суперадмин; запись в журнал платформы. Клиентский лимит не больше предела
+    455 руб., общий месячный не больше 455 руб. на каждого клиента с утвержденной панелью. Изменение до COMMIT
+    вызывающего."""
+    _super(actor)
+    if name not in PLAIN_LIMITS + ("system_month",):
+        raise LimitError("bad_limit")
+    if name == "system_month":
+        if not isinstance(system, str) or not SYSTEM_RE.fullmatch(system):
+            raise LimitError("bad_system")
+    elif system is not None:
+        raise LimitError("bad_system")
+    if not isinstance(kop, int) or isinstance(kop, bool) or not 0 <= kop <= MAX_LIMIT_KOP:
+        raise LimitError("bad_amount")
+    if name == "client_month" and kop > CLIENT_MONTH_CAP_KOP:
+        raise LimitError("over_owner_cap")
+    if name == "total_month" and kop > total_cap(db):
+        raise LimitError("over_owner_cap")
+    key = PREFIX + (name if name != "system_month" else "system_month." + system)
+    old = db.get(PlatformSetting, key)
+    _put(db, actor, key, str(kop))
+    db.add(PlatformAuditLog(actor_user_id=actor.id, actor_role=actor.platform_role, action="ai_probe.limit",
+                            object_id=name, detail={"system": system, "old_kop": _int(old.value) if old else 0,
+                                                    "new_kop": kop, "decision": DECISION}))
+    db.flush()
+    return {"name": name, "system": system, "kop": kop}
+
+
+def set_live(db: Session, actor, enabled) -> bool:
+    """Флаг `live`. Только суперадмин; без ненулевого общего месячного лимита не включается. Флаг сам запросов не
+    включает: платных адаптеров пока нет, а выключатель среды `ECHO_AI_PROBE_MODE` решает отдельно."""
+    _super(actor)
+    if not isinstance(enabled, bool):
+        raise LimitError("bad_value")
+    if enabled and (effective(db).total_month <= 0 or effective(db).client_month <= 0):
+        raise LimitError("no_budget", 409)
+    _put(db, actor, LIVE_KEY, "on" if enabled else "off")
+    db.add(PlatformAuditLog(actor_user_id=actor.id, actor_role=actor.platform_role, action="ai_probe.live",
+                            object_id="live", detail={"enabled": enabled, "decision": DECISION}))
+    db.flush()
+    return enabled
+
+
+def lock(db: Session) -> None:
+    """Замок резервов до конца транзакции (COMMIT или ROLLBACK)."""
+    db.execute(select(func.pg_advisory_xact_lock(*LOCK_KEY)))
+
+
+def _left(limit: int, spent: int) -> int:
+    return max(0, limit - spent)
+
+
+def check(db: Session, *, run_mode: str, client_id, system: str, need_kop: int, day: date) -> None:
+    """Проверить все четыре лимита для расхода need_kop; нарушенный: LimitExceeded. Ноль (по умолчанию) запрещает
+    даже нулевой расход. Вызывать под замком `lock`, иначе параллельные проверки обе пройдут."""
+    limits = effective(db)
+    first, last = month_bounds(day)
+    total_spent = st.spent_kop(db, since=first, until=last, mode=run_mode)
+    client_spent = st.spent_kop(db, client_id=client_id, since=first, until=last, mode=run_mode)
+    system_spent = st.spent_kop(db, system=system, since=first, until=last, mode=run_mode)
+    day_spent = st.spent_kop(db, since=day, until=day, mode=run_mode)
+    sys_limit = limits.system_month.get(system, 0)
+    for which, limit, spent in (("total_month", limits.total_month, total_spent),
+                                ("client_month", limits.client_month, client_spent),
+                                ("system_month", sys_limit, system_spent),
+                                ("day_total", limits.day_total, day_spent)):
+        if limit <= 0 or spent + need_kop > limit:
+            raise LimitExceeded(which, need_kop, _left(limit, spent), system if which == "system_month" else None)
+
+
+def reserve_attempt(db: Session, run: AiProbeRun, key: str, attempt: int, quote_kop: int,
+                    day: date | None = None) -> AiProbeSpend:
+    """Резерв попытки: проверка лимитов и строка расхода одним шагом под замком. Не прошел: LimitExceeded, строки
+    нет. Прошел: строка `reserved` во flush; вызывающий обязан сразу сделать COMMIT (замок держится до него)."""
+    when = day or st.moscow_day()
+    lock(db)
+    check(db, run_mode=run.mode, client_id=run.client_id, system=run.system, need_kop=quote_kop, day=when)
+    return st.reserve(db, run, key, attempt, quote_kop, day=when)
+
+
+def precheck(db: Session, run: AiProbeRun, total_quote_kop: int, day: date | None = None) -> None:
+    """Перед замером: хватает ли остатков на все вопросы хотя бы по одной попытке. Не хватает: LimitExceeded, замер не
+    начинается (частичного замера нет). Строк не пишет."""
+    lock(db)
+    check(db, run_mode=run.mode, client_id=run.client_id, system=run.system, need_kop=total_quote_kop,
+          day=day or st.moscow_day())
+
+
+def month_usage(db: Session, run_mode: str, day: date) -> tuple[int, int]:
+    """(потрачено копеек за месяц, действующий общий месячный лимит)."""
+    first, last = month_bounds(day)
+    return st.spent_kop(db, since=first, until=last, mode=run_mode), effective(db).total_month
+
+
+def claim_alert(db: Session, day: date) -> bool:
+    """Отметка «оповещение о 80% за месяц отправлено»: True один раз за месяц (INSERT ... ON CONFLICT DO NOTHING)."""
+    key = ALERT_PREFIX + day.strftime("%Y-%m")
+    stmt = insert(PlatformSetting).values(key=key, value="sent", updated_by=None, updated_at=now()) \
+        .on_conflict_do_nothing(index_elements=["key"]).returning(PlatformSetting.key)
+    return db.execute(stmt).scalar() is not None
+
+
+def release_alert(db: Session, day: date) -> None:
+    row = db.get(PlatformSetting, ALERT_PREFIX + day.strftime("%Y-%m"))
+    if row is not None:
+        db.delete(row)
+
+
+def status(db: Session, day: date | None = None) -> dict:
+    """Состояние для админки: режим, флаг live, заданные и действующие лимиты, потрачено, предел владельца. Только
+    числа и имена систем."""
+    today = day or st.moscow_day()
+    first, last = month_bounds(today)
+    set_, eff = load(db), effective(db)
+    out = {"mode": mode(), "live": live_flag(db), "decision": DECISION, "client_month_cap_kop": CLIENT_MONTH_CAP_KOP,
+           "total_month_cap_kop": total_cap(db), "clients": clients_with_panel(db),
+           "limits": {n: getattr(set_, n) for n in PLAIN_LIMITS} | {"system_month": dict(set_.system_month)},
+           "effective": {n: getattr(eff, n) for n in PLAIN_LIMITS} | {"system_month": dict(eff.system_month)},
+           "spent": {}}
+    for run_mode in ("live", "fake"):
+        out["spent"][run_mode] = {"month_kop": st.spent_kop(db, since=first, until=last, mode=run_mode),
+                                  "day_kop": st.spent_kop(db, since=today, until=today, mode=run_mode)}
+    return out
+
+
+__all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "claim_alert", "effective",
+           "load", "mode", "precheck", "reserve_attempt", "set_limit", "set_live", "status"]

@@ -428,7 +428,21 @@ describe("шаг мастера «Google»", () => {
     await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
     const r = (await screen.findByRole("radio", { name: /Наш/ })) as HTMLInputElement;
     expect(r.checked).toBe(false);
+    expect(r.disabled).toBe(false); // остается выбираемым, в группе непроверенных
+    expect(r.closest("[data-tryable]")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Все верно" })).toBeNull();
+  });
+
+  it("единственный непроверенный ресурс с устаревшим флагом selected: выбирается, поле номера есть, «другого аккаунта» нет (вторая дельта-приемка PR 732, Д1)", async () => {
+    const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [
+      { property_id: "1025", name: "Наш", account: "A", streams: null, suggested: false, fits: null, in_other_project: null, selected: true },
+    ] } });
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    const r = (await screen.findByRole("radio", { name: /Наш/ })) as HTMLInputElement;
+    expect(r.disabled).toBe(false);
+    expect(screen.getByLabelText(/Номер нужного ресурса/)).toBeTruthy();
+    expect(screen.queryByText(/Не выбирается: не удалось проверить/)).toBeNull();
+    expect(screen.queryByText(/Сейчас подключен один аккаунт Google/)).toBeNull();
   });
 
   it("выдан только Search Console, сервер предлагает только GA4: под GA4 нет совета «подключите заново», сказано «только вместо Search Console» (Issue #561)", async () => {

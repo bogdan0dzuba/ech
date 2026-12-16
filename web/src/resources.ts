@@ -67,7 +67,9 @@ export function splitResources<T extends ResourceFlags>(items: readonly T[], isS
   const stale: T[] = [];
   for (const x of items) {
     const kind = resourceKind(x);
-    const saved = x.selected === true || isSaved(x);
+    // Флаг selected из ответа поиска может устареть (клиент снял выбор, а ответ в памяти страницы прежний): при checkUncheckedOnSave
+    // непроверенному ресурсу верим только сохраненному в проекте (isSaved), иначе он оказался бы в списке невыбираемым.
+    const saved = isSaved(x) || (x.selected === true && !(opts.checkUncheckedOnSave === true && kind === "unchecked"));
     if (kind === "foreign") (saved ? stale : hidden).push(x);
     else if (kind === "unchecked" && !saved) (opts.checkUncheckedOnSave ? tryable : hidden).push(x);
     else list.push(x);

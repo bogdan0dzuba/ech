@@ -343,6 +343,10 @@ function PickBlock<T extends ResourceFlags>({
   // Выбор, которого на экране больше нет (после «Проверить снова» ресурс стал чужим или пропал), не остается невидимо в силе: возвращаем выбор по умолчанию.
   // Введенный вручную номер и сохраненное значение исключения.
   const shown = new Set([...splitNow.pickable, ...splitNow.tryable].map(id));
+  // Группы непроверенных больше нет, поля номера тоже: введенное в нем не остается в памяти и не всплывает при возвращении группы.
+  useEffect(() => {
+    if (splitNow.tryable.length === 0 && manual !== "") setManual("");
+  });
   useEffect(() => {
     if (result.status === "ok" && value !== null && value !== saved && !(splitNow.tryable.length > 0 && value === manualId) && !shown.has(value)) onPick(undefined);
   });

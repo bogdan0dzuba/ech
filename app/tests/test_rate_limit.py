@@ -5,6 +5,7 @@ echo_api/source_limit.py: ступени и лимиты, источник (IPv4
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -127,7 +128,7 @@ def test_limit_then_429_with_retry_after_and_app_not_called():
     clock.now += 20
     status, body, headers, _ = fire(layer, scope())
     assert status == 429 and app_.calls == 5
-    assert json.loads(body) == {"error": "rate_limited", "retry_after": 41}  # до конца окна 60 с, с запасом секунды
+    assert json.loads(body) == {"error": "too_many_requests", "retry_after": 41}
     assert headers[b"retry-after"] == b"41" and headers[b"connection"] == b"close"
     assert headers[b"cache-control"] == b"no-store" and headers[b"content-type"] == b"application/json"
     assert int(headers[b"content-length"]) == len(body)
@@ -148,10 +149,21 @@ def test_login_and_public_posts_have_the_strict_tier_reads_do_not():
         assert fire(layer, scope("POST", "/auth/email/start"))[0] == 200
     assert fire(layer, scope("POST", "/auth/email/verify"))[0] == 429  # одна ступень на все изменяющие /auth
     assert fire(layer, scope("POST", "/public/audit"))[0] == 429  # и /public
-    assert fire(layer, scope("GET", "/auth/yandex/callback"))[0] == 429  # возврат Яндекса: обмен кода, считается так же
+    assert fire(layer, scope("GET", "/auth/yandex/callback"))[0] == 302  # возврат Яндекса: обмен кода, считается так же
     assert fire(layer, scope("GET", "/public/audit/abc"))[0] == 200  # чтение: общая анонимная ступень
     assert fire(layer, scope("GET", "/auth/methods"))[0] == 200
     assert fire(layer, scope("POST", "/api/connections/x"))[0] == 200  # изменяющий запрос кабинета тоже общая ступень
+
+
+def test_yandex_return_gets_a_redirect_to_the_login_page_not_raw_json(monkeypatch):
+    """Возврат Яндекса это переход браузера: сырой JSON человек увидел бы на пустой странице."""
+    monkeypatch.setenv("ECHO_APP_ORIGIN", "https://app.example")
+    layer, app_, _ = make(limits=(1, 5, 7))
+    assert fire(layer, scope("GET", "/auth/yandex/callback"))[0] == 200
+    status, body, headers, _ = fire(layer, scope("GET", "/auth/yandex/callback"))
+    assert status == 302 and body == b"" and app_.calls == 1
+    assert headers[b"location"] == b"https://app.example/?auth_error=too_many_requests"
+    assert headers[b"cache-control"] == b"no-store"
 
 
 def test_cabinet_post_without_session_uses_general_anonymous_tier():
@@ -282,7 +294,7 @@ def test_app_answers_429_with_cors_headers_and_json(client):
     r = client.get("/auth/methods", headers=H)
     assert r.status_code == 429
     body = r.json()
-    assert body["error"] == "rate_limited" and body["retry_after"] >= 1
+    assert body["error"] == "too_many_requests" and body["retry_after"] >= 1
     assert r.headers["retry-after"] == str(body["retry_after"])
     assert r.headers["access-control-allow-origin"] == ORIGIN
     assert client.get("/health").status_code == 200  # проверка здоровья проходит при исчерпанном лимите
@@ -291,7 +303,8 @@ def test_app_answers_429_with_cors_headers_and_json(client):
 def test_app_login_marks_session_and_logout_and_disable_remove_it(client, db):
     sign_in(client)
     cookie = client.cookies.get("echo_session")
-    assert cookie and sl.sessions.kind(cookie) is None  # вход выдал cookie, но сессию еще не проверяли по базе
+    assert cookie and sl.sessions.kind(cookie) == "user"  # вход сразу заносит сессию в набор
+    sl.sessions.clear()
     assert client.get("/api/me", headers=H).status_code == 200
     assert sl.sessions.kind(cookie) == "user"
     assert client.get("/api/me", headers={**H, "cookie": "echo_session=forged"}).status_code == 401
@@ -319,3 +332,210 @@ def test_app_priority_flows_into_the_stack_for_signed_in_people(client, db):
     anon = TestClient(app, follow_redirects=False)
     assert anon.get("/auth/methods").status_code == 429
     assert client.get("/api/me", headers=H).status_code == 200
+
+
+# ------------------------------------------------------------------ проверка сессии по базе (приемка «сломай» PR 737)
+
+def make_verified(verifier, limits=(3, 5, 7), **kw):
+    clock = Clock()
+    app_ = Echo()
+    layer = RateLimit(app_, counters=Counters(clock=clock, **kw), limits=limits, clock=clock, verifier=verifier)
+    return layer, app_, clock
+
+
+def test_session_missing_from_the_set_is_checked_in_the_base_once_and_keeps_priority_under_flood():
+    """С1: после перезапуска или через 10 минут без запросов человек с живой сессией не теряет приоритет."""
+    calls = []
+
+    def verifier(raw):
+        calls.append(raw)
+        return (raw == "boss", 42) if raw in ("boss", "user-cookie") else None
+
+    layer, _, _ = make_verified(verifier)
+    for _ in range(40):
+        fire(layer, scope())  # поток анонимных запросов с того же адреса
+    assert fire(layer, scope())[0] == 429
+    assert [fire(layer, scope(cookie="user-cookie"))[0] for _ in range(8)] == [200] * 7 + [429]
+    assert calls == ["user-cookie"]  # база спрошена один раз, дальше сессия в наборе
+    assert sl.sessions.kind("user-cookie") == "user"
+    fire(layer, scope(cookie="boss"))
+    assert sl.sessions.kind("boss") == "admin"
+
+
+def test_forged_cookie_is_checked_and_stays_anonymous_and_failures_are_limited(monkeypatch):
+    monkeypatch.setattr(sl, "VERIFY_FAIL_LIMIT", 3)
+    calls = []
+
+    def verifier(raw):
+        calls.append(raw)
+        return None
+
+    layer, _, _ = make_verified(verifier, limits=(100, 100, 100))
+    for i in range(10):
+        fire(layer, scope(cookie="forged-%d" % i))
+    assert len(calls) == 3  # дальше с этого источника база не спрашивается
+    assert sl.sessions.kind("forged-0") is None
+    # успешные проверки бюджет неудач не тратят: человек с живой сессией проходит и при исчерпанном бюджете другого
+    other, _, _ = make_verified(lambda raw: (False, 1))
+    for i in range(50):
+        fire(other, scope(cookie="ok-%d" % i, ip="198.51.100.%d" % i))
+    assert all(sl.sessions.kind("ok-%d" % i) == "user" for i in range(50))
+
+
+def test_slow_or_failing_base_makes_the_person_anonymous_not_an_error(monkeypatch):
+    monkeypatch.setattr(sl, "VERIFY_TIMEOUT", 0.05)
+
+    def slow(raw):
+        time.sleep(0.4)
+        return (False, 1)
+
+    def broken(raw):
+        raise RuntimeError("база недоступна")
+
+    for verifier in (slow, broken):
+        sl.sessions.clear()
+        layer, app_, _ = make_verified(verifier)
+        assert fire(layer, scope(cookie="c"))[0] == 200 and app_.calls == 1
+        assert sl.sessions.kind("c") is None
+    time.sleep(0.5)
+
+
+def test_parallel_checks_are_bounded_by_the_gate():
+    layer, _, _ = make_verified(lambda raw: (False, 1))
+    for _ in range(sl.VERIFY_PARALLEL):
+        assert layer._gate.acquire(blocking=False)
+    assert layer._verify_sync("x") is False  # все места заняты: не проверяем, но и не считаем неудачей
+    sl.sessions.clear()
+    assert fire(layer, scope(cookie="x"))[0] == 200 and sl.sessions.kind("x") is None
+    assert layer.counters.peek(("203.0.113.1", "verify_fail"), 1) is None
+    for _ in range(sl.VERIFY_PARALLEL):
+        layer._gate.release()
+
+
+def test_statement_upload_of_admin_is_not_lost_after_restart_but_other_people_get_413():
+    from echo_api.body_limit import IMPORT_LIMIT, BodyLimit
+    big = b"x" * (2 * 1024 * 1024)
+
+    def run(verifier, cookie):
+        sl.sessions.clear()
+        clock, app_ = Clock(), Echo()
+        layer = RateLimit(BodyLimit(app_), counters=Counters(clock=clock), clock=clock, verifier=verifier)
+        sc = scope("POST", "/api/admin/finance/imports", cookie=cookie)
+        sc["headers"].append((b"content-length", str(len(big)).encode()))
+        return fire(layer, sc, [(big, False)])[0]
+
+    assert IMPORT_LIMIT > len(big)
+    assert run(lambda raw: (True, 1), "adm") == 200  # набор пуст (перезапуск): администратор проверен по базе
+    assert run(lambda raw: (False, 1), "usr") == 413
+    assert run(None, "adm") == 413  # без проверки по базе набор пуст: приоритета нет
+    assert run(lambda raw: None, "forged") == 413
+
+
+def test_signed_in_person_on_open_paths_keeps_the_small_tier():
+    layer, _, _ = make(limits=(3, 5, 700))
+    sl.sessions.mark("c")
+    codes = [fire(layer, scope("POST", "/auth/email/start", cookie="c"))[0] for _ in range(5)]
+    assert codes == [200] * 3 + [429] * 2  # вошедший не обходит лимит входов сессией
+    assert fire(layer, scope("GET", "/api/me", cookie="c"))[0] == 200  # обычные запросы по большому лимиту
+
+
+def test_rejected_requests_do_not_create_keys_or_burn_the_network_counter():
+    """Ж1: одна /48 с тысячами /64 не вытесняет чужие ключи и не расходует свой счетчик отказами."""
+    layer, _, _ = make(limits=(1000, 1, 1000), cap=50)
+    assert fire(layer, scope(ip="203.0.113.7"))[0] == 200  # чужой законный источник
+    key = ("203.0.113.7", "anon")
+    for i in range(400):
+        fire(layer, scope(ip="2001:db8:1:%x::1" % i))  # 8 запросов принимается, остальные отказ на сети /48
+    assert key in layer.counters._hits and len(layer.counters._hits) <= 50
+    net = layer.counters._hits[("2001:db8:1::", "net48:anon")]
+    assert net[1] == sl.NET_FACTOR  # посчитаны только принятые
+    # отказ /64 тоже не расходует сеть: одна /64 исчерпана, другая в той же /48 все еще не отказана до лимита сети
+    layer2, _, _ = make(limits=(1000, 2, 1000))
+    for _ in range(20):
+        fire(layer2, scope(ip="2001:db8:5:1::1"))
+    assert layer2.counters._hits[("2001:db8:5::", "net48:anon")][1] == 2
+
+
+def test_sessions_forget_user_drops_all_sessions_of_one_person_and_index_stays_clean():
+    clock = Clock()
+    s = Sessions(ttl=100, cap=3, clock=clock)
+    s.mark("a", user_id=1)
+    s.mark("b", admin=True, user_id=1)
+    s.mark("c", user_id=2)
+    s.forget_user(1)
+    assert s.kind("a") is None and s.kind("b") is None and s.kind("c") == "user" and 1 not in s._by_user
+    s.forget_user(99)  # неизвестный человек не ошибка
+    s.mark("d", user_id=3)
+    s.mark("e", user_id=3)
+    s.mark("f", user_id=4)  # вытеснен самый давний (c): указатель по пользователю чистится вместе с набором
+    assert 2 not in s._by_user and len(s._items) == 3
+    clock.now += 101
+    assert s.kind("d") is None and s.kind("e") is None and s.kind("f") is None
+    s.clear()
+    assert not s._by_user and not s._items
+
+
+def test_app_priority_survives_empty_set_under_anonymous_flood(client, db):
+    """С1 на приложении целиком: набор очищен (перезапуск), анонимный поток с того же адреса исчерпал лимит, человек с
+    живой сессией проходит, а с выдуманным cookie нет."""
+    sign_in(client)
+    assert client.get("/api/me", headers=H).status_code == 200
+    sl.sessions.clear()
+    for _ in range(sl.LIMIT_ANON):
+        sl.shared_counters.hit(("", "anon"), sl.LIMIT_ANON)
+    assert client.get("/api/me", headers=H).status_code == 200
+    assert client.get("/api/me", headers={**H, "cookie": "echo_session=forged"}).status_code == 429
+
+
+def test_app_logout_all_and_disable_drop_priority_at_once(client, db):
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    assert client.get("/api/me", headers=H).status_code == 200 and sl.sessions.kind(cookie) == "user"
+    sl.sessions.mark("second-device", user_id=db.scalar(__import__("sqlalchemy").select(AppUser.id)))
+    assert client.post("/auth/logout-all", headers=H).status_code == 200
+    assert sl.sessions.kind(cookie) is None and sl.sessions.kind("second-device") is None
+
+
+def test_app_expired_and_unknown_sessions_lose_priority_when_the_app_checks_them(client, db):
+    """Приоритет снимает сама проверка сессии приложением: просроченная в базе и несуществующая."""
+    from datetime import timedelta
+
+    from echo_api.models import UserSession
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    assert client.get("/api/me", headers=H).status_code == 200 and sl.sessions.kind(cookie) == "user"
+    db.execute(update(UserSession).values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
+    db.commit()
+    assert client.get("/api/me", headers=H).status_code == 401
+    assert sl.sessions.kind(cookie) is None
+    sl.sessions.mark("ghost")  # в наборе есть, в базе нет (сессию закрыли в другом процессе)
+    assert client.get("/api/me", headers={**H, "cookie": "echo_session=ghost"}).status_code == 401
+    assert sl.sessions.kind("ghost") is None
+
+
+def test_peek_session_has_no_side_effects_and_follows_the_same_rules(client, db):
+    from datetime import timedelta
+
+    from echo_api.auth_service import peek_session
+    from echo_api.models import UserSession
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    sess = db.query(UserSession).one()
+    before = (sess.expires_at, sess.last_seen_at)
+    found = peek_session(cookie)
+    assert found is not None and found[0] is False
+    db.refresh(sess)
+    assert (sess.expires_at, sess.last_seen_at) == before  # ничего не продлено
+    assert peek_session("forged") is None
+    db.execute(update(UserSession).values(created_at=datetime.now(timezone.utc) - timedelta(days=91)))
+    db.commit()
+    assert peek_session(cookie) is None  # абсолютный срок сессии вышел
+    db.execute(update(UserSession).values(created_at=datetime.now(timezone.utc),
+                                          expires_at=datetime.now(timezone.utc) - timedelta(seconds=5)))
+    db.commit()
+    assert peek_session(cookie) is None
+    db.execute(update(UserSession).values(expires_at=datetime.now(timezone.utc) + timedelta(days=1)))
+    db.execute(update(AppUser).values(disabled_at=datetime.now(timezone.utc)))
+    db.commit()
+    assert peek_session(cookie) is None
+    assert db.query(UserSession).count() == 1  # просроченную peek не удаляет

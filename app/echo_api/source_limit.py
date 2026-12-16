@@ -15,7 +15,10 @@
 - Для источника IPv6 дополнительно счетчик сети /48 с лимитом в 8 раз выше (NET_FACTOR): одна /48 это 65 536 сетей /64,
   без него смена /64 давала бы новые лимиты.
 - `user`: запросы с проверенной сессией: 1500 в минуту. Счетчики свои: поток анонимных запросов с того же адреса
-  не лишает вошедших места (общий офисный адрес).
+  не лишает вошедших места (общий офисный адрес). Изменяющие запросы вошедших к `/auth/*` и `/public/*` идут по
+  ступени `user_open` с тем же малым лимитом 120: сессия не пропуск мимо лимита входов.
+- Порядок проверок: сначала счетчик сети /48 без записи, потом счетчик /64, и только принятый запрос записывается в
+  сеть. Отказанные запросы ключей не создают и счетчик сети не тратят (иначе одна /48 вытесняла бы чужие ключи).
 `/health` и запросы не http (lifespan) не считаются: проверку здоровья Caddy и выката ограничитель не трогает.
 
 Источник: `scope["client"]` (uvicorn берет его из X-Forwarded-For только от 127.0.0.1, Caddy чужой заголовок
@@ -23,17 +26,23 @@
 счетчик), IPv4-адрес в записи IPv6 (::ffff:a.b.c.d) как IPv4. Нет адреса или он не разобран: общая корзина на
 все такие запросы.
 
-Проверенная сессия: слой не ходит в базу. Сессию, которую приложение только что проверило по базе
-(`auth_service.user_for_session`), оно записывает в `sessions` (по SHA-256 значения cookie, не по самому значению,
-на 10 минут после последней проверки); слой сверяет с этим набором cookie запроса. Выдуманный cookie в набор не
-попадает: приоритет нельзя получить, не имея живой сессии. Набор живет в памяти одного процесса (служба одна),
-после перезапуска он пуст: первый же запрос человека с сессией возвращает ему приоритет. Тот же набор дает
-BodyLimit приоритет бюджета тел вошедшим и отдельный пул выписки банка администраторам.
+Проверенная сессия. Сессию, которую приложение проверило по базе (`auth_service.user_for_session`, выдача сессии),
+оно записывает в `sessions` (по SHA-256 значения cookie, не по самому значению, с видом, id пользователя и сроком 10
+минут после последней проверки); слой сверяет с этим набором cookie запроса. Нет в наборе (после перезапуска службы,
+через 10 минут без запросов): слой один раз спрашивает базу через `verifier` (`auth_service.peek_session`, без побочных
+эффектов), в пуле потоков, не дольше VERIFY_TIMEOUT, не больше VERIFY_PARALLEL проверок одновременно; база недоступна
+или медленна: запрос идет как анонимный. Неудачные проверки считаются на источник (VERIFY_FAIL_LIMIT в минуту), успешные
+нет: поток выдуманных cookie с общего адреса не лишает человека с живой сессией приоритета (приемка PR 737, С1).
+Выдуманный cookie приоритета не получает. Выход, отключение, снятие роли и удаление аккаунта убирают все сессии
+человека (`forget_user`). Набор живет в памяти одного процесса (служба одна). Тот же набор дает BodyLimit приоритет
+бюджета тел вошедшим и отдельный пул выписки банка администраторам.
 
-Журнал: ни адресов, ни cookie (журнал Actions публичный). Не чаще раза в минуту одна строка «отказов за минуту: N».
+Журнал: ни адресов, ни cookie (журнал Actions публичный). Первый отказ виден сразу, дальше не чаще раза в минуту
+строка «ограничитель запросов: отказов: N» (счет с прошлой строки).
 Счетчики в памяти одного процесса; число ключей ограничено: самые старые вытесняются (их счетчик обнуляется, новые
 источники не блокируются).
 """
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -41,6 +50,11 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from urllib.parse import urlencode
+
+from starlette.concurrency import run_in_threadpool
+
+from echo_api.config import get_settings
 
 log = logging.getLogger("echo_api.source_limit")
 
@@ -53,6 +67,9 @@ NET_FACTOR = 8             # лимит сети IPv6 /48 в числе лими
 MAX_KEYS = 50_000          # пар (источник, ступень) в памяти: ~200 байт каждая
 KNOWN_TTL = 600            # секунд приоритета после последней проверки сессии
 KNOWN_MAX = 20_000
+VERIFY_FAIL_LIMIT = 4 * LIMIT_ANON  # неудачных проверок по базе в минуту на источник, дальше cookie считается чужим
+VERIFY_PARALLEL = 8        # проверок сессии по базе одновременно во всем процессе
+VERIFY_TIMEOUT = 2.0       # секунд ожидания базы: дольше человек считается анонимным
 EXEMPT_PATHS = ("/health",)
 OPEN_PREFIXES = ("/auth/", "/public/")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -84,34 +101,63 @@ def network48(key: str) -> str | None:
     return str(ipaddress.ip_network("%s/48" % key, strict=False).network_address)
 
 
+def body_net(key: str) -> str:
+    """Сеть для общей доли запросов без сессии в бюджете тел: IPv6 /48, IPv4 /24 (пустой ключ: общая корзина). Несколько
+    адресов одной сети не набирают долю по числу адресов (приемка «сломай» PR 737)."""
+    if not key:
+        return ""
+    if ":" in key:
+        return network48(key) or ""
+    return str(ipaddress.ip_network("%s/24" % key, strict=False).network_address)
+
+
 class Sessions:
-    """Проверенные приложением сессии: ключ SHA-256 значения cookie, значение (вид, срок). Вид: "user" или "admin".
-    mark и forget зовут потоки запросов (синхронные зависимости FastAPI), kind зовет слой в цикле событий:
-    нужна блокировка."""
+    """Проверенные сессии: ключ SHA-256 значения cookie, значение (вид, срок, id пользователя). Вид: "user" или "admin".
+    mark и forget зовут потоки запросов (синхронные зависимости FastAPI), kind зовет слой в цикле событий: нужна
+    блокировка. Указатель по пользователю нужен, чтобы выход со всех устройств, отключение и удаление пользователя
+    снимали приоритет у всех его сессий сразу, а не через 10 минут."""
 
     def __init__(self, ttl: int = KNOWN_TTL, cap: int = KNOWN_MAX, clock=time.monotonic):
         self.ttl, self.cap, self.clock = ttl, cap, clock
         self._items: OrderedDict = OrderedDict()
+        self._by_user: dict = {}
         self._lock = threading.Lock()
 
     @staticmethod
     def _key(raw: str) -> bytes:
         return hashlib.sha256(raw.encode()).digest()
 
-    def mark(self, raw: str | None, admin: bool = False) -> None:
+    def _drop(self, key: bytes) -> None:
+        found = self._items.pop(key, None)
+        if found is not None and found[2] is not None:
+            keys = self._by_user.get(found[2])
+            if keys is not None:
+                keys.discard(key)
+                if not keys:
+                    del self._by_user[found[2]]
+
+    def mark(self, raw: str | None, admin: bool = False, user_id=None) -> None:
         if not raw:
             return
         key, now = self._key(raw), self.clock()
         with self._lock:
-            self._items.pop(key, None)  # заново в конец: порядок = давность последней проверки
-            self._items[key] = ("admin" if admin else "user", now + self.ttl)
+            self._drop(key)  # заново в конец: порядок = давность последней проверки
+            self._items[key] = ("admin" if admin else "user", now + self.ttl, user_id)
+            if user_id is not None:
+                self._by_user.setdefault(user_id, set()).add(key)
             while len(self._items) > self.cap:
-                self._items.popitem(last=False)
+                self._drop(next(iter(self._items)))
 
     def forget(self, raw: str | None) -> None:
         if raw:
             with self._lock:
-                self._items.pop(self._key(raw), None)
+                self._drop(self._key(raw))
+
+    def forget_user(self, user_id) -> None:
+        """Снять приоритет у всех сессий пользователя (выход везде, отключение, удаление)."""
+        with self._lock:
+            for key in list(self._by_user.get(user_id, ())):
+                self._drop(key)
 
     def kind(self, raw: str | None) -> str | None:
         if not raw:
@@ -122,13 +168,14 @@ class Sessions:
             if found is None:
                 return None
             if found[1] <= self.clock():
-                del self._items[key]
+                self._drop(key)
                 return None
             return found[0]
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+            self._by_user.clear()
 
 
 sessions = Sessions()
@@ -160,8 +207,14 @@ class Counters:
     def reset(self) -> None:
         self._hits.clear()
 
-    def hit(self, key, limit: int) -> int | None:
-        """None: запрос принят. Число: секунд до конца окна (Retry-After)."""
+    def peek(self, key, limit: int) -> int | None:
+        """Как hit, но ничего не считает и не создает ключ: None если место есть, иначе секунды до конца окна."""
+        slot = self._hits.get(key)
+        if slot is None or self.clock() - slot[0] >= self.window or slot[1] < limit:
+            return None
+        return max(1, int(self.window - (self.clock() - slot[0])) + 1)
+
+    def bump(self, key) -> None:
         now = self.clock()
         slot = self._hits.get(key)
         if slot is None or now - slot[0] >= self.window:
@@ -170,10 +223,14 @@ class Counters:
             slot = [now, 0]
             self._hits[key] = slot
         self._hits.move_to_end(key)
-        if slot[1] >= limit:
-            return max(1, int(self.window - (now - slot[0])) + 1)
         slot[1] += 1
-        return None
+
+    def hit(self, key, limit: int) -> int | None:
+        """None: запрос принят и посчитан. Число: секунд до конца окна (Retry-After), счетчик не растет."""
+        wait = self.peek(key, limit)
+        if wait is None:
+            self.bump(key)
+        return wait
 
 
 shared_counters = Counters()  # общие счетчики процесса: слой создает Starlette, тесты сбрасывают их между тестами
@@ -181,41 +238,93 @@ shared_counters = Counters()  # общие счетчики процесса: с
 
 class RateLimit:
     def __init__(self, app, counters: Counters | None = None, limits: tuple = (LIMIT_ANON_OPEN, LIMIT_ANON, LIMIT_USER),
-                 clock=time.monotonic):
+                 clock=time.monotonic, verifier=None):
+        """verifier(raw) -> (admin: bool, user_id) | None: проверка cookie по базе без побочных эффектов (синхронная,
+        идет в пуле потоков). Нужна для сессии, которой нет в `sessions`: после перезапуска службы и через 10 минут
+        без запросов человека с живой сессией слой иначе принимал бы за анонимного."""
         self.app = app
         self.counters = counters if counters is not None else shared_counters
         self.limit_anon_open, self.limit_anon, self.limit_user = limits
         self.clock = clock
+        self.verifier = verifier
+        self._gate = threading.Semaphore(VERIFY_PARALLEL)
         self._rejected, self._since = 0, None
 
-    def tier(self, scope) -> tuple[str, int]:
-        if session_kind(scope):
-            return "user", self.limit_user
+    def tier(self, scope, signed: bool) -> tuple[str, int]:
         path, method = scope.get("path", ""), scope.get("method", "")
-        if path.startswith(OPEN_PREFIXES) and (method not in SAFE_METHODS or path in OPEN_GET_PATHS):
-            return "anon_open", self.limit_anon_open
-        return "anon", self.limit_anon
+        open_write = path.startswith(OPEN_PREFIXES) and (method not in SAFE_METHODS or path in OPEN_GET_PATHS)
+        if signed:
+            # вошедший на входах и публичных маршрутах: тот же малый лимит, что у анонимного (его сессию нельзя
+            # использовать как пропуск мимо лимита входов), но счетчик свой
+            return ("user_open", self.limit_anon_open) if open_write else ("user", self.limit_user)
+        return ("anon_open", self.limit_anon_open) if open_write else ("anon", self.limit_anon)
+
+    def _verify_sync(self, raw: str):
+        if not self._gate.acquire(blocking=False):  # база занята проверками: этого человека не проверяем
+            return False
+        try:
+            return self.verifier(raw)
+        finally:
+            self._gate.release()
+
+    async def _known(self, scope, source: str) -> bool:
+        """Есть ли у запроса проверенная сессия. Нет в наборе: один раз спросить базу (число неудач на источник и число
+        проверок одновременно ограничены, ответ базы ждем не дольше VERIFY_TIMEOUT)."""
+        raw = session_cookie(scope)
+        if not raw:
+            return False
+        if sessions.kind(raw):
+            return True
+        if self.verifier is None or self.counters.peek((source, "verify_fail"), VERIFY_FAIL_LIMIT) is not None:
+            return False
+        try:
+            found = await asyncio.wait_for(run_in_threadpool(self._verify_sync, raw), VERIFY_TIMEOUT)
+        except Exception:  # база недоступна или медленна: человек считается анонимным, запрос пойдет дальше
+            return False
+        if found is False:
+            return False
+        if found is None:
+            self.counters.bump((source, "verify_fail"))
+            return False
+        sessions.mark(raw, admin=found[0], user_id=found[1])
+        return True
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path") in EXEMPT_PATHS:
             await self.app(scope, receive, send)
             return
-        tier, limit = self.tier(scope)
         source = scope_source(scope)
-        wait = self.counters.hit((source, tier), limit)
+        tier, limit = self.tier(scope, await self._known(scope, source))
         net = network48(source)
-        if wait is None and net is not None:
-            # свой ключ ступени: адрес сети /48 совпадает с адресом первой /64 внутри нее
-            wait = self.counters.hit((net, "net48:" + tier), limit * NET_FACTOR)
+        net_key = (net, "net48:" + tier)  # свой ключ ступени: адрес сети /48 совпадает с адресом первой /64 внутри нее
+        # сначала сеть без записи, потом своя /64, и только принятый запрос считается в сети: отказанные запросы не
+        # создают ключей и не расходуют общий счетчик (иначе одна /48 вытесняла бы чужие ключи, приемка PR 737)
+        wait = self.counters.peek(net_key, limit * NET_FACTOR) if net is not None else None
+        if wait is None:
+            wait = self.counters.hit((source, tier), limit)
+            if wait is None and net is not None:
+                self.counters.bump(net_key)
         if wait is None:
             await self.app(scope, receive, send)
             return
         self._note_rejected()
-        body = json.dumps({"error": "rate_limited", "retry_after": wait}).encode()
+        if scope.get("method") == "GET" and scope.get("path") in OPEN_GET_PATHS:
+            await self._redirect_back(send)  # переход браузера: человеку нужна страница, а не сырой JSON
+            return
+        body = json.dumps({"error": "too_many_requests", "retry_after": wait}).encode()
         await send({"type": "http.response.start", "status": 429, "headers": [
             (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
             (b"retry-after", str(wait).encode()), (b"connection", b"close"), (b"cache-control", b"no-store")]})
         await send({"type": "http.response.body", "body": body})
+
+    @staticmethod
+    async def _redirect_back(send) -> None:
+        """Возврат Яндекса при исчерпанном лимите: на страницу входа, ?auth_error=too_many_requests."""
+        url = get_settings().app_origin + "/?" + urlencode({"auth_error": "too_many_requests"})
+        await send({"type": "http.response.start", "status": 302, "headers": [
+            (b"location", url.encode()), (b"cache-control", b"no-store"), (b"content-length", b"0"),
+            (b"connection", b"close")]})
+        await send({"type": "http.response.body", "body": b""})
 
     def _note_rejected(self) -> None:
         self._rejected += 1

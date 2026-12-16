@@ -7,7 +7,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from echo_api.body_limit import DEFAULT_LIMIT, IMPORT_LIMIT, BodyLimit
+from echo_api.body_limit import ANON_LIMIT, DEFAULT_LIMIT, IMPORT_LIMIT, BodyLimit
 from echo_api.main import app
 from echo_api.source_limit import sessions
 
@@ -190,8 +190,15 @@ def test_cabinet_route_with_forged_origin_refused_without_session(anon):
 def test_normal_requests_still_reach_the_handlers(anon):
     r = anon.post("/public/audit", json={"url": "не адрес"})
     assert r.status_code != 413  # обычное тело доходит до проверки модели
-    r = anon.post("/public/audit", content=b"x" * (MIB - 10), headers={"content-type": "application/json"})
-    assert r.status_code == 422  # у самого предела: ответ обработчика, не слоя
+    # у предела анонимного тела (64 КиБ) и у предела вошедшего (1 МиБ): ответ обработчика, не слоя
+    r = anon.post("/public/audit", content=b"x" * (ANON_LIMIT - 10), headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    r = anon.post("/public/audit", content=b"x" * (ANON_LIMIT + 10), headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.json() == {"error": "too_large"}  # анонимному больше 64 КиБ не нужно
+    sessions.mark("signed-in-cookie")
+    r = anon.post("/public/audit", content=b"x" * (MIB - 10),
+                  headers={"content-type": "application/json", "cookie": "echo_session=signed-in-cookie"})
+    assert r.status_code == 422  # с проверенной сессией действует общий предел 1 МиБ
 
 
 def test_statement_upload_gets_its_own_limit_for_a_checked_admin_only(anon):

@@ -9,6 +9,9 @@ import pytest
 
 from echo_api.body_limit import (
     ANON_BUDGET,
+    ANON_LIMIT,
+    ANON_NET_BUDGET,
+    ANON_SOURCE_BUDGET,
     BIG_BUDGET,
     BODY_BUDGET,
     DEFAULT_LIMIT,
@@ -77,7 +80,9 @@ async def tick():
 def test_constants_fit_memory():
     # Худший разбор JSON (x24) бюджета плюс база службы должен оставаться ниже MemoryMax=1G в ops/echo-api.service.
     assert BODY_BUDGET * 24 + 200 * MIB < 1024 * MIB
-    assert DEFAULT_LIMIT <= SOURCE_BUDGET < ANON_BUDGET < BODY_BUDGET
+    assert DEFAULT_LIMIT <= SOURCE_BUDGET < BODY_BUDGET and ANON_BUDGET < BODY_BUDGET
+    # анонимные доли вложены друг в друга: тело, источник, сеть, весь анонимный бюджет; места вошедшим остается больше
+    assert ANON_LIMIT <= ANON_SOURCE_BUDGET <= ANON_NET_BUDGET <= ANON_BUDGET <= BODY_BUDGET // 2
     assert BIG_BUDGET == IMPORT_LIMIT  # свой пул выписки на один запрос
     # общий бюджет без выписки; выписка читается в память целиком (около 2 x 12 МиБ), множитель разбора JSON к ней
     # не относится
@@ -250,4 +255,60 @@ def test_over_limit_length_is_413_without_payment():
         layer = BodyLimit(Gate(), default=1000, budget=5000, source_budget=5000)
         assert (await call(layer, scope(length=1001)))[0] == 413
         assert layer.pool.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_two_sources_with_slow_bodies_cannot_close_anonymous_login_for_everyone():
+    """Приемка «сломай» PR 737, С2: два адреса держат медленные тела; анонимный вход третьего адреса из другой сети
+    проходит (доля адреса и сети ниже всего анонимного бюджета)."""
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, budget=100_000, source_budget=50_000, anon_budget=4000, anon_limit=1000,
+                          anon_source_budget=1000, anon_net_budget=2000)
+        held = [asyncio.create_task(call(layer, scope(length=1000, ip=ip), b"x" * 1000))
+                for ip in ("192.0.2.1", "198.51.100.1")]
+        await tick()
+        # те же два адреса больше места не получают
+        assert (await call(layer, scope(length=10, ip="192.0.2.1"), b"x" * 10))[0] == 503
+        assert (await call(layer, scope(length=10, ip="198.51.100.1"), b"x" * 10))[0] == 503
+        third = asyncio.create_task(call(layer, scope(length=10, ip="203.0.113.5"), b"x" * 10))
+        await tick()
+        assert gate.entered == 3  # входит человек из третьей сети
+        gate.release.set()
+        assert [(await t)[0] for t in held + [third]] == [200] * 3
+        assert layer.pool.anon_in_flight == 0 and not layer.pool.anon_by_source and not layer.pool.anon_by_net
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_addresses_of_one_network_share_the_network_part_of_anonymous_budget():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, budget=100_000, source_budget=50_000, anon_budget=10_000, anon_limit=1000,
+                          anon_source_budget=1000, anon_net_budget=2000)
+        held = [asyncio.create_task(call(layer, scope(length=1000, ip="192.0.2.%d" % i), b"x" * 1000)) for i in (1, 2)]
+        await tick()
+        # третий адрес той же сети /24 и соседняя /64 внутри /48 упираются в долю сети, а не в свою долю
+        assert (await call(layer, scope(length=10, ip="192.0.2.3"), b"x" * 10))[0] == 503
+        v6 = [asyncio.create_task(call(layer, scope(length=1000, ip="2001:db8:1:%x::1" % i), b"x" * 1000))
+              for i in (1, 2)]
+        await tick()
+        assert (await call(layer, scope(length=10, ip="2001:db8:1:ff::1"), b"x" * 10))[0] == 503
+        outsider = asyncio.create_task(call(layer, scope(length=10, ip="203.0.113.9"), b"x" * 10))
+        await tick()
+        assert gate.entered == 5  # чужая сеть проходит
+        gate.release.set()
+        [await t for t in held + v6 + [outsider]]
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_anonymous_body_is_limited_to_64_kib_and_signed_in_keeps_the_common_limit():
+    async def go():
+        layer = BodyLimit(Gate(), default=1 * MIB)
+        status, out, _ = await call(layer, scope(length=ANON_LIMIT + 1), b"x" * (ANON_LIMIT + 1))
+        assert status == 413
+        sessions.mark("usr")
+        gate = Gate()
+        gate.release.set()
+        layer = BodyLimit(gate, default=1 * MIB)
+        assert (await call(layer, scope(length=MIB, cookie="usr"), b"x" * MIB))[0] == 200
     asyncio.run(asyncio.wait_for(go(), 5))

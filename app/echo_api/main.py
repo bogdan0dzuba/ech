@@ -52,6 +52,7 @@ from echo_api import (
     webmaster_routes,
     wp_routes,
 )
+from echo_api.auth_service import peek_session
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
@@ -120,7 +121,7 @@ class SplitCORS:
 app.add_middleware(BodyLimit)
 # Ограничитель запросов по адресу (Issue #715): снаружи предела тела (отказ раньше чтения тела), внутри CORS
 # (429 с заголовками).
-app.add_middleware(RateLimit)
+app.add_middleware(RateLimit, verifier=peek_session)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)

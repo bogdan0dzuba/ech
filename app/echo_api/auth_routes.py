@@ -17,6 +17,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.models import UserSession
+from echo_api.source_limit import sessions as known_sessions
 
 router = APIRouter()
 SESSION_COOKIE = "echo_session"
@@ -260,6 +261,7 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     support_mod.end_open(db, found[0].id)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == found[0].id)).rowcount
     db.commit()
+    known_sessions.forget_user(found[0].id)  # приоритет в ограничителях снимается сразу (Issue #715)
     response = JSONResponse({"ended": ended})
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход

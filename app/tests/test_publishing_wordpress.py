@@ -696,12 +696,28 @@ def test_bomb_in_publish_answer_is_unknown_not_a_crash():
         a.publish(art())
 
 
+class _NoRead(httpx.SyncByteStream):
+    """Поток, который нельзя читать: любое чтение тела роняет тест (в отличие от присваивания __iter__ экземпляру,
+    которое на dunder-метод класса не влияет)."""
+
+    def __iter__(self):
+        raise AssertionError("тело читать нельзя")
+
+
 def test_declared_length_over_limit_is_refused_before_reading():
-    stream = _Chunks(b"x" * 100)
-    stream.__iter__ = lambda self=None: (_ for _ in ()).throw(AssertionError("тело читать нельзя"))
-    a = adapter(lambda request: httpx.Response(200, headers={"content-length": str(5 * 1024 * 1024)}, stream=stream))
-    with pytest.raises(Unknown):
+    a = adapter(lambda request: httpx.Response(200, headers={"content-length": str(5 * 1024 * 1024)},
+                                               stream=_NoRead()))
+    with pytest.raises(Unknown) as info:
         a.publish(art())
+    assert "AssertionError" not in str(info.value)  # отказ по заявленной длине, чтение не начиналось
+
+
+def test_declared_length_check_is_not_vacuous():
+    """Страховка к тесту выше: поток с допустимой длиной читается, и ошибка чтения видна в тексте отказа."""
+    a = adapter(lambda request: httpx.Response(200, headers={"content-length": "10"}, stream=_NoRead()))
+    with pytest.raises(Unknown) as info:
+        a.publish(art())
+    assert "AssertionError" in str(info.value)
 
 
 def test_endless_answer_stops_at_the_limit():

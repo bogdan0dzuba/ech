@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, alerts
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
-from echo_api.database import Base
+from echo_api.database import Base, session_factory
 from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
@@ -357,6 +357,7 @@ def _drop_account(db: Session, user: AppUser):
     Согласия не теряются: факт согласия переносит вызывающий код."""
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
     db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    known_sessions.forget_user(user.id)
     for cid in clients:
         db.execute(delete(Client).where(Client.id == cid))
     db.delete(user)
@@ -451,6 +452,7 @@ def create_session(db: Session, user: AppUser, settings: Settings) -> str:
         )
     )
     db.commit()
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id)
     return raw
 
 
@@ -479,13 +481,30 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
         return None
     # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит,
     # а сверяет cookie с этим набором
-    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"))
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id)
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
         sess.expires_at = min(current + timedelta(days=settings.session_days), hard_limit)
         db.commit()
     return user, sess, touched
+
+
+def peek_session(raw: str):
+    """Проверка cookie без побочных эффектов для слоя ограничителя запросов (Issue #715): (администратор ли, id
+    пользователя) или None. Те же условия, что у `user_for_session`, но ничего не продлевает и не удаляет."""
+    with session_factory()() as db:
+        sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
+        if sess is None:
+            return None
+        current = now()
+        hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
+        if _aware(sess.expires_at) <= current or hard_limit <= current:
+            return None
+        user = db.get(AppUser, sess.user_id)
+        if user is None or user.disabled_at is not None:
+            return None
+        return user.platform_role in ("admin", "super_admin"), user.id
 
 
 def seconds_left(sess: UserSession) -> int:

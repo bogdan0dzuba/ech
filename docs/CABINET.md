@@ -61,8 +61,8 @@ Google на сайте нет: с 07.07.2026 российским сайтам �
 |---|---|
 | client | id, name, slug (уникален), created_at |
 | app_user | id, yandex_uid (уникален, пуст у почтовых), yandex_login, email (уникален, нижний регистр, только подтвержденный; 0011), email_verified_at, display_name, platform_role (client по умолчанию), created_at, last_login_at, disabled_at; есть yandex_uid или email |
-| service_plan (0052) | id, title (уникально), articles_per_month 1-60, term_months 1-36, active, created_by, created_at, updated_at: справочник тарифов (Issue #601). Цен нет. Без `client_id`: данные компании, не клиента |
-| service_package (0052) | id, client_id (CASCADE), plan_id (SET NULL), plan_title, articles_per_month, term_months (копия условий тарифа на день назначения), started_on (дата по Москве), opening_balance 0-2160 (остаток прежнего пакета), created_by, created_at, closed_at, closed_reason (replaced, ended). Открытый пакет у клиента один: частичный уникальный индекс `ux_service_package_open` по `client_id` где `closed_at IS NULL`. Счетчиков в таблице нет, они считаются при каждом запросе |
+| service_plan (0053) | id, title (уникально), articles_per_month 1-60, term_months 1-36, active, created_by, created_at, updated_at: справочник тарифов (Issue #601). Цен нет. Без `client_id`: данные компании, не клиента |
+| service_package (0053) | id, client_id (CASCADE), plan_id (SET NULL), plan_title, articles_per_month, term_months (копия условий тарифа на день назначения), started_on (дата по Москве), opening_balance 0-2160 (остаток прежнего пакета), created_by, created_at, closed_at, closed_reason (replaced, ended). Открытый пакет у клиента один: частичный уникальный индекс `ux_service_package_open` по `client_id` где `closed_at IS NULL`. Счетчиков в таблице нет, они считаются при каждом запросе |
 | email_challenge (0011) | id, purpose (login, link), email, user_id (для link), flow_hash, code_hash, consent_version, ip_hash, attempts, created_at, expires_at, used_at: коды из писем, строки живут сутки |
 | membership | user_id, client_id, role (owner, member); ключ (user_id, client_id) |
 | session | id, user_id, token_hash (уникален), created_at, last_seen_at, expires_at |
@@ -139,7 +139,7 @@ Google (Issue #334, решение 105) проверяется тем же пр�
 
 Гонки (тесты `app/tests/test_token_health.py`): «нужно действие» пишется условным UPDATE только активной строке и только если в ней все еще тот шифртекст токена, который отверг Яндекс, поэтому повторное подключение или параллельное обновление во время проверки не помечается мертвым (последний победитель не затирает свежий токен). Обновление идет под блокировкой строки и проверяет условие по перечитанной строке: второй процесс берет уже выданный токен и не тратит refresh-токен; на запросы к Метрике и Вебмастеру строка не держится; таймаут обновления 20 секунд (короче нельзя: ответ с новым refresh-токеном мог бы потеряться). «Отключить» это один UPDATE по строке в базе: если строку держит обновление, отзыв ждет и стирает уже новые токены; отозванное проверка не трогает и не оживляет. Два прогона одновременно не идут (`pg_try_advisory_lock`).
 
-### Пакет услуги и тарифы (Issue #601, B14.5, решение 143 предв., миграция 0052)
+### Пакет услуги и тарифы (Issue #601, B14.5, решение 144 предв., миграция 0053)
 
 Что считается. Тариф это справочная запись (статей в месяц, срок в месяцах). Администратор с разделом «finance» назначает тариф клиенту с даты начала (по Москве); пакет хранит копию условий, поэтому правка справочника прошлые месяцы и действующие пакеты не переписывает. Клиент тариф не выбирает и не меняет, в кабинете он только виден (карточка «Тариф и статьи» в «Настройках»), цен и внутренних id (пакета, справочника) в ответах кабинета нет. Месяц пакета n это отрезок от даты начала плюс n-1 месяцев до даты начала плюс n месяцев, число обрезается по длине месяца (31 января плюс месяц это 28 или 29 февраля, 31 января плюс два месяца это 31 марта).
 

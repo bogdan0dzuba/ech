@@ -1,17 +1,17 @@
-"""Тарифы и пакет услуги клиента: оплаченный объем статей (Issue #601, B14.5, решение 143 предв.).
+"""Тарифы и пакет услуги клиента: оплаченный объем статей (Issue #601, B14.5, решение 144 предв.).
 
 Только расширяющая: две новые таблицы, существующие не меняются.
 - service_plan: справочник тарифов (статей в месяц, срок в месяцах), данные компании без client_id;
 - service_package: пакет клиента с копией условий тарифа на момент назначения, датой начала работы и остатком,
   перенесенным из прежнего пакета; не больше одного открытого пакета на клиента (частичный уникальный индекс).
 Счетчики по месяцам в базе не хранятся: их считает приложение по статьям и публикациям.
-Номер 0052 предварительный (после 0051 PR 645); перед слиянием `down_revision` сверяется с головой main
+Номер 0053 предварительный (после 0052 PR 668); перед слиянием `down_revision` сверяется с головой main
 (docs/COORDINATION.md, раздел 6).
 Откат релиза (код без таблиц): строки остаются в базе. Откат миграции (downgrade): таблицы удаляются, потолок плана
 месяца возвращается к ручному `client.strategy_month_articles`, назначенные тарифы и пакеты теряются.
 
-Revision ID: 0052
-Revises: 0051
+Revision ID: 0053
+Revises: 0052
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -19,8 +19,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0052'
-down_revision: Union[str, Sequence[str], None] = '0051'
+revision: str = '0053'
+down_revision: Union[str, Sequence[str], None] = '0052'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

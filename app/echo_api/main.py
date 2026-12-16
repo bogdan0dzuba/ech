@@ -8,12 +8,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    admin_ai_panel_routes,
     admin_audit_routes,
     admin_baseline_routes,
     admin_leads_routes,
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
+    ai_panel_routes,
     api_routes,
     article_results_routes,
     articles_routes,
@@ -130,6 +132,7 @@ app.include_router(blog_routes.router)  # /api/blog: блог клиента н�
 app.include_router(site_health_routes.router)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
+app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
@@ -150,6 +153,7 @@ app.include_router(admin_leads_routes.router)  # заявки бесплатно
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
+app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)

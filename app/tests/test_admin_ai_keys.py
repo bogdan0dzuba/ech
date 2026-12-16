@@ -147,7 +147,16 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
-              ("/api/admin/clients/{client_id}/generation-input", "GET")}
+              ("/api/admin/clients/{client_id}/generation-input", "GET"),
+              # панель контрольных вопросов к нейросетям (Issue #658, решение 142), раздел «clients»
+              ("/api/admin/clients/{client_id}/ai-panel", "GET"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft", "POST"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft", "DELETE"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions", "POST"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -235,6 +244,18 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
         else:
             assert r.status_code not in (401, 403), route
         assert _call(admin, route).status_code not in (401, 403), route
+
+
+def test_transfer_ack_of_the_ai_panel_is_for_super_admin_only(admin, db, gw, fetcher):
+    """Отметка «имена людей в вопросах можно передавать внешним системам» открывает передачу ПДн (#16): admin раздела
+    «clients» ее не ставит, super_admin ставит (приемка PR 668)."""
+    staff = staff_user(gw, db)
+    path = "/api/admin/clients/00000000-0000-0000-0000-000000000000/ai-panel/draft/aliases"
+    body = {"brands": ["A1"], "domains": [], "competitors": [], "transfer_ack": True}
+    r = staff.put(path, json=body, headers={"Origin": ORIGIN})
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    r = admin.put(path, json=body, headers={"Origin": ORIGIN})
+    assert r.status_code == 404  # роль прошла, клиента с таким id нет
 
 
 def test_admin_route_without_guard_is_detected():

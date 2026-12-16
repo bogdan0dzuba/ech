@@ -2,6 +2,7 @@
 перенос вердиктов при смене номера решения, запись проверки и устройство workflow."""
 import re
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import yaml
@@ -168,7 +169,7 @@ class LevelTest(unittest.TestCase):
     def test_floor_by_paths(self):
         f = g.floor_level
         self.assertEqual(f(["docs/STATUS.md", "web/src/a.tsx", "README.md"]), "легкий")
-        self.assertEqual(f(["web/src/a.tsx", "app/echo_api/query_norm.py"]), "средний")
+        self.assertEqual(f(["web/src/a.tsx", "app/echo_api/query_norm.py"]), "полный")  # список средних модулей пуст
         self.assertEqual(f(["docs/A.md", ".github/workflows/ci.yml"]), "полный")
         for p in ("ops/x.sh", "scripts/a.py", "app/migrations/versions/0064.py", "AGENTS.md", "CLAUDE.md",
                   "docs/REVIEW-TIERS.md", "docs/COORDINATION.md", "docs/security/a.md", "app/tests/conftest.py",
@@ -252,11 +253,15 @@ class EvaluateTest(unittest.TestCase):
         bad = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", "CHANGES REQUESTED", session=S2)]
         self.assertEqual(self.ev(bad, body=body).state, "failure")
         body = "Уровень приемки: средний"
-        paths = ("app/echo_api/query_norm.py",)
+        paths = ("web/src/screens/Hello.tsx",)
         self.assertEqual(self.ev([verdict_comment(1, "документы")], body=body, paths=paths).state, "pending")
         self.assertEqual(self.ev(self.both(s2=S1), body=body, paths=paths).state, "success")  # одна сессия допустима
         # автор заявил легкий для кода app: уровень не ниже среднего, одной роли мало
-        self.assertEqual(self.ev([verdict_comment(1, "документы")], body="Уровень приемки: легкий", paths=paths).state, "pending")
+        with unittest.mock.patch.object(g, "MEDIUM_APP_MODULES", frozenset({"mod_x"})):
+            self.assertEqual(self.ev([verdict_comment(1, "документы")], body="Уровень приемки: легкий",
+                                     paths=("app/echo_api/mod_x.py",)).state, "pending")
+        # код сервера вне списка: уровень полный, легкий от автора и одна сессия не засчитываются
+        self.assertEqual(self.ev(self.both(s2=S1), body="Уровень приемки: средний", paths=("app/echo_api/mod_y.py",)).state, "pending")
 
     def test_untrusted_comment_does_not_count(self):
         c = self.both()
@@ -422,7 +427,7 @@ class ReviewRoundTest(unittest.TestCase):
         c = [self.comp(1, level="облегченный")]
         self.assertEqual(gate(c, body="Уровень приемки: легкий").evaluate().state, "success")
         c = [self.comp(1, level="средний")]
-        self.assertEqual(gate(c, paths=("app/echo_api/query_norm.py",), body="Уровень приемки: средний").evaluate().state, "success")
+        self.assertEqual(gate(c, paths=("web/src/screens/Hello.tsx",), body="Уровень приемки: средний").evaluate().state, "success")
         # полный уровень: одна сессия на обе роли не засчитывается (решение 58)
         self.assertEqual(gate([self.comp(1)], body="Уровень приемки: полный").evaluate().state, "pending")
         # обратный порядок ролей допустим, две одинаковые роли и «координатор» с плюсом нет
@@ -458,8 +463,8 @@ class ReviewRoundTest(unittest.TestCase):
 
     def test_floors_follow_review_tiers(self):
         light = ("docs/X.md", "docs/decisions/735.md", "docs/DECISIONS.md", "README.md", "web/src/styles.css", "web/src/screens/Hello.tsx", "web/src/auditKey.ts")
-        medium = ("app/echo_api/query_norm.py", "app/echo_api/rewrap.py", "app/tests/test_query_norm.py", "app/tests/test_rewrap_extra.py")
-        full = ("content/echo-ai/a.md", "site/a.html", "web/scripts/check-bundle.mjs", "web/public/a.svg", "web/index.html",
+        medium = ()  # список MEDIUM_APP_MODULES пуст (Д8); механизм проверяет test_allowlist_mechanism
+        full = ("app/echo_api/query_norm.py", "app/echo_api/rewrap.py", "app/echo_api/resource_match.py", "app/echo_api/domain_info.py", "app/echo_api/domain_names.py", "app/tests/test_query_norm.py", "content/echo-ai/a.md", "site/a.html", "web/scripts/check-bundle.mjs", "web/public/a.svg", "web/index.html",
                 "web/vite.config.ts", "web/e2e/run.mjs", "web/src/test-setup.ts", "web/src/api/client.ts",
                 "web/src/auth/session.ts", "web/src/admin/Payments.tsx", "web/src/screens/Settings.tsx",
                 "web/src/screens/ConnectGoogle.tsx", "web/src/screens/BriefForm.tsx", "web/src/App.tsx", "web/src/errors.ts",
@@ -474,6 +479,31 @@ class ReviewRoundTest(unittest.TestCase):
             self.assertEqual(g.path_floor(p), "средний", p)
         for p in full:
             self.assertEqual(g.path_floor(p), "полный", p)
+
+    def test_every_full_file_is_full(self):
+        # документы о доступах (docs/ иначе легкий) и правила проверок: каждый путь списка дает полный уровень
+        for p in sorted(g.FULL_FILES):
+            self.assertEqual(g.path_floor(p), "полный", p)
+        self.assertIn("docs/EMAIL.md", g.FULL_FILES)
+
+    def test_listed_medium_modules_are_pure(self):
+        # модуль списка не импортирует базу, модели, секреты, сеть (§1а: «никогда» для данных клиента и внешних вызовов)
+        bad = re.compile(r"^\s*(?:from|import)\s+\.?\s*(database|models|connections|ai_keys|mfa|wp_credentials|repo_access|"
+                         r"blog_dns|urllib|httpx|requests|socket|subprocess|smtplib)\b", re.MULTILINE)
+        for m in sorted(g.MEDIUM_APP_MODULES):
+            text = (ROOT / "app" / "echo_api" / (m + ".py")).read_text(encoding="utf-8")
+            self.assertIsNone(bad.search(text), m)
+        # проверка шаблона: он ловит то, что должен
+        self.assertIsNotNone(bad.search("import urllib.request\nfrom .database import x\n"))
+
+    def test_allowlist_mechanism(self):
+        # список пуст; если модуль внесен, средний у него и у тестов прямо в app/tests, но не у вложенных и соседних имен
+        self.assertEqual(g.MEDIUM_APP_MODULES, frozenset())
+        with unittest.mock.patch.object(g, "MEDIUM_APP_MODULES", frozenset({"mod_x"})):
+            for p in ("app/echo_api/mod_x.py", "app/tests/test_mod_x.py", "app/tests/test_mod_x_more.py"):
+                self.assertEqual(g.path_floor(p), "средний", p)
+            for p in ("app/echo_api/mod_xy.py", "app/echo_api/sub/mod_x.py", "app/tests/test_mod_xy.py", "app/echo_api/mod_x.md"):
+                self.assertEqual(g.path_floor(p), "полный", p)
 
     def test_only_allowlisted_server_modules_are_medium(self):
         # любой новый файл сервера по умолчанию полный; средний только явный список
@@ -523,7 +553,7 @@ class ReviewRoundTest(unittest.TestCase):
                 "filename": "docs/DECISIONS.md", "status": "modified", "patch": "@@ -1 +1 @@\n-165. решение\n+166. решение"}]},
         })
         commits = [{"sha": OLD, "commit": {"message": "a"}}, {"sha": HEAD, "commit": {"message": "b\nhttps://claude.ai/code/%s" % AUTHOR}}]
-        return gate(comments, api=api, commits=commits, body="Уровень приемки: средний", paths=("app/echo_api/query_norm.py",))
+        return gate(comments, api=api, commits=commits, body="Уровень приемки: средний", paths=("web/src/screens/Hello.tsx",))
 
     def carry_comment(self, cid=9):
         return verdict_comment(cid, "координатор", head=HEAD, session=S3, time="2026-12-16T15:00:00Z",
@@ -606,7 +636,7 @@ class ReviewRoundTest(unittest.TestCase):
     def test_pr_without_migration_does_not_query_main(self):
         api = FakeApi()  # любой запрос compare дал бы ошибку
         c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
-        self.assertEqual(gate(c, paths=("app/echo_api/query_norm.py",), api=api).evaluate().state, "success")
+        self.assertEqual(gate(c, paths=("web/src/screens/Hello.tsx",), api=api).evaluate().state, "success")
 
     def test_migration_check_failure_is_an_error(self):
         api = FakeApi()

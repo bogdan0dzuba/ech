@@ -84,10 +84,11 @@ SCREEN_SENSITIVE = frozenset({
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
-# Средний уровень в app/echo_api только у явного списка служебных модулей без доступа к данным клиента и без выхода
-# наружу (§1а). Все остальное в app/echo_api (маршруты, публикатор, деньги, доступы, вход, ПДн, модели, интеграции,
-# расчеты, чей результат отдает маршрут) полный; новый модуль до внесения в список тоже полный.
-MEDIUM_APP_MODULES = frozenset({"query_norm", "rewrap", "domain_names", "resource_match", "domain_info"})
+# Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).
+# Список сейчас пуст: ни один модуль не прошел проверку условий §1а (результат не выходит наружу, нет данных клиента,
+# секретов, внешних вызовов и правил проверок), поэтому весь app/echo_api и app/tests по воротам полный. Модуль вносит
+# в список только PR полного уровня, где приемка подтвердила условия §1а для этого модуля.
+MEDIUM_APP_MODULES: frozenset = frozenset()
 LIGHT_ROOT_MD = re.compile(r"^[^/]+\.md$")
 
 
@@ -450,7 +451,6 @@ class Gate:
         if status in ("ahead", "identical"):  # коммит main с миграциями не новее ответвления
             return None
         return "main изменил app/migrations после ответвления (последний коммит %s): влейте main и сверьте номер и родителя миграции" % sha[:7]
-        return None
 
     # --- итог
     def evaluate(self) -> Result:

@@ -16,9 +16,9 @@
 import logging
 import math
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -26,7 +26,7 @@ from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import lead_goals, site_check
 from echo_api import webmaster as wm
-from echo_api.models import Site, SiteMetric, WmSync, now
+from echo_api.models import Site, SiteMetric, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.site_health")
 
@@ -255,6 +255,55 @@ def _not_newer(moment: datetime):
     return func.greatest(SiteMetric.attempted_at, SiteMetric.fetched_at) <= moment
 
 
+# История по дням (Issue #602, решение 136 предв.): строка site_metric_history на клиента, источник, объект и день.
+MSK = timezone(timedelta(hours=3))  # день ряда по Москве, как окно Метрики (metrika_collect.MSK)
+# срок хранения истории: «с начала сотрудничества» (решение владельца 16.12) и догрузка прошлых данных (Search Console
+# до 16 месяцев) плюс срок услуги; около 7 строк в сутки на клиента
+HISTORY_DAYS = 1100
+
+
+def history_day(period_to: datetime | None, fetched_at: datetime) -> date:
+    """День точки ряда: последний день окна чисел (у источников с периодом), иначе день получения чисел; по Москве.
+    Края окон сборщиков (полночь UTC у Вебмастера и Google, 23:59:59 по Москве у Метрики) дают свою календарную дату."""
+    return (period_to or fetched_at).astimezone(MSK).date()
+
+
+def history_grain(source: str) -> str:
+    """Что за точку дает сбор источника: сумму за окно сборщика (источники с периодом) или состояние на день."""
+    return "window" if SOURCES[source].get("period") else "snapshot"
+
+
+def _remember(db: Session, values: dict) -> None:
+    """Добавить точку истории (вызывается из record после того, как запись site_metric легла, в той же транзакции).
+    Два сбора за один день: остается более поздний по fetched_at. Тут же очистка строк этого клиента и источника
+    старше HISTORY_DAYS (по индексу уникальности, не больше сотен строк). Сбой здесь не отменяет запись нынешних
+    чисел: вызывающий откатывает только точку сохранения истории."""
+    day = history_day(values["period_to"], values["fetched_at"])
+    row = {k: values[k] for k in ("client_id", "source", "subject", "data", "period_from", "period_to", "fetched_at")}
+    row.update(day=day, grain=history_grain(values["source"]), origin="observed")
+    db.execute(insert(SiteMetricHistory).values(**row).on_conflict_do_update(
+        constraint="uq_site_metric_history_day",
+        set_={k: row[k] for k in ("data", "period_from", "period_to", "fetched_at", "origin")},
+        # наблюденное заменяет догруженное за тот же день всегда, наблюденное наблюденное только более поздним сбором
+        where=(SiteMetricHistory.origin == "backfilled") | (SiteMetricHistory.fetched_at <= row["fetched_at"])))
+    cutoff = now().astimezone(MSK).date() - timedelta(days=HISTORY_DAYS)
+    db.execute(delete(SiteMetricHistory).where(SiteMetricHistory.client_id == values["client_id"],
+                                               SiteMetricHistory.source == values["source"],
+                                               SiteMetricHistory.day < cutoff))
+
+
+def _remember_safely(db: Session, values: dict) -> None:
+    """История не должна мешать нынешним числам: ошибка записи точки откатывает только ее (вложенная точка
+    сохранения), в журнал идут имя источника и класс ошибки, без значений (решение 110)."""
+    inner = db.begin_nested()
+    try:
+        _remember(db, values)
+        inner.commit()
+    except Exception:  # noqa: BLE001 - точка истории не должна ронять запись чисел сборщика
+        inner.rollback()
+        log.warning("история чисел: точка %s не записана (%s)", values["source"], type(sys.exc_info()[1]).__name__)
+
+
 def _finish(db: Session, savepoint, written: bool) -> bool:
     """Записано: фиксируем сессию. Отброшено: возврат к точке сохранения, чтобы не держать блокировку строки
     (INSERT ... ON CONFLICT блокирует строку, даже если условие обновления ложно); остальное в сессии не трогаем."""
@@ -270,6 +319,8 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
            period_to: datetime | None = None, fetched_at: datetime | None = None,
            attempted_at: datetime | None = None) -> bool:
     """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
+    Легшая запись добавляет и точку истории по дням (site_metric_history, Issue #602): одна точка записи для всех
+    сборщиков, сами сборщики про историю не знают.
 
     subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом (datetime).
     fetched_at: когда получены числа; attempted_at: когда начался прогон (по умолчанию fetched_at, не позже него).
@@ -311,6 +362,8 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
         set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
         where=_not_newer(started)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
+    if written:
+        _remember_safely(db, values)  # история по дням (Issue #602): в той же транзакции, сбой ее не отменяет запись
     return _finish(db, savepoint, written)
 
 
@@ -606,24 +659,36 @@ def _lead_numbers(site: Site, data: dict) -> tuple[dict, dict]:
     return out, {}
 
 
-def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
+def gate(key: str, site: Site | None, conn, gconn=None) -> dict | None:
+    """Ответ источника, если его числа показывать нельзя (нет сайта, нет подключения или права, не выбран объект);
+    None = можно читать числа. Одно правило для «Здоровья сайта» и для истории по дням (metric_history)."""
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
     if site is None:
         return _source(key, title, origin, "no_data", reason="site_missing")
     needs = spec["needs"]
-    yandex = needs in ("webmaster", "metrika")
-    google = needs in GOOGLE_NEEDS
-    if google:
+    if needs in GOOGLE_NEEDS:
         closed = _google_gate(key, spec, site, gconn)
         if closed is not None:
             return closed
-    if yandex and (conn is None or conn.status == "revoked"):
+    if needs in ("webmaster", "metrika") and (conn is None or conn.status == "revoked"):
         return _source(key, title, origin, "not_connected")
     if needs == "webmaster" and not site.webmaster_host_id:
         return _source(key, title, origin, "no_data", reason="host_not_selected")
     if needs == "metrika" and not site.metrika_counter_id:
         return _source(key, title, origin, "no_data", reason="counter_not_selected")
+    return None
+
+
+def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
+    spec = SOURCES[key]
+    title, origin = spec["title"], spec["origin"]
+    closed = gate(key, site, conn, gconn)
+    if closed is not None:
+        return closed
+    needs = spec["needs"]
+    yandex = needs in ("webmaster", "metrika")
+    google = needs in GOOGLE_NEEDS
     row = db.get(SiteMetric, (client_id, key))
     if row is None:
         return _source(key, title, origin, "no_data", reason="not_collected_yet")

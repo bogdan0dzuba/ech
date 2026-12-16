@@ -709,6 +709,47 @@ class SiteMetric(Base):
     attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
+class SiteMetricHistory(Base):
+    """История чисел источника по дням (Issue #602, решение 136 предв., миграция 0049): строка на клиента, источник,
+    объект измерения и день. Нужна для графиков и сравнения окон; «Здоровье сайта» по-прежнему читает site_metric.
+
+    Пишет только site_health.record в той же транзакции, что и site_metric (успешный сбор, запись легла); сбой сбора
+    строку не пишет, поэтому пропуск сбора это пропущенный день (разрыв ряда), а не ноль. day: для источников с периодом
+    это последний день окна чисел (period_to по Москве), для остальных день получения чисел (fetched_at по Москве);
+    два сбора за один день: остается более поздний по fetched_at. Ключ включает grain: сумма окна и число одного дня
+    (догрузка, будущие разрезы по дням) за одну дату лежат рядом и не смешиваются. Смена объекта (другой счетчик,
+    сайт Вебмастера, ресурс Google) начинает новый ряд: строки с прежним subject в ряд текущего не попадают. Срок
+    хранения site_health.HISTORY_DAYS, очистка в той же точке записи. Токенов и ответов внешних сервисов здесь нет,
+    только числа из каталога site_health.SOURCES."""
+
+    __tablename__ = "site_metric_history"
+    __table_args__ = (
+        UniqueConstraint("client_id", "source", "subject", "grain", "day", name="uq_site_metric_history_day"),
+        # тот же список, что ck_site_metric_source: расширяется вместе с ним (тест сверяет оба с SOURCES)
+        CheckConstraint(
+            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
+            name="ck_site_metric_history_source"),
+        CheckConstraint("grain IN ('window', 'day', 'snapshot')", name="ck_site_metric_history_grain"),
+        CheckConstraint("origin IN ('observed', 'backfilled')", name="ck_site_metric_history_origin"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(16))
+    subject: Mapped[str] = mapped_column(String(300))
+    day: Mapped[date] = mapped_column(Date)
+    # что за число: window = сумма за окно сборщика, кончившееся в day (28 дней); day = число одного дня (для любых
+    # периодов: 28, 90 дней, с начала сотрудничества); snapshot = состояние на день (индексация, диагностика, скорость)
+    grain: Mapped[str] = mapped_column(String(8))
+    # observed = получено ежедневным сбором; backfilled = догружено задним числом из истории сервиса (решение владельца
+    # 16.12: показывать «догружено», а не «наблюдалось»); наблюденное заменяет догруженное за тот же день, догрузка
+    # (отдельная задача) наблюденное не затирает
+    origin: Mapped[str] = mapped_column(String(10), default="observed", server_default="observed")
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    period_from: Mapped[datetime | None] = _ts(nullable=True)
+    period_to: Mapped[datetime | None] = _ts(nullable=True)
+    fetched_at: Mapped[datetime] = _ts()
+
+
 class WmSync(Base):
     """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 117, миграция 0044). Строка на клиента.
 

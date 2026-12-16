@@ -18,6 +18,7 @@
 | Архитектура, схема сервера, публикация | [ARCHITECTURE.md](ARCHITECTURE.md) | спецификация |
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
 | Кабинет услуги: пять вопросов клиента, меню, откуда данные (решение 134), макеты в proposals/ | [SERVICE-CABINET.md](SERVICE-CABINET.md) | концепция |
+| Недельный отчет клиенту: неделя, разделы, правила чтения чисел, сигналы без ИИ, хранение, доставка, задачи (решение 163, #318) | [WEEKLY-REPORT.md](WEEKLY-REPORT.md) | план |
 | Несколько проектов в одном аккаунте: выбор проекта, изоляция, маршруты (решение 107) | [PROJECTS.md](PROJECTS.md) | спецификация |
 | Внутренние клиенты Лида и Echo AI без особых путей: перечень отличий и их снятие (решение 99, #440) | [INTERNAL-CLIENTS.md](INTERNAL-CLIENTS.md) | перечень |
 | Подключение клиента: сценарии, лестница автоматизации, работа без аналитики | [ONBOARDING.md](ONBOARDING.md) | спецификация |
@@ -43,6 +44,7 @@
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Независимые копии: схема, объем, стоимость, рекомендация (предложение, Issue #303, #631) | [research/backup-independent-2026-12.md](research/backup-independent-2026-12.md) | предложение |
+| Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |

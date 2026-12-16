@@ -453,3 +453,24 @@ def test_human_retry_keeps_stop_but_new_import_clears_it(db):
     r = imp(db, cid, body="v2", now=env.clock())  # новый текст в main (публикация не начата)
     assert r.status == "updated"
     assert row(db, aid).merge_tries == 0
+
+
+def test_stop_during_refused_merge_is_not_overwritten(db):
+    """С5: импорт остановил автослияние, пока публикатор сливал, GitHub отказал: счет отказов не затирает остановку."""
+    cid, aid, gh, env = opened(db)
+    gh.merge_refuse = 405
+
+    def hook(method, path):
+        if method == "PUT" and path.endswith("/pulls/1/merge"):
+            with session_factory()() as s:
+                c.withdraw_article(s, cid, "kak-vybrat", now=env.clock())
+                s.commit()
+
+    gh.on_request = hook
+    env.run(hours=1, minutes=6)
+    gh.on_request, gh.merge_refuse = None, None
+    p = row(db, aid)
+    assert p.merge_tries == c.MERGE_STOPPED and p.last_reason == "auto_merge_stopped" and not p.needs_human
+    env.run(minutes=31)
+    env.run(hours=2)
+    assert gh.merges == [] and row(db, aid).last_reason == "auto_merge_stopped"

@@ -628,11 +628,11 @@ class Publisher:
                 report.add("follow_crash:" + type(e).__name__)
 
     def _set_awaiting(self, pub, now, **values) -> bool:
+        cond = [Publication.id == pub.id, Publication.attempt_id == pub.attempt_id, Publication.status == "awaiting"]
+        if "merge_tries" in values:  # счет отказов не затирает остановку, которую импорт поставил во время слияния
+            cond.append(func.coalesce(Publication.merge_tries, 0) < MERGE_STOPPED)
         with self._sessions() as db, db.begin():
-            return bool(db.execute(
-                update(Publication).where(Publication.id == pub.id, Publication.attempt_id == pub.attempt_id,
-                                          Publication.status == "awaiting")
-                .values(updated_at=now, **values)).rowcount)
+            return bool(db.execute(update(Publication).where(*cond).values(updated_at=now, **values)).rowcount)
 
     def _awaiting_to(self, pub, now, report, status: str, reason: str, **values) -> None:
         alert = status == "failed" or values.get("needs_human")

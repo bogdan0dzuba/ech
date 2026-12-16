@@ -327,9 +327,11 @@ def assign_date(topic: Topic, start: dt.date, per_day: dict, limit: int) -> dt.d
     return d
 
 
-def next_path(cdir: Path, day: dt.date, slug: str) -> Path:
+def next_path(cdir: Path, day: dt.date, slug: str, taken=()) -> Path:
+    """Путь новой статьи: следующий номер месяца. taken: пути, уже назначенные заданием prepare, но еще не записанные."""
     month = cdir / day.strftime("%Y-%m")
-    nums = [int(m.group(1)) for p in (month.glob("*.md") if month.is_dir() else []) if (m := re.match(r"(\d+)-", p.name))]
+    names = [p.name for p in (month.glob("*.md") if month.is_dir() else [])] + [p.name for p in taken if p.parent == month]
+    nums = [int(m.group(1)) for n in names if (m := re.match(r"(\d+)-", n))]
     return month / f"{(max(nums) + 1 if nums else 1):02d}-{slug}.md"
 
 
@@ -347,6 +349,11 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
             + (f"Это обновление существующей страницы: {t.decision.split(None, 1)[1]}\n" if t.decision != "новая" else "")
             + "Напиши статью.")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def messages_for(brief: str, t: Topic, cfg: dict) -> list:
+    """Задание автору: одно и то же для платного пути (run) и для треда (prepare), чтобы правила не разошлись."""
+    return writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"])
 
 
 def clean_line(s: str) -> str:
@@ -395,9 +402,23 @@ def money(v) -> str:
     return "нет данных" if v is None else f"{v:.4f}"
 
 
-def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path | None, out: Path, router: Router,
-        start: dt.date | None = None, per_day_limit: int = 2, today: dt.date | None = None,
-        price_unit: str = "") -> dict:
+@dataclass
+class Selection:
+    """Все, что делают платный путь и тред до первого слова автора: темы к написанию, даты, замечания плана."""
+    cfg: dict
+    cdir: Path
+    brief: str
+    brief_sha: str
+    todo: list
+    notes: list
+    days: dict
+    per_day: dict
+    today: dt.date
+    start: dt.date
+
+
+def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | None, start: dt.date | None = None,
+                  per_day_limit: int = 2, today: dt.date | None = None) -> Selection:
     today = today or today_moscow()
     start = start or today + dt.timedelta(days=7)
     if start <= today:
@@ -412,18 +433,27 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
     for t in topics:
         if t.slug in have:
             continue
-        if t.ymyl != "нет" and role is None:  # CI заблокировал бы статью (ymyl-specialist): оплачивать ее незачем
+        if t.ymyl != "нет" and role is None:  # CI заблокировал бы статью (ymyl-specialist): писать ее незачем
             notes.append(f"{t.slug}: ymyl «{t.ymyl}», в {client}/brief-public.md нет строки «Специалист: <роль>»; "
                          "тема пропущена до вызова модели, добавьте роль в бриф и выгрузите его заново "
                          "(docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
             continue
         todo.append(t)
     todo = todo[:max_articles]
+    days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
+    return Selection(cfg, cdir, brief, brief_sha, todo, notes, days, per_day, today, start)
+
+
+def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path | None, out: Path, router: Router,
+        start: dt.date | None = None, per_day_limit: int = 2, today: dt.date | None = None,
+        price_unit: str = "") -> dict:
+    sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today)
+    cfg, cdir, brief, brief_sha, todo, notes, days, per_day, today = (
+        sel.cfg, sel.cdir, sel.brief, sel.brief_sha, sel.todo, sel.notes, sel.days, sel.per_day, sel.today)
     result = {"client": client, "brief_sha": brief_sha, "model": None, "price_unit": price_unit or None, "notes": notes,
               "articles": [], "failed": [], "findings": []}
     if not todo:
         return result
-    days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
     chosen = pick_model(router.models(), model)
     price = find_price(chosen)
     result["model"] = chosen["id"]
@@ -433,7 +463,7 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
         first = len(router.attempts)
         day = days[t.slug]
         payload = {"model": chosen["id"], "temperature": 0.5, "max_tokens": MAX_TOKENS,
-                   "messages": writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"])}
+                   "messages": messages_for(brief, t, cfg)}
         try:
             resp = router.chat(payload, t.slug)
             try:
@@ -502,7 +532,314 @@ def report(res: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- Режим треда Claude (решение 130, Issue #587): без модели, без сети и без ключей ---------------------------------
+# prepare собирает задание по тем же правилам, что run() до вызова модели; статью пишет тред Claude на подписке;
+# ingest принимает ответ треда в том же формате, что parse_answer, и кладет файл через тот же render().
+TASK_VERSION = 1
+CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl")
+MAX_ANSWER_BYTES = 200_000
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
+URL_RE = re.compile(r"^https://[^\s<>\"'`()\[\]]{1,300}$")
+FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,62})/(\d{4}-(?:0[1-9]|1[0-2]))/(\d{2,3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$")
+
+
+def card_of(t: Topic) -> dict:
+    return {k: getattr(t, k) for k in CARD_FIELDS}
+
+
+def task_digest(task: dict) -> str:
+    """Отпечаток задания: ловит случайную правку task.json после prepare. От намеренной подделки не защищает (тред может
+    пересчитать его), поэтому ingest перепроверяет каждое поле по плану, брифу и файлам клиента."""
+    body = {k: v for k, v in task.items() if k != "digest"}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, start: dt.date | None = None,
+            per_day_limit: int = 2, today: dt.date | None = None) -> dict:
+    """Задание треду-автору: темы, пути файлов, даты, карточки, brief_sha и текст задания (messages_for, как у run)."""
+    sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today)
+    taken: set = set()
+    topics = []
+    for t in sel.todo:
+        day = sel.days[t.slug]
+        path = next_path(sel.cdir, day, t.slug, taken)
+        taken.add(path)
+        topics.append({"slug": t.slug, "file": path.relative_to(repo).as_posix(), "date": day.isoformat(),
+                       "card": card_of(t), "messages": messages_for(sel.brief, t, sel.cfg)})
+    task = {"version": TASK_VERSION, "client": client, "brief_sha": sel.brief_sha, "today": sel.today.isoformat(),
+            "start": sel.start.isoformat(), "per_day": per_day_limit, "notes": sel.notes, "topics": topics}
+    task["digest"] = task_digest(task)
+    return task
+
+
+def task_text(task: dict) -> str:
+    """Задание в читаемом виде для треда: то же, что в task.json, без экранирования."""
+    lines = [f"# Задание треду-автору: клиент {task['client']}", "",
+             f"brief_sha: {task['brief_sha']}. Тем: {len(task['topics'])}. Ответ на каждую тему: файл <slug>.md в каталоге "
+             "ответов, формат как в системном задании ('# Заголовок', 'Описание: ...', текст). Файл статьи, дату и карточку "
+             "выставляет `ingest`, руками их не писать.", ""]
+    for n in task["notes"]:
+        lines.append(f"Замечание плана: {n}")
+    for t in task["topics"]:
+        lines += ["", f"## Тема {t['slug']}", f"Файл: {t['file']}", f"Дата: {t['date']}", ""]
+        for m in t["messages"]:
+            lines += [f"[{m['role']}]", m["content"], ""]
+    return "\n".join(lines) + "\n"
+
+
+def load_task(path: Path) -> dict:
+    """Задание из task.json. Структура и отпечаток проверяются до любого чтения клиента и записи файлов."""
+    if path.is_symlink() or not path.is_file():
+        raise GenError("нет файла задания task.json (сначала prepare)")
+    try:
+        task = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise GenError("task.json не JSON") from None
+    if not isinstance(task, dict) or task.get("version") != TASK_VERSION:
+        raise GenError("task.json не той версии или не по формату: повторите prepare")
+    if task.get("digest") != task_digest(task):
+        raise GenError("task.json изменен после prepare (не совпал отпечаток): повторите prepare, задание руками не правится")
+    need = {"client": str, "brief_sha": str, "today": str, "start": str, "per_day": int, "notes": list, "topics": list}
+    for k, typ in need.items():
+        if not isinstance(task.get(k), typ) or isinstance(task.get(k), bool):
+            raise GenError(f"task.json: поле {k} не по формату")
+    return task
+
+
+def task_entries(task: dict) -> dict:
+    """Записи тем по slug: только структура и повторы (смысл проверяется для тем с ответом, check_task_topics)."""
+    by_slug, files = {}, set()
+    for e in task["topics"]:
+        if not isinstance(e, dict) or not isinstance(e.get("slug"), str) or not isinstance(e.get("file"), str) \
+                or not isinstance(e.get("date"), str) or not isinstance(e.get("card"), dict):
+            raise GenError("task.json: запись темы не по формату")
+        if e["slug"] in by_slug or e["file"] in files:
+            raise GenError(f"task.json: тема или файл повторяются ({e['slug'][:80]})")
+        by_slug[e["slug"]] = e
+        files.add(e["file"])
+    return by_slug
+
+
+def check_task_topics(task: dict, entries: dict, only: set, repo: Path, today: dt.date) -> tuple[Path, dict]:
+    """Записи задания (только тем с ответом) сверяются с планом, брифом и файлами клиента сейчас, а не берутся на веру.
+    Возвращает каталог клиента и число статей клиента по датам."""
+    client = task["client"]
+    cdir = client_dir(repo, client)  # slug клиента, каталог не ссылка
+    _, brief_sha = read_brief(cdir)
+    if brief_sha != task["brief_sha"]:
+        raise GenError("бриф клиента изменился после prepare: повторите prepare")
+    try:
+        start = dt.date.fromisoformat(task["start"])
+        prepared = dt.date.fromisoformat(task["today"])
+    except ValueError:
+        raise GenError("task.json: даты не ГГГГ-ММ-ДД") from None
+    if start <= prepared or not 1 <= task["per_day"] <= 2:
+        raise GenError("task.json: start не позже дня prepare или per_day вне 1-2")
+    plan = {t.slug: t for t in load_plan(cdir)[0]}
+    have, per_day = existing_articles(cdir)
+    for slug in sorted(only):
+        e = entries[slug]
+        if not SLUG_RE.fullmatch(slug) or slug not in plan:
+            raise GenError(f"тема {slug[:80]}: нет в plan.tsv клиента")
+        if slug in have:
+            raise GenError(f"тема {slug}: статья с таким slug уже есть у клиента")
+        if e["card"] != card_of(plan[slug]):
+            raise GenError(f"тема {slug}: карточка в задании не совпадает с планом (план изменился после prepare)")
+        try:
+            day = dt.date.fromisoformat(e["date"])
+        except ValueError:
+            raise GenError(f"тема {slug}: дата не ГГГГ-ММ-ДД") from None
+        if day < start or day <= today:
+            raise GenError(f"тема {slug}: дата {day} раньше начала окна {start} или уже не в будущем")
+        m = FILE_RE.fullmatch(e["file"])
+        if not m or m.group(1) != client or m.group(4) != slug or m.group(2) != day.strftime("%Y-%m"):
+            raise GenError(f"тема {slug}: путь файла вне content/{client}/<ГГГГ-ММ>/NN-{slug}.md или не по дате")
+        month = cdir / m.group(2)
+        if month.is_symlink() or (month.exists() and not month.is_dir()):
+            raise GenError(f"тема {slug}: каталог месяца не обычный каталог")
+        if (repo / e["file"]).exists() or (repo / e["file"]).is_symlink():
+            raise GenError(f"тема {slug}: файл {e['file']} уже есть, не перезаписывается")
+        if month.is_dir() and any(p.name.startswith(m.group(3) + "-") for p in month.glob("*.md")):
+            raise GenError(f"тема {slug}: номер {m.group(3)} в {m.group(2)} уже занят, повторите prepare")
+    return cdir, per_day
+
+
+def read_answers(answers: Path, slugs: set) -> dict:
+    """Ответы треда: файлы <slug>.md в каталоге, без вложенных каталогов, ссылок, лишних имен и больших файлов."""
+    if answers.is_symlink() or not answers.is_dir():
+        raise GenError("--answers: нет каталога ответов")
+    out = {}
+    for p in sorted(answers.iterdir()):
+        if p.is_symlink() or not p.is_file() or p.suffix != ".md":
+            raise GenError(f"в каталоге ответов лишнее: {p.name[:60]!r} (нужны только обычные файлы <slug>.md)")
+        if p.stem not in slugs:
+            raise GenError(f"ответ {p.name[:60]!r}: такой темы нет в задании")
+        if p.stat().st_size > MAX_ANSWER_BYTES:
+            raise GenError(f"ответ {p.name}: больше {MAX_ANSWER_BYTES} байт")
+        try:
+            out[p.stem] = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise GenError(f"ответ {p.name}: не UTF-8") from None
+    if not out:
+        raise GenError("в каталоге ответов нет ни одного файла <slug>.md")
+    return out
+
+
+def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, model: str, effort: str, thread_url: str,
+           today: dt.date | None = None) -> dict:
+    """Ответы треда превращаются в файлы статей. Сначала проверяется все (задание, формат каждого ответа, предел статей в
+    день), и только потом пишутся файлы: при любой ошибке в content/ ничего не меняется."""
+    if not MODEL_RE.fullmatch(model) or effort not in EFFORTS or not URL_RE.fullmatch(thread_url):
+        raise GenError("--model (название), --effort (low, medium, high, xhigh, max) и --thread-url (https-ссылка) обязательны")
+    today = today or today_moscow()
+    task = load_task(task_path)
+    cfg = ca.load_config(cfg_path) if cfg_path else ca.load_config(repo / "content" / "quality.toml")
+    entries = task_entries(task)
+    texts = read_answers(answers, set(entries))
+    cdir, per_day = check_task_topics(task, entries, set(texts), repo, today)
+    parsed, bad = {}, []
+    for slug in entries:
+        if slug in texts:
+            try:
+                parsed[slug] = parse_answer(texts[slug])
+            except GenError as e:
+                bad.append(f"{slug}: {e}")
+    if bad:
+        raise GenError("ответы не по формату, ни один файл не записан:\n" + "\n".join(bad))
+    for slug in parsed:  # предел статей в день с учетом уже лежащих статей клиента и записываемых сейчас
+        day = dt.date.fromisoformat(entries[slug]["date"])
+        if per_day.get(day, 0) >= task["per_day"]:
+            raise GenError(f"тема {slug}: на {day} уже {task['per_day']} статьи клиента (предел в день)")
+        per_day[day] = per_day.get(day, 0) + 1
+    created, written = [], []
+    try:
+        for slug, (title, description, body) in parsed.items():
+            e = entries[slug]
+            path = repo / e["file"]
+            path.parent.mkdir(exist_ok=True)
+            t = Topic(slug, **{k: e["card"][k] for k in ("query", "intent", "asset", "decision", "closest", "demand", "ymyl")})
+            text = render(t, title, description, body, dt.date.fromisoformat(e["date"]), task["brief_sha"])
+            try:
+                with open(path, "x", encoding="utf-8", newline="\n") as fh:  # существующий файл не перезаписывается
+                    written.append(path)  # файл создан: при сбое записи он тоже откатывается
+                    fh.write(text)
+            except FileExistsError:
+                raise GenError(f"файл {e['file']} уже есть, не перезаписан") from None
+            created.append(e["file"])
+    except BaseException:
+        for p in written:  # частичной выдачи не остается
+            p.unlink(missing_ok=True)
+        raise
+    findings = ca.run(repo / "content", set(created), today, cfg, repo)
+    articles = [{"slug": s, "file": entries[s]["file"], "date": entries[s]["date"], "title": parsed[s][0],
+                 "words": len(parsed[s][2].split())} for s in parsed]
+    notes = list(task["notes"])
+    hard = [s for s in parsed if entries[s]["card"]["ymyl"] != "нет" or entries[s]["card"]["decision"] != "новая"]
+    if hard and not re.search(r"(?i)opus", model):
+        notes.append("темы " + ", ".join(hard) + ": ymyl не «нет» или обновление страницы, по docs/CONTENT-GENERATION.md "
+                     "(раздел 2) нужен Opus high; проверяющему сверить модель")
+    if effort in ("low", "medium"):
+        notes.append(f"уровень вычислений {effort} ниже high из docs/CONTENT-GENERATION.md (раздел 2)")
+    return {"client": task["client"], "brief_sha": task["brief_sha"], "model": model, "effort": effort,
+            "thread_url": thread_url, "articles": articles, "pending": [s for s in entries if s not in parsed],
+            "notes": notes, "findings": [{"level": f.level, "file": f.file, "code": f.code, "message": f.message}
+                                         for f in findings], "files": created}
+
+
+def ingest_report(res: dict) -> str:
+    """Описание PR для ech-content: автор, темы, файлы, итог проверки. Цены нет: платный API не вызывался."""
+    lines = [f"# Статьи клиента {res['client']}: тред Claude", "",
+             f"Автор: тред Claude {res['model']}, уровень вычислений {res['effort']}. Тред: {res['thread_url']}",
+             f"brief_sha: {res['brief_sha']}. Платный API не вызывался (подписка, решение 130).", ""]
+    if res["articles"]:
+        lines += ["| Тема | Файл | Дата | Слов |", "|---|---|---|---|"]
+        lines += [f"| {a['slug']} | `{a['file']}` | {a['date']} | {a['words']} |" for a in res["articles"]]
+    if res["pending"]:
+        lines += ["", "Ответа еще нет: " + ", ".join(res["pending"])]
+    if res["notes"]:
+        lines += ["", "## План тем и модель"] + [f"- {n}" for n in res["notes"]]
+    errs = [f for f in res["findings"] if f["level"] == "error"]
+    revs = [f for f in res["findings"] if f["level"] == "review"]
+    lines += ["", f"## Проверка статей: блокирующих {len(errs)}, проверяющему {len(revs)}"]
+    lines += [f"- `{f['file']}` [{f['code']}] {'БЛОК: ' if f['level'] == 'error' else ''}{f['message']}" for f in errs + revs]
+    lines += ["", "Дальше: независимая проверка по чек-листу docs/CONTENT-QUALITY.md (раздел 5) и слияние по docs/CONTENT-GENERATION.md "
+              "(раздел 2а); после слияния статьи доставляются на сервер и ждут согласования клиента в кабинете."]
+    return "\n".join(lines) + "\n"
+
+
+def thread_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--repo", required=True, help="корень репозитория содержимого (в нем content/<клиент>/)")
+    ap.add_argument("--config", help="пороги (по умолчанию <repo>/content/quality.toml)")
+    ap.add_argument("--out", default="gen-out", help="каталог задания и отчета (вне content/, в коммит не добавлять)")
+
+
+def main_prepare(argv) -> int:
+    ap = argparse.ArgumentParser(prog="generate_articles.py prepare", description="Задание треду-автору (без модели и сети)")
+    thread_args(ap)
+    ap.add_argument("--client", required=True, help="slug клиента: имя каталога content/<slug>/")
+    ap.add_argument("--max-articles", type=int, default=1, help=f"тем за тред, 1-{MAX_ARTICLES}")
+    ap.add_argument("--start", help="первая дата публикации ГГГГ-ММ-ДД (по умолчанию через 7 дней по Москве)")
+    ap.add_argument("--per-day", type=int, default=2, help="не больше статей клиента в день (CONTENT-QUALITY.md, 7)")
+    args = ap.parse_args(argv)
+    out = Path(args.out)
+    try:
+        if not 1 <= args.max_articles <= MAX_ARTICLES:
+            raise GenError(f"--max-articles от 1 до {MAX_ARTICLES}")
+        if not 1 <= args.per_day <= 2:
+            raise GenError("--per-day 1 или 2")
+        if args.config and not Path(args.config).is_file():
+            raise GenError("нет файла порогов --config")
+        task = prepare(Path(args.repo).resolve(), args.client, args.max_articles, Path(args.config) if args.config else None,
+                       dt.date.fromisoformat(args.start) if args.start else None, args.per_day)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / "task.md").write_text(task_text(task), encoding="utf-8")
+        print(f"Задание: {out / 'task.json'} (тем: {len(task['topics'])}); читать {out / 'task.md'}")
+        for n in task["notes"]:
+            print(f"Замечание плана: {n}")
+        return 0
+    except (GenError, ValueError, UnicodeDecodeError) as e:
+        print(f"Остановка: {e}", file=sys.stderr)
+        return 1
+
+
+def main_ingest(argv) -> int:
+    ap = argparse.ArgumentParser(prog="generate_articles.py ingest", description="Прием ответов треда-автора (без модели и сети)")
+    thread_args(ap)
+    ap.add_argument("--task", required=True, help="task.json из prepare")
+    ap.add_argument("--answers", required=True, help="каталог с файлами <slug>.md: ответ треда по теме")
+    ap.add_argument("--model", required=True, help="модель треда-автора, например «Sonnet 5.5»")
+    ap.add_argument("--effort", required=True, help="уровень вычислений: " + ", ".join(EFFORTS))
+    ap.add_argument("--thread-url", required=True, help="ссылка на тред-автор для описания PR")
+    args = ap.parse_args(argv)
+    out = Path(args.out)
+    try:
+        if args.config and not Path(args.config).is_file():
+            raise GenError("нет файла порогов --config")
+        res = ingest(Path(args.repo).resolve(), Path(args.task), Path(args.answers), Path(args.config) if args.config else None,
+                     args.model, args.effort, args.thread_url)
+    except (GenError, ValueError, UnicodeDecodeError) as e:
+        print(f"Остановка: {e}", file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    text = ingest_report(res)
+    (out / "report.md").write_text(text, encoding="utf-8")
+    (out / "files.txt").write_text("".join(f + "\n" for f in res["files"]), encoding="utf-8")
+    print(text)
+    return 1 if any(f["level"] == "error" for f in res["findings"]) else 0
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "prepare":
+        return main_prepare(argv[1:])
+    if argv and argv[0] == "ingest":
+        return main_ingest(argv[1:])
+    return main_paid(argv)
+
+
+def main_paid(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", required=True, help="корень репозитория содержимого (в нем content/<клиент>/)")
     ap.add_argument("--client", required=True, help="slug клиента: имя каталога content/<slug>/, как в кабинете")

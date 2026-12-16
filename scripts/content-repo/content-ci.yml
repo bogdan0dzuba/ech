@@ -43,6 +43,15 @@ jobs:
           persist-credentials: false
       - name: Правила только из main ech (коммит из форка или чужой ветки не принимается)
         run: git -C ech merge-base --is-ancestor HEAD origin/main || { echo "::error::SHA из ech.sha не входит в main репозитория ech"; exit 1; }
+      - name: Граница клиента для ветки gen/<клиент>/... (только новые статьи одного клиента, Issue #587)
+        # У тредов доступ ко всему репозиторию, защиты ветки нет (бесплатный тариф): PR генерации не может менять бриф, цены,
+        # план, чужого клиента и уже влитые файлы. Имя ветки только через env: оно задается автором PR.
+        env:
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          [ -f ech/scripts/check_gen_branch.py ] || { echo "::error::ech.sha указывает на версию ech без проверки границы клиента (Issue 587): обновите ech.sha"; exit 1; }
+          python -I ech/scripts/check_gen_branch.py --repo . --base "origin/${BASE_REF}" --branch "$HEAD_BRANCH"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'

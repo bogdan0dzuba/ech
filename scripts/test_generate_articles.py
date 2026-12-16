@@ -6,6 +6,8 @@ from http.client import IncompleteRead, RemoteDisconnected
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -559,6 +561,454 @@ class Main(Base):
         everything = so.getvalue() + se.getvalue() + (self.out / "report.md").read_text(encoding="utf-8")
         self.assertNotIn("sk-secret-777777", everything)
         self.assertIn("***", everything)
+
+
+class Thread(Base):
+    """Режим треда Claude (решение 130, Issue #587): prepare и ingest без модели, сети и ключей."""
+
+    def setUp(self):
+        super().setUp()
+        self.ans = self.repo / "answers"
+        self.ans.mkdir()
+        self.task_path = self.out / "task.json"
+
+    def two_topics(self, second_card=CARD):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD,
+                   "kuhnya-zamer\tзамер кухни на заказ\t" + second_card])
+
+    def prepare(self, n=1, **kw):
+        task = ga.prepare(self.repo, "c-1a2b3c4d", n, None, today=TODAY, **kw)
+        self.out.mkdir(exist_ok=True)
+        self.task_path.write_text(json.dumps(task, ensure_ascii=False), encoding="utf-8")
+        return task
+
+    def answer(self, slug="kuhnya-na-zakaz-razmery", text=ANSWER):
+        (self.ans / f"{slug}.md").write_text(text, encoding="utf-8")
+
+    def ingest(self, model="Sonnet 5.5", effort="high", url="https://claude.ai/code/session_x", **kw):
+        kw.setdefault("today", TODAY)
+        return ga.ingest(self.repo, self.task_path, self.ans, None, model, effort, url, **kw)
+
+    def retask(self, mutate):
+        """Правка task.json с пересчитанным отпечатком: подделка, а не случайная порча."""
+        t = json.loads(self.task_path.read_text(encoding="utf-8"))
+        mutate(t)
+        t["digest"] = ga.task_digest(t)
+        self.task_path.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+
+    def tree(self):
+        return sorted(p.relative_to(self.repo).as_posix() for p in (self.repo / "content").rglob("*"))
+
+    # --- prepare ---
+    def test_prepare_calls_no_model_no_network_no_key(self):
+        with mock.patch.dict("os.environ", {"AI_KEY": ""}), \
+                mock.patch.object(ga, "Router", side_effect=AssertionError("Router")), \
+                mock.patch.object(ga.OPENER, "open", side_effect=AssertionError("сеть")), \
+                mock.patch("socket.socket.connect", side_effect=AssertionError("сокет")):
+            before = self.tree()
+            task = self.prepare()
+            self.assertEqual(self.tree(), before)  # prepare ничего не пишет в content/
+        self.assertEqual([t["slug"] for t in task["topics"]], ["kuhnya-na-zakaz-razmery"])
+        self.assertEqual(task["brief_sha"], hashlib.sha256(BRIEF.encode()).hexdigest()[:12])
+
+    def test_prepare_task_text_is_the_paid_path_text(self):
+        """Задание треда совпадает с запросом платного пути слово в слово: два пути не расходятся."""
+        task = self.prepare()
+        res, router, calls = self.run_gen([ok()])
+        sent = calls[-1][2]["messages"]
+        self.assertEqual(task["topics"][0]["messages"], sent)
+        self.assertEqual(task["topics"][0]["file"], res["articles"][0]["file"])
+        self.assertEqual(task["topics"][0]["date"], res["articles"][0]["date"])
+
+    def test_prepare_reserves_numbers_and_dates(self):
+        self.two_topics()
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        (month / "03-old.md").write_text("---\ntitle: x\ndate: 2026-12-30\n---\nтекст\n", encoding="utf-8")
+        task = self.prepare(2)
+        self.assertEqual([t["file"] for t in task["topics"]],
+                         ["content/c-1a2b3c4d/2026-12/04-kuhnya-na-zakaz-razmery.md",
+                          "content/c-1a2b3c4d/2026-12/05-kuhnya-zamer.md"])
+        self.assertEqual([t["date"] for t in task["topics"]], ["2026-12-22", "2026-12-22"])  # 2 статьи в день
+        self.three = None
+
+    def test_prepare_third_topic_goes_to_next_day_and_max_caps(self):
+        self.plan([f"tema-{i}\tзапрос номер {i}\t" + CARD for i in range(4)])
+        task = self.prepare(3)
+        self.assertEqual([t["date"] for t in task["topics"]], ["2026-12-22", "2026-12-22", "2026-12-23"])
+        self.assertEqual(len(task["topics"]), 3)  # четвертая тема не берется
+
+    def test_prepare_skips_existing_ideas_and_ymyl_without_specialist(self):
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        (month / "01-kuhnya-na-zakaz-razmery.md").write_text("---\ntitle: x\ndate: 2026-12-20\n---\nтекст\n", encoding="utf-8")
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD, "ideya\tпросто идея",
+                   "med\tлечение зубов\t" + CARD[:-len("нет")] + "медицина"])
+        task = self.prepare()
+        self.assertEqual(task["topics"], [])
+        self.assertTrue(any("без карточки" in n for n in task["notes"]))
+        self.assertTrue(any("Специалист" in n for n in task["notes"]))
+
+    def test_prepare_plan_errors_stop_before_task(self):
+        self.plan(["bad slug\tзапрос\t" + CARD])
+        with self.assertRaises(ga.GenError):
+            self.prepare()
+        self.assertFalse(self.task_path.exists())
+
+    def test_prepare_rejects_bad_client_and_start(self):
+        with self.assertRaises(ga.GenError):
+            ga.prepare(self.repo, "../etc", 1, None, today=TODAY)
+        with self.assertRaises(ga.GenError):
+            ga.prepare(self.repo, "c-1a2b3c4d", 1, None, start=TODAY, today=TODAY)
+
+    # --- ingest: рабочий путь ---
+    def test_ingest_file_equals_paid_path_file(self):
+        """Файл из ingest байт в байт тот же, что делает платный путь по тому же ответу (общий render)."""
+        res, _, _ = self.run_gen([ok()])
+        paid = (self.repo / res["articles"][0]["file"]).read_bytes()
+        (self.repo / res["articles"][0]["file"]).unlink()
+        self.prepare()
+        self.answer()
+        r = self.ingest()
+        self.assertEqual((self.repo / r["files"][0]).read_bytes(), paid)
+        self.assertEqual(r["articles"][0]["date"], "2026-12-22")
+        self.assertEqual([f for f in r["findings"] if f["level"] == "error"], [])
+
+    def test_ingest_date_and_path_come_from_task(self):
+        self.prepare(start=dt.date(2026, 12, 29))
+        self.answer()
+        r = self.ingest()
+        self.assertEqual(r["files"], ["content/c-1a2b3c4d/2026-12/01-kuhnya-na-zakaz-razmery.md"])
+        meta, _ = ca.parse_front_matter((self.repo / r["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual(meta["date"], "2026-12-29")
+        self.assertEqual(meta["brief_sha"], hashlib.sha256(BRIEF.encode()).hexdigest()[:12])
+
+    def test_ingest_two_topics_one_missing_answer_is_pending(self):
+        self.two_topics()
+        self.prepare(2)
+        self.answer()
+        r = self.ingest()
+        self.assertEqual([a["slug"] for a in r["articles"]], ["kuhnya-na-zakaz-razmery"])
+        self.assertEqual(r["pending"], ["kuhnya-zamer"])
+        self.assertIn("Ответа еще нет: kuhnya-zamer", ga.ingest_report(r))
+
+    def test_ingest_report_has_author_no_price(self):
+        self.prepare()
+        self.answer()
+        r = self.ingest(model="Sonnet 5.5", effort="high", url="https://claude.ai/code/session_x")
+        text = ga.ingest_report(r)
+        self.assertIn("тред Claude Sonnet 5.5, уровень вычислений high", text)
+        self.assertIn("https://claude.ai/code/session_x", text)
+        self.assertIn("kuhnya-na-zakaz-razmery", text)
+        self.assertNotRegex(text.lower(), r"цена|токен|usd|руб")
+
+    def test_ingest_notes_model_for_hard_topics(self):
+        self.plan(["upd\tкухня на заказ размеры\tобучение\tтаблица размеров кухонных модулей и порядок замера\t"
+                   "обновление /kuhni\t/kuhni\tнет данных\tнет"])
+        self.prepare()
+        self.answer("upd")
+        self.assertTrue(any("нужен Opus high" in n for n in self.ingest(model="Sonnet 5.5")["notes"]))
+        for f in self.repo.rglob("01-upd.md"):
+            f.unlink()
+        self.assertFalse(any("Opus" in n for n in self.ingest(model="Opus 5.5")["notes"]))
+
+    def test_ingest_check_errors_give_exit_code_1(self):
+        self.prepare()
+        self.answer(text=ANSWER.replace(TITLE, "Короткий"))
+        with redirect_stdout(io.StringIO()) as so:
+            code = ga.main(["ingest", "--repo", str(self.repo), "--task", str(self.task_path), "--answers", str(self.ans),
+                            "--model", "Sonnet 5.5", "--effort", "high", "--thread-url", "https://claude.ai/code/x",
+                            "--out", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn("БЛОК", so.getvalue())
+        self.assertIn("БЛОК", (self.out / "report.md").read_text(encoding="utf-8"))
+
+    # --- ingest: формат ответа ---
+    def test_ingest_rejects_bad_format_and_writes_nothing(self):
+        self.two_topics()
+        self.prepare(2)
+        self.answer()
+        for bad in ("Просто текст без заголовка\n" * 20, "# Заголовок\nнет описания\n" + "слово " * 80,
+                    "# Заголовок\nОписание: коротко\n\nмало"):
+            self.answer("kuhnya-zamer", bad)
+            before = self.tree()
+            with self.assertRaises(ga.GenError) as cm:
+                self.ingest()
+            self.assertIn("kuhnya-zamer", str(cm.exception))
+            self.assertEqual(self.tree(), before)  # и годный ответ первой темы не записан
+
+    def test_ingest_answers_dir_hygiene(self):
+        self.prepare()
+        with self.assertRaises(ga.GenError):  # пустой каталог
+            self.ingest()
+        self.answer()
+        (self.ans / "chuzhaya-tema.md").write_text(ANSWER, encoding="utf-8")  # такой темы нет в задании
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        (self.ans / "chuzhaya-tema.md").unlink()
+        (self.ans / "sub").mkdir()
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        (self.ans / "sub").rmdir()
+        (self.ans / "kuhnya-na-zakaz-razmery.txt").write_text("x", encoding="utf-8")
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        (self.ans / "kuhnya-na-zakaz-razmery.txt").unlink()
+        big = self.ans / "kuhnya-na-zakaz-razmery.md"
+        big.write_text(ANSWER + "а" * ga.MAX_ANSWER_BYTES, encoding="utf-8")
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        big.unlink()
+        secret = self.repo / "secret.md"
+        secret.write_text(ANSWER, encoding="utf-8")
+        os.symlink(secret, big)  # ответ-ссылка не читается
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        big.unlink()
+        with self.assertRaises(ga.GenError):
+            ga.ingest(self.repo, self.task_path, self.repo / "net-takogo", None, "Sonnet 5.5", "high", "https://claude.ai/x", today=TODAY)
+
+    def test_ingest_requires_author_fields(self):
+        self.prepare()
+        self.answer()
+        for kw in ({"model": "Sonnet\n## Блок"}, {"model": ""}, {"effort": "ultra"}, {"url": "http://claude.ai/x"},
+                   {"url": "https://x.ru/ a"}, {"url": "https://x.ru/<b>"}):
+            before = self.tree()
+            with self.assertRaises(ga.GenError, msg=kw):
+                self.ingest(**kw)
+            self.assertEqual(self.tree(), before)
+
+    # --- ingest: не перезаписывает и не доверяет заданию ---
+    def test_ingest_never_overwrites(self):
+        self.prepare()
+        self.answer()
+        target = self.repo / json.loads(self.task_path.read_text(encoding="utf-8"))["topics"][0]["file"]
+        target.parent.mkdir()
+        target.write_text("чужой текст\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        self.assertEqual(target.read_text(encoding="utf-8"), "чужой текст\n")
+
+    def test_ingest_number_taken_after_prepare(self):
+        self.prepare()
+        self.answer()
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        (month / "01-drugaya.md").write_text("---\ntitle: x\ndate: 2026-12-20\n---\nтекст\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("номер 01", str(cm.exception))
+
+    def test_ingest_rejects_edited_task_by_digest(self):
+        self.prepare()
+        self.answer()
+        t = json.loads(self.task_path.read_text(encoding="utf-8"))
+        t["topics"][0]["slug"] = "chuzhoj"
+        self.task_path.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("отпечаток", str(cm.exception))
+        self.assertNotIn("content/c-1a2b3c4d/2026-12", "".join(self.tree()))
+
+    def test_ingest_rejects_forged_task_even_with_new_digest(self):
+        """Тред пересчитал отпечаток: поля все равно сверяются с планом, брифом и файлами клиента."""
+        self.prepare()
+        self.answer()
+        good = self.task_path.read_text(encoding="utf-8")
+        forged = {
+            "slug вне плана": lambda t: t["topics"][0].update(slug="chuzhoj"),
+            "путь вне клиента": lambda t: t["topics"][0].update(file="content/c-other/2026-12/01-kuhnya-na-zakaz-razmery.md"),
+            "путь наверх": lambda t: t["topics"][0].update(file="content/c-1a2b3c4d/2026-12/../../../x/01-kuhnya-na-zakaz-razmery.md"),
+            "путь в plan": lambda t: t["topics"][0].update(file="content/c-1a2b3c4d/plan.tsv"),
+            "путь в бриф": lambda t: t["topics"][0].update(file="content/c-1a2b3c4d/brief-public.md"),
+            "другой slug в имени": lambda t: t["topics"][0].update(file="content/c-1a2b3c4d/2026-12/01-drugoj.md"),
+            "месяц не по дате": lambda t: t["topics"][0].update(file="content/c-1a2b3c4d/2027-01/01-kuhnya-na-zakaz-razmery.md"),
+            "абсолютный путь": lambda t: t["topics"][0].update(file="/tmp/01-kuhnya-na-zakaz-razmery.md"),
+            "клиент другой": lambda t: t.update(client="c-other"),
+            "клиент с ..": lambda t: t.update(client=".."),
+            "карточка другая": lambda t: t["topics"][0]["card"].update(asset="выдуманный актив статьи другой"),
+            "дата раньше окна": lambda t: t["topics"][0].update(date="2026-12-16"),
+            "дата вчера": lambda t: t["topics"][0].update(date="2026-12-10"),
+            "start не позже prepare": lambda t: t.update(start=t["today"]),
+            "per_day 5": lambda t: t.update(per_day=5),
+            "дубль темы": lambda t: t["topics"].append(dict(t["topics"][0])),
+            "бриф другой": lambda t: t.update(brief_sha="000000000000"),
+            "версия": lambda t: t.update(version=2),
+        }
+        for name, mutate in forged.items():
+            self.task_path.write_text(good, encoding="utf-8")
+            self.retask(mutate)
+            before = self.tree()
+            with self.assertRaises(ga.GenError, msg=name):
+                self.ingest()
+            self.assertEqual(self.tree(), before, name)
+
+    def test_ingest_rejects_date_that_is_no_longer_in_the_future(self):
+        """Тред писал дольше окна: дата задания уже наступила, клиент не успеет согласовать статью."""
+        self.prepare()
+        self.answer()
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest(today=dt.date(2026, 12, 22))
+        self.assertIn("не в будущем", str(cm.exception))
+        self.assertTrue(self.ingest(today=dt.date(2026, 12, 21))["articles"])
+
+    def test_ingest_rejects_topic_absent_from_plan_even_with_matching_answer(self):
+        """Тред подделал задание целиком (тема, путь, ответ, отпечаток), но темы нет в plan.tsv клиента."""
+        self.prepare()
+        (self.ans / "chuzhoj.md").write_text(ANSWER, encoding="utf-8")
+
+        def mutate(t):
+            t["topics"][0].update(slug="chuzhoj", file="content/c-1a2b3c4d/2026-12/01-chuzhoj.md")
+        self.retask(mutate)
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("нет в plan.tsv", str(cm.exception))
+        self.assertFalse(any(p.name.endswith("chuzhoj.md") for p in (self.repo / "content").rglob("*.md")))
+
+    def test_ingest_rejects_changed_brief_plan_or_new_article(self):
+        self.prepare()
+        self.answer()
+        good_plan = (self.cdir / "plan.tsv").read_text(encoding="utf-8")
+        (self.cdir / "plan.tsv").write_text(good_plan.replace("таблица размеров", "таблица габаритов"), encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("план изменился", str(cm.exception))
+        (self.cdir / "plan.tsv").write_text(good_plan, encoding="utf-8")
+        (self.cdir / "brief-public.md").write_text(BRIEF + "\nНовая строка.\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("бриф", str(cm.exception))
+        (self.cdir / "brief-public.md").write_text(BRIEF, encoding="utf-8")
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        (month / "07-kuhnya-na-zakaz-razmery.md").write_text("---\ntitle: x\ndate: 2026-12-25\n---\nтекст\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("уже есть", str(cm.exception))
+
+    def test_ingest_month_dir_symlink_is_refused(self):
+        self.prepare()
+        self.answer()
+        elsewhere = self.repo / "elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.cdir / "2026-12")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("каталог месяца", str(cm.exception))
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_ingest_second_round_takes_pending_topic_and_refuses_the_first_again(self):
+        self.two_topics()
+        task = self.prepare(2)
+        self.answer()
+        r1 = self.ingest()
+        self.assertEqual(r1["pending"], ["kuhnya-zamer"])
+        (self.ans / "kuhnya-na-zakaz-razmery.md").unlink()
+        self.answer("kuhnya-zamer", ANSWER.replace("Кухня на заказ", "Замер кухни"))
+        r2 = self.ingest()
+        self.assertEqual(r2["files"], [task["topics"][1]["file"]])
+        self.assertEqual(r2["pending"], ["kuhnya-na-zakaz-razmery"])  # первая уже лежит, ответа на нее во втором круге нет
+        self.answer()  # повторный ответ на уже принятую тему: статья не перезаписывается
+        before = (self.repo / task["topics"][0]["file"]).read_bytes()
+        with self.assertRaises(ga.GenError):
+            self.ingest()
+        self.assertEqual((self.repo / task["topics"][0]["file"]).read_bytes(), before)
+
+    def test_ingest_per_day_limit_counts_existing_articles(self):
+        self.prepare()
+        self.answer()
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        for n in (5, 6):  # на дату задания (2026-12-22) уже две статьи
+            (month / f"0{n}-x{n}.md").write_text("---\ntitle: x\ndate: 2026-12-22\n---\nтекст\n", encoding="utf-8")
+        with self.assertRaises(ga.GenError) as cm:
+            self.ingest()
+        self.assertIn("предел в день", str(cm.exception))
+
+    def test_ingest_rolls_back_partial_write(self):
+        self.two_topics()
+        self.prepare(2)
+        self.answer()
+        self.answer("kuhnya-zamer", ANSWER.replace("Кухня на заказ", "Замер кухни"))
+        real = ga.render
+        calls = []
+
+        def second_fails(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ga.GenError("сбой записи")
+            return real(*a, **k)
+        before = self.tree()
+        with mock.patch.object(ga, "render", second_fails), self.assertRaises(ga.GenError):
+            self.ingest()
+        self.assertEqual([t for t in self.tree() if t.endswith(".md") and "/2026-" in t], [t for t in before if t.endswith(".md") and "/2026-" in t])
+
+    def test_ingest_race_on_second_file_keeps_foreign_file_and_rolls_back_ours(self):
+        """Файл второй темы появился между проверкой и записью: наш первый файл откатывается, чужой остается."""
+        self.two_topics()
+        task = self.prepare(2)
+        self.answer()
+        self.answer("kuhnya-zamer", ANSWER.replace("Кухня на заказ", "Замер кухни"))
+        second = self.repo / task["topics"][1]["file"]
+        real = ga.render
+        calls = []
+
+        def racer(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:
+                second.parent.mkdir(exist_ok=True)
+                second.write_text("чужой\n", encoding="utf-8")
+            return real(*a, **k)
+        with mock.patch.object(ga, "render", racer), self.assertRaises(ga.GenError):
+            self.ingest()
+        self.assertEqual(second.read_text(encoding="utf-8"), "чужой\n")
+        self.assertFalse((self.repo / task["topics"][0]["file"]).exists())
+
+    def test_ingest_does_not_touch_other_clients(self):
+        other = self.repo / "content" / "c-9z9z9z9z"
+        other.mkdir()
+        (other / "brief-public.md").write_text("чужой бриф\n", encoding="utf-8")
+        snap = (other / "brief-public.md").read_bytes()
+        self.prepare()
+        self.answer()
+        r = self.ingest()
+        self.assertTrue(all(f.startswith("content/c-1a2b3c4d/") for f in r["files"]))
+        self.assertEqual((other / "brief-public.md").read_bytes(), snap)
+        self.assertEqual(sorted(p.name for p in other.iterdir()), ["brief-public.md"])
+
+    # --- командная строка ---
+    def test_cli_prepare_and_ingest_via_script_flags(self):
+        script = Path(ga.__file__)
+        env = {k: v for k, v in os.environ.items() if k != "AI_KEY"}
+        cmd = [sys.executable, "-E", "-s", str(script)]
+        p = subprocess.run(cmd + ["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out)],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue((self.out / "task.md").is_file())
+        self.assertIn("[system]", (self.out / "task.md").read_text(encoding="utf-8"))
+        self.answer()
+        p = subprocess.run(cmd + ["ingest", "--repo", str(self.repo), "--task", str(self.out / "task.json"), "--answers",
+                                  str(self.ans), "--model", "Sonnet 5.5", "--effort", "high", "--thread-url",
+                                  "https://claude.ai/code/x", "--out", str(self.out)],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        files = (self.out / "files.txt").read_text(encoding="utf-8").split()
+        self.assertEqual(len(files), 1)
+        self.assertTrue((self.repo / files[0]).is_file())
+
+    def test_cli_prepare_limits_and_errors(self):
+        for args in (["--max-articles", "4"], ["--max-articles", "0"], ["--per-day", "3"], ["--start", "вчера"],
+                     ["--config", str(self.repo / "net.toml")]):
+            with redirect_stderr(io.StringIO()):
+                code = ga.main(["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out)] + args)
+            self.assertEqual(code, 1, args)
+        self.assertFalse(self.task_path.exists())
+
+    def test_legacy_invocation_without_subcommand_still_runs_paid_path(self):
+        with mock.patch.dict("os.environ", {"AI_KEY": ""}), redirect_stderr(io.StringIO()):
+            code = ga.main(["--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn("AI_KEY", (self.out / "report.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

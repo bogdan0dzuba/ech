@@ -517,17 +517,20 @@ def _unreadable(site):
 
 
 def _pages_index(site):
-    """Индекс своих страниц для стратегии (Issue #452, docs/STRATEGY.md): адрес, title и h1 открытых для индексации страниц.
-    Публичные данные сайта, без текста страниц. Нужен, чтобы тема не стала новой статьей при уже существующей странице."""
+    """Индекс своих страниц для стратегии (Issue #452, docs/STRATEGY.md): адрес, title и h1 страниц сайта, отметка noindex.
+    Публичные данные сайта, без текста страниц. Нужен, чтобы тема не стала новой статьей при уже существующей странице.
+    Страница, закрытая noindex, тоже своя: дубль темы со своей страницей от noindex не зависит, а сайт целиком под
+    noindex иначе получал пустой индекс (Issue #624, A9-02)."""
     out, seen = [], set()
     for p in site.got:
-        if not _indexable(p) or len(out) >= MAX_INDEX:
+        if not _has_html(p) or len(out) >= MAX_INDEX:
             continue
         key = _key(p["url"])
         if key in seen:
             continue
         seen.add(key)
-        out.append({"url": p["url"][:500], "title": _index_text(p.get("title"), 300), "h1": _index_text(p.get("h1_text"), 120)})
+        out.append({"url": p["url"][:500], "title": _index_text(p.get("title"), 300), "h1": _index_text(p.get("h1_text"), 120),
+                    "noindex": bool(p.get("noindex"))})
     return out
 
 

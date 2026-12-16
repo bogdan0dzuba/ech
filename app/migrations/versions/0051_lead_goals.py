@@ -6,12 +6,13 @@ lead_goals_counter это счетчик, для которого выбор с�
 выбраны». Прежний код колонок не знает и с ними работает; новые ключи чисел источника goals он не читает
 (docs/DECISIONS.md, решение 138, раздел «Откат релиза»).
 
-Номер 0051 и родитель предварительные: 0049 занята историей чисел (Issue #602, PR #644, влит), 0050 заявляет PR #649;
+Номер 0051 и родитель предварительные: 0049 занята историей чисел (Issue #602, PR #644, влит),
+0050 занята индексом по карте сайта (PR #649, влит);
 перед слиянием `down_revision` ставится на голову main (docs/COORDINATION.md, раздел 6).
 Откат: колонки удаляются (выбор целей придется сделать заново).
 
 Revision ID: 0051
-Revises: 0049
+Revises: 0050
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -21,7 +22,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0051'
-down_revision: Union[str, Sequence[str], None] = '0049'
+down_revision: Union[str, Sequence[str], None] = '0050'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

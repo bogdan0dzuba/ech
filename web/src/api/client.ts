@@ -35,7 +35,10 @@ import {
   type SiteEditState,
   type SiteEditStatus,
   type SitePlanState,
+  type AdminStrategyReview,
   type AdminStrategyTopics,
+  type StrategyPageIndex,
+  type StrategyReview,
   type GenerationInputPreview,
   type StrategyDecision,
   type StrategyPriority,
@@ -1028,6 +1031,23 @@ const STRATEGY_DECISIONS: StrategyDecision[] = ["new", "update", "refuse", "chec
  * Ответ стратегии (Issue #452). Битая карточка темы пропускается; неизвестное решение = «нужна проверка», неизвестный
  * приоритет = низкий (ничего не придумываем и не повышаем); число спроса не число = спроса нет («нет данных»).
  */
+/** Решение человека Echo AI по теме (Issue #624): незнакомое решение не показываем. */
+function strategyReview(raw: unknown): StrategyReview | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (o.decision !== "new" && o.decision !== "refuse") return null;
+  return { decision: o.decision, reason: strOrNull(o.reason), at: strOrNull(o.at), applied: o.applied === true };
+}
+
+/** Индекс страниц сайта (Issue #624). Нет поля или не объект: null («нет данных», не ноль). */
+function pageIndex(raw: unknown): StrategyPageIndex | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  return { complete: o.complete === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
+    pending: count(o.pending), sitemap_state: strOrNull(o.sitemap_state), running: o.running === true,
+    lost: count(o.lost), cut: o.cut === true };
+}
+
 export function normalizeStrategy(raw: unknown): StrategyState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -1046,9 +1066,11 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       asset: strOrNull(o.asset),
       reason_external: strOrNull(o.reason_external),
       demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source) } : null,
-      nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind) } : null,
+      nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind), noindex: n.noindex === true } : null,
       decision: STRATEGY_DECISIONS.includes(o.decision as StrategyDecision) ? (o.decision as StrategyDecision) : "check",
       decision_reason: str(o.decision_reason),
+      rule_decision: STRATEGY_DECISIONS.includes(o.rule_decision as StrategyDecision) ? (o.rule_decision as StrategyDecision) : undefined,
+      review: strategyReview(o.review),
       priority: STRATEGY_PRIORITIES.includes(o.priority as StrategyPriority) ? (o.priority as StrategyPriority) : "low",
       reasons: strings(o.reasons),
       vetoed_now: v ? { reason: strOrNull(v.reason), at: strOrNull(v.at) } : null,
@@ -1099,7 +1121,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
           built_at: strOrNull(actions.built_at),
           items: list(actions.items).map((i) => ({ id: str(i.id), title: str(i.title), priority: str(i.priority), count: count(i.count), of: count(i.of) })),
         },
-        pages: { status: str(pages.status, "none"), checked: count(pages.checked) },
+        pages: { status: str(pages.status, "none"), checked: count(pages.checked), index: pageIndex(pages.index) },
         clusters: list(res.clusters).map((c) => ({
           name: str(c.name),
           priority: STRATEGY_PRIORITIES.includes(c.priority as StrategyPriority) ? (c.priority as StrategyPriority) : null,
@@ -1139,6 +1161,32 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
       : null,
     month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
     brief_sha: str(r.brief_sha),
+    review: adminReview(r.review),
+  };
+}
+
+function adminReview(raw: unknown): AdminStrategyReview {
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  const r = isObj(raw) ? raw : {};
+  const dec = (v: unknown, fallback: StrategyDecision): StrategyDecision => (STRATEGY_DECISIONS.includes(v as StrategyDecision) ? (v as StrategyDecision) : fallback);
+  return {
+    version: typeof r.version === "number" ? r.version : null,
+    stale: strings(r.stale),
+    pages: pageIndex(r.pages),
+    topics: (Array.isArray(r.topics) ? r.topics.filter(isObj) : []).map((t) => {
+      const n = isObj(t.nearest) ? t.nearest : null;
+      const rv = isObj(t.review) && (t.review.decision === "new" || t.review.decision === "refuse") ? t.review : null;
+      return {
+        key: str(t.key),
+        query: str(t.query),
+        cluster: str(t.cluster),
+        decision: dec(t.decision, "check"),
+        rule_decision: dec(t.rule_decision, "check"),
+        decision_reason: str(t.decision_reason),
+        nearest: n ? { url: strOrNull(n.url), title: strOrNull(n.title) } : null,
+        review: rv ? { decision: rv.decision as "new" | "refuse", reason: strOrNull(rv.reason), at: strOrNull(rv.at) } : null,
+      };
+    }),
   };
 }
 
@@ -1571,6 +1619,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>
       normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
+    reviewClientStrategyTopic: async (clientId: string, key: string, decision: "new" | "refuse", reason: string) =>
+      normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews`, { key, decision, reason })),
+    unreviewClientStrategyTopic: async (clientId: string, key: string) =>
+      normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews/remove`, { key })),
     getClientGenerationInput: async (clientId: string) =>
       normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
     exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>

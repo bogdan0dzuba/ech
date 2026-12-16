@@ -23,6 +23,10 @@ const CODES: Record<string, string> = {
   brief_mismatch: "Набор сделан не по текущему облачному брифу клиента: brief_sha не совпал",
   rate_limited: "Слишком много загрузок за сутки",
   no_site: "У клиента не сохранен сайт",
+  not_check: "Правило уже нашло для темы свою страницу или статью: «новую» здесь не поставить, можно только отказ",
+  reason_required: "Для отказа напишите причину: ее увидит клиент",
+  bad_decision: "Неверное решение",
+  topic_not_found: "Темы нет в последней версии стратегии: клиенту нужно собрать стратегию заново",
 };
 
 /** Отказы выгрузки для генерации (docs/STRATEGY.md, раздел 6б) словами; тексты те же, что у сервера. */
@@ -74,6 +78,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [gen, setGen] = useState<GenerationInputPreview | null>(null);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [ymyl, setYmyl] = useState<Record<string, string>>({});
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
@@ -147,6 +152,19 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
     }
   }
 
+  function decide(key: string, decision: "new" | "refuse") {
+    const reason = (reasons[key] ?? "").trim();
+    void run(
+      () => api.reviewClientStrategyTopic(clientId, key, decision, reason),
+      "Решение сохранено. Клиент увидит его после пересборки стратегии (текущая версия помечена устаревшей).",
+    );
+  }
+
+  function undecide(key: string) {
+    void run(() => api.unreviewClientStrategyTopic(clientId, key), "Решение снято: тема вернулась к решению правила.");
+  }
+
+  const idx = v.review.pages;
   const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key]);
 
   return (
@@ -175,6 +193,80 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
         Набор тем в JSON (формат: docs/STRATEGY.md, раздел 4). Неверное поле отклоняет весь набор.
       </label>
       <textarea id={`st-json-${clientId}`} rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+      <div className="stack" data-testid="strategy-review">
+        <h3>Темы «нужна проверка»: решает человек</h3>
+        <p className="small muted">
+          Список страниц сайта:{" "}
+          {idx
+            ? idx.complete
+              ? `полный, прочитано ${idx.read} адресов карты сайта и ссылок`
+              : `неполный, прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.pending ? `, ждут чтения ${idx.pending}${idx.running ? " (чтение идет)" : ""}` : ""}`
+            : "нет данных (план оптимизации этого адреса еще не запускался)"}
+          . «Новая» ставится только теме, где правило ответило «нужна проверка»; «отказ» с причиной можно любой теме.
+        </p>
+        {v.review.version === null ? (
+          <p className="small">Стратегия клиента еще не собиралась.</p>
+        ) : v.review.topics.length === 0 ? (
+          <p className="small">В версии {v.review.version} нет тем, где решает человек.</p>
+        ) : (
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>Тема</th>
+                <th>Почему правило не решило</th>
+                <th>Решение</th>
+              </tr>
+            </thead>
+            <tbody>
+              {v.review.topics.map((x) => (
+                <tr key={x.key} data-review-topic={x.key}>
+                  <td>
+                    {x.query}
+                    <div className="muted">{x.cluster}</div>
+                  </td>
+                  <td>
+                    {x.rule_decision === "check" ? x.decision_reason : "правило решило само; действует отказ Echo AI"}
+                    {x.nearest?.url && <div className="muted">похожая: {x.nearest.title ?? x.nearest.url}</div>}
+                  </td>
+                  <td>
+                    {x.review ? (
+                      <div className="stack">
+                        <span>
+                          {x.review.decision === "new" ? "Новая статья" : "Отказ"}
+                          {x.review.reason ? `: ${x.review.reason}` : ""}
+                        </span>
+                        <button className="btn ghost sm" disabled={busy} onClick={() => undecide(x.key)}>
+                          Снять решение
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="stack">
+                        <input
+                          aria-label={`Причина: ${x.query}`}
+                          placeholder="причина (для отказа обязательна)"
+                          maxLength={500}
+                          value={reasons[x.key] ?? ""}
+                          onChange={(e) => setReasons({ ...reasons, [x.key]: e.target.value })}
+                        />
+                        <div className="row">
+                          {x.rule_decision === "check" && (
+                            <button className="btn sm" disabled={busy} onClick={() => decide(x.key, "new")}>
+                              Новая статья
+                            </button>
+                          )}
+                          <button className="btn ghost sm" disabled={busy || !(reasons[x.key] ?? "").trim()} onClick={() => decide(x.key, "refuse")}>
+                            Отказ
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {done && <p className="small">{done}</p>}
       {gen && (

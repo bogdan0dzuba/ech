@@ -622,7 +622,29 @@ let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Rec
   builtVetoes: "",
 };
 
-let demoAdminStrategy: AdminStrategyTopics = { site: "https://ventprom.example", topic_set: null, month_articles: null, brief_sha: "d".repeat(64) };
+let demoAdminStrategy: AdminStrategyTopics = {
+  site: "https://ventprom.example",
+  topic_set: null,
+  month_articles: null,
+  brief_sha: "d".repeat(64),
+  review: {
+    version: 1,
+    stale: [],
+    pages: { complete: false, total: 431, read: 100, unreadable: 0, pending: 331, sitemap_state: "complete", running: false },
+    topics: [
+      {
+        key: "чистк дымоход",
+        query: "чистка дымохода",
+        cluster: "Обслуживание",
+        decision: "check",
+        rule_decision: "check",
+        decision_reason: "список страниц сайта неполный (прочитано 100 из 431 адресов карты сайта и ссылок, еще не прочитаны 331: их прочитает следующий запуск плана оптимизации): своей страницы среди прочитанных нет, но она может быть среди остальных",
+        nearest: null,
+        review: null,
+      },
+    ],
+  },
+};
 
 function demoTopics(): StrategyTopic[] {
   const base = (over: Partial<StrategyTopic>): StrategyTopic => ({
@@ -688,7 +710,7 @@ function demoStrategy(site: string | null): StrategyState {
           { key: "gsc", title: "Показы и клики в Google", origin: "Google", status: "not_connected", reason: null, observed_at: null, items: [] },
         ],
         site_actions: { status: "ok", reason: null, built_at: NOW, items: [{ id: "broken_links", title: "Внутренние ссылки ведут на несуществующие страницы", priority: "high", count: 1, of: 23 }] },
-        pages: { status: "ok", checked: 24 },
+        pages: { status: "ok", checked: 24, index: null },
         clusters: [{ name: "Вентиляция складов", priority: "high", topics: topics.map((t) => t.key), admitted: admitted.length, reason: `допущено тем: ${admitted.length} из ${topics.length}` }],
         topics,
         month_plan: admitted.length
@@ -2225,6 +2247,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(150);
       return new Blob(["демо: архив content/ventprom/ с plan.tsv, site-pages.tsv и brief-public.md"], { type: "application/zip" });
+    },
+    // Решение человека по «нужна проверка» (Issue #624): в демо меняется только отметка решения.
+    async reviewClientStrategyTopic(_id: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      if (decision === "refuse" && !reason.trim()) throw new ApiRequestError("reason_required", 422);
+      const at = new Date().toISOString();
+      demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
+        topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: { decision, reason: reason.trim() || null, at } } : t)) } };
+      return demoAdminStrategy;
+    },
+    async unreviewClientStrategyTopic(_id: string, key: string): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
+        topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: null } : t)) } };
+      return demoAdminStrategy;
     },
     async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
       needAdmin();

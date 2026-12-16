@@ -249,6 +249,39 @@ describe("подключение кнопкой «Разрешить»", () => {
   });
 });
 
+describe("шаги и задание для ИИ (Issue #670)", () => {
+  it("до подключения: два шага и задание без паролей, введенный пароль в задание не попадает", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await show(owner);
+    await screen.findByRole("button", { name: "Разрешить доступ на сайте" });
+    expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).toEqual(["wp-author", "wp-allow"]);
+    expect(screen.getByText(/Администратора и «Редактора» кабинет не примет/)).toBeTruthy();
+    await fill("abcd efgh ijkl mnop qrst uvwx");
+    expect(screen.getByText(/Пароль приложения создавайте сами, не через ИИ или помощника/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const task = writeText.mock.calls[0][0] as string;
+    expect(task).toContain("https://a.ru/wp-json/");
+    expect(task).toContain("создавать пароль приложения (Application Passwords): его создает сам владелец");
+    expect(task).not.toContain("abcd");
+    expect(document.querySelector("[data-ai-task]")!.textContent).not.toContain("abcd");
+  });
+
+  it("подключено или не владелец: ни шагов, ни задания", async () => {
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected) });
+    await screen.findByText("Подключено");
+    expect(document.querySelector("[data-ai-task]")).toBeNull();
+    expect(document.querySelector("[data-step]")).toBeNull();
+  });
+
+  it("участнику задания нет", async () => {
+    await show(member);
+    await screen.findByText("Не подключено");
+    expect(document.querySelector("[data-ai-task]")).toBeNull();
+  });
+});
+
 describe("тексты ошибок WordPress", () => {
   it("у кодов есть русский текст, незнакомый код показывается как есть", () => {
     expect(wordpressErrorText(new ApiRequestError("rate_limited", 429))).toMatch(/раза в 10 секунд/);

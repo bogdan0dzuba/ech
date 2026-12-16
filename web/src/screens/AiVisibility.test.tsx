@@ -340,6 +340,28 @@ describe("Нейросети: люди из нейросетей", () => {
     expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
   });
 
+  it("падение до нуля: строка системы с прежним периодом остается", async () => {
+    setup("connected", withTraffic({ total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: { visits: 22, leads: 1 } }, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 0, leads: 0, previous: { visits: 22, leads: 1 } }] }));
+    const people = await section("Люди из нейросетей");
+    const row = (await within(people).findByText("ChatGPT")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("22")).toBeTruthy();
+  });
+
+  it("нет прежнего периода: подписи про сравнение нет", async () => {
+    setup("connected", withTraffic({ previous_period: null, total: { key: "ai", label: "Нейросети", visits: 5, leads: 0, previous: null }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
+    expect(within(people).queryByText(/Сравнение двух периодов/)).toBeNull();
+  });
+
+  it("ошибка запроса переходов: повтор загружает снова", async () => {
+    let n = 0;
+    setup("connected", (api) => ({ ...api, getTrafficAi: () => (++n === 1 ? Promise.reject(new Error("boom")) : api.getTrafficAi()) }));
+    const people = await section("Люди из нейросетей");
+    await userEvent.click(await within(people).findByRole("button", { name: "Повторить" }));
+    expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
+  });
+
   it("данные первого визита позже начала периода подписаны", async () => {
     setup("connected", withTraffic({ data_from: "2026-12-01", previous_period: null, total: { key: "ai", label: "Нейросети", visits: 5, leads: 0, previous: null } }));
     const people = await section("Люди из нейросетей");
@@ -428,6 +450,43 @@ describe("Нейросети: роботы на статьях", () => {
     setup();
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText(/по опубликованному им списку адресов или по записи DNS/)).toBeTruthy();
+  });
+
+  it("подсчет стоит дольше окна, заходов 0: не утверждать «заходов нет», дата последней записи", async () => {
+    const zeros = [
+      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
+    ];
+    setup("connected", withBots({ fresh: false, flushed_at: "2026-11-06T10:00:00+00:00", classes: zeros, families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    await within(robots).findByText(/Подсчет давно не обновлялся \(последняя запись 06\.11\.2026\)/);
+    expect(within(robots).getByText(/Нет данных: пока подсчет стоял, заходы не записывались/)).toBeTruthy();
+    expect(within(robots).queryByText("За период заходов роботов пока нет.")).toBeNull();
+    expect(within(robots).queryByText("За период заходов роботов нейросетей пока нет.")).toBeNull();
+    expect(within(robots).queryByRole("table")).toBeNull();
+  });
+
+  it("подсчет стоит, но заходы были: числа с оговоркой и датой, без фразы «заходов нет»", async () => {
+    setup("connected", withBots({ fresh: false, flushed_at: "2026-12-01T10:00:00+00:00" }));
+    const robots = await section("Роботы на ваших статьях");
+    await within(robots).findByText(/Подсчет давно не обновлялся/);
+    expect(robots.textContent).toMatch(/01\.12\.2026/);
+    expect(within(robots).getByText(/Заходы после последней записи не учтены/)).toBeTruthy();
+    expect(within(robots).getByText("Обучение нейросетей")).toBeTruthy();
+  });
+
+  it("подсчет стоит, даты последней записи нет: без даты, без «заходов нет»", async () => {
+    setup("connected", withBots({ fresh: false, flushed_at: null, classes: [{ class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 }], families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText(/Подсчет давно не обновлялся\.$/)).toBeTruthy();
+    expect(within(robots).queryByText(/За период заходов/)).toBeNull();
+  });
+
+  it("подделок нет: фразы о подделках нет", async () => {
+    setup("connected", withBots({ fake_hits: 0 }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
+    expect(within(robots).queryByText(/выдавали себя за робота/)).toBeNull();
   });
 
   it("подсчет давно не обновлялся: предупреждение", async () => {

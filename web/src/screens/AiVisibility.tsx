@@ -308,7 +308,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
         </dl>
       )}
       {!leadsOk && d.leads_text && <p className="small muted">{d.leads_text}.</p>}
-      {d.systems.length > 0 && total.visits > 0 && (
+      {d.systems.length > 0 && (total.visits > 0 || (total.previous?.visits ?? 0) > 0) && (
         <table className="t">
           <thead>
             <tr>
@@ -330,7 +330,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
           </tbody>
         </table>
       )}
-      <p className="small muted">Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</p>
+      {total.previous && d.previous_period && <p className="small muted">Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</p>}
       {d.notes.length > 0 && (
         <details className="small">
           <summary>Как считаем</summary>
@@ -378,13 +378,16 @@ function RobotsNumbers({ b }: { b: AiBots }) {
       <p className="small muted">
         {b.host ? `Блог ${b.host}. ` : ""}
         {b.since && b.until ? `Период: ${fmtDate(b.since)} - ${fmtDate(b.until)} (${b.days} дн.). ` : ""}
-        {b.fresh === false ? "Подсчет давно не обновлялся: последние заходы могут быть еще не видны." : ""}
+        {b.fresh === false ? `Подсчет давно не обновлялся${b.flushed_at ? ` (последняя запись ${fmtDate(b.flushed_at)})` : ""}.` : ""}
       </p>
-      {ai + search === 0 ? (
+      {b.fresh === false && ai + search === 0 ? (
+        <p className="small">Нет данных: пока подсчет стоял, заходы не записывались, поэтому нулю верить нельзя.</p>
+      ) : ai + search === 0 ? (
         <p className="small">За период заходов роботов пока нет.</p>
       ) : (
         <>
-          {ai === 0 && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
+          {ai === 0 && b.fresh !== false && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
+          {b.fresh === false && <p className="small">Заходы после последней записи не учтены: числа ниже могут быть неполными.</p>}
           <table className="t">
             <thead>
               <tr>

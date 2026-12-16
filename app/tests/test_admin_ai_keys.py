@@ -168,6 +168,8 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/audit-leads/{report_id}/status", "POST"),
            ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {
+    # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
+    ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),

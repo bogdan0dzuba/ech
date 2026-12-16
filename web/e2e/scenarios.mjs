@@ -404,7 +404,9 @@ export const scenarios = {
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
-    check(await page.locator("#conn-h").isVisible(), "на обзоре блок подключений");
+    // Issue #568: второго списка подключений на обзоре нет, сводка из того же источника, что у экрана «Подключения».
+    check(await page.getByTestId("conn-summary").getByText(/пропущено: 1/).isVisible(), "на обзоре сводка подключений с пропуском");
+    check((await page.locator("#conn-h").count()) === 0, "на обзоре нет второго блока подключений");
     await noOverflow("обзор с пропуском");
     await noYo("обзор с пропуском");
     // 4. возврат: пропущенное подключается напрямую

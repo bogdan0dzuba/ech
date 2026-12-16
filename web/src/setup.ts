@@ -1,4 +1,4 @@
-import type { BlogView, Connection, Me, WebmasterRights } from "./api/types";
+import type { BlogView, Connection, Me, WebmasterRights, WordPressAccess } from "./api/types";
 import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 
@@ -96,6 +96,23 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   return { state: "todo", note: "Подключите блог: так будут выходить статьи (доступ в сайт не нужен)" };
 }
 
+/** Ответ сервера о доступе WordPress (GET /api/connections/wordpress): loading и failed дают «нет данных», не «не выдан». */
+export type WordPressLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: WordPressAccess };
+
+/**
+ * Шаг «Доступ» у сайта на WordPress (Issue #568): состояние по ответу сервера о пароле приложения, те же правила, что у строки
+ * «Доступ к сайту для публикации» на «Подключениях» (connections.ts, accessState). Раньше шаг всегда был «нет данных», и «Обзор»
+ * не говорил, что без доступа утвержденные статьи не выйдут. Нет ответа (не запрашивали, грузится, сбой) = unknown.
+ */
+function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+  if (!wp || wp.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
+  if (wp.status === "failed") return { state: "unknown", note: "Состояние доступа получить не удалось" };
+  if (wp.data.status === "connected") return { state: "done", note: "Пароль приложения WordPress сохранен" };
+  if (wp.data.status === "action_required") return { state: "attention", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
+  if (skipped?.has("access")) return { state: "skipped", note: "Пропущено, статьи на сайт не выйдут: подключить можно позже" };
+  return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
+}
+
 /** Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен. */
 function googleSteps(me: Me): SetupStep[] {
   if (!googleVisible(me)) return [];
@@ -121,7 +138,7 @@ function googleSteps(me: Me): SetupStep[] {
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
-export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad }): SetupStep[] {
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad }): SetupStep[] {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
@@ -142,7 +159,9 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && site.engine !== "wordpress"
       ? { id: "access", title: "Блог для публикации статей", ...blogStep(me, opts.blog, opts.skipped) }
-      : { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },
+      : site
+        ? { id: "access", title: "Доступ к сайту для публикации", ...wordpressStep(opts.wordpress, opts.skipped) }
+        : { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },
     {
       id: "brief",
       title: "Бриф о компании",

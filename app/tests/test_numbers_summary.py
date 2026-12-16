@@ -5,14 +5,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from echo_api import connections, crypto, numbers_summary
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
-from echo_api.database import session_factory
 from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
 
 # значения, которых в выводе быть не должно: метрики, адреса, имена, идентификаторы, коды подтверждения, токены
@@ -91,7 +90,7 @@ def full_lida(db, goals_at=None, **site_over):
 
 
 def summary(db):
-    return "\n".join(numbers_summary.run(db))
+    return "\n".join(numbers_summary.run())
 
 
 def lines_of(text_, prefix):
@@ -252,34 +251,56 @@ def test_one_broken_client_does_not_hide_the_others(db, monkeypatch):
     assert "client 2: summary failed (runtimeerror)" in out and "TOPSECRET" not in out
 
 
-def test_session_is_read_only_and_restored(db):
+def test_session_is_pinned_to_one_read_only_connection_and_pool_stays_clean(db, monkeypatch):
+    """Б3 приемки: READ ONLY стоит на том же соединении, на котором идет чтение (commit и rollback сессии его не
+    меняют), и ни одно соединение пула не возвращается закрытым для записи."""
+    from echo_api.database import database_url
+
     full_lida(db)
-    seen = {}
+    engine = create_engine(database_url(), pool_size=5)
+    warm = [engine.connect() for _ in range(3)]  # в пуле несколько соединений: прежний код брал после commit другое
+    for c in warm:
+        c.close()
+    seen = {"pids": set(), "ro": []}
     real = numbers_summary.collect
 
     def probe(session):
-        seen["ro"] = session.execute(text("SHOW default_transaction_read_only")).scalar()
-        with pytest.raises(DBAPIError):  # запись внутри сводки невозможна, даже после отката build()
+        def look():
+            row = session.execute(text(
+                "SELECT pg_backend_pid(), current_setting('default_transaction_read_only')")).one()
+            seen["pids"].add(row[0])
+            seen["ro"].append(row[1])
+        look()
+        with pytest.raises(DBAPIError):  # запись внутри сводки невозможна
             session.execute(update(Client).values(name="x"))
         session.rollback()
-        seen["ro_after_rollback"] = session.execute(text("SHOW default_transaction_read_only")).scalar()
-        return real(session)
+        look()
+        session.commit()
+        look()
+        views = real(session)  # build() внутри откатывает сессию сам
+        look()
+        return views
 
-    numbers_summary_collect = numbers_summary.collect
+    monkeypatch.setattr(numbers_summary, "collect", probe)
     try:
-        numbers_summary.collect = probe
-        summary(db)
+        out = "\n".join(numbers_summary.run(engine))
+        assert "client 1 internal=lida" in out
+        assert len(seen["pids"]) == 1 and set(seen["ro"]) == {"on"}, seen
+        # после сводки ни у одного соединения пула нет READ ONLY
+        conns = [engine.connect() for _ in range(5)]
+        try:
+            states = {c.execute(text("SHOW default_transaction_read_only")).scalar() for c in conns}
+        finally:
+            for c in conns:
+                c.close()
+        assert states == {"off"}, states
     finally:
-        numbers_summary.collect = numbers_summary_collect
-    assert seen == {"ro": "on", "ro_after_rollback": "on"}
-    # после сводки соединение снова пишет, а данные не изменились
-    assert db.execute(text("SHOW default_transaction_read_only")).scalar() == "off"
-    assert db.scalar(select(Client.name)) == NAME
+        engine.dispose()
+    assert db.scalar(select(Client.name)) == NAME  # данные не изменились
 
 
 def test_main_prints_summary_and_rejects_arguments(db, monkeypatch, capsys):
     full_lida(db)
-    monkeypatch.setattr(numbers_summary, "session_factory", session_factory)
     assert numbers_summary.main([]) == 0
     out = capsys.readouterr().out
     assert out.startswith("numbers: schema=1") and "client 1 internal=lida" in out

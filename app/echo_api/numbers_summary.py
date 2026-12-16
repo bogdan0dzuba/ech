@@ -31,7 +31,7 @@ from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as wms
-from echo_api.database import session_factory
+from echo_api.database import get_engine
 from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
 
 SCHEMA = 1
@@ -51,7 +51,7 @@ WM_STATES = frozenset({"NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED",
 CHECK_RESULTS = frozenset({"ok", "expiring", "needs_action", "api_rejected", "refresh_lost", "unavailable",
                            "app_rejected", "app_unavailable", "unreadable", "error", "revoked", "skipped"})
 SITEMAP_READ = frozenset({"ok", *wms.READ_FAILS})
-SITEMAP_SUBMIT = frozenset({"ok", "unknown", "permission_missing", *sh.ERROR_CODES})
+SITEMAP_SENT = frozenset({"ok", "unknown", "permission_missing", *sh.ERROR_CODES})
 CONN_REASONS = frozenset({"scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"})
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -125,7 +125,7 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
     }
     if key == "sitemap":
         out["attempt"] = _moment(wm.attempted_at) if wm else "-"
-        out["result"] = _code(wm.submit_status, SITEMAP_SUBMIT) if wm else "-"
+        out["result"] = _code(wm.submit_status, SITEMAP_SENT) if wm else "-"
         out["read"] = _code(wm.read_status, SITEMAP_READ) if wm else "-"
     else:
         out["attempt"] = _moment(row.attempted_at) if row else "-"
@@ -222,17 +222,27 @@ def collect(db: Session) -> list[dict]:
     return views
 
 
-def run(db: Session) -> list[str]:
-    """Только чтение: режим READ ONLY на сессию (commit фиксирует его для следующих транзакций, откаты build() его
-    не снимают); после работы режим возвращается, чтобы соединение в пуле не осталось закрытым для записи."""
-    db.execute(text("SET default_transaction_read_only = on"))
-    db.commit()
+def run(engine=None) -> list[str]:
+    """Только чтение. Сессия привязана к ОДНОМУ соединению (Session(bind=conn)), и режим READ ONLY стоит именно на нем:
+    commit и rollback сессии, в том числе внутри `site_health.build`, соединение не меняют (с пулом сессия после
+    commit брала бы другое соединение, и чтение шло бы не в режиме READ ONLY). После работы режим снимается на том
+    же соединении, чтобы оно не вернулось в пул закрытым для записи."""
+    own = engine is None
+    engine = get_engine() if own else engine
     try:
-        return render(collect(db), now())
+        with engine.connect() as conn:
+            conn.execute(text("SET SESSION default_transaction_read_only = on"))
+            conn.commit()
+            try:
+                with Session(bind=conn, expire_on_commit=False) as db:
+                    return render(collect(db), now())
+            finally:
+                conn.rollback()
+                conn.execute(text("RESET default_transaction_read_only"))
+                conn.commit()
     finally:
-        db.rollback()
-        db.execute(text("RESET default_transaction_read_only"))
-        db.commit()
+        if own:
+            engine.dispose()
 
 
 def main(argv=None) -> int:
@@ -240,8 +250,7 @@ def main(argv=None) -> int:
     if argv:
         print("использование: python -m echo_api.numbers_summary", file=sys.stderr)
         return 2
-    with session_factory()() as db:
-        lines = run(db)
+    lines = run()
     print("\n".join(lines))
     return 0
 

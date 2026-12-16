@@ -94,6 +94,9 @@ import {
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type AdminRepoAccess,
+  type AdminRepoFormat,
+  type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
@@ -134,6 +137,11 @@ const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "ad
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+const DEMO_REPO_FORMAT: AdminRepoFormat = {
+  generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+};
+let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null };
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
@@ -2595,6 +2603,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
     },
     // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    // Формат статьи канала «репозиторий сайта» (этап 4а, Issue #754): в демо доступ есть, формат не подтвержден.
+    async getClientRepoAccess(): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(80);
+      return { ...demoRepoAccess };
+    },
+    async suggestClientRepoFormat(): Promise<AdminRepoFormatSuggestion> {
+      needAdmin();
+      await delay(150);
+      return {
+        repo: demoRepoAccess.repo ?? "",
+        format: { ...DEMO_REPO_FORMAT },
+        warnings: ["unfilled_keys"],
+        evidence: {
+          branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
+          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], any_branch_workflows: [],
+        },
+      };
+    },
+    async setClientRepoFormat(_clientId: string, format: AdminRepoFormat): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(100);
+      demoRepoAccess = { ...demoRepoAccess, status: "active", format: { ...format } };
+      return { ...demoRepoAccess };
+    },
     async getClientWebmasterQueries(): Promise<AdminWebmasterQueries> {
       needAdmin();
       await delay(100);

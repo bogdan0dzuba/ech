@@ -46,6 +46,9 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type AdminRepoAccess,
+  type AdminRepoFormat,
+  type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
@@ -1498,6 +1501,62 @@ export function normalizePackageHistory(raw: unknown): { items: PackageHistoryIt
   return { items, total: intOr0(r.total) };
 }
 
+function normalizeRepoFormat(raw: unknown): AdminRepoFormat | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.dir !== "string" || typeof r.file !== "string" || typeof r.url !== "string") return null;
+  const strMap = (v: unknown): Record<string, string> =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string")) as Record<string, string> : {};
+  const staticMap = (v: unknown): Record<string, string | number | boolean> =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? (Object.fromEntries(Object.entries(v).filter(([, x]) => ["string", "number", "boolean"].includes(typeof x))) as Record<string, string | number | boolean>)
+      : {};
+  return {
+    generator: typeof r.generator === "string" ? r.generator : "astro",
+    dir: r.dir,
+    file: r.file,
+    url: r.url,
+    fields: strMap(r.fields),
+    date_format: typeof r.date_format === "string" ? r.date_format : "date",
+    static: staticMap(r.static),
+    body: typeof r.body === "string" ? r.body : "html",
+  };
+}
+
+export function normalizeAdminRepoAccess(raw: unknown): AdminRepoAccess {
+  const r = asObj(raw);
+  const status = r.status === "active" || r.status === "no_format" || r.status === "needs_action" ? r.status : "none";
+  return { status, reason: strOrNull(r.reason), repo: strOrNull(r.repo), checked_at: strOrNull(r.checked_at), format: normalizeRepoFormat(r.format) };
+}
+
+export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSuggestion {
+  const r = asObj(raw);
+  const e = asObj(r.evidence);
+  const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const files = e.files && typeof e.files === "object" && !Array.isArray(e.files)
+    ? (Object.fromEntries(Object.entries(e.files).filter(([, x]) => typeof x === "number")) as Record<string, number>)
+    : {};
+  const dirs = (Array.isArray(e.dirs) ? e.dirs : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof (x as Record<string, unknown>).dir === "string")
+    .map((x) => ({ dir: x.dir as string, count: typeof x.count === "number" ? x.count : 0 }));
+  return {
+    repo: typeof r.repo === "string" ? r.repo : "",
+    format: normalizeRepoFormat(r.format),
+    warnings: strs(r.warnings),
+    evidence: {
+      branch: strOrNull(e.branch),
+      dir: strOrNull(e.dir),
+      dirs,
+      files,
+      samples: typeof e.samples === "number" ? e.samples : null,
+      unfilled_keys: strs(e.unfilled_keys),
+      url_confirmed: typeof e.url_confirmed === "boolean" ? e.url_confirmed : null,
+      deploy_workflows: strs(e.deploy_workflows),
+      any_branch_workflows: strs(e.any_branch_workflows),
+    },
+  };
+}
+
 export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQueries {
   const r = asObj(raw);
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -1708,8 +1767,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown };
         if (typeof j.error === "string") code = j.error;
+        if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
@@ -2055,6 +2115,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     getClientWebmasterQueries: async (clientId: string) =>
       normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
+    getClientRepoAccess: async (clientId: string) =>
+      normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
+    suggestClientRepoFormat: async (clientId: string) =>
+      normalizeRepoFormatSuggestion(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format/suggest`)),
+    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat) =>
+      normalizeAdminRepoAccess(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, { format })),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

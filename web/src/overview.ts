@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import type { SetupStep } from "./setup";
-import { publishBlocked, publishBlockLink } from "./ui/status";
+import { formatPending, publishBlocked, publishBlockLink } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -21,6 +21,11 @@ export const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
 /** Утвержденные и запланированные статьи, которым выйти некуда (площадки нет или доступ не работает, Issue #574). */
 export function blockedArticles(articles: ArticlesLoad): ArticleSummary[] {
   return articles.status === "ready" ? articles.data.filter((a) => publishBlocked(a.status, a.publish_target)) : [];
+}
+
+/** Утвержденные статьи, которые ждут не клиента, а нас: формат статьи канала «репозиторий сайта» еще не подтвердила команда Echo AI. */
+export function formatPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
+  return articles.status === "ready" ? articles.data.filter((a) => formatPending(a.status, a.publish_target)) : [];
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -49,6 +54,11 @@ export interface Need {
 function blockedNote(a: ArticleSummary): string {
   const t = a.publish_target;
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
+  if (t?.kind === "repo") {
+    return t.reason === "needs_attention"
+      ? "Доступ к репозиторию сайта не работает: проверка не прошла или он выдан для другого адреса. Обновите токен, и статьи встанут в очередь публикации."
+      : "Нет доступа к репозиторию сайта. Выдайте токен на шаге «Доступ», и статьи встанут в очередь публикации.";
+  }
   if (t?.reason === "needs_attention") return "Доступ к сайту не работает: проверка не прошла или он выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
   if (t?.kind === "blog") return "Не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статьи встанут в очередь публикации.";
   return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
@@ -56,6 +66,7 @@ function blockedNote(a: ArticleSummary): string {
 
 function blockedLinkText(t: ArticleSummary["publish_target"]): string {
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
+  if (t?.kind === "repo") return t.reason === "needs_attention" ? "Обновить токен репозитория" : "Подключить репозиторий сайта";
   if (t?.reason === "needs_attention") return "Обновить доступ к сайту";
   return t?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту";
 }
@@ -121,6 +132,8 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   if (blocked > 0) parts.push(`Утвержденные статьи не выходят: ${blocked}.`);
   if (left.length > 0) parts.push(`Осталось шагов до запуска: ${left.length} (${left.map((s) => s.title).join(", ")}).`);
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
+  const waitingForUs = formatPendingArticles(articles).length;
+  if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
   const skippedPub = steps.find(isSkippedPublishing);
   if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";

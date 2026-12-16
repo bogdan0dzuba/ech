@@ -14,6 +14,7 @@ from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, UserSession
+from echo_api.source_limit import sessions as known_sessions
 
 H = {"Origin": ORIGIN}
 
@@ -194,7 +195,10 @@ def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     oid = user(db, "olga").id
     assert db.scalar(select(UserSession.id).where(UserSession.user_id == oid).limit(1)) is not None
+    cookies = [olga.cookies.get("echo_session"), olga2.cookies.get("echo_session")]
+    assert all(known_sessions.kind(c) for c in cookies)  # вход занес обе сессии в набор ограничителя
     assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert [known_sessions.kind(c) for c in cookies] == [None, None]  # приоритет снят сразу, до их запросов
     assert user(db, "olga").platform_role == "client"
     assert db.scalar(select(UserSession.id).where(UserSession.user_id == oid).limit(1)) is None
     for c in (olga, olga2):
@@ -756,8 +760,11 @@ def test_disable_admin_closes_sessions_and_blocks_login_until_enabled(boss, db, 
     uid = str(user(db, "olga").id)
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     assert olga.get("/api/admin/clients").status_code == 200
+    cookie = olga.cookies.get("echo_session")
+    assert known_sessions.kind(cookie)
     r = boss.post(f"/api/admin/admins/{uid}/disable", headers=H)
     assert r.status_code == 200 and r.json()["disabled"] is True and r.json()["platform_role"] == "admin"
+    assert known_sessions.kind(cookie) is None  # приоритет снят сразу, до запроса самого человека
     assert olga.get("/api/me").status_code == 401  # сессии закрыты
     _, resp = login_as(gw, "3003", "olga")
     assert errors(resp) == ["disabled"]  # войти нельзя

@@ -106,8 +106,8 @@ def site_target(db, client_id) -> dict:
 
     Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress, repo
     или blog: чем должен быть доступ у этого сайта; repo это PR в репозиторий сайта, решение 131); reason (None, no_access:
-    доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла, формат репозитория не
-    подтвержден или доступ относится к другому адресу, engine_unknown: подключение WordPress есть, а движок сайта не
+    доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла или доступ относится к другому адресу,
+    format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
     определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     engine = site.engine if site is not None else None
@@ -123,8 +123,11 @@ def site_target(db, client_id) -> dict:
     repo_state = repo_access.state(db, client_id)
     if repo_state == "active":
         return {"ready": True, "kind": "repo", "reason": None}
-    if repo_state != "none":  # needs_action или формат не подтвержден: то же, что у LiveSource.get
+    if repo_state == "no_format":  # доступ есть, формат статьи еще не подтвердил админ: клиенту делать нечего
+        return {"ready": False, "kind": "repo", "reason": "format_pending"}
+    if repo_state != "none":  # needs_action: то же, что у LiveSource.get
         return {"ready": False, "kind": "repo", "reason": "needs_attention"}
     if blog_channel_for(db, client_id) is not None:
         return {"ready": True, "kind": "blog", "reason": None}
-    return {"ready": False, "kind": "wordpress" if engine == "wordpress" else "blog", "reason": "no_access"}
+    kind = {"wordpress": "wordpress", "static": "repo"}.get(engine, "blog")  # чем у этого сайта должен быть доступ
+    return {"ready": False, "kind": kind, "reason": "no_access"}

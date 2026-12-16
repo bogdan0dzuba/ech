@@ -55,6 +55,7 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
     me: vi.fn(async () => me),
     getProbe: vi.fn().mockResolvedValue(null),
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+    getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue(blogView()),
     ...over,
   };
@@ -174,5 +175,29 @@ describe("итог мастера называет способ публикац
     await waitFor(() => expect(screen.getByText(/Статьи: выходят на ваш сайт WordPress, доступ пока не выдан/)).toBeTruthy());
     const li = screen.getByText(/^Сайт: /).closest("ul")!;
     expect(within(li).getAllByRole("listitem").length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("шаг «Доступ» у сайта из репозитория GitHub (решение 131)", () => {
+  beforeEach(() => window.localStorage.clear());
+  it("static: шаг про репозиторий, токен GitHub, блог только под спойлером", async () => {
+    const api = await show(meWith("static"), "/connect?step=access");
+    await screen.findByRole("heading", { name: "Как будут выходить статьи" });
+    await waitFor(() => expect(api.getRepoAccess).toHaveBeenCalled());
+    expect(screen.getByText(/запросом на слияние/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
+    expect(screen.getByText("Не хотите давать доступ к репозиторию?")).toBeTruthy();
+  });
+  it("WordPress без выданного доступа к репозиторию: карточки репозитория нет", async () => {
+    await show(meWith("wordpress"), "/connect?step=access");
+    await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
+    expect(screen.queryByText(/репозитор/i)).toBeNull();
+  });
+  it("после смены движка остаток доступа к репозиторию виден и его можно отключить", async () => {
+    await show(meWith("wordpress"), "/connect?step=access", {
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "active", reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: "v" }),
+    });
+    await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
+    expect(await screen.findByRole("button", { name: /Отключить/ })).toBeTruthy();
   });
 });

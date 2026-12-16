@@ -70,6 +70,9 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type RepoAccess,
+  type RepoAccessCheck,
+  type RepoAccessInput,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -891,6 +894,25 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     reason: strOrNull(r.reason),
     checked_at: strOrNull(r.checked_at),
     updated_at: strOrNull(r.updated_at),
+  };
+}
+
+const REPO_STATUSES = ["none", "no_format", "active", "needs_action"] as const;
+
+/** Ответ доступа к репозиторию сайта: копируем только известные поля, токен до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = none. */
+export function normalizeRepoAccess(raw: unknown): RepoAccess {
+  const r = asObj(raw);
+  const status = (REPO_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as RepoAccess["status"]) : "none";
+  const f = r.format && typeof r.format === "object" ? (r.format as Record<string, unknown>) : null;
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    repo: status === "none" ? null : strOrNull(r.repo),
+    token_mask: status === "none" ? null : strOrNull(r.token_mask),
+    expires_at: strOrNull(r.expires_at),
+    checked_at: strOrNull(r.checked_at),
+    format: f ? { dir: strOrNull(f.dir), url: strOrNull(f.url) } : null,
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
   };
 }
 
@@ -1908,6 +1930,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getRepoAccess: async () => normalizeRepoAccess(await must<unknown>("GET", "/api/repo-access")),
+    saveRepoAccess: async (input: RepoAccessInput) =>
+      normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access", { repo: input.repo, token: input.token, consent: input.consent === true, consent_version: input.consent_version })),
+    checkRepoAccess: async (): Promise<RepoAccessCheck> => {
+      const raw = await must<unknown>("POST", "/api/repo-access/check");
+      return { ...normalizeRepoAccess(raw), problem: strOrNull(asObj(raw).problem) };
+    },
+    disconnectRepoAccess: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
+      return { remote_revoked: r.remote_revoked === true };
+    },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

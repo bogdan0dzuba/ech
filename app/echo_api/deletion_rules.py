@@ -64,6 +64,7 @@ DELETION_RULES: dict[str, Rule] = {
     "site_edit": Rule(DELETE, "Б", "правки сайта со снимками текста"),
     "site_edit_event": Rule(DELETE, "Б", "события правок сайта"),
     "site_edit_setting": Rule(DELETE, "Б", "настройки правок сайта"),
+    "index_gate": Rule(DELETE, "Б", "калитка выпуска статей по индексации: пороги и итог расчета (#609)"),
     # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
     # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
     "ai_panel": Rule(DELETE, "Б", "панель вопросов к нейросетям"),
@@ -120,7 +121,7 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 # journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
 DELETE_ORDER: tuple[str, ...] = (
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "audit_log", "audit_report", "brief",
-    "client_blog", "connection", "indexnow_submission", "membership",
+    "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
     "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe", "strategy",

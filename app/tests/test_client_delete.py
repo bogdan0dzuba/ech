@@ -8,6 +8,7 @@ import json
 import subprocess
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from helpers import ORIGIN, sign_in
@@ -532,3 +533,48 @@ def test_partial_revoke_failure_keeps_done_kinds(db, world, monkeypatch):
     state = cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=1))
     assert state["google"] == "revoked" and state["yandex"] == "erased_client_must_revoke"
     assert state["telegram"] == {"failed": 0, "left": 1, "private": 0}
+
+
+def test_access_connected_while_apply_waits_lock_is_caught(db, world, monkeypatch):
+    """Ж1 приемки: доступ, подключенный между первой проверкой и блокировкой строки клиента, ловит повтор под
+    блокировкой (вставка строки доступа ждет FOR UPDATE клиента, поэтому вторая проверка ее видит)."""
+    cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=2))
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    real = cd.live_access
+    calls = []
+
+    def late(db_, cid):
+        calls.append(cid)
+        return real(db_, cid) if len(calls) == 1 else ["connection"]  # первая проверка чиста, под блокировкой нет
+
+    monkeypatch.setattr(cd, "live_access", late)
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    assert e.value.code == "revoke_required" and len(calls) == 2
+    db.expire_all()
+    assert db.get(DeletionRequest, world["req"]).status == "approved" and not world["acts"].exists()
+
+
+def test_downgrade_refuses_after_partial_revoke(db, world):
+    """Ж2 приемки: откат 0057 не стирает частичный итог отзыва (revoke_state без revoked_at)."""
+    import importlib.util
+
+    db.get(DeletionRequest, world["req"]).revoke_state = {"google": "revoked"}
+    db.commit()
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0057_client_delete.py"
+    spec = importlib.util.spec_from_file_location("mig_0057_client_delete", path)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+
+    class Op:
+        def get_bind(self):
+            return db.connection()
+
+    old = mig.op
+    mig.op = Op()
+    try:
+        with pytest.raises(RuntimeError, match="хотя бы частично"):
+            mig.downgrade()
+    finally:
+        mig.op = old
+        db.rollback()

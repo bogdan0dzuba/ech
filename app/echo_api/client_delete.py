@@ -405,6 +405,12 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
         db.rollback()
         raise DeleteError("already_deleted", "клиент уже заглушка")
     cid = client.id
+    # повтор под блокировкой: новая строка доступа ссылается на client и ждет FOR UPDATE, проверка выше могла опоздать
+    live = live_access(db, cid)
+    if needs_retry(req) or live:
+        db.rollback()
+        raise DeleteError("revoke_required", "доступ подключен во время исполнения: revoke, затем dry-run (%s)" % (
+            ", ".join(live) or "отзыв не завершен"))
     ppl = people(db, cid, lock=True)
     now_counts = counts(db, req, ppl)
     if _stable(now_counts) != _stable(plan["counts"]):

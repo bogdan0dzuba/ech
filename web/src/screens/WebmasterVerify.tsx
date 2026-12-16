@@ -102,16 +102,22 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
  * Добавление сайта в Вебмастер клиента и подтверждение прав (Issue #194). Состояние читается из нашей базы,
  * Яндекс вызывается только по кнопкам (сервер ограничивает частоту). Нет данных = «нет данных», не «не подтверждено».
  * onVerified: сайт подтвержден, мастеру нужно перечитать сайты и данные клиента.
- * onChecked: итог кнопки «Проверить права» для экрана шага (он остается видимым, даже когда этот блок исчез).
+ * onChecked: итог кнопки «Проверить права» для экрана шага (он остается видимым, даже когда этот блок исчез); null в начале
+ * каждого нажатия: итог прошлого нажатия рядом со свежей ошибкой не остается.
+ * onStatus: что сервер знает о подтверждении (экран шага не говорит «подтвержден, но не читается» про неподтвержденный сайт).
  * primary: «Проверить права» главное действие шага.
  */
-export function WebmasterVerify({ onVerified, onChecked, primary = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome) => void; primary?: boolean }) {
+export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome | null) => void; onStatus?: (s: WebmasterStatus) => void; primary?: boolean }) {
   const api = useApi();
   const [st, setSt] = useState<WebmasterStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [method, setMethod] = useState<WebmasterMethod>("META_TAG");
+
+  useEffect(() => {
+    if (st) onStatus?.(st);
+  }, [st, onStatus]);
 
   useEffect(() => {
     let alive = true;
@@ -128,6 +134,7 @@ export function WebmasterVerify({ onVerified, onChecked, primary = false }: { on
     async (name: string, call: () => Promise<WebmasterStatus>) => {
       setBusy(name);
       setError(null);
+      if (name === "check") onChecked?.(null);
       try {
         const next = await call();
         setSt(next);

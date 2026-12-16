@@ -82,7 +82,7 @@ describe("Подтверждение прав в Вебмастере", () => {
 
   it("итог «Проверить права» уходит на экран шага: подтверждено, отказ чтения, отказ Яндекса, прочее", async () => {
     const seen: string[] = [];
-    const onChecked = (r: { text: string }) => seen.push(r.text);
+    const onChecked = (r: { text: string } | null) => { if (r) seen.push(r.text); };
     const check = vi.fn().mockResolvedValueOnce({ ...added, state: "verified", instructions: null }).mockRejectedValueOnce(new ApiRequestError("webmaster_forbidden", 403)).mockRejectedValueOnce(new ApiRequestError("webmaster_rate_limited", 429));
     render(
       <ApiProvider api={{ webmasterStatus: vi.fn().mockResolvedValue({ ...added, state: null, instructions: null }), webmasterCheck: check } as unknown as Api}>
@@ -113,7 +113,7 @@ describe("один код webmaster_forbidden у разных кнопок", () 
     const seen: string[] = [];
     render(
       <ApiProvider api={{ webmasterStatus: vi.fn().mockResolvedValue({ ...added, state: null, instructions: null }), webmasterCheck: vi.fn().mockRejectedValue(forbidden) } as unknown as Api}>
-        <WebmasterVerify onVerified={vi.fn()} onChecked={(r) => seen.push(r.text)} />
+        <WebmasterVerify onVerified={vi.fn()} onChecked={(r) => { if (r) seen.push(r.text); }} />
       </ApiProvider>,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Проверить права" }));

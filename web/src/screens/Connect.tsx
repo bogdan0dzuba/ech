@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult } from "../api/types";
+import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
@@ -371,6 +371,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [host, setHost] = useState<string | null>(me.site?.webmaster_host_id ?? null);
   // Итог последнего «Проверить права»: остается на экране, даже когда блок проверки пропал (Issue #454).
   const [rightsCheck, setRightsCheck] = useState<CheckOutcome | null>(null);
+  // Что сервер знает о подтверждении сайта (из блока проверки): «подтвержден, но не читается» говорим только про подтвержденный.
+  const [wmStatus, setWmStatus] = useState<WebmasterStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [probe, setProbe] = useStoredProbe(me.site);
@@ -472,7 +474,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const rights = me.site?.webmaster_rights;
   const rightsProblem = rights && rights !== "ok" ? rights : null;
   // Один вывод на экране: плашка о правах главнее общего «сайт подтвержден»; если «не подтвержден» уже сказано плашкой списка, не повторяем.
-  const rightsRead = rightsProblem === "needs_confirm" && wv.kind === "verified";
+  const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";
+  const rightsRead = rightsProblem === "needs_confirm" && wv.kind === "verified" && confirmed;
   const rightsSaid = rightsProblem === "needs_confirm" && (wv.kind === "unverified" || wv.kind === "absent");
   const showVerify = Boolean(me.site) && (Boolean(rightsProblem) || (disc.status === "ready" && (wv.kind === "absent" || wv.kind === "unverified")));
   // Выбирается заранее только единственный подходящий и ничем не занятый (Issue #494); сохранение только по кнопке «Все верно».
@@ -674,7 +677,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
             </h2>
-            {rightsRead && <RightsReadRefused />}
+            {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back).catch((e) => setSaveError(errorText(e))) : undefined} />}
             {rightsProblem && !rightsRead && !rightsSaid && <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
@@ -734,6 +737,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <WebmasterVerify
                 primary={Boolean(rightsProblem)}
                 onChecked={setRightsCheck}
+                onStatus={setWmStatus}
                 onVerified={() => {
                   void refresh();
                   retry();
@@ -869,7 +873,7 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
 }
 
 /** Сайт подтвержден, а Яндекс не дает читать его данные: один вывод и что сделать в Вебмастере (setup.ts, webmasterReadRefused). */
-function RightsReadRefused() {
+function RightsReadRefused({ onReconnect }: { onReconnect?: () => void }) {
   const t = webmasterReadRefused();
   return (
     <Banner kind="warn">
@@ -881,6 +885,15 @@ function RightsReadRefused() {
           <li key={x}>{x}</li>
         ))}
       </ol>
+      {onReconnect ? (
+        <span style={{ display: "block", marginTop: 8 }}>
+          <button className="btn sm" onClick={onReconnect}>
+            Подключить Яндекс заново
+          </button>
+        </span>
+      ) : (
+        <span className="small" style={{ display: "block", marginTop: 8 }}>Подключить Яндекс заново может владелец проекта.</span>
+      )}
     </Banner>
   );
 }

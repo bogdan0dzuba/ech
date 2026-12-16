@@ -467,12 +467,16 @@ describe("шаг «Вебмастер» при неподтвержденных 
   it("сайт подтвержден, а Яндекс не дает читать данные: один вывод, шаги, без противоречащих плашек", async () => {
     await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: vi.fn() });
     expect(await screen.findByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
-    expect(screen.getByText(/«Настройки» и откройте «Права доступа»/)).toBeTruthy();
-    expect(screen.getByText(/владелец или у него полный доступ/)).toBeTruthy();
-    expect(screen.getByText(/Возможная причина: Яндекс ID/)).toBeTruthy();
-    expect(screen.queryByText(/Чаще всего/)).toBeNull();
-    // шаг не обещает, что «Проверить права» проверит чтение данных
-    expect(screen.getByText(/Смогут ли читаться данные, покажет ближайший ежедневный сбор/)).toBeTruthy();
+    // причина не доказана: названы возможные, первый шаг переподключение, Яндекс ID владельца сайта
+    expect(screen.getByText(/Точную причину Яндекс не называет. Возможные:/)).toBeTruthy();
+    expect(screen.getByText(/«Настройки», «Управление доступом»/)).toBeTruthy();
+    expect(screen.queryByText(/Чаще всего|Права доступа/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Подключить Яндекс заново" })).toBeTruthy();
+    // шаг не делает кнопку обязательным выходом: чтение данных покажет суточный сбор, кнопка проверяет подтверждение сайта
+    expect(screen.getByText(/ближайший ежедневный сбор покажет, читаются ли данные. Кнопка «Проверить права» показывает, подтвержден ли сайт/)).toBeTruthy();
+    // общей желтой плашки рядом с этим выводом нет (один вывод)
+    expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
+    expect(screen.queryByText(/Проверить права можно кнопкой ниже/)).toBeNull();
     expect(screen.queryByText(/Результат появится на этом экране/)).toBeNull();
     // синей плашки «подтвержден» и «Нет данных» рядом нет
     expect(screen.queryByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeNull();
@@ -481,6 +485,12 @@ describe("шаг «Вебмастер» при неподтвержденных 
     // главное действие «Проверить права», «Сохранить» (в мастере «Дальше») второстепенное
     expect((await screen.findByRole("button", { name: "Проверить права" })).className).toContain("primary");
     expect(screen.getByRole("button", { name: "Сохранить" }).className).not.toContain("primary");
+  });
+
+  it("«Подключить Яндекс заново» в плашке: владелец идет в Яндекс", async () => {
+    const api = await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Яндекс заново" }));
+    await waitFor(() => expect(api.startConnect).toHaveBeenCalled());
   });
 
   it("«Проверить права»: Яндекс снова отказал, результат на экране словами про права доступа", async () => {
@@ -501,6 +511,64 @@ describe("шаг «Вебмастер» при неподтвержденных 
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
     expect(await screen.findByText(/Проверили только что: сайт в Вебмастере подтвержден. Смогут ли читаться данные сайта, покажет ближайший ежедневный сбор/)).toBeTruthy();
     expect(check).toHaveBeenCalledOnce();
+  });
+
+  it("после «подтвержден» сервер дает права ok: плашка «не дает читать» уходит, итог остается", async () => {
+    let current: Me = refused;
+    const ok: Me = { ...baseMe, site: { ...wm, webmaster_rights: "ok" as const } };
+    const check = vi.fn(async () => {
+      current = ok;
+      return { ...status, state: "verified" };
+    });
+    await show(refused, "/connect?step=webmaster", { me: vi.fn(async () => current), webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    expect(await screen.findByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(await screen.findByText(/Проверили только что: сайт в Вебмастере подтвержден/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeNull());
+    expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
+    expect(await screen.findByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeTruthy();
+  });
+
+  it("повторное нажатие: итог прошлого нажатия убирается, рядом со свежей ошибкой его нет", async () => {
+    const check = vi.fn().mockRejectedValueOnce(new ApiRequestError("webmaster_forbidden", 403)).mockRejectedValueOnce(new ApiRequestError("network", 0));
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(await screen.findByText(/Проверили только что: Яндекс отказал в проверке из кабинета/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Проверить права" }));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/Проверили только что/)).toBeNull());
+  });
+
+  it("сайт еще не подтвержден (not_started), хотя список Яндекса отмечает его: нет «подтвержден, но не читается»", async () => {
+    const notStarted = { ...status, state: "not_started", checked_at: "2026-12-16T10:00:00Z" };
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(notStarted) });
+    expect(await screen.findByText("Сайт еще не подтвержден в Вебмастере")).toBeTruthy();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeNull();
+    expect(screen.getByText(/Нет доступа к данным сайта в Вебмастере/)).toBeTruthy();
+  });
+
+  it("после нажатия «не подтвердил» (failed) плашка «подтвержден, но не читается» не появляется", async () => {
+    const check = vi.fn().mockResolvedValue({ ...status, state: "failed", checked_at: "2026-12-16T10:00:00Z" });
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    expect(await screen.findByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(await screen.findByText(/Проверили только что: Яндекс не подтвердил права на сайт/)).toBeTruthy();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeNull();
+  });
+
+  it("сайта нет в списке Яндекса и права needs_confirm: одна плашка «нет сайта», без «нет доступа»", async () => {
+    const absent = { status: "ok", items: [{ id: "https:other.example:443", url: "https://other.example", verified: true, suggested: false, fits: false, selected: false }] };
+    await show(refused, "/connect?step=webmaster", { discover: vi.fn().mockResolvedValue({ ...discover, webmaster: absent }), webmasterStatus: vi.fn().mockResolvedValue(status) });
+    expect(await screen.findByText(/Вашего сайта в Вебмастере на этом аккаунте нет/)).toBeTruthy();
+    expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
+  });
+
+  it.each(["checking", "unavailable"] as const)("права %s при подтвержденном сайте в списке: синей «подтвержден» нет, плашка прав одна", async (rights) => {
+    await show({ ...baseMe, site: { ...wm, webmaster_rights: rights } }, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status) });
+    expect(await screen.findByText(/Проверить права можно кнопкой ниже/)).toBeTruthy();
+    expect(screen.queryByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeNull();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
   });
 
   it("список Яндекса не нашел сайт среди подтвержденных: плашка списка одна, без второго «нет доступа»", async () => {

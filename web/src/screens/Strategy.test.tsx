@@ -113,6 +113,15 @@ describe("Стратегия продвижения", () => {
     expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
   });
 
+  it("короткий план: страница не по https названа текстом, без ссылки", async () => {
+    const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "http://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
+    const table = await screen.findByRole("table", { name: "План месяца" });
+    const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
+    expect(within(row).getByText("Диваны")).toBeTruthy();
+    expect(within(row).queryByRole("link")).toBeNull();
+  });
+
   it("тема со своей страницей: «Обновить свою страницу» и адрес страницы", async () => {
     const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "https://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });

@@ -853,6 +853,38 @@ class WmSync(Base):
     updated_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
+class WmQuery(Base):
+    """Популярные запросы Яндекс Вебмастера по сайту клиента (Issue #679, решение 153 предв., миграция 0061 предв.).
+    Строка на клиента: последний снимок до 500 запросов за окно 28 дней, только агрегаты (запрос, показы, клики,
+    средняя позиция), без данных посетителей и без связи запроса со страницей.
+
+    Пишет только сборщик Вебмастера (webmaster_collect, флаг ECHO_WM_QUERIES); читают админка («Набор тем») и
+    стратегия. host_id: сайт Вебмастера снимка; сменился сайт: снимок к новому не относится (не показывается).
+    status: ok (строки есть), empty (Яндекс ответил без запросов: «нет данных», не ноль), error (код в error; прежние
+    строки того же сайта и их дата остаются). Запросы, похожие на ПДн (pii.kinds), не сохраняются: считаются в
+    dropped_pii. Стирается при отключении Яндекса (connections.revoke), при слиянии аккаунтов (DROP) и с клиентом
+    (каскад). Наружу (ech-content, внешние модели) не выгружается до решения владельца и юриста."""
+
+    __tablename__ = "wm_query"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'empty', 'error')", name="ck_wm_query_status"),
+        CheckConstraint("status <> 'error' OR error IS NOT NULL", name="ck_wm_query_error"),
+        CheckConstraint("status <> 'ok' OR rows IS NOT NULL", name="ck_wm_query_rows"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # код сбоя сбора, не текст Яндекса
+    # [{"query", "shows", "clicks", "position"}] по убыванию показов; None у показателя = «нет данных»
+    rows: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)  # сколько запросов у Яндекса всего (count)
+    dropped_pii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    period_from: Mapped[date | None] = mapped_column(Date, nullable=True)  # за какие даты числа
+    period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)  # когда получены строки (дата снимка)
+    attempted_at: Mapped[datetime] = _ts(default=now)  # последняя попытка сбора (удачная или нет)
+
+
 class IndexnowSubmission(Base):
     """Журнал уведомлений IndexNow по блогам (Issue #39, решение 128, миграция 0046): одна строка на версию страницы
     (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв),
@@ -1458,7 +1490,7 @@ class ArticleResult(Base):
     after7/after28 (первые 7 и 28 дней с даты выхода) или before7/before28 (такие же отрезки до выхода); отрезок
     записывается один раз, когда он весь закончился и данные окончательные (3 дня задержки), и больше не меняется.
     source yandex_index: отрезок index, состояние страницы в поиске Яндекса (state) на дату проверки; строка
-    обновляется каждым прогоном Вебмастера. source yandex_search (решение 154, миграция 0059): показы, клики, CTR и
+    обновляется каждым прогоном Вебмастера. source yandex_search (решение 154, миграция 0062): показы, клики, CTR и
     оценка средней позиции из мониторинга запросов Вебмастера за after7/after28, собранные из дней ArticleSearchDay;
     status error с error = gap: день отрезка не прочитан окончательным и уже вне двух недель истории Яндекса.
     status no_rows: источник ответил без строк (нет данных, не ноль).
@@ -1504,7 +1536,7 @@ class ArticleResult(Base):
 
 
 class YandexQaDay(Base):
-    """День мониторинга запросов Вебмастера клиента (Issue #608, решение 154, миграция 0059): когда день последний раз
+    """День мониторинга запросов Вебмастера клиента (Issue #608, решение 154, миграция 0062): когда день последний раз
     прочитан целиком (все страницы выдачи по адресам, уникальных адресов столько же, сколько count), сколько дней было
     дню в этом чтении (read_age = дата чтения UTC минус день) и суммы показов и кликов всего сайта за день (по ним
     видно, пересматривает ли Яндекс прошлые дни; адресов здесь нет). День засчитывается в отрезок статьи, только если
@@ -1527,7 +1559,7 @@ class YandexQaDay(Base):
 
 
 class ArticleSearchDay(Base):
-    """Показы и клики Яндекса по адресу вышедшей статьи за один день (Issue #608, решение 154, миграция 0059): строка
+    """Показы и клики Яндекса по адресу вышедшей статьи за один день (Issue #608, решение 154, миграция 0062): строка
     из того же полного чтения, что записало YandexQaDay клиента за этот день (оба пишутся одной транзакцией, прежние
     строки дня заменяются). Нет строки при прочитанном дне = Яндекс не прислал адрес за день. Только адреса наших
     статей; запросы и чужие страницы сайта не хранятся."""

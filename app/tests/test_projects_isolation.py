@@ -328,6 +328,8 @@ ISOLATION = {
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
+    # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
+    "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит

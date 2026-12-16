@@ -7,6 +7,8 @@
 - indexing: статей опубликовано, из них в поиске, не в поиске дольше 14 дней, страниц сайта в поиске;
 - search: показы, клики, средняя позиция за 28 дней с отступом 3 дня (оба края периода передаются);
 - diagnostics: число проблем сайта по важности;
+- queries: популярные запросы сайта (Issue #679, решение 153 предв.) в wm_query, только при ECHO_WM_QUERIES=1 (по
+  умолчанию выключено), не чаще раза в 20 часов (webmaster_queries, docs/STRATEGY.md, раздел 12);
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -44,6 +46,7 @@ from echo_api import connections as conns
 from echo_api import crypto, service_hold
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
+from echo_api import webmaster_queries as wq
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
@@ -58,6 +61,7 @@ MIN_GAP = timedelta(hours=6)  # между прогонами одного кл�
 RUN_DEADLINE = 25 * 60  # секунд на весь прогон: остальные клиенты в следующий раз
 SEARCH_WINDOW_DAYS = 28
 SEARCH_LAG_DAYS = 3  # последние дни у Яндекса неполные (SEO-INTEGRATIONS, раздел 7)
+QUERIES_GAP = timedelta(hours=20)  # популярные запросы (Issue #679): раз в сутки, окно 28 дней меняется медленно
 HISTORY_DAYS = 90  # окно историй «в поиске» и «индексации» для даты реального наблюдения (Issue #607)
 MIN_WAIT = 60  # секунд: минимальная пауза после 429
 PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
@@ -372,6 +376,63 @@ class ClientRun:
             return None
         return data, (None, None)
 
+    def queries(self) -> None:
+        """Популярные запросы сайта (Issue #679, решение 153 предв.): снимок до 500 запросов за то же окно, что у
+        источника search (28 дней с отступом 3 дня), в wm_query. Не site_metric: свой замок, своя пауза
+        (QUERIES_GAP), свои исходы queries_* в итоге (без запросов и чисел, решение 110). 429 и отвергнутый токен
+        останавливают клиента, как у остальных вызовов; прочий сбой пишет код, прежний снимок остается."""
+        self.budget.check()
+        with self.lock("queries") as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            started = self.clock()
+            with self.factory() as db:
+                last = wq.last_attempt(db, self.client_id, self.host_id)
+            if last is not None and started - last < QUERIES_GAP and not self.force:
+                self.counts["queries_recent"] += 1
+                return
+            end = started.date() - timedelta(days=SEARCH_LAG_DAYS)
+            begin = end - timedelta(days=SEARCH_WINDOW_DAYS - 1)
+            try:
+                got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id, begin, end)
+            except ApiError as e:
+                code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
+                self._queries_error(code, started)
+                if e.code == "rate_limited":
+                    self._hold(e.retry_after)
+                    self._stop = "rate_limited"
+                    raise Stop(self._stop) from None
+                if e.code == "token_rejected":
+                    self._stop = "token_rejected"
+                    raise Stop(self._stop) from None
+                return
+            except (Stop, crypto.KeyUnavailable, ClientTimeout):
+                raise
+            except Exception as e:  # noqa: BLE001 - ошибка в нашем коде не должна ронять клиента
+                log.error("Вебмастер, запросы: ошибка %s", type(e).__name__)
+                self.counts["error"] += 1
+                self._queries_error("error", started)
+                return
+            try:
+                with self.factory() as db:
+                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started)
+                    db.commit()
+            except (Stop, crypto.KeyUnavailable, ClientTimeout):
+                raise
+            except Exception as e:  # noqa: BLE001 - запись снимка не роняет остальные шаги клиента (приемка PR 699, С4)
+                log.error("Вебмастер, запросы: запись не удалась (%s)", type(e).__name__)
+                self.counts["error"] += 1
+                self._queries_error("error", started)
+                return
+            self.counts["queries_" + outcome] += 1
+
+    def _queries_error(self, code: str, started: datetime) -> None:
+        with self.factory() as db:
+            wq.record_error(db, self.client_id, self.host_id, code, started)
+            db.commit()
+        self.counts["queries_" + code] += 1
+
     def article_search(self) -> None:
         """Мониторинг запросов по адресам (Issue #608, решение 154): одно полное чтение двух недель и запись дней.
         Отрезки статей решает close_yandex_spans после всех шагов клиента, в том числе после отказа (приемка PR 690,
@@ -597,6 +658,8 @@ class ClientRun:
         self.stored("indexing", self.indexing)
         self.stored("search", self.search)
         self.stored("diagnostics", self.diagnostics)
+        if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
+            self.queries()
         if ar.yandex_enabled():
             self.article_search()
         self.sitemap()  # запись в Вебмастер последней: чтение важнее

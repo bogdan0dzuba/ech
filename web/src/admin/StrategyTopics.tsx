@@ -5,6 +5,7 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../u
 import { aiKeyErrorText } from "./aiKeys";
 import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
+import WebmasterQueries from "./WebmasterQueries";
 
 /** Коды отказов загрузки набора тем (docs/STRATEGY.md, раздел 4) словами; номер темы и поле приходят от сервера. */
 const CODES: Record<string, string> = {
@@ -231,6 +232,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       <p className="small">
         Текущий brief_sha облачного брифа (поставьте его в набор): <code data-testid="brief-sha">{v.brief_sha || "нет данных"}</code>
       </p>
+      <WebmasterQueries clientId={clientId} />
       <div className="row">
         <label className="small" htmlFor={`st-month-${clientId}`}>
           Потолок статей в месяц (по договору; это потолок, а не цель)

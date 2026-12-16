@@ -359,7 +359,29 @@ def test_compare_reports_unequal_windows_and_missing_numbers(web, db, client):
     goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "goal_reaches": None}, length=20)
     goals(db, client, cur_end, {"visits": 10, "goal_reaches": 3})
     c = history(web)["compare"]
-    assert c["same_length"] is False
+    assert (c["same_length"], c["reason"]) == (False, "unequal_windows")
+    assert c["previous"]["values"] == {"visits": 0, "goal_reaches": None}  # окно показано, но не сравнивается
+    assert c["changes"] == {"visits": {"delta": None, "pct": None}, "goal_reaches": {"delta": None, "pct": None}}
+
+
+def test_unequal_windows_give_no_percent_growth(web, db, client):
+    """Проба приемки «сломай»: прежнее окно 7 дней, нынешнее 28: «рост на 300%» был бы ложным."""
+    t = today()
+    cur_end = t - timedelta(days=3)
+    goals(db, client, cur_end - timedelta(days=28), {"visits": 100, "goal_reaches": 1}, length=7)
+    goals(db, client, cur_end, {"visits": 400, "goal_reaches": 4})
+    c = history(web)["compare"]
+    assert c["reason"] == "unequal_windows"
+    assert all(v == {"delta": None, "pct": None} for v in c["changes"].values())
+
+
+def test_missing_number_in_one_window_is_null_not_zero(web, db, client):
+    t = today()
+    cur_end = t - timedelta(days=3)
+    goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "goal_reaches": None})
+    goals(db, client, cur_end, {"visits": 10, "goal_reaches": 3})
+    c = history(web)["compare"]
+    assert (c["same_length"], c["reason"]) == (True, None)
     assert c["changes"] == {"visits": {"delta": 10, "pct": None}, "goal_reaches": {"delta": None, "pct": None}}
 
 

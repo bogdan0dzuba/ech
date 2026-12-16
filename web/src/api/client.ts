@@ -46,6 +46,7 @@ import {
   type StrategyPageIndex,
   type StrategyReview,
   type GenerationInputPreview,
+  type TopicsInputPreview,
   type StrategyDecision,
   type StrategyPriority,
   type StrategyState,
@@ -1338,6 +1339,18 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
   };
 }
 
+export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
+  const r = asObj(raw);
+  const b = r.blocked && typeof r.blocked === "object" && !Array.isArray(r.blocked) ? (r.blocked as Record<string, unknown>) : null;
+  const br = r.brief && typeof r.brief === "object" && !Array.isArray(r.brief) ? (r.brief as Record<string, unknown>) : {};
+  return {
+    slug: str(r.slug),
+    blocked: b ? { code: str(b.code), message: str(b.message) } : null,
+    brief: { ready: br.ready === true, approved: br.approved === true, full_sha: str(br.full_sha), deletion_pending: br.deletion_pending === true },
+    pages: typeof r.pages === "number" && Number.isInteger(r.pages) && r.pages >= 0 ? r.pages : 0,
+  };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -1775,6 +1788,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
     exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>
       (await raw("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`, undefined, { ymyl, plan_sha: planSha })).blob(),
+    getClientTopicsInput: async (clientId: string) =>
+      normalizeTopicsInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/topics-input`)),
+    exportClientTopicsInput: async (clientId: string, briefSha: string) =>
+      (await raw("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/topics-input`, undefined, { brief_sha: briefSha })).blob(),
     getClientBriefPublic: async (clientId: string) =>
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>

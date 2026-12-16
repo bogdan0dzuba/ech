@@ -1,6 +1,8 @@
 """Стратегия продвижения в админке (Issue #452, docs/STRATEGY.md): набор тем сайта клиента, потолок статей в месяц и
-решение человека по темам «нужна проверка» (Issue #624). Раздел «clients». Журнал платформы: strategy.topics_import,
-strategy.month, strategy.topic_review, strategy.topic_unreview; только id, число тем, хеш и решение, без текста тем.
+решение человека по темам «нужна проверка» (Issue #624), вход треда набора тем (Issue #516) и вход генерации (#514).
+Раздел «clients». Журнал платформы: strategy.topics_import, strategy.month, strategy.topic_review,
+strategy.topic_unreview, strategy.topics_input_export, strategy.generation_export; только id, число тем, хеш и решение,
+без текста тем.
 Популярные запросы Яндекс Вебмастера клиента (Issue #679) там же, только чтение (GET webmaster-queries).
 
 Набор тем загружает только админ: клиент не может положить в свой план непроверенный текст. Набор проверяется целиком
@@ -21,6 +23,7 @@ from echo_api import generation_input as gen
 from echo_api import site_baseline as sb
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
+from echo_api import topics_input as tin
 from echo_api import webmaster_queries as wq
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
@@ -205,3 +208,42 @@ def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends
                        **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
     return Response(data, media_type="application/zip", headers={
         **NO_STORE, "Content-Disposition": 'attachment; filename="content-%s.zip"' % client.slug})
+
+
+class TopicsInputIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brief_sha: StrictStr  # полный sha256 облачного брифа из просмотра: другой бриф не выгружается (409 brief_stale)
+
+
+@router.get("/{client_id}/topics-input")
+def topics_input_preview(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Что войдет во вход треда набора тем (Issue #516): состояние облачного брифа, число своих страниц, причина отказа.
+    Только чтение, журнал не пишется."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    return _reply(tin.preview(db, db.get(Client, cid)))
+
+
+@router.post("/{client_id}/topics-input")
+def topics_input_export(client_id: str, body: TopicsInputIn, admin: Admin = Depends(require_super_fresh),
+                        db: Session = Depends(get_db)):
+    """Архив `content/<slug>/` для треда набора тем: brief-public.md и site-pages.tsv. Только владелец (super_admin) со
+    свежим входом, как `brief-public/export` и `generation-input`: облачный бриф уходит за пределы России (решение 87),
+    выгрузка пишется в журнал копий брифа. Отказ: {"error": код, "message": причина по-русски}."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    client = db.get(Client, cid)
+    try:
+        data, summary = tin.export(db, client, admin.user, body.brief_sha)
+        access.audit(db, admin.user, "brief.export", cid, sha=summary["brief_sha"], recipient=tin.RECIPIENT,
+                     schema=brief_mod.EXPORT_SCHEMA_VERSION)
+        access.audit(db, admin.user, "strategy.topics_input_export", cid, pages=summary["pages"])
+        db.commit()
+    except tin.TopicsInputError as exc:
+        db.rollback()
+        return _reply({"error": exc.code, "message": exc.message,
+                       **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
+    return Response(data, media_type="application/zip", headers={
+        **NO_STORE, "Content-Disposition": 'attachment; filename="topics-input-%s.zip"' % client.slug})

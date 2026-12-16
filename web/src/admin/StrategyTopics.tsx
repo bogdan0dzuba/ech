@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AdminStrategyTopics, type GenerationInputPreview } from "../api/types";
+import { ApiRequestError, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
 import { saveBlob } from "./ledger";
@@ -60,6 +60,20 @@ export function generationErrorText(e: unknown): string {
   return strategyTopicsErrorText(e);
 }
 
+/** Отказы выгрузки входа набора тем (Issue #516), где текст отличается от выгрузки для генерации. */
+const INPUT_CODES: Record<string, string> = {
+  no_site: "У клиента не сохранен сайт: набор тем не для чего готовить.",
+  public_client: "Для собственного клиента Echo AI вход пока не выгружается: его папка в публичном репозитории, списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
+  slug_random: "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его в списке клиентов (папка клиента это slug).",
+  brief_stale: "Облачный бриф изменился после просмотра: откройте выгрузку заново.",
+  super_admin_only: "Выгружать вход может только владелец платформы: в архиве облачный бриф.",
+};
+
+export function topicsInputErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && INPUT_CODES[e.code]) return INPUT_CODES[e.code];
+  return generationErrorText(e);
+}
+
 export function strategyTopicsErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && CODES[e.code]) {
     const where = [e.data.index !== undefined ? `тема ${e.data.index + 1}` : "", e.data.field ? `поле ${e.data.field}` : ""].filter(Boolean).join(", ");
@@ -81,6 +95,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const [gen, setGen] = useState<GenerationInputPreview | null>(null);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [ymyl, setYmyl] = useState<Record<string, string>>({});
+  const [input, setInput] = useState<TopicsInputPreview | null>(null);
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить набор тем" hint={strategyTopicsErrorText(q.error)} onRetry={q.retry} />;
@@ -148,6 +163,41 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       if (e instanceof ApiRequestError && (e.code === "stale" || e.code === "brief_stale")) {
         setYmyl({});
         void openGeneration();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openTopicsInput() {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      setInput(await api.getClientTopicsInput(clientId));
+    } catch (e) {
+      setError(topicsInputErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadTopicsInput() {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      saveBlob(await api.exportClientTopicsInput(clientId, input?.brief.full_sha ?? ""), `topics-input-${input?.slug ?? "client"}.zip`);
+      setDone("Архив скачан. Передайте его треду набора тем (docs/CONTENT-GENERATION.md, раздел 2б); его JSON загрузите в поле ниже.");
+    } catch (e) {
+      setError(topicsInputErrorText(e));
+      // бриф сменился после просмотра: старый brief_sha повторно не примут, просмотр читается заново (текст ошибки остается)
+      if (e instanceof ApiRequestError && e.code === "brief_stale") {
+        try {
+          setInput(await api.getClientTopicsInput(clientId));
+        } catch {
+          setInput(null);
+        }
       }
     } finally {
       setBusy(false);
@@ -275,6 +325,21 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {done && <p className="small">{done}</p>}
+      {input && (
+        <div className="stack" data-testid="topics-input">
+          <h3>Вход для набора тем: {input.slug}</h3>
+          {input.blocked && <Banner kind="warn">{input.blocked.message}</Banner>}
+          <p className="small">
+            В архиве: brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий) и site-pages.tsv ({input.pages} страниц
+            {input.pages === 0 ? ": списка страниц нет, сначала запустите план оптимизации, иначе темы получат «нужна проверка»" : ""}). Запросов Search Console и Яндекса в архиве нет.
+          </p>
+          <div className="row">
+            <button className="btn primary sm" disabled={busy || input.blocked !== null} onClick={() => void downloadTopicsInput()}>
+              Скачать вход
+            </button>
+          </div>
+        </div>
+      )}
       {gen && (
         <div className="stack" data-testid="generation-input">
           <h3>Вход генерации статей: {gen.slug}</h3>
@@ -332,6 +397,9 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       <div className="row">
         <button className="btn primary sm" disabled={busy || !text.trim()} onClick={upload}>
           Загрузить набор
+        </button>
+        <button className="btn sm" disabled={busy} onClick={() => void openTopicsInput()}>
+          Выгрузить вход для набора тем
         </button>
         <button className="btn sm" disabled={busy} onClick={() => void openGeneration()}>
           Выгрузить для генерации

@@ -468,8 +468,10 @@ def test_release_rules(db):
     db.rollback()
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=2))
     rg.hold(db, clock() + timedelta(minutes=5), window_from=clock() - timedelta(hours=5))
+    rg.hold(db, clock() + timedelta(minutes=6), window_from=clock() - timedelta(hours=1))
     g = guard(db)
-    assert g.window_from == clock() - timedelta(hours=5) and g.hold_since == clock(), "окно только расширяется"
+    assert g.window_from == clock() - timedelta(hours=5), "окно только расширяется"
+    assert g.hold_since == clock() + timedelta(minutes=6), "начало запрета переносится на новое включение (С3)"
     assert cli.main(["restore-hold", "--since", "вчера"]) == 2
 
 
@@ -763,4 +765,95 @@ def test_release_records_this_db_so_manual_hold_does_not_repeat(db):
     clock.advance(minutes=40)
     report = publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
     assert "restore_hold" not in report.counts and guard(db).hold_since is None, "второго запрета нет"
+
+
+# ---------- приемка «сломай» PR 697, С3: копия, снятая во время действующего запрета ----------
+
+COPY_TABLES = ("article", "article_variant", "publication", "publisher_guard", "content_import_mark")
+
+
+def _copy(db) -> dict:
+    return {t: [dict(r) for r in db.execute(text("SELECT * FROM %s" % t)).mappings()] for t in COPY_TABLES}
+
+
+def _restore_copy(db, snap: dict) -> None:
+    """Восстановление копии в новую базу: строки как в копии, опознание чужое (copy-of-another-db)."""
+    for t in reversed(COPY_TABLES):
+        db.execute(text("DELETE FROM %s" % t))
+    for t in COPY_TABLES:
+        for row in snap[t]:
+            cols = ", ".join(row)
+            db.execute(text("INSERT INTO %s (%s) VALUES (%s)" % (t, cols, ", ".join(":" + k for k in row))), row)
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'copy-of-another-db:1'"))
+    db.commit()
+
+
+def _copy_taken_during_hold(db):
+    """Запрет, импорт после него, копия (в ней запрет и отметки импорта), снятие; статья после копии вышла;
+    база потеряна и восстановлена из этой копии."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=3))
+    run = lambda: publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()  # noqa: E731
+    run()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    db.commit()
+    clock.advance(minutes=10)
+    imported(db, clock())
+    snap = _copy(db)
+    clock.advance(minutes=10)
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    aid = new_article(db, cid, slug="posle-kopii")
+    clock.advance(minutes=5)
+    run()
+    assert pub(db, aid).status == "published" and plat.count() == 1
+    _restore_copy(db, snap)
+    clock.advance(hours=2)
+    plat.similar = True  # WordPress: пост со slug статьи есть, ключ другой
+    return cid, plat, clock, run
+
+
+def _reimport_then_release(db, cid, plat, clock, run):
+    clock.advance(minutes=5)
+    aid = new_article(db, cid, slug="posle-kopii")  # доставка импортирует статью заново: новый id и ключ
+    assert pub(db, aid).restore_check, "строка помечена: импорт идет во время нового запрета"
+    imported(db, clock())
+    clock.advance(minutes=5)
+    run()
+    assert pub(db, aid).status == "unknown" and pub(db, aid).needs_human
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    clock.advance(minutes=5)
+    run()
+    assert plat.count() == 1 and plat.calls == 1, "второго поста нет"
+
+
+def test_c3_copy_during_hold_release_before_first_run_is_refused(db):
+    """Таймер выключен (как сейчас на сервере): человек снимает запрет из копии раньше первого запуска публикатора.
+    Снятие отказывает (база не опознана); ручной restore-hold переносит начало запрета и требует нового импорта."""
+    cid, plat, clock, run = _copy_taken_during_hold(db)
+    with pytest.raises(rg.GuardError, match="восстановлена или перенесена"):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.rollback()
+    assert rg.publish_block(db) == "restore_hold"
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+    db.commit()
+    g = guard(db)
+    assert g.hold_since == clock() and g.db_identity == rg.db_identity(db)
+    assert rg.missing_imports(db, g.hold_since) == ["release", "ext"], "импорт из копии не засчитан"
+    with pytest.raises(rg.GuardError, match="импорт"):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.rollback()
+    _reimport_then_release(db, cid, plat, clock, run)
+
+
+def test_c3_copy_during_hold_publisher_runs_first(db):
+    """Публикатор запустился первым: чужое опознание переносит начало запрета, импорт из копии не засчитан."""
+    cid, plat, clock, run = _copy_taken_during_hold(db)
+    run()
+    g = guard(db)
+    assert g.hold_since == clock() and g.hold_reason == "db_identity_changed"
+    assert rg.missing_imports(db, g.hold_since) == ["release", "ext"]
+    _reimport_then_release(db, cid, plat, clock, run)
 

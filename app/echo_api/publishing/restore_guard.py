@@ -20,8 +20,10 @@
    импортирована и выйти после копии, а затем пропасть вместе с базой; повторный импорт дал бы ей новый ключ.
 4. Снять запрет может только человек (`release`, админка, суперадмин со свежим входом), после проверки по
    docs/BACKUP.md: посты на площадках за окно, отзывы доступа, паузы и удаления за окно. Пометки строк снятие запрета
-   не снимает: непроверенная строка по-прежнему не уходит. Снятие записывает опознание текущей базы и время снятия
-   как последний запуск: человек подтвердил эту базу (иначе ручной запрет в восстановленной базе давал второй запрет).
+   не снимает: непроверенная строка по-прежнему не уходит. Снятие отказывает в неопознанной базе (опознание не
+   совпадает: восстановлена из копии, снятой во время запрета) и записывает время снятия как последний запуск.
+   Ручной запрет (`hold`) записывает опознание текущей базы и время запуска (отсчет п. 6). Любое новое включение запрета (публикатор, человек)
+   переносит его начало на сейчас, даже если запрет уже действовал: импорт из копии не засчитывается.
 5. Повторный импорт до снятия (Issue #622, A5-02, решение 155 предв.). Статья, импортированная после копии и
    потерянная вместе с базой, при новом импорте получает новый id и новый ключ маркера: сверка окна ее пост не найдет.
    Пока запрет действует, новая строка помечается (п. 3), и сверка отдает ее человеку (WordPress видит занятый slug);
@@ -133,10 +135,11 @@ def _mark(db: Session, now: datetime, reason: str) -> int:
 
 
 def _enter(db: Session, g: PublisherGuard, now: datetime, reason: str, window_from: datetime) -> int:
-    if g.hold_since is None:
-        g.hold_since, g.hold_reason, g.window_from = now, reason, window_from
-    else:  # второй повод при действующем запрете: окно только расширяется
-        g.window_from = min(g.window_from or window_from, window_from)
+    # Начало запрета всегда переносится на сейчас, даже если запрет уже действует: запрет и отметки импорта могли
+    # прийти из копии, снятой во время прежнего запрета, и импорт «после включения» из копии засчитался бы
+    # (приемка «сломай» PR 697, С3). Окно только расширяется.
+    g.window_from = window_from if g.hold_since is None else min(g.window_from or window_from, window_from)
+    g.hold_since, g.hold_reason = now, reason
     g.alert_pending = True
     g.released_at, g.released_by, g.release_note = None, None, ""
     g.updated_at = now
@@ -167,7 +170,8 @@ def check(db: Session, now: datetime, *, run_gap: timedelta | None = RUN_GAP) ->
 
 
 def hold(db: Session, now: datetime, *, window_from: datetime) -> int:
-    """Ручное включение запрета (CLI `restore-hold`, админка). Возвращает число помеченных строк."""
+    """Ручное включение запрета (CLI `restore-hold`, админка). Возвращает число помеченных строк. Записывает
+    опознание текущей базы: человек сказал, что эта база восстановлена, и снятие дальше идет в ней (С1, С3)."""
     if window_from.tzinfo is None:
         raise GuardError("время начала окна: с часовым поясом")
     if window_from > now:
@@ -179,6 +183,9 @@ def hold(db: Session, now: datetime, *, window_from: datetime) -> int:
                    .on_conflict_do_nothing())
         g = _row(db, lock=True)
     marked = _enter(db, g, now, "manual", window_from)
+    # отсчет разрыва (п. 6) от ручного запрета: иначе первый запуск публикатора после restore-hold в базе со старым
+    # last_run_at перенес бы начало запрета еще раз, и импорт между ними не засчитался бы
+    g.db_identity, g.last_run_at = db_identity(db), now
     db.flush()
     return marked
 
@@ -241,6 +248,11 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
     g = _row(db, lock=True)
     if g is None or g.hold_since is None:
         return False
+    if g.db_identity != db_identity(db):
+        # база не та, где включен запрет: восстановлена из копии, снятой во время запрета (С3). Запрет и отметки
+        # импорта в ней из копии; сначала опознать базу заново (запуск публикатора или restore-hold), затем импорт
+        raise GuardError("база восстановлена или перенесена после включения запрета: сначала включите запрет заново "
+                         "(restore-hold или запуск публикатора), затем полный импорт (docs/BACKUP.md)")
     missing = missing_imports(db, g.hold_since, without_ext=without_ext)
     if missing:
         names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
@@ -250,10 +262,7 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
                          + hint + " (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
-    # человек подтвердил эту базу и это время: опознание и отсчет разрыва от снятия (приемка «сломай» PR 697, С1).
-    # Иначе после ручного запрета в восстановленной базе при выключенном таймере выгрузка блогов оставалась бы
-    # закрытой (чужое опознание), а первый запуск публикатора включил бы второй запрет с новым кругом импорта.
-    g.db_identity = db_identity(db)
+    # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)
     g.last_run_at = now
     g.updated_at = now
     db.flush()

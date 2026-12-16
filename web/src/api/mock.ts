@@ -1027,7 +1027,7 @@ function aiDemoResults(scenario: MockScenario): AiResults {
     ...AI_BRANDED.map((text, i) => ({ key: aiKey("b", i), kind: "branded" as const, text, i, branded: true })),
   ];
   if (scenario === "empty") {
-    return { panel_version: 1, next_planned: "2027-01-01", systems: [], questions: questions.map(({ key, kind, text }) => ({ key, kind, text, answers: [] })) };
+    return { panel_version: 1, next_planned: null, systems: [], questions: questions.map(({ key, kind, text }) => ({ key, kind, text, answers: [] })) };
   }
   const systems = ["alice", "perplexity"];
   return {
@@ -1037,14 +1037,14 @@ function aiDemoResults(scenario: MockScenario): AiResults {
       {
         system: "alice", kind: "search", model: "demo-model", model_version: null, region_applied: "Москва",
         history: [
-          { planned_for: "2026-12-16", status: "done", panel_version: 1, conclusion: true, mention_share: 0.43, link_share: 0.14, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 3 }, series_break: false },
-          { planned_for: "2026-12-01", status: "done", panel_version: 1, conclusion: true, mention_share: 0.36, link_share: 0.07, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 2 }, series_break: false },
+          { planned_for: "2026-12-16", measured_on: "2026-12-16", status: "done", panel_version: 1, conclusion: true, mention_share: 0.43, link_share: 0.14, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 3 }, series_break: false },
+          { planned_for: "2026-12-01", measured_on: "2026-12-01", status: "done", panel_version: 1, conclusion: true, mention_share: 0.36, link_share: 0.07, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 2 }, series_break: false },
         ],
       },
       {
         system: "perplexity", kind: "search", model: "demo-model", model_version: null, region_applied: null,
         history: [
-          { planned_for: "2026-12-16", status: "done", panel_version: 1, conclusion: false, mention_share: null, link_share: null, note: "small_sample", general_total: 15, general_answered: 9, branded: { total: 5, answered: 5, linked: 1 }, series_break: false },
+          { planned_for: "2026-12-16", measured_on: "2026-12-16", status: "done", panel_version: 1, conclusion: false, mention_share: null, link_share: null, note: "small_sample", general_total: 15, general_answered: 9, branded: { total: 5, answered: 5, linked: 1 }, series_break: false },
         ],
       },
     ],
@@ -1065,6 +1065,7 @@ function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
       return {
         ...a,
         planned_for: "2026-12-16",
+        measured_on: "2026-12-16",
         model: "demo-model",
         text: has ? `Демо-ответ системы ${a.system}. ${a.mentioned ? "Среди компаний, которые этим занимаются, называют ВентПром (ventprom.example). " : "Называют несколько компаний и общие советы. "}Это пример, а не настоящий замер.` : null,
         purged: false,

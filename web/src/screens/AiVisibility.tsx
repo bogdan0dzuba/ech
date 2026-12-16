@@ -69,7 +69,7 @@ function ProbeResults() {
     <>
       {data.systems.length === 0 ? (
         <p className="small muted">
-          Замеров еще не было. {data.next_planned ? `Первый: ${fmtDate(data.next_planned)}.` : "Дату первого замера покажем здесь, когда назначим."}
+          Замеров еще не было. {data.next_planned ? `Первый: около ${fmtDate(data.next_planned)}.` : "Результаты появятся здесь после первого замера."}
         </p>
       ) : (
         <>
@@ -79,7 +79,7 @@ function ProbeResults() {
               <SystemCard key={`${s.system}-${s.kind}`} s={s} current={data.panel_version} />
             ))}
           </div>
-          {data.next_planned && <p className="small muted">Следующий замер: {fmtDate(data.next_planned)}.</p>}
+          {data.next_planned && <p className="small muted">Следующий замер: около {fmtDate(data.next_planned)}.</p>}
         </>
       )}
       <QuestionList title="Вопросы о вашей нише" questions={general} />
@@ -99,7 +99,7 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
     <article className="card stack" aria-labelledby={id} data-system={s.system}>
       <h3 id={id}>{systemTitle(s)}</h3>
       <p className="small muted">
-        Замер {fmtDate(last.planned_for)}
+        Замер {fmtDate(last.measured_on)}
         {model ? `, ${model}` : ""}
         {region ? `, регион ${region}` : ""}.
       </p>
@@ -137,7 +137,7 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
               {rest.map((h, i) => (
                 <tr key={`${h.planned_for}-${h.panel_version}-${i}`}>
                   <td>
-                    {fmtDate(h.planned_for)}
+                    {fmtDate(h.measured_on)}
                     {other[i + 1] ? <span className="muted"> (другие вопросы)</span> : null}
                   </td>
                   <td className="r">{pct(h.mention_share)}</td>
@@ -196,7 +196,7 @@ function Answers({ qkey }: { qkey: string }) {
       {res.data.answers.map((a) => (
         <div key={`${a.system}-${a.kind}`} className="stack" data-answer={a.system}>
           <p className="small muted">
-            {systemTitle(a)}, {fmtDate(a.planned_for)}
+            {systemTitle(a)}, {fmtDate(a.measured_on)}
           </p>
           {a.text ? (
             <p style={{ whiteSpace: "pre-wrap" }}>{a.text}</p>

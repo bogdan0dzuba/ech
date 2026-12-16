@@ -50,7 +50,7 @@ describe("Нейросети: экран", () => {
     const pp = screen.getByRole("article", { name: "Perplexity" });
     expect(within(pp).getAllByText("вывода нет")).toHaveLength(2);
     expect(within(pp).getByText(/Ответов 9 из 15/)).toBeTruthy();
-    expect(screen.getByText(/Следующий замер: 01\.01\.2027/)).toBeTruthy();
+    expect(screen.getByText(/Следующий замер: около 01\.01\.2027/)).toBeTruthy();
   });
 
   it("вопрос раскрывается и показывает ответ целиком и источники ссылками", async () => {
@@ -78,9 +78,9 @@ describe("Нейросети: экран", () => {
     expect(screen.queryByText("0%")).toBeNull();
   });
 
-  it("замеров еще не было: дата первого и список вопросов без значков", async () => {
+  it("замеров еще не было: даты не обещаем, список вопросов без значков", async () => {
     setup("empty");
-    expect(await screen.findByText(/Замеров еще не было\. Первый: 01\.01\.2027\./)).toBeTruthy();
+    expect(await screen.findByText("Замеров еще не было. Результаты появятся здесь после первого замера.")).toBeTruthy();
     expect(screen.getByText("Вопросы о вашей нише")).toBeTruthy();
     expect(screen.queryByText(/упоминает/)).toBeNull();
   });
@@ -92,8 +92,8 @@ describe("Нейросети: экран", () => {
       next_planned: null,
       questions: [],
       systems: [{ system: "neuro_x", kind: "model", model: null, model_version: null, region_applied: null, history: [
-        { ...row, planned_for: "2026-12-16", panel_version: 2, mention_share: 0.6, link_share: 0.1, series_break: true },
-        { ...row, planned_for: "2026-12-01", panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+        { ...row, planned_for: "2026-12-16", measured_on: "2026-12-16", panel_version: 2, mention_share: 0.6, link_share: 0.1, series_break: true },
+        { ...row, planned_for: "2026-12-01", measured_on: "2026-12-01", panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
       ] }],
     }));
     const card = await screen.findByRole("article", { name: "neuro_x без поиска" });
@@ -109,7 +109,7 @@ describe("Нейросети: экран", () => {
       next_planned: null,
       questions: [],
       systems: [{ system: "alice", kind: "search", model: "m-1", model_version: null, region_applied: "ru-RU", history: [
-        { planned_for: "2026-12-01", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+        { planned_for: "2026-12-01", measured_on: "2026-12-01", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
       ] }],
     }));
     const card = await screen.findByRole("article", { name: "Алиса AI" });
@@ -117,9 +117,18 @@ describe("Нейросети: экран", () => {
     expect(within(card).queryByText(/ru-RU/)).toBeNull();
   });
 
-  it("замеров нет и даты нет: обещаем показать дату, не выдумываем ее", async () => {
-    setup("connected", withResults({ panel_version: 1, next_planned: null, questions: [], systems: [] }));
-    expect(await screen.findByText("Замеров еще не было. Дату первого замера покажем здесь, когда назначим.")).toBeTruthy();
+  it("дата замера по фактическому окончанию, а не по плану", async () => {
+    setup("connected", withResults({
+      panel_version: 1,
+      next_planned: null,
+      questions: [],
+      systems: [{ system: "alice", kind: "search", model: null, model_version: null, region_applied: null, history: [
+        { planned_for: "2026-12-07", measured_on: "2026-12-28", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+      ] }],
+    }));
+    const card = await screen.findByRole("article", { name: "Алиса AI" });
+    expect(within(card).getByText(/Замер 28\.12\.2026/)).toBeTruthy();
+    expect(within(card).queryByText(/07\.12\.2026/)).toBeNull();
   });
 
   it("режим поддержки: замеры не запрашиваются", async () => {

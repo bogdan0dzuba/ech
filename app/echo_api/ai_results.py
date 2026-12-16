@@ -5,23 +5,27 @@ docs/AI-VISIBILITY.md, 3.7; решение 159 предв.).
 - только замеры `live`: поддельные (`fake`) замеры проверок клиенту не показываются никогда;
 - по каждой системе и виду (`search` или `model`) последние закрытые замеры (`done`, `limit`, `failed`) с показателями
   `ai_probe_store.summary` (доля считается только по полным ответам, вывода нет при малой выборке или лимите);
-- ближайшую плановую дату замера, если она есть;
+- дату замера по фактическому окончанию (`measured_on`) и около какой даты следующий, только пока расписание работает;
 - по вопросам утвержденной панели: признаки ответа последнего замера каждой системы, а текст ответа и источники
   отдельным запросом по одному вопросу (текст до 100 000 знаков, весь замер одним ответом был бы тяжелым).
 
 Что клиент не видит: суммы расходов, попытки, токены, варианты названия, конкурентов и найденные конкуренты в ответе
 (это настройки панели админа), черновик панели. Режим «поддержка» маршрут не читает (`support.ALLOWED_GET`).
 """
+from datetime import date, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import ai_panel_service as svc
+from echo_api import ai_probe_runner as runner
 from echo_api import ai_probe_store as st
 from echo_api.ai_panel import PanelError
 from echo_api.models import AiPanel, AiProbeAnswer, AiProbeRun
 
 CLOSED = ("done", "limit", "failed")
 HISTORY = 12  # замеров одной системы в ответе: два в месяц, полгода
+ACTIVE_DAYS = 45  # расписание считается работающим, если последний live-замер закрыт не раньше (два слота в месяц)
 SUMMARY_KEYS = ("planned_for", "status", "panel_version", "conclusion", "mention_share", "link_share", "note",
                 "general_total", "general_answered", "branded", "series_break")
 
@@ -34,6 +38,27 @@ def _runs(db: Session, client_id) -> list[AiProbeRun]:
         AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED))
         .order_by(AiProbeRun.system, AiProbeRun.kind, AiProbeRun.planned_for, AiPanel.version,
                   AiProbeRun.finished_at.asc().nulls_first(), AiProbeRun.created_at, AiProbeRun.id)))
+
+
+def measured_on(run: AiProbeRun) -> str:
+    """Дата замера для клиента: день фактического окончания по Москве. Планировщик создает замеры и задним числом
+    (все наступившие слоты месяца после переутверждения панели или простоя службы), поэтому плановая дата не равна
+    дню, когда получены ответы (приемка PR 713, Н1). Без окончания: плановая дата."""
+    return (st.moscow_day(run.finished_at) if run.finished_at else run.planned_for).isoformat()
+
+
+def _next_slot(client_id, last: AiProbeRun | None, today: date) -> str | None:
+    """Около какой даты следующий замер: ближайшая плановая дата расписания (`ai_probe_runner.slot_dates`) после
+    сегодня, только если расписание видно работающим (последний live-замер закрыт за ACTIVE_DAYS). Иначе None: дату,
+    которую никто не выполнит (служба выключена, #662), не обещаем."""
+    if last is None or last.finished_at is None:
+        return None
+    if st.moscow_day(last.finished_at) < today - timedelta(days=ACTIVE_DAYS):
+        return None
+    month = today.replace(day=1)
+    following = (month + timedelta(days=32)).replace(day=1)
+    dates = [d for d in runner.slot_dates(month, client_id) + runner.slot_dates(following, client_id) if d > today]
+    return min(dates).isoformat() if dates else None
 
 
 def _latest(db: Session, client_id) -> dict:
@@ -62,16 +87,13 @@ def _linked(a: AiProbeAnswer):
 def results(db: Session, client_id) -> dict:
     """Ответ GET /api/ai-panel/results. Нет утвержденной панели: `panel_version` пусто, систем и вопросов нет."""
     panel = svc.approved(db, client_id)
-    nxt = None
-    if panel is not None:  # только будущие даты текущей панели: застрявший план прошлой даты не обещаем
-        nxt = db.scalar(select(AiProbeRun.planned_for).where(
-            AiProbeRun.client_id == client_id, AiProbeRun.panel_id == panel.id, AiProbeRun.mode == "live",
-            AiProbeRun.status == "planned", AiProbeRun.planned_for >= st.moscow_day())
-            .order_by(AiProbeRun.planned_for).limit(1))
+    runs = _runs(db, client_id)
+    last_done = max((r for r in runs if r.finished_at), key=lambda r: r.finished_at, default=None)
     out = {"panel_version": panel.version if panel else None,
-           "next_planned": nxt.isoformat() if nxt else None, "systems": [], "questions": []}
+           "next_planned": _next_slot(client_id, last_done, st.moscow_day()) if panel else None,
+           "systems": [], "questions": []}
     groups: dict = {}
-    for run in _runs(db, client_id):
+    for run in runs:
         groups.setdefault((run.system, run.kind), []).append(run)
     for (system, kind), runs in groups.items():
         history, prev = [], None
@@ -79,7 +101,7 @@ def results(db: Session, client_id) -> dict:
             row = st.summary(db, run)
             row["series_break"] = prev is not None and prev != row["panel_version"]
             prev = row["panel_version"]
-            history.append({k: row.get(k) for k in SUMMARY_KEYS})
+            history.append({**{k: row.get(k) for k in SUMMARY_KEYS}, "measured_on": measured_on(run)})
         last = runs[-1]
         # маршрут (напрямую или шлюз) это наша настройка доступа: клиенту не отдается
         out["systems"].append({"system": system, "kind": kind, "model": last.model,
@@ -121,6 +143,7 @@ def answers_of(db: Session, client_id, key: str) -> dict:
         if a is None:
             continue
         items.append({"system": run.system, "kind": run.kind, "planned_for": run.planned_for.isoformat(),
+                      "measured_on": measured_on(run),
                       "model": run.model, "status": a.status, "mentioned": _mentioned(a), "linked": _linked(a),
                       "text": a.text if a.text_purged_at is None else None,
                       "purged": a.text_purged_at is not None,

@@ -1549,6 +1549,8 @@ export interface SiteHealth {
 export type AiRunNote = "small_sample" | "not_done" | "limit";
 export interface AiRunRow {
   planned_for: string;
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  measured_on: string;
   status: "done" | "limit" | "failed";
   panel_version: number;
   conclusion: boolean;
@@ -1587,6 +1589,7 @@ export interface AiQuestionRow {
 export interface AiResults {
   /** null = список вопросов еще не утвержден. */
   panel_version: number | null;
+  /** Около какой даты следующий замер; null, пока расписание не работает (дату не обещаем). */
   next_planned: string | null;
   systems: AiSystemRow[];
   questions: AiQuestionRow[];
@@ -1594,6 +1597,7 @@ export interface AiResults {
 /** GET /api/ai-panel/results/{key}: ответы последнего замера каждой системы на один вопрос. */
 export interface AiAnswer extends AiAnswerFlags {
   planned_for: string;
+  measured_on: string;
   model: string | null;
   /** null: ответа нет или текст удален по сроку хранения (purged). */
   text: string | null;

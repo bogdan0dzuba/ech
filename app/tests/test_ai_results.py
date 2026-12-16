@@ -9,6 +9,7 @@ from test_ai_panel_api import admin_url, setup
 from test_strategy_api import sign_boss
 
 from echo_api import ai_panel_service as svc
+from echo_api import ai_probe_runner as runner
 from echo_api import ai_probe_store as st
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -67,7 +68,7 @@ def test_fake_runs_never_reach_the_client_and_the_next_planned_date_is_shown(web
     db.commit()
     body = web.get("/api/ai-panel/results").json()
     assert body["panel_version"] == 1 and body["systems"] == []  # поддельный и плановые замеры не показываются
-    assert body["next_planned"] == (today + timedelta(days=15)).isoformat()  # прошедшая дата не обещается
+    assert body["next_planned"] is None  # ни одного live-замера: расписание не работает, дату не обещаем
     assert len(body["questions"]) == 20 and all(q["answers"] == [] for q in body["questions"])
     one = web.get("/api/ai-panel/results/g01").json()
     assert one["answers"] == [] and one["text"]
@@ -188,4 +189,26 @@ def test_next_planned_ignores_plans_of_a_replaced_panel(web, db, gw, monkeypatch
     db.commit()
     b.post(admin_url(cid) + "/draft", headers=H)
     assert b.post(admin_url(cid) + "/draft/approve", headers=H).status_code == 200
+    assert web.get("/api/ai-panel/results").json()["next_planned"] is None
+
+
+def test_date_shown_is_when_the_run_finished_and_next_date_only_while_the_schedule_runs(web, db, gw, monkeypatch):
+    """Приемка PR 713, Н1 и Н2: замер, созданный задним числом на 01.12 и выполненный сегодня, показывается сегодняшней
+    датой; следующая дата берется из расписания, только пока последний замер закрыт недавно."""
+    cid, _ = approve(web, db, gw, monkeypatch)
+    run = measured(db, cid, planned=DAY, ok=15, mentioned=3)
+    today = st.moscow_day()
+    body = web.get("/api/ai-panel/results").json()
+    h = body["systems"][0]["history"][0]
+    assert h["planned_for"] == "2026-12-01" and h["measured_on"] == st.moscow_day(run.finished_at).isoformat()
+    month = today.replace(day=1)
+    following = (month + timedelta(days=32)).replace(day=1)
+    expected = min(d for d in runner.slot_dates(month, cid) + runner.slot_dates(following, cid) if d > today)
+    assert body["next_planned"] == expected.isoformat()
+    (ans,) = web.get("/api/ai-panel/results/" + keys(db, cid)[0]).json()["answers"]
+    assert ans["measured_on"] == h["measured_on"]
+    # последний замер давно: служба стоит, дату не обещаем
+    db.execute(text("UPDATE ai_probe_run SET finished_at = finished_at - interval '60 days' WHERE id = :id"),
+               {"id": run.id})
+    db.commit()
     assert web.get("/api/ai-panel/results").json()["next_planned"] is None

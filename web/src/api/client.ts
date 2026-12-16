@@ -1190,6 +1190,7 @@ export function normalizeAiResults(raw: unknown): AiResults {
             const conclusion = h.conclusion === true && share(h.mention_share) !== null && share(h.link_share) !== null;
             return {
               planned_for: str(h.planned_for),
+              measured_on: str(h.measured_on, str(h.planned_for)),
               status: (h.status === "limit" || h.status === "failed" ? h.status : "done") as AiRunRow["status"],
               panel_version: intOr0(h.panel_version),
               conclusion,
@@ -1223,6 +1224,7 @@ export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
         return {
           ...f,
           planned_for: str(a.planned_for),
+          measured_on: str(a.measured_on, str(a.planned_for)),
           model: strOrNull(a.model),
           text: has ? strOrNull(a.text) : null,
           purged: a.purged === true,

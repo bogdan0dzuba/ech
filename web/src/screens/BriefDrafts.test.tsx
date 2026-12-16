@@ -155,6 +155,60 @@ describe("анкета: несохраненные правки (Issue #694)", (
     await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")?.tone).toEqual({ base: "Было", value: "Мое" }));
   });
 
+  it("после сохранения на экране то, что сохранил сервер: нет ложных «несохраненных правок» (Н1, P1)", async () => {
+    // сервер, как brief.clean, убирает невидимые знаки (мягкий перенос)
+    const saveBrief = vi.fn().mockImplementation(async (p: BriefData) => ({ data: { tone: (p.tone ?? "").replace(/\u00ad/g, "") }, updated_at: "2026-12-16T10:00:00Z" }));
+    const first = open({}, { saveBrief });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Спо\u00adкойно" } });
+    fireEvent.click(section("Тон и правила").querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect((screen.getByLabelText("Тон текстов") as HTMLTextAreaElement).value).toBe("Спокойно"));
+    expect(screen.queryByText("Есть несохраненные правки")).toBeNull();
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")).toBeNull());
+    const before = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(false);
+    first.unmount();
+  });
+
+  it("ввод во время сохранения с нормализацией сервера: правка от сохраненного, без ложного «сохранили в другом месте» (Н1, P2)", async () => {
+    let answer: (b: unknown) => void = () => {};
+    const saveBrief = vi.fn().mockImplementation(() => new Promise((r) => (answer = r)));
+    open({}, { saveBrief });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "\u00adА" } });
+    fireEvent.click(section("Тон и правила").querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect(saveBrief).toHaveBeenCalled());
+    fireEvent.change(await field("Тон текстов"), { target: { value: "А и Б" } });
+    answer({ data: { tone: "А" }, updated_at: "2026-12-16T10:00:00Z" });
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")?.tone.base).toBe("А"));
+    expect((await field("Тон текстов")).value).toBe("А и Б");
+    expect(screen.queryByText(/сохранили в другом месте/)).toBeNull();
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")).toEqual({ tone: { base: "А", value: "А и Б" } }));
+  });
+
+  it("чужое сохранение нетронутого поля: поле показывает чужое, правкой не считается, во вкладку не пишется (Н2)", async () => {
+    const saveBrief = vi.fn().mockResolvedValue({ data: { tone: "Чужое", topic: "Котлы" }, updated_at: "2026-12-16T10:00:00Z" });
+    open({ tone: "Было" }, { saveBrief });
+    fireEvent.change(await field("Тематика"), { target: { value: "Котлы" } });
+    fireEvent.click(section("Опыт и источники").querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect(saveBrief).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByLabelText("Тон текстов") as HTMLTextAreaElement).value).toBe("Чужое"));
+    expect(screen.queryByText("Есть несохраненные правки")).toBeNull();
+    expect(screen.queryByText(/Вернули правки/)).toBeNull();
+    expect(loadSectionDraft("u1|c1", "rules")).toBeNull();
+  });
+
+  it("поле вернули к сохраненному: правка снята, при новом открытии плашки нет (Ж2)", async () => {
+    const first = open({ tone: "Было" });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Иначе" } });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Было" } });
+    expect(screen.queryByText("Есть несохраненные правки")).toBeNull();
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")).toBeNull());
+    first.unmount();
+    open({ tone: "Было" });
+    await field("Тон текстов");
+    expect(screen.queryByText(/Вернули правки/)).toBeNull();
+  });
+
   it("контакты (имя, телефон, почта) во вкладке не хранятся (С4)", async () => {
     const first = open({});
     fireEvent.change(await field("Телефон"), { target: { value: "+7 900 000-00-00" } });

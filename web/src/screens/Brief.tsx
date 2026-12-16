@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
-import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type SectionDraft } from "../briefDrafts";
+import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type FieldDraft, type SectionDraft } from "../briefDrafts";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { BRIEF_SECTIONS, CHANNEL_LABELS, briefFilled, joinChannels, parseChannels, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
 import { BRIEF_CHANNELS } from "../api/types";
@@ -17,69 +17,67 @@ function WhereTag({ where }: { where: FieldDef["where"] }) {
  * в хранилище браузера не кладем: их три коротких, потеря дешевле копии личных данных во вкладке (приемка PR 705, С4). */
 const keepsDraft = (f: FieldDef) => f.where === "cloud";
 
-/** Правки раздела, оставленные в этой вкладке (Issue #694): что вернуть в поля и от какого сохраненного значения их начинали
- * (base). base фиксируется, пока поле не сохранено или правка не отменена: так «сохранили в другом месте» видно при каждом
- * открытии, а не один раз. */
-function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null): { draft: BriefData; bases: Record<string, string>; restored: boolean } {
-  const draft: BriefData = Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""]));
-  const bases: Record<string, string> = {};
+/** Правка поля: что введено и от какого сохраненного значения начинали (base). Поле без правки всегда показывает сохраненное:
+ * чужое сохранение нетронутого поля не становится «вашей правкой» (приемка PR 705, Н2). base не переезжает до сохранения
+ * или отмены: так «сохранили в другом месте» видно при каждом открытии, а не один раз (С2). */
+type Edits = Record<string, FieldDraft>;
+
+/** Правки раздела, оставленные в этой вкладке (Issue #694). */
+function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null): Edits {
+  const edits: Edits = {};
   for (const f of def.fields) {
     const d = stored?.[f.id];
-    if (!d || !keepsDraft(f) || d.value === (saved[f.id] ?? "")) continue;
-    draft[f.id] = d.value;
-    bases[f.id] = d.base;
+    if (d && keepsDraft(f) && d.value !== (saved[f.id] ?? "")) edits[f.id] = { base: d.base, value: d.value };
   }
-  return { draft, bases, restored: Object.keys(bases).length > 0 };
+  return edits;
 }
 
 function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void }) {
   const api = useApi();
   const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
-  const [draft, setDraft] = useState<BriefData>(initial.draft);
-  const draftRef = useRef(draft); // введенное к моменту ответа сервера на сохранение
-  draftRef.current = draft;
-  // Сохраненное значение, от которого начали править поле: не переезжает, когда сохраненное сменилось в другом месте.
-  const [bases, setBases] = useState<Record<string, string>>(initial.bases);
-  const [restored, setRestored] = useState(initial.restored);
+  const [edits, setEdits] = useState<Edits>(initial);
+  const [restored, setRestored] = useState(Object.keys(initial).length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
 
-  const differs = (id: BriefField) => (draft[id] ?? "") !== (saved[id] ?? "");
-  const dirty = def.fields.some((f) => differs(f.id));
+  const savedOf = (id: string) => saved[id as BriefField] ?? "";
+  // Что на экране: правка, если она отличается от сохраненного, иначе сохраненное (в том числе пришедшее из другого места).
+  const live = (id: string) => (id in edits && edits[id].value !== savedOf(id) ? edits[id] : null);
+  const shown = (id: BriefField) => live(id)?.value ?? savedOf(id);
+  const dirty = def.fields.some((f) => live(f.id) !== null);
   // Правку начинали от одного сохраненного значения, а сейчас сохранено другое: раздел сохранили в другом месте.
-  const conflict = def.fields.some((f) => differs(f.id) && f.id in bases && bases[f.id] !== (saved[f.id] ?? ""));
+  const conflict = def.fields.some((f) => {
+    const e = live(f.id);
+    return e !== null && e.base !== savedOf(f.id);
+  });
   // Ни одно поле раздела не сохранено: «Сохранено» у пустого раздела вводило в заблуждение (E2E #558).
   // У каналов пустое поле законный выбор «только сайт», поэтому там пометка «Только сайт».
-  const empty = def.fields.every((f) => !(saved[f.id] ?? "").trim());
+  const empty = def.fields.every((f) => !savedOf(f.id).trim());
   const pii: Partial<Record<BriefField, string[]>> = {};
-  for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(draft[f.id] ?? "");
+  for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(shown(f.id));
   const hasPii = Object.values(pii).some((x) => x && x.length > 0);
 
   // Введенное, но не сохраненное помнится во вкладке до сохранения раздела: переход в меню, обновление страницы и вход
-  // после истекшего сеанса его не теряют (Issue #694). Совпало с сохраненным: запись снимается.
+  // после истекшего сеанса его не теряют (Issue #694). Только поля с правкой; совпало с сохраненным: запись снимается.
   useEffect(() => {
     if (!owner) return;
     const fields: SectionDraft = {};
     for (const f of def.fields) {
-      const value = draft[f.id] ?? "";
-      if (keepsDraft(f) && value !== (saved[f.id] ?? "")) fields[f.id] = { base: bases[f.id] ?? saved[f.id] ?? "", value };
+      const e = edits[f.id];
+      if (keepsDraft(f) && e && e.value !== (saved[f.id] ?? "")) fields[f.id] = e;
     }
     saveSectionDraft(owner, def.id, fields);
-  }, [owner, def, draft, saved, bases]);
+  }, [owner, def, edits, saved]);
 
-  /** Правка поля: base запоминается при первом отличии от сохраненного и снимается, когда поле снова совпало с сохраненным. */
+  /** Правка поля: base запоминается при первом отличии от сохраненного, правка снимается, когда поле снова совпало с сохраненным. */
   function edit(id: BriefField, value: string) {
-    setDraft((d) => ({ ...d, [id]: value }));
-    const now = saved[id] ?? "";
-    setBases((b) => {
-      if (value === now) {
-        if (!(id in b)) return b;
-        const rest = { ...b };
-        delete rest[id];
-        return rest;
-      }
-      return id in b ? b : { ...b, [id]: now };
+    const now = savedOf(id);
+    setEdits((m) => {
+      const rest = { ...m };
+      if (value === now) delete rest[id];
+      else rest[id] = { base: m[id] && m[id].value !== now ? m[id].base : now, value };
+      return rest;
     });
   }
 
@@ -95,8 +93,7 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
   }, [dirty]);
 
   function discard() {
-    setDraft(Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""])));
-    setBases({});
+    setEdits({});
     setRestored(false);
     setShowErrors(false);
     if (owner) clearSectionDraft(owner, def.id);
@@ -108,19 +105,21 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
     setBusy(true);
     setError(null);
     try {
-      const sent: BriefData = { ...draft };
+      const sent: BriefData = Object.fromEntries(def.fields.map((f) => [f.id, shown(f.id)]));
       const patch: BriefData = {};
       for (const f of def.fields) patch[f.id] = (sent[f.id] ?? "").trim();
       const b = await api.saveBrief(patch);
-      // Пока шел запрос, поле могли поправить: такое введенное не затираем отправленным, оно остается правкой от только что
-      // сохраненного значения (приемка PR 705, С1). Поле без новых правок получает сохраненный вид (без пробелов по краям).
-      const typed = new Set(def.fields.filter((f) => (draftRef.current[f.id] ?? "") !== (sent[f.id] ?? "")).map((f) => f.id));
-      setDraft((d) => {
-        const next = { ...d };
-        for (const f of def.fields) if (!typed.has(f.id)) next[f.id] = patch[f.id];
+      // На экране и в базе правок то, что сохранил сервер (он еще убирает невидимые знаки), а не отправленное (Н1).
+      // Пока шел запрос, поле могли поправить: такое введенное не затираем, оно остается правкой от только что сохраненного
+      // значения (С1); если введенное совпало с сохраненным, правки нет (Ж2).
+      const stored = (id: string) => b.data[id as BriefField] ?? "";
+      setEdits((m) => {
+        const next: Edits = {};
+        for (const [id, e] of Object.entries(m)) {
+          if (e.value !== (sent[id as BriefField] ?? "") && e.value !== stored(id)) next[id] = { base: stored(id), value: e.value };
+        }
         return next;
       });
-      setBases(Object.fromEntries([...typed].map((id) => [id, patch[id] ?? ""])));
       onSaved(b);
       setShowErrors(false);
       setRestored(false);
@@ -157,7 +156,7 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
           const common = {
             id,
             className: `input ${found.length ? "invalid" : ""}`,
-            value: draft[f.id] ?? "",
+            value: shown(f.id),
             onChange: (e: { target: { value: string } }) => edit(f.id, e.target.value),
             placeholder: f.placeholder,
             "aria-invalid": found.length > 0,
@@ -183,9 +182,9 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
                     <label className="row" key={c}>
                       <input
                         type="checkbox"
-                        checked={parseChannels(draft[f.id]).includes(c)}
+                        checked={parseChannels(shown(f.id)).includes(c)}
                         onChange={(e) => {
-                          const now = parseChannels(draft[f.id]).filter((x) => x !== c);
+                          const now = parseChannels(shown(f.id)).filter((x) => x !== c);
                           edit(f.id, joinChannels(e.target.checked ? [...now, c] : now));
                         }}
                       />{" "}

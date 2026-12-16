@@ -814,6 +814,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Статьи", exact: true }).waitFor();
     await page.getByText("2 статьи ждут вашего решения").waitFor();
     check(true, "счетчик статей на утверждение");
+    check(await page.getByText(/Без вашего согласия ничего не публикуется/).isVisible(), "в шапке сказано, что без согласия ничего не выходит");
     await noOverflow("блог");
     await noYo("блог");
     await shot("12-articles");

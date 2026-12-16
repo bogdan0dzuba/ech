@@ -120,7 +120,11 @@ describe("Стратегия продвижения", () => {
     const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
     expect(row.dataset.decision).toBe("update");
     expect(within(row).getByText("Обновить свою страницу")).toBeTruthy();
-    expect(within(row).queryByText("https://shop.ru/a")).toBeNull();
+    // В коротком плане страница названа ссылкой в «Что предлагаем»: правку своей страницы не согласуют вслепую.
+    const link = within(row).getByRole("link", { name: "Диваны" }) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://shop.ru/a");
+    // Потолок по договору виден рядом с числом тем (решение 34).
+    expect(screen.getByText(/не больше 4 в месяц; это потолок, а не цель/)).toBeTruthy();
     const full = document.querySelector('table[aria-label^="Кластер"] [data-topic="диван"]') as HTMLElement;
     expect(within(full).getByText("https://shop.ru/a")).toBeTruthy();
   });

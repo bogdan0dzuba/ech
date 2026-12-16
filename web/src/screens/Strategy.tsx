@@ -64,6 +64,18 @@ function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner:
         <Badge tone={d.tone}>{d.label}</Badge>
         {t.review?.applied && <div className="small">Решение Echo AI</div>}
         <div className="small muted">{t.decision_reason}</div>
+        {/* В коротком плане колонки своей страницы нет: какую страницу обновим, называем здесь, чтобы план не согласовывали вслепую. */}
+        {compact && t.decision === "update" && t.nearest && (
+          <div className="small" data-nearest="1">
+            {t.nearest.url ? (
+              <a href={t.nearest.url} target="_blank" rel="noopener noreferrer">
+                {t.nearest.title ?? t.nearest.url}
+              </a>
+            ) : (
+              <>{t.nearest.title ?? (t.nearest.slug ? `статья ${t.nearest.slug}` : "без заголовка")}</>
+            )}
+          </div>
+        )}
       </td>
       {!compact && (
       <td>

@@ -87,7 +87,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     await show({ ...base, google_available: true });
     expect(screen.getAllByText("По желанию").length).toBe(4);
     // Шапка называет только обязательные шаги: по желанию в «осталось» не входят.
-    expect(screen.getByText("Осталось шагов до запуска: 1.")).toBeTruthy();
+    expect(await screen.findByText("Осталось шагов до запуска: 1.")).toBeTruthy();
     expect(screen.getByText("Google Search Console")).toBeTruthy();
     expect(screen.getByText("Google Analytics 4 (GA4)")).toBeTruthy();
   });

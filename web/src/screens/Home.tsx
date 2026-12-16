@@ -87,7 +87,7 @@ export default function Home() {
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={left > 0 ? `Осталось шагов до запуска: ${left}.` : unknown > 0 ? `По ${unknown} шагам нет данных.` : "Все обязательные шаги запуска пройдены."}
+        sub={left > 0 ? `Осталось шагов до запуска: ${left}.` : unknown > 0 ? `Нет данных по шагам: ${unknown}.` : "Все обязательные шаги запуска пройдены."}
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">

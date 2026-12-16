@@ -149,7 +149,7 @@ def _site_view(site, db=None):
         "ga4_property_id": site.ga4_property_id,
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
-        # где выходят статьи по ответу клиента (решение NNN): path, subdomain, none; null = клиент еще не ответил
+        # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
         "blog_place": site.blog_place,
         "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
@@ -502,7 +502,7 @@ def blog_path_url(site_url: str, raw: str) -> str:
 
 @router.put("/site/blog-place")
 def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Ответ клиента «где выходят статьи» (решение NNN): раздел основного сайта (place=path, url обязателен), блог
+    """Ответ клиента «где выходят статьи» (решение 768): раздел основного сайта (place=path, url обязателен), блог
     на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
     сайта; 422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
     site = db.scalar(

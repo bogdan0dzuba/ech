@@ -90,7 +90,7 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
-  // Сначала ответ «где выходят статьи» (решение NNN): без него поддомен не предлагаем.
+  // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
   if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: не выбрано, где выходят статьи, ответить можно позже" } : { state: "todo", note: "Ответьте, где будут выходить статьи: в разделе сайта, на поддомене или блога пока нет" };
   if (me.site.blog_place === "path") return { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: ставите их вы, мы проверяем выход` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };

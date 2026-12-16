@@ -133,7 +133,7 @@ export interface RepoTaskInput {
   /** Репозиторий сайта owner/name, если владелец его уже указал; иначе null. */
   repo: string | null;
   siteUrl: string | null;
-  /** Раздел сайта, куда выходят статьи, по ответу клиента (решение NNN), например https://lida-ai.ru/blog/; null = не указан. */
+  /** Раздел сайта, куда выходят статьи, по ответу клиента (решение 768), например https://lida-ai.ru/blog/; null = не указан. */
   blogUrl?: string | null;
 }
 

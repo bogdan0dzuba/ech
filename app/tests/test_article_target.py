@@ -36,7 +36,7 @@ def test_no_access_other_engine_points_to_blog(db):
 
 
 def test_other_engine_without_answer_asks_where_not_subdomain(db):
-    """Решение NNN: клиент не ответил, где выходят статьи: причина place_unknown, блог на поддомене не навязываем."""
+    """Решение 768: клиент не ответил, где выходят статьи: причина place_unknown, блог на поддомене не навязываем."""
     cid = make_client(db, slug="q", site="https://q.example")
     db.scalar(select(Site).where(Site.client_id == cid)).engine = "unknown"
     db.commit()
@@ -100,7 +100,7 @@ def test_blog_only_is_ready_and_unverified_blog_is_not(db):
     assert got == {"ready": True, "kind": "blog", "reason": None} and has
     waiting = blog_client(db, slug="b2", host="blog.b2.example", site="https://b2.example", verified=False)
     got, has = parity(db, waiting)
-    # неподтвержденная заявка без ответа «где выходят статьи» ответом не считается (решение NNN): спрашиваем
+    # неподтвержденная заявка без ответа «где выходят статьи» ответом не считается (решение 768): спрашиваем
     assert got["ready"] is False and not has and got["reason"] == "place_unknown"
     db.scalar(select(Site).where(Site.client_id == waiting)).blog_place = "subdomain"
     db.commit()

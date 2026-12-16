@@ -133,9 +133,9 @@ def site_target(db, client_id) -> dict:
     kind = {"wordpress": "wordpress", "static": "repo"}.get(engine, "blog")  # чем у этого сайта должен быть доступ
     place = site.blog_place if site is not None else None
     if kind == "repo" and place in ("subdomain", "none"):
-        kind = "blog"  # сайт из репозитория, но клиент выбрал блог на поддомене (решение NNN)
+        kind = "blog"  # сайт из репозитория, но клиент выбрал блог на поддомене (решение 768)
     if kind == "blog" and site is not None:
-        # ответ клиента «где выходят статьи» (решение NNN): без ответа поддомен не навязываем; раздел сайта на движке,
+        # ответ клиента «где выходят статьи» (решение 768): без ответа поддомен не навязываем; раздел сайта на движке,
         # куда сами мы не публикуем, означает ручную публикацию клиентом (решение 94), а не «нет доступа»
         if place is None:
             return {"ready": False, "kind": "blog", "reason": "place_unknown"}

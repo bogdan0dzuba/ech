@@ -1,4 +1,4 @@
-"""Где выходят статьи по ответу клиента (решение NNN): PUT /api/site/blog-place, поля site.blog_place и site.blog_url."""
+"""Где выходят статьи по ответу клиента (решение 768): PUT /api/site/blog-place, поля site.blog_place и site.blog_url."""
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in

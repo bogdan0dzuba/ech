@@ -10,7 +10,7 @@ import Connect from "./Connect";
 
 // Issue #567: шаг «Доступ» у Тильды, Битрикса, «другого» и «не знаю» ведет к блогу на поддомене и говорит простыми словами, как выходят статьи.
 
-// По умолчанию клиент уже ответил «на поддомене» (решение NNN): тесты блога ниже проверяют путь поддомена. Без ответа: place null.
+// По умолчанию клиент уже ответил «на поддомене» (решение 768): тесты блога ниже проверяют путь поддомена. Без ответа: place null.
 const meWith = (engine: Engine, place: BlogPlace | null = "subdomain", blogUrl: string | null = null): Me => ({
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c1", name: "ВентПром", slug: "v" },
@@ -223,7 +223,7 @@ describe("шаг «Доступ» у сайта из репозитория GitH
   });
 });
 
-describe("вопрос «Где будут выходить статьи?» (решение NNN)", () => {
+describe("вопрос «Где будут выходить статьи?» (решение 768)", () => {
   beforeEach(() => window.localStorage.clear());
 
   it.each(["tilda", "bitrix", "other", "unknown"] as const)("%s без ответа: только вопрос, поддомен и записи домена не показываем", async (engine) => {

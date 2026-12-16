@@ -227,7 +227,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
 
-  // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение NNN),
+  // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение 768),
   // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
   if (!site || publishKind(site.engine, site.blog_place) === "blog") {
     const place = site?.blog_place ?? null;
@@ -330,7 +330,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
-  // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение NNN).
+  // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
   if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {

@@ -7,7 +7,7 @@ import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { BlogPlaceCard } from "./BlogPlace";
 
-// «Настройки» у сайта не на WordPress (решение NNN): ответ «где выходят статьи», карточка поддомена только по ответу.
+// «Настройки» у сайта не на WordPress (решение 768): ответ «где выходят статьи», карточка поддомена только по ответу.
 
 const me = (over: Partial<Me> = {}, site: Partial<NonNullable<Me["site"]>> = {}): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },

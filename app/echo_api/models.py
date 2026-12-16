@@ -304,7 +304,7 @@ class Site(Base):
     # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
     lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     lead_goals_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    # где у клиента выходят статьи, по его ответу в шаге «Как будут выходить статьи» (решение NNN, миграция 0069):
+    # где у клиента выходят статьи, по его ответу в шаге «Как будут выходить статьи» (решение 768, миграция 0069):
     # path = раздел основного сайта (blog_url, например https://lida-ai.ru/blog/), subdomain = блог на поддомене,
     # который ведем мы (ClientBlog), none = блога нет. NULL = клиент еще не ответил: поддомен по умолчанию
     # не предлагается

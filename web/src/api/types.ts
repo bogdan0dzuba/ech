@@ -47,7 +47,7 @@ export interface Site {
    */
   webmaster_rights?: WebmasterRights | null;
   /**
-   * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение NNN). path: раздел основного сайта
+   * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение 768). path: раздел основного сайта
    * (blog_url, например https://lida-ai.ru/blog/); subdomain: блог на поддомене, который ведем мы; none: блога нет.
    * null или нет поля: клиент еще не ответил, поддомен по умолчанию не предлагаем.
    */
@@ -558,7 +558,7 @@ export interface PublishTarget {
   kind: "wordpress" | "blog" | "repo";
   /**
    * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
-   * place_unknown: клиент не ответил, где выходят статьи (решение NNN). manual_section: статьи выходят в разделе сайта, куда их
+   * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа».
    */
   reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | null;

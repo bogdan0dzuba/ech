@@ -1870,7 +1870,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
         ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
         lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
-        // как сервер (решение NNN): ответ «где выходят статьи» относится к сайту, другой домен спрашивает заново
+        // как сервер (решение 768): ответ «где выходят статьи» относится к сайту, другой домен спрашивает заново
         blog_place: sameHost ? (state.site?.blog_place ?? null) : null,
         blog_url: sameHost ? (state.site?.blog_url ?? null) : null,
       };

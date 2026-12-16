@@ -199,7 +199,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
     check(await page.getByText(/Вы не знаете, на чем сделан сайт: это не мешает/).isVisible(), "для «не знаю» сказано, что это не мешает");
-    // решение NNN: сначала вопрос «где выходят статьи», поддомен и записи домена по умолчанию не предлагаются
+    // решение 768: сначала вопрос «где выходят статьи», поддомен и записи домена по умолчанию не предлагаются
     check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "сначала вопрос, где выходят статьи");
     check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается до ответа");
     check((await page.getByRole("button", { name: "Скопировать для ИИ" }).count()) === 0, "задания про записи домена до ответа нет");
@@ -210,7 +210,7 @@ export const scenarios = {
     check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
   },
 
-  // Решение NNN: блог в разделе сайта (как у Лиды, /blog/): сначала вопрос, подсказка по проверке сайта, без записей домена.
+  // Решение 768: блог в разделе сайта (как у Лиды, /blog/): сначала вопрос, подсказка по проверке сайта, без записей домена.
   async blogSection({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("https://cloudflare.example");
@@ -255,7 +255,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
-    // решение NNN: блог на поддомене только по ответу клиента
+    // решение 768: блог на поддомене только по ответу клиента
     await page.getByRole("radio", { name: /На поддомене/ }).check();
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();

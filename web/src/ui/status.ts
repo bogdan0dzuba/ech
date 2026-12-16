@@ -26,7 +26,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
 export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending" && target.reason !== "manual_section";
 
-/** Статьи выходят в разделе сайта, куда их ставит сам клиент (решение NNN, решение 94): не блок доступа, а ручная публикация. */
+/** Статьи выходят в разделе сайта, куда их ставит сам клиент (решение 768, решение 94): не блок доступа, а ручная публикация. */
 export const manualSection = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "manual_section";
 

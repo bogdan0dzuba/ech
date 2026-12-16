@@ -3,7 +3,7 @@ import type { Site, SiteProbe } from "./api/types";
 import { initialPathUrl, placeExamples, placeFlow, placeHint, placeSummary, publishKind, sectionAiTask } from "./blogPlace";
 import { repoAiTask } from "./setupTasks";
 
-// Решение NNN: сначала ответ клиента «где выходят статьи», шаги и задание для ИИ по ответу; поддомен по умолчанию не предлагаем.
+// Решение 768: сначала ответ клиента «где выходят статьи», шаги и задание для ИИ по ответу; поддомен по умолчанию не предлагаем.
 
 const probe = (blog: SiteProbe["blog"], url = "https://lida-ai.ru", status: SiteProbe["status"] = "ok"): SiteProbe =>
   ({ status, url, engine: "unknown", counters: { status: "not_in_html", ids: [] }, blog }) as unknown as SiteProbe;

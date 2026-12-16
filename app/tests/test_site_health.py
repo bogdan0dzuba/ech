@@ -949,11 +949,11 @@ def test_dropped_write_releases_row_lock(db, web, gw):
     sh.record(db, cid, "speed", s, SPEED, fetched_at=now())
     assert sh.record(db, cid, "speed", s, SPEED, fetched_at=days_ago(2)) is False
     with session_factory()() as other:
-        other.execute(text("SET lock_timeout = '1s'"))
+        other.execute(text("SET LOCAL lock_timeout = '1s'"))
         assert sh.record_error(other, cid, "speed", s, "timeout", started_at=now()) is True  # не ждет блокировки
     assert sh.record_error(db, cid, "speed", s, "timeout", started_at=days_ago(3)) is False
     with session_factory()() as other:
-        other.execute(text("SET lock_timeout = '1s'"))
+        other.execute(text("SET LOCAL lock_timeout = '1s'"))
         assert sh.record(other, cid, "speed", s, SPEED, fetched_at=now()) is True
 
 

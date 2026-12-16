@@ -3,7 +3,8 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 
 from echo_api.gateway import get_gateway
 from echo_api.main import app
@@ -56,6 +57,18 @@ def _worker_database(config):
     admin.dispose()
     os.environ["DATABASE_URL"] = url.set(database=name).render_as_string(hide_password=False)
     config._echo_worker_db = (url.set(database="postgres"), name)
+
+
+@event.listens_for(Engine, "checkin")
+def _reset_session_settings(dbapi_connection, connection_record):
+    """Соединение возвращается в пул без сессионных настроек (SET lock_timeout и т.п.): иначе настройка одного теста
+    случайно действует на другой, а порядок файлов при -n другой, чем подряд (приемка PR 594)."""
+    try:
+        with dbapi_connection.cursor() as cur:
+            cur.execute("RESET ALL")
+        dbapi_connection.commit()
+    except Exception:
+        pass  # закрытое или оборванное соединение пул отбросит сам
 
 
 def pytest_unconfigure(config):

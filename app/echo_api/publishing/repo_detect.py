@@ -308,83 +308,153 @@ def _filter_hit(patterns: list[str], value: str) -> bool:
     return hit
 
 
-def _items(rest: str) -> list[str]:
-    """Значения `[a, 'b']`, `a` или `- a` (кавычки снимаются)."""
-    rest = rest.strip()
-    if rest.startswith("[") and rest.endswith("]"):
-        parts = rest[1:-1].split(",")
-    elif rest.startswith("- "):
-        parts = [rest[2:]]
-    elif rest:
-        parts = [rest]
-    else:
-        parts = []
-    return [_unquote(x) for x in (x.strip() for x in parts) if x]
+_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _depth(text: str) -> int:
+    """Глубина скобок `[` без учета кавычек: `'src/[a-z]*'` списка не закрывает и не открывает."""
+    bare = _QUOTED.sub("", text)
+    return bare.count("[") - bare.count("]")
+
+
+def _flow_items(text: str) -> list[str]:
+    """Значения списка `[a, 'b', "c"]` целиком. Вложенный список, словарь, лишняя кавычка: FilterUnparsed."""
+    text = text.strip()
+    if not (text.startswith("[") and text.endswith("]")):
+        raise FilterUnparsed
+    items, cur, quote_ch = [], "", None
+    for ch in text[1:-1]:
+        if quote_ch:
+            cur += ch
+            if ch == quote_ch:
+                quote_ch = None
+        elif ch in "'\"":
+            cur, quote_ch = cur + ch, ch
+        elif ch == ",":
+            items.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if quote_ch:
+        raise FilterUnparsed
+    items.append(cur.strip())
+    if items and items[-1] == "":
+        items.pop()  # запятая после последнего пункта допустима
+    return [_scalar(x) for x in items]
+
+
+def _scalar(value: str) -> str:
+    """Один пункт фильтра. Пустой, вложенная структура, незакрытая кавычка: FilterUnparsed."""
+    value = value.strip()
+    if not value:
+        raise FilterUnparsed
+    if value[0] in "'\"":
+        if len(value) < 2 or value[-1] != value[0]:
+            raise FilterUnparsed
+        return _unquote(value)
+    if any(ch in value for ch in "[]{}'\"") or value.endswith(","):
+        raise FilterUnparsed
+    return value
 
 
 def push_filters(text: str) -> dict[str, list[str]] | None:
     """Фильтры запуска по push одной работы: None, если по push она не запускается. Разбор по строкам, без YAML:
     `on: push`, `on: [push, ...]`, блок `on:` с `push:` или пунктом `- push` и ключами FILTER_KEYS (список в строке,
-    список `[...]` на нескольких строках или пунктами). FilterUnparsed: в блоке `on:` есть `push`, но запись не
-    разобрана (например, `{push: ...}` или незакрытый список): не говорим ни «запустится», ни «не запустится»."""
+    список `[...]` на нескольких строках или на строке после ключа, пункты `- `). Скобки внутри кавычек (`'[a-z]*'`)
+    список не закрывают. FilterUnparsed: запись не разобрана целиком (событие push в блоке `on:` не найдено разбором,
+    `{push: ...}`, незакрытый список, ключ фильтра без значений, пункт со скобками без кавычек): не говорим ни
+    «запустится», ни «не запустится»."""
     found, filters = False, {}
     in_on = in_push = False
-    push_indent = key = None
-    pending = None  # (ключ, накопленный текст) незакрытого списка `[...`
-    push_seen = False  # слово push встретилось в блоке on: (для проверки, что разбор ничего не пропустил)
-    for line in text.split("\n"):
+    push_indent = key = key_indent = event_indent = None
+    pending = None  # (ключ или "on", накопленный текст, отступ ключа) незакрытого списка `[...`
+    push_seen = False  # событие push названо в блоке on: (проверка, что разбор ничего не пропустил)
+
+    def close(target: str, acc: str) -> None:
+        nonlocal found
+        items = _flow_items(acc)
+        if target == "on":
+            found = found or "push" in items
+        else:
+            filters.setdefault(target, []).extend(items)
+
+    for line in text.replace("\r", "").split("\n"):
         stripped = line.split(" #", 1)[0].rstrip() if not line.lstrip().startswith("#") else ""
         if not stripped:
             continue
-        if pending is not None:
-            pending = (pending[0], pending[1] + " " + stripped.strip())
-            if "]" in stripped:
-                pkey, acc = pending
-                pending = None
-                if pkey == "on":
-                    if PUSH_EVENT.search(acc):
-                        found = True
-                else:
-                    filters.setdefault(pkey, []).extend(_items(acc))
-            continue
         indent = len(stripped) - len(stripped.lstrip())
         s = stripped.strip()
+        if pending is not None:
+            target, acc, at = pending
+            if indent <= at and not s.startswith("]"):
+                raise FilterUnparsed  # список не закрыт, а началась следующая запись
+            acc += " " + s
+            if _depth(acc) > 0:
+                pending = (target, acc, at)
+            else:
+                pending = None
+                close(target, acc)
+            continue
         if indent == 0:
-            in_on, in_push, key = False, False, None
+            in_on, in_push, key, event_indent = False, False, None, None
             m = re.match(r"^[\"']?(on|true)[\"']?\s*:(.*)$", s)
             if m:
                 in_on = True
                 rest = m.group(2).strip()
                 if PUSH_EVENT.search(rest):
                     push_seen = True
-                if rest.startswith("[") and "]" not in rest:
-                    pending = ("on", rest)
-                elif PUSH_EVENT.search(rest) and not rest.startswith("{"):
-                    found = True
+                if rest.startswith("["):
+                    if _depth(rest) > 0:
+                        pending = ("on", rest, 0)
+                    else:
+                        close("on", rest)
+                elif rest and not rest.startswith("{"):
+                    found = found or _scalar(rest) == "push"
             continue
         if not in_on:
             continue
-        if PUSH_EVENT.search(s):
-            push_seen = True
-        if not in_push or indent <= push_indent:
+        if event_indent is None:
+            event_indent = indent
+        if indent <= event_indent:
             in_push, key = False, None
+            if PUSH_EVENT.search(s):
+                push_seen = True
             m = re.match(r"^[\"']?push[\"']?\s*:(.*)$", s)
             if m:
                 found, in_push, push_indent = True, True, indent
+                if m.group(1).strip() not in ("", "~", "null", "{}"):
+                    raise FilterUnparsed  # `push: {branches: ...}`
             elif re.fullmatch(r"-\s+[\"']?push[\"']?", s):
                 found = True  # on: со списком событий пунктами
             continue
-        m = re.match(r"^([a-z-]+)\s*:(.*)$", s)
-        if m and m.group(1) in FILTER_KEYS:
-            key = m.group(1)
+        if not in_push or indent <= push_indent:
+            continue
+        m = re.match(r"^[\"']?([a-z-]+)[\"']?\s*:(.*)$", s)
+        if m:
+            key = m.group(1) if m.group(1) in FILTER_KEYS else None
+            if key is None:
+                continue
+            key_indent = indent
             rest = m.group(2).strip()
-            if rest.startswith("[") and "]" not in rest:
-                pending = (key, rest)
+            filters.setdefault(key, [])
+            if rest.startswith("["):
+                if _depth(rest) > 0:
+                    pending = (key, rest, key_indent)
+                else:
+                    close(key, rest)
+            elif rest:
+                filters[key].append(_scalar(rest))
+        elif key and indent > key_indent:
+            if s.startswith("- "):
+                filters[key].append(_scalar(s[2:]))
+            elif s.startswith("["):  # список на строке после ключа
+                if _depth(s) > 0:
+                    pending = (key, s, key_indent)
+                else:
+                    close(key, s)
             else:
-                filters.setdefault(key, []).extend(_items(rest))
-        elif key and s.startswith("- "):
-            filters[key].extend(_items(s))
-    if pending is not None or (push_seen and not found):
+                raise FilterUnparsed
+    if pending is not None or (push_seen and not found) or any(not v for v in filters.values()):
         raise FilterUnparsed
     return filters if found else None
 

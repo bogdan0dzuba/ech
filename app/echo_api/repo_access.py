@@ -223,7 +223,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
-           consent_version=consent_version or CONSENT_VERSION,
+           consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
     return row

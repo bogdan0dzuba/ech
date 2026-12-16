@@ -229,6 +229,17 @@ def test_push_workflows(text, default, ours):
     ("on:\n  - pull_request\n", [], []),
     # ветка с push в имени не событие
     ("on:\n  pull_request:\n    branches: [feature-push, push-fix]\n", [], []),
+    # приемка 779, Б1: скобки внутри кавычек список не закрывают
+    ("on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
+     ["w.yml"], ["w.yml"]),
+    ("on:\n  push:\n    branches: ['release/[0-9]*',\n      'echo/**']\n", [], ["w.yml"]),
+    # список в скобках на строке после ключа
+    ("on:\n  push:\n    branches:\n      [main, 'echo/**']\n", ["w.yml"], ["w.yml"]),
+    # Н1: push внутри фильтра другого события не событие; ключ в кавычках
+    ("on:\n  pull_request:\n    branches: [push]\n", [], []),
+    ("on:\n  push:\n    'branches': [main]\n", ["w.yml"], []),
+    # закрывающая скобка на отдельной строке, запятая после последнего пункта, CRLF
+    ("on:\r\n  push:\r\n    branches: [\r\n      main,\r\n    ]\r\n", ["w.yml"], []),
 ])
 def test_push_workflows_multiline(text, default, ours):
     unparsed = []
@@ -243,12 +254,29 @@ def test_push_workflows_multiline(text, default, ours):
     "on:\n  push:\n    paths: ['[z-a]']\n",
     "on: {push: {branches: [main]}}\n",  # запись не разобрана
     "on:\n  push:\n    branches: [main,\n",  # незакрытый список
+    "on:\n  push:\n    branches: [main,\njobs:\n  b: [x]\n",  # Н2: незакрытый список не съедает jobs
+    "on:\n  push:\n    branches:\n",  # ключ фильтра без значений
+    "on:\n  push:\n    branches: [[main]]\n",  # вложенный список
+    "on:\n  push:\n    branches: [src/[a-z]*]\n",  # скобки без кавычек
+    "on:\n  push:\n    branches:\n      main\n",  # значение без `- ` на строке после ключа
+    "on:\n  push: {branches: [main]}\n",
 ])
 def test_push_workflows_unparsed(text):
     unparsed = []
     assert push_workflows({"w.yml": text, "ok.yml": "on:\n  push:\n    branches: [main]\n"},
                           "main", "src/content/blog/x.md", unparsed) == (["ok.yml"], [])
     assert unparsed == ["w.yml"]
+
+
+@pytest.mark.parametrize("workflow", [
+    b"on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
+    b"on:\n  push:\n    branches:\n      [main, 'echo/**']\n",
+])
+def test_multiline_filters_through_suggest(workflow):
+    """Приемка 779, Б1: через полный suggest такая сборка видна, и запуск на нашей ветке тоже."""
+    res = run(site({".github/workflows/deploy.yml": workflow}))
+    assert "no_deploy_workflow" not in res.warnings and "workflow_filter_unparsed" not in res.warnings
+    assert "deploy_on_any_branch" in res.warnings and res.evidence["deploy_workflows"] == ["deploy.yml"]
 
 
 def test_unparsed_filter_warns_instead_of_500():

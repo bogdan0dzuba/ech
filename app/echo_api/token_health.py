@@ -586,7 +586,8 @@ def _numbers_problem(c: Counter) -> str:
         parts.append("прогон не дошел до клиентов из-за общего срока: %d" % left)
     if c["key_unavailable"]:
         parts.append("ключ шифрования недоступен")
-    other = sum(c[k] for k in ("error", "client_failed", "unreadable", "bad_counter", "bad_metric", "bad_period"))
+    other = sum(c[k] for k in ("error", "client_failed", "unreadable", "bad_counter", "bad_metric", "bad_period",
+                               "bad_filter"))
     if other:  # исходы Метрики, Вебмастера и Google, которые поднимают код выхода 1 (кроме предела и общего срока)
         parts.append("сбой у клиентов: %d" % other)
     return "; ".join(parts) or "сбой у клиентов"

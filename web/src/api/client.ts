@@ -27,6 +27,7 @@ import {
   type AdminSection,
   type HealthSource,
   type HealthStatus,
+  type LeadGoalsList,
   type SiteHealth,
   type SiteEditField,
   type SiteEditItem,
@@ -941,6 +942,19 @@ export function normalizeNotifyChat(raw: unknown): NotifyChat {
   };
 }
 
+/** Ответ списка целей: битая цель пропускается, число не число = предел по умолчанию (ничего не придумываем). */
+export function normalizeLeadGoals(raw: unknown): LeadGoalsList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.goals)) throw new ApiRequestError("bad_response", 502);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  return {
+    counter_id: str(r.counter_id),
+    goals: r.goals.filter(isObj).filter((g) => typeof g.id === "string" && g.id !== "").map((g) => ({ id: str(g.id), name: str(g.name), type: str(g.type), chosen: g.chosen === true })),
+    missing: stringList(r.missing),
+    max: typeof r.max === "number" && Number.isFinite(r.max) && r.max > 0 ? r.max : 19,
+  };
+}
+
 const HEALTH_STATUSES: HealthStatus[] = ["ok", "pending", "stale", "no_data", "error", "action_required", "not_connected"];
 const finiteOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
@@ -1470,6 +1484,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { google_revoked: r.google_revoked === true };
     },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
+    listLeadGoals: async () => normalizeLeadGoals(await must<unknown>("POST", "/api/site/lead-goals/list")),
+    chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),

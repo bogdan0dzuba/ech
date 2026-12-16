@@ -39,6 +39,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
       case "$MODE" in
         ok) echo '{"client_id":"kuhni","items":[],"schema":1,"skipped":0,"state":"ready"}' ;;
         three) echo '{"reason":"disabled","schema":1,"state":"not_ready"}'; return 3 ;;
+        old) echo "использование: python -m echo_api.blog export-all | export <slug клиента>" >&2; return 2 ;;
         crash) echo "Traceback: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; return 1 ;;
         two) printf '{"a":1}\n{"b":2}\n' ;;
         nine) printf '{"x":"%s"}\n' "$(head -c 9000000 /dev/zero | tr '\0' a)" ;;
@@ -97,6 +98,9 @@ out=$(blog_export kuhni) || fail "статьи: код $?"
 grep -q 'py: -m echo_api.blog articles kuhni$' "$T/calls" || fail "модуль статей не вызван с именем клиента"
 MODE=three; try blog_export kuhni
 [[ $rc -eq 3 && "$(cat "$T/o")" == '{"reason":"disabled","schema":1,"state":"not_ready"}' ]] || fail "статьи: код 3 не передан (rc=$rc)"
+# релиз без команды articles (выкат кода отстал от echo-ctl или откат): код 2 модуля это «тексты не готовы», код 3 с JSON
+MODE=old; try blog_export kuhni
+[[ $rc -eq 3 && "$(cat "$T/o")" == '{"reason":"release","schema":1,"state":"not_ready"}' ]] || fail "статьи: код 2 старого релиза не стал кодом 3 (rc=$rc)"
 MODE=nine; try blog_export kuhni; [[ $rc -eq 0 && -s "$T/o" ]] || fail "статьи: 9 МБ не приняты (предел у статей 64 МБ)"
 for m in crash two huge; do
   MODE=$m; : > "$LOG"; try blog_export kuhni

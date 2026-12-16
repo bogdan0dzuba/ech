@@ -25,7 +25,7 @@ _TRANSLIT = dict(zip("абвгдежзийклмнопрстуфхцчшщъыь
 
 
 def safe_url(url: str) -> bool:
-    u = url.strip()
+    u = url.strip(" \t\n\r\f\v")  # только пробелы ASCII, как safeUrl в site/lib/blog.mjs (str.strip режет и U+0085, U+001F)
     return bool(_SAFE_URL.match(u)) and not _PROTOCOL_RELATIVE.match(u) and not _HIDDEN.search(u)
 
 

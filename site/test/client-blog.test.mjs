@@ -243,6 +243,16 @@ test('выгрузка другого клиента или не той схем
   assert.throws(() => loadClientPosts({ ...exportOf(cfg.clientId, articles), items: {} }, cfg), /items/);
 });
 
+test('статьи, которые сервер не выгрузил (skipped: html не сходится с хешем), считаются неисправными (приемка PR 698, С2)', () => {
+  const cfg = parseClientConfig({ ...cfgA, approved: approveAll(articles) });
+  const r = loadClientPosts({ ...exportOf(cfg.clientId, pick('kak-vybrat-kuhnyu')), skipped: 2 }, cfg);
+  assert.deepEqual(r.posts.map((p) => p.slug), ['kak-vybrat-kuhnyu']);
+  assert.equal(r.broken.length, 2);
+  for (const bad of [-1, 1.5, '1', 5000]) {
+    assert.throws(() => loadClientPosts({ ...exportOf(cfg.clientId, []), skipped: bad }, cfg), /skipped/);
+  }
+});
+
 test('дубль slug в выгрузке: вторая запись неисправна, первая выходит', () => {
   const twice = [...pick('kak-vybrat-kuhnyu'), ...pick('kak-vybrat-kuhnyu')];
   const r = run(cfgA, twice);

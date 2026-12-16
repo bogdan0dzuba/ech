@@ -42,12 +42,13 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import service_hold, site_baseline
-from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
+from echo_api import service_hold, site_baseline, site_probe
+from echo_api.models import Article, ArticleVariant, Client, ClientBlog, Publication, PublisherGuard, Site
 
 from . import live_page, restore_guard
 from .base import (
@@ -111,6 +112,7 @@ AWAITING_ALERTS = {
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
     "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
     "blog_not_live_48h": "статья передана в блог 48 часов назад, страницы на поддомене нет: проверьте доставку блогов",
+    "blog_target_gone": "статья ждала страницы в блоге, но блог выключен, не подтвержден или сменил имя: решите судьбу статьи",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 
 
@@ -224,6 +226,7 @@ class Publisher:
         self._clock = clock
         self._page_ok = page_ok
         self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
+        self._live_injected = live_check is not None  # тесты: подмена проверки и для блога
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -652,13 +655,42 @@ class Publisher:
         except Exception:  # проверка не удалась: «нет данных»
             return live_page.NOT_READY
 
+    def _blog_live(self, pub, host: str, title: str, fragment: str) -> str:
+        """Живая проверка страницы блога. Имя блога ведет на собственный адрес сервера (A или CNAME в нашу зону), а общий
+        список собственных имен (`site_probe.own_hosts`) знает блоги только в процессе API (`own_sites.install`). Поэтому,
+        как у IndexNow (`indexnow_service.make_fetcher`), собственный адрес разрешен ровно для этого подтвержденного имени
+        (исключение решения 102), запрос только к нему."""
+        if self._live_injected:
+            return self._live_ok(pub, title, fragment)
+        def factory(hosts):
+            return site_probe.Fetcher(allowed_hosts=frozenset(hosts), own_hosts=frozenset({host}))
+        try:
+            return live_page.check(pub.url or "", title, fragment, fetcher_factory=factory)
+        except Exception:  # noqa: BLE001 - проверка не удалась: «нет данных»
+            return live_page.NOT_READY
+
     def _follow_blog(self, pub, art, now, report) -> None:
         """Строка блога на поддомене в выгрузке (Issue #620, A12-02): страницу собирает доставка из html этой статьи в базе.
         Живая страница с заголовком и первым абзацем статьи: published с хешем отправленного html. Нет страницы 48 часов:
         одно оповещение и needs_human; строка остается awaiting и в выгрузке (failed не ставится: страница выйдет после
         починки доставки, решает человек через resolve_awaiting). Проверки: первые 2 часа раз в 15 минут, затем раз в час,
-        после 7 суток раз в 6 часов."""
-        live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        после 7 суток раз в 6 часов. Блог выключен, не подтвержден или сменил имя: страницы не будет, одно оповещение
+        blog_target_gone и needs_human; проверка возобновится, если тот же блог снова подтвердят."""
+        host = (pub.target or "")[len("blog:"):]
+        with self._sessions() as db:
+            blog = db.execute(select(ClientBlog).where(ClientBlog.client_id == pub.client_id)).scalar_one_or_none()
+            current = (blog is not None and blog.enabled and blog.verified_at is not None
+                       and blog_target(blog.host) == pub.target)
+        url = pub.url or ""
+        if not current or not host or urlsplit(url).hostname != host:
+            if not pub.needs_human:
+                self._awaiting_to(pub, now, report, "awaiting", "blog_target_gone", needs_human=True,
+                                  reconcile_after=now + LIVE_RARE)
+            else:
+                self._set_awaiting(pub, now, reconcile_after=now + LIVE_RARE, last_reason=pub.last_reason)
+                report.add("follow_blog_gone")
+            return
+        live = self._blog_live(pub, host, art.title, live_page.fragment_of(art.html))
         if live == live_page.OK:
             self._awaiting_to(pub, now, report, "published", "blog_live", published_at=now,
                               published_sha256=pub.attempt_sha256, needs_human=False, reconcile_after=None,

@@ -129,6 +129,11 @@ export function loadClientPosts(data, cfg) {
       broken.push({ slug, reason: e.message });
     }
   }
+  // Статьи, которые сервер не выгрузил: html в базе не сходится с хешем при импорте (echo_api.blog.articles, skipped).
+  // Их страницы при сборке пропали бы молча, а строка в базе осталась бы «вышла»: считаем неисправными (запуск краснеет).
+  const lost = data.skipped === undefined ? 0 : data.skipped;
+  if (!Number.isInteger(lost) || lost < 0 || lost > MAX_ITEMS) throw new Error('статьи: skipped должен быть целым от 0');
+  for (let i = 0; i < lost; i++) broken.push({ slug: '?', reason: 'html статьи в базе не сходится с хешем, сервер ее не выгрузил' });
   return { posts: sortPosts(posts), skipped, broken };
 }
 

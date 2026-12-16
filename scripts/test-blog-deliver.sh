@@ -57,6 +57,7 @@ ARTS_DIR=$T/arts; export ARTS_DIR; mkdir -p "$ARTS_DIR"
 mkarts() {
   python3 -I - "$ARTS_DIR/$1.json" "$@" <<'PY'
 import json, sys
+import os
 path, client, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
 items = []
 for spec in specs:
@@ -64,7 +65,8 @@ for spec in specs:
     title = rest[0] if rest else "Пример статьи блога клиента для проверки доставки на поддомен"
     items.append({"slug": slug, "title": "" if title == "-" else title, "description": "Описание примера статьи.",
                   "date": "2026-12-01", "html": "<p>Первый абзац примера статьи для проверки доставки блога.</p>", "sha256": sha})
-json.dump({"schema": 1, "state": "ready", "client_id": client, "items": items, "skipped": 0}, open(path, "w", encoding="utf-8"),
+json.dump({"schema": 1, "state": "ready", "client_id": client, "items": items,
+           "skipped": int(os.environ.get("MKARTS_SKIPPED", "0"))}, open(path, "w", encoding="utf-8"),
           ensure_ascii=False)
 PY
 }
@@ -163,6 +165,13 @@ reset_blogs; mkarts kuhni "primer-stati:$sha" "slomana:$sha:-"
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"slomana\": \"$sha\"}")"; deliver
 [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" && ! -e "$B/sites/kuhni/slomana" ]] && grep -q 'неисправных статей в выгрузке: 1' "$T/out" \
   && grep -q 'неисправных статей 1,' "$T/out" && grep -q 'клиент 1: выложено, статей 1' "$T/out" || { cat "$T/out"; fail "неисправная статья остановила блог или не посчитана (код $rc)"; }
+no_leaks
+mkarts kuhni "primer-stati:$sha"
+
+# 2в1. Сервер не выгрузил статью (html в базе не сходится с хешем, skipped): остальные вышли, запуск краснеет (приемка PR 698, С2)
+reset_blogs; MKARTS_SKIPPED=1 mkarts kuhni "primer-stati:$sha"; mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'неисправных статей в выгрузке: 1' "$T/out" \
+  || { cat "$T/out"; fail "статья, которую сервер не выгрузил, не посчитана (код $rc)"; }
 no_leaks
 mkarts kuhni "primer-stati:$sha"
 

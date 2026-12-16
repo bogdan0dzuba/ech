@@ -88,6 +88,30 @@
   [
    "",
    false
+  ],
+  [
+   "https://a.ru/x\u001f",
+   false
+  ],
+  [
+   "https://a.ru/",
+   false
+  ],
+  [
+   "﻿https://a.ru/",
+   false
+  ],
+  [
+   "https://a.ru/ ",
+   true
+  ],
+  [
+   "  https://a.ru/ok  ",
+   true
+  ],
+  [
+   "\thttps://a.ru/\n",
+   true
   ]
  ]
 }

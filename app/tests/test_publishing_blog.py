@@ -258,6 +258,82 @@ def test_blog_row_without_live_page_stays_awaiting_and_alerts_once_after_48h(db,
     assert pub(db, aid).status == "published" and not pub(db, aid).needs_human
 
 
+def test_live_check_of_blog_reaches_own_server_address_in_publisher_process(db, monkeypatch):
+    """Приемка PR 698, С1: имя блога ведет на собственный адрес сервера, а процесс публикатора не вызывает
+    own_sites.install(). Настоящая проверка (live_page.check и site_probe.Fetcher без подмен) должна идти к этому
+    адресу с именем блога, а не отказывать blocked_address. Соединение подменено (сети нет) и отказывает."""
+    import socket
+
+    from echo_api import site_probe
+
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    own = sorted(site_probe.OWN_ADDRESSES)[0]
+    asked, connected = [], []
+
+    def fake_dns(host, port, *a, **k):
+        asked.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (own, port))]
+
+    def fake_connect(address, *a, **k):
+        connected.append(address)
+        raise ConnectionRefusedError("сети в тестах нет")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_dns)
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
+    # процесс таймера публикатора: источник блогов (own_sites.install) не поставлен, общий список блога не знает
+    monkeypatch.setattr(site_probe, "_own_hosts_source", site_probe._no_extra_hosts)
+    assert HOST not in site_probe.own_hosts()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16))).run_once()
+    assert asked == [HOST] and connected == [(own, 443)]
+    p = pub(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "blog_export" and not p.needs_human
+
+
+def test_live_check_of_blog_refuses_own_address_for_another_name(db, monkeypatch):
+    """Исключение для собственного адреса только для имени этого блога: адрес статьи с другим именем не проверяется."""
+    import socket
+
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    db.execute(Publication.__table__.update().where(Publication.article_id == aid)
+               .values(url="https://other.kuhni.ru/kak-vybrat/"))
+    db.commit()
+    connected = []
+    monkeypatch.setattr(socket, "create_connection", lambda address, *a, **k: connected.append(address))
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), alerts).run_once()
+    p = pub(db, aid)
+    assert connected == [] and p.status == "awaiting" and p.needs_human and p.last_reason == "blog_target_gone"
+
+
+def test_blog_switched_off_after_export_is_one_alert_not_48h_wait(db):
+    """Приемка PR 698, С4: блог выключили (или сменили имя) после передачи статьи: страницы не будет, сразу одно
+    оповещение blog_target_gone; если тот же блог подтвердят снова, проверка страницы возобновляется."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled, blog.verified_at = False, None
+    db.commit()
+    alerts, page = Alerts(), Page()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), alerts, live_check=page).run_once()
+    p = pub(db, aid)
+    assert page.calls == [] and p.status == "awaiting" and p.needs_human and p.last_reason == "blog_target_gone"
+    assert len(alerts) == 1 and "блог выключен" in alerts[0]
+    publisher(live(), FakeClock(now() + timedelta(hours=7)), alerts, live_check=page).run_once()
+    assert len(alerts) == 1 and page.calls == [] and pub(db, aid).last_reason == "blog_target_gone"
+    db.expire_all()
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled, blog.verified_at = True, now()
+    db.commit()
+    confirm(db, minutes=60 * 14)
+    p = pub(db, aid)
+    assert p.status == "published" and not p.needs_human
+
+
 def test_blog_live_check_is_not_due_before_its_time(db):
     cid = blog_client(db)
     aid = new_article(db, cid)

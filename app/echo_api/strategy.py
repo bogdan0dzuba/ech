@@ -343,7 +343,7 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
         score += 1
         reasons.append("связана с услугами из анкеты")
     if yandex is not None and yandex.get("shows"):
-        # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 148 предв.):
+        # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 153 предв.):
         # спрос подтвержден данными самого клиента; один балл, как связь с услугами
         score += YANDEX_POINTS
         reasons.append(_shown_text(yandex, meta or {}))

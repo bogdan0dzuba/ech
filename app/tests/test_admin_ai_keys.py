@@ -142,6 +142,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
               # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
+              ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),

@@ -169,7 +169,13 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check((await page.getByText("Готово").count()) >= 4, "на обзоре готовы вход, сайт, Метрика, Вебмастер");
+    // Метки сайта, Метрики и Вебмастера те же, что на «Подключениях» (Issue #568): «Подключено»; у входа «Готово».
+    const stepBadge = (id) => page.locator(`[data-step="${id}"]`);
+    check(
+      (await stepBadge("login").getByText("Готово", { exact: true }).count()) === 1 &&
+        (await Promise.all(["site", "metrika", "webmaster"].map((id) => stepBadge(id).getByText("Подключено", { exact: true }).count()))).every((n) => n === 1),
+      "на обзоре готовы вход, сайт, Метрика, Вебмастер",
+    );
   },
 
   async connectFailing({ page, check, go, start }) {
@@ -405,7 +411,9 @@ export const scenarios = {
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
-    check(await page.locator("#conn-h").isVisible(), "на обзоре блок подключений");
+    // Issue #568: второго списка подключений на обзоре нет, сводка из того же источника, что у экрана «Подключения».
+    check(await page.getByTestId("conn-summary").getByText(/пропущено: 1/).isVisible(), "на обзоре сводка подключений с пропуском");
+    check((await page.locator("#conn-h").count()) === 0, "на обзоре нет второго блока подключений");
     await noOverflow("обзор с пропуском");
     await noYo("обзор с пропуском");
     // 4. возврат: пропущенное подключается напрямую

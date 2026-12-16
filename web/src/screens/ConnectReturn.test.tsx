@@ -115,7 +115,7 @@ describe("возврат на шаг мастера (Issue #577)", () => {
     rememberReturn("google", "/connect?step=google&guided=1"); // а вернулись из Яндекса
     await show(meWith(), "/?connected=1");
     await screen.findByText("Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения».");
-    expect(screen.getByTestId("where").textContent).toBe("/");
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
   });
 
   it("счетчик и сайт уже выбраны: плашка не просит выбирать заново", async () => {

@@ -43,7 +43,7 @@ from sqlalchemy import and_, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto
+from echo_api import crypto, service_hold
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
@@ -206,7 +206,10 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period:
-    это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе timeout)."""
+    это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе timeout).
+    service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален, #627): сбора нет."""
+    if service_hold.held_in(factory, client_id, service_hold.FULL):
+        return "service_hold"
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"

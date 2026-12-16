@@ -32,7 +32,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto
+from echo_api import crypto, service_hold
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
@@ -113,6 +113,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
     начинаются, у каждого из них остается прежняя строка (клиент считается один раз в client_timeout)."""
     counts = Counter()
     today = today or now().date()
+    if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная ступень остановки (#627): сбора нет
+        counts["service_hold"] += 1
+        return counts
     with factory() as db:
         plan = _plan(db, client_id)
         db.rollback()

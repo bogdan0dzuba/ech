@@ -45,6 +45,85 @@ def run(fake, *args, auth=()):
         return b.main(list(args))
 
 
+class Wildcard(unittest.TestCase):
+    """`*.b` и проверочное имя под b (решение 129, Issue #497): только узкие формы, apply создает родителя и одну запись."""
+
+    def test_validate_forms(self):
+        z = {"echo-ai.tech"}
+        self.assertEqual(b.validate("echo-ai.tech", ["*.b"], IP, z, "apply"), ["*.b.echo-ai.tech"])
+        self.assertEqual(b.validate("echo-ai.tech", ["*.b"], IP, z, "plan"), ["*.b.echo-ai.tech"])
+        self.assertEqual(b.validate("echo-ai.tech", ["probe-0001.b", "*.b", "app"], IP, z, "check"),
+                         ["probe-0001.b.echo-ai.tech", "*.b.echo-ai.tech", "app.echo-ai.tech"])
+        for action in ("plan", "apply"):  # проба только для check: иначе apply создавал бы произвольные имена
+            with self.assertRaises(b.DnsError):
+                b.validate("echo-ai.tech", ["probe-0001.b"], IP, z, action)
+        for bad in ["*", "*.", "**.b", "*.*", "*.b.b", "*.app", "x.app", "*.-b", "a.b.b", "*.b.echo-ai.tech", "b.*", "*x.b", "x*.b"]:
+            for action in ("plan", "apply", "check"):
+                with self.assertRaises(b.DnsError, msg=f"{bad} {action}"):
+                    b.validate("echo-ai.tech", [bad], IP, z, action)
+        with self.assertRaises(b.DnsError):
+            b.validate("other.ru", ["*.b"], IP, {"echo-ai.tech"}, "apply")
+
+    def test_plan_readonly_reports_parent(self):
+        f = Fake()
+        with mock.patch("builtins.print") as pr:
+            self.assertEqual(run(f, "--action", "plan", "--names", "*.b"), 0)
+        self.assertEqual(f.changes(), [])
+        self.assertFalse([m for m, _ in f.log if m == "domain/addSubdomainVirtual"])
+        self.assertIn("apply создаст узел", " ".join(str(c.args[0]) for c in pr.call_args_list))
+
+    def test_apply_creates_parent_then_one_record(self):
+        f = Fake()
+        self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 0)
+        adds = [d for m, d in f.log if m == "domain/addSubdomainVirtual"]
+        self.assertEqual(adds, [{"subdomain": "b", "domain_id": 1}])
+        self.assertEqual(f.changes(), [{"fqdn": "*.b.echo-ai.tech", "records": {"A": [{"priority": 10, "value": IP}]}}])
+        self.assertEqual(f.subs["b.echo-ai.tech"], {"A": ["10.0.0.1"]})  # записи родителя не менялись
+
+    def test_apply_keeps_existing_parent(self):
+        f = Fake({"b.echo-ai.tech": {"A": [IP]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 0)
+        self.assertEqual([m for m, _ in f.log if m == "domain/addSubdomainVirtual"], [])
+        self.assertEqual([d["fqdn"] for d in f.changes()], ["*.b.echo-ai.tech"])
+
+    def test_idempotent_and_conflict(self):
+        f = Fake({"b.echo-ai.tech": {"A": [IP]}, "*.b.echo-ai.tech": {"A": [IP]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 0)
+        self.assertEqual(f.changes(), [])
+        f = Fake({"b.echo-ai.tech": {"A": [IP]}, "*.b.echo-ai.tech": {"A": ["1.2.3.4"]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 1)
+        self.assertEqual(f.changes(), [])
+        f = Fake({"b.echo-ai.tech": {"A": [IP]}, "*.b.echo-ai.tech": {"CNAME": ["x.example.com"]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 1)
+        self.assertEqual(f.changes(), [])
+
+    def test_unconfirmed_read_is_reported_not_swallowed(self):
+        class NoRead(Fake):
+            def __call__(self, method, data=None):
+                if method == "dns/getData" and data["fqdn"].startswith("*."):
+                    self.log.append((method, data))
+                    raise b.DnsError("dns/getData: нет такого", "METHOD_FAILED")
+                return super().__call__(method, data)
+        f = NoRead({"b.echo-ai.tech": {"A": [IP]}})
+        with mock.patch("builtins.print") as pr:
+            self.assertEqual(run(f, "--action", "apply", "--names", "*.b"), 1)
+        self.assertEqual(len(f.changes()), 1)
+        self.assertIn("запустите check", " ".join(str(c.args[0]) for c in pr.call_args_list))
+
+    def test_check_probe_without_secrets_and_api(self):
+        seen = []
+        with mock.patch.object(b, "dig", lambda server, fqdn: seen.append((server, fqdn)) or [IP]), \
+                mock.patch.object(b.shutil, "which", lambda x: "/usr/bin/dig"), \
+                mock.patch.object(b, "call", side_effect=AssertionError("API не нужен")):
+            self.assertEqual(b.main(["--action", "check", "--names", "probe-0001.b,*.b"]), 0)
+        self.assertEqual({f for _, f in seen}, {"probe-0001.b.echo-ai.tech", "*.b.echo-ai.tech"})
+
+    def test_parents_env_narrows(self):
+        with mock.patch.object(b, "WILDCARD_PARENTS", set()):
+            with self.assertRaises(b.DnsError):
+                b.validate("echo-ai.tech", ["*.b"], IP, {"echo-ai.tech"}, "apply")
+
+
 class Outside(unittest.TestCase):
     """Имена, которые есть в DNS, но не в getSubdomainList (app и api, добавлены владельцем вручную)."""
 

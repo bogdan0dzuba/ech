@@ -6,7 +6,7 @@
 - генератор: `astro` в `package.json` (dependencies или devDependencies); иначе формата нет;
 - каталог коллекции: дерево ветки по умолчанию, кандидаты `src/content/<имя>/` и каталоги `base` загрузчика `glob`
   из `src/content.config.*` или `src/content/config.*`; первым идет каталог с именем блога, затем самый большой;
-- имя файла: большинство `{slug}.md` или `{slug}/index.md`; если `.mdx` больше, чем `.md`, формата нет (этап 4б);
+- имя файла: большинство `{slug}.md` или `{slug}/index.md`; если `.mdx` больше, чем `.md`, формата нет (этап 4);
 - поля: только имена ключей frontmatter до SAMPLES файлов коллекции и вид значения даты (текст статей не
   хранится и не возвращается); постоянные поля только из одинаковых во всех образцах true/false;
 - адрес: `https://<хост сайта>/<последняя часть каталога>/{slug}/` (или без слеша), подтверждается живой проверкой
@@ -14,7 +14,8 @@
 - сборка сайта: работы `.github/workflows` с запуском по `push` (сайт пересобирается сам после слияния) и признак
   «запуск по push в любую ветку» (статья может выйти до слияния, SITE-REPO.md, раздел 2, риски).
 Итог проходит `RepoFormat.parse`, те же правила, что ручной ввод. Предупреждения это коды, их текст в админке.
-Ответы GitHub в итог не копируются: только имена путей и ключей из безопасного набора знаков.
+Ответы GitHub в итог не копируются: только пути и имена ключей из безопасного набора знаков и имя ветки (те же знаки,
+иначе null).
 """
 import base64
 import json
@@ -43,6 +44,8 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 GLOB_BASE_RE = re.compile(r"""base\s*:\s*["'](?:\./)?([A-Za-z0-9_./-]{1,200})["']""")
 FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{0,39})\s*:(.*)$")
+DEPLOY_NAME = re.compile(r"deploy|build|pages|publish|release|ftp|beget|upload", re.I)
+SAFE_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
 ARTICLE_RE = re.compile(r"^(?P<dir>.+)/(?P<name>[^/]+)\.(?P<ext>md|mdx)$")
 
@@ -69,7 +72,7 @@ def _get(client: GitHubClient, suffix: str, params=None):
     try:
         r = client.call("GET", client.repo_path(suffix), params=params)
     except _Limited:
-        raise DetectError("rate_limited") from None
+        raise DetectError("github_rate_limited") from None  # предел GitHub, не наш предел обращений (429 rate_limited)
     except _Transport:
         raise DetectError("network") from None
     if r.status == 401:
@@ -303,7 +306,8 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
     if (r.data.get("full_name") or "").lower() != client.repo.lower():
         raise DetectError("repo_moved")
     branch = r.data["default_branch"]
-    out = Suggestion(format=None, evidence={"branch": branch[:100]})
+    out = Suggestion(format=None, evidence={"branch": branch if SAFE_NAME.match(branch) else None,
+                                            "url_confirmed": None})
 
     t = _get(client, "/git/trees/" + quote(branch, safe=""), {"recursive": "1"})
     if t.status != 200 or not isinstance(t.data, dict) or not isinstance(t.data.get("tree"), list):
@@ -389,7 +393,8 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check) 
 
 
 def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion) -> None:
-    files = sorted(p for p in paths if re.fullmatch(r"\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml", p))
+    files = sorted((p for p in paths if re.fullmatch(r"\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml", p)),
+                   key=lambda p: (not DEPLOY_NAME.search(p.rsplit("/", 1)[-1]), p))  # сначала похожие на сборку
     texts = {}
     for p in files[:MAX_WORKFLOWS]:
         text = _text(client, p, branch)
@@ -397,6 +402,8 @@ def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion
             texts[p.rsplit("/", 1)[-1]] = text
     on_default, on_any = push_workflows(texts, branch)
     out.evidence["deploy_workflows"] = on_default
+    out.evidence["workflows_read"] = len(texts)  # меньше workflows_total: часть файлов не прочитана (предел, размер)
+    out.evidence["workflows_total"] = len(files)
     if not on_default:
         out.warnings.append("no_deploy_workflow")
     if on_any:

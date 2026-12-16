@@ -116,8 +116,11 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
           <p className="small muted">
             Каталог: {hint.evidence.dir ?? "не найден"}
             {hint.evidence.dir && hint.evidence.files ? ` (${Object.entries(hint.evidence.files).map(([k, n]) => `${k}: ${n}`).join(", ")})` : ""}
-            {"; "}адрес статьи {hint.evidence.url_confirmed ? "подтвержден на сайте" : "не подтвержден"}
+            {"; "}адрес статьи {hint.evidence.url_confirmed === null ? "не проверялся" : hint.evidence.url_confirmed ? "подтвержден на сайте" : "не подтвержден"}
             {"; "}сборка по push: {hint.evidence.deploy_workflows.length > 0 ? hint.evidence.deploy_workflows.join(", ") : "не найдена"}
+            {hint.evidence.workflows_total !== null && hint.evidence.workflows_read !== null && hint.evidence.workflows_read < hint.evidence.workflows_total
+              ? ` (прочитано файлов сборки ${hint.evidence.workflows_read} из ${hint.evidence.workflows_total})`
+              : ""}
             {hint.evidence.unfilled_keys.length > 0 ? `; ключи, которые мы не заполняем: ${hint.evidence.unfilled_keys.join(", ")}` : ""}
           </p>
           {!hint.format && <p className="small">Сервер не смог предложить формат: впишите его вручную по образцу из docs/SITE-REPO.md, раздел 3.</p>}

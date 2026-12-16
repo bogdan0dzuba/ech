@@ -89,6 +89,9 @@ def repo_access_format_suggest(client_id: str, admin: Admin = Depends(require_cl
         body = repo_suggest.suggest_format(db, detector, cid)
     except repo_access.ConnectError as exc:
         db.rollback()
+        if exc.code not in ("rate_limited", "busy"):  # отказ до чтения репозитория не журналируем
+            access.audit(db, admin.user, "repo.format_suggest", object_id=cid, ok=False, error=exc.code)
+            db.commit()
         return reply({"error": exc.code}, exc.status)
     access.audit(db, admin.user, "repo.format_suggest", object_id=cid, ok=body["format"] is not None,
                  warnings=body["warnings"][:20])

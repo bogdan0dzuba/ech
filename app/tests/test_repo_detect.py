@@ -106,6 +106,19 @@ def test_not_astro_gives_no_format():
     gh = site({"package.json": json.dumps({"dependencies": {"next": "15"}}).encode()})
     s = run(gh)
     assert s.format is None and "not_astro" in s.warnings and s.evidence["generator"] is None
+    assert s.evidence["url_confirmed"] is None  # адрес не проверялся: «нет данных», а не «не подтвержден»
+
+
+def test_branch_name_filtered_and_workflow_counts():
+    gh = site({".github/workflows/a%02d.yml" % i: b"on: workflow_dispatch\n" for i in range(12)})
+    s = run(gh)
+    assert s.evidence["branch"] == "main"
+    assert s.evidence["workflows_total"] == 13 and s.evidence["workflows_read"] == 10
+    assert s.evidence["deploy_workflows"] == ["deploy.yml"]  # похожие на сборку читаются первыми
+    odd = FakeGitHub(default="main<script>")
+    for p, d in {"package.json": PKG, "src/content/blog/a.md": article("A")}.items():
+        odd.foreign_file(p, d)
+    assert run(odd).evidence["branch"] is None
 
 
 def test_mdx_majority_gives_no_format():
@@ -180,7 +193,7 @@ def test_rate_limit_is_detect_error():
     gh.fail.append(("GET", r"/git/trees/", 429))
     with pytest.raises(DetectError) as e:
         run(gh)
-    assert e.value.code == "rate_limited"
+    assert e.value.code == "github_rate_limited"  # предел GitHub отличается от нашего предела (429 rate_limited)
 
 
 @pytest.mark.parametrize("text,default,any_branch", [
@@ -272,3 +285,14 @@ def test_admin_suggest_errors(admin, db, detector):  # noqa: F811
     gh.fail.append(("GET", r"^/repos/%s$" % REPO, 401))
     r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
     assert r.status_code == 422 and r.json() == {"error": "token_invalid"}
+    db.execute(text("UPDATE repo_access SET last_check_at = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    gh.fail[:] = [("GET", r"/git/trees/", 429)]
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 503 and r.json() == {"error": "github_rate_limited"}
+    from sqlalchemy import select
+
+    from echo_api.models import PlatformAuditLog
+    errors = [a.detail.get("error") for a in db.scalars(select(PlatformAuditLog)
+                                                         .where(PlatformAuditLog.action == "repo.format_suggest"))]
+    assert sorted(errors) == ["github_rate_limited", "needs_action", "no_access", "token_invalid"]

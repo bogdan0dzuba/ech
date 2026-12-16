@@ -2317,7 +2317,6 @@ export interface WebmasterQueryRow {
   position: number | null;
 }
 
-/** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 /** Формат файла статьи в репозитории сайта (docs/SITE-REPO.md, раздел 3). Проверяет сервер. */
 export interface AdminRepoFormat {
   generator: string;
@@ -2351,12 +2350,17 @@ export interface AdminRepoFormatSuggestion {
     files: Record<string, number>;
     samples: number | null;
     unfilled_keys: string[];
+    /** null: адрес не проверялся (формат не предложен раньше) */
     url_confirmed: boolean | null;
     deploy_workflows: string[];
+    /** прочитано файлов workflow и всего их в репозитории (читаем не больше 10) */
+    workflows_read: number | null;
+    workflows_total: number | null;
     any_branch_workflows: string[];
   };
 }
 
+/** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 export interface AdminWebmasterQueries {
   /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
   status: "ok" | "empty" | "error" | "no_data";

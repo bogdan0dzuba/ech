@@ -1552,6 +1552,8 @@ export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSugg
       unfilled_keys: strs(e.unfilled_keys),
       url_confirmed: typeof e.url_confirmed === "boolean" ? e.url_confirmed : null,
       deploy_workflows: strs(e.deploy_workflows),
+      workflows_read: typeof e.workflows_read === "number" ? e.workflows_read : null,
+      workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
       any_branch_workflows: strs(e.any_branch_workflows),
     },
   };

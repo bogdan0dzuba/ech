@@ -76,4 +76,11 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     fireEvent.click(await screen.findByText("Предложить формат"));
     expect(await screen.findByText(/повторите через 10 секунд/)).toBeTruthy();
   });
+
+  it("предел GitHub не выдается за наш предел в 10 секунд", async () => {
+    show({ status: "no_format", repo: "acme-web/site" }, { suggestClientRepoFormat: vi.fn().mockRejectedValue(new ApiRequestError("github_rate_limited", 503)) });
+    fireEvent.click(await screen.findByText("Предложить формат"));
+    expect(await screen.findByText(/GitHub временно ограничил запросы/)).toBeTruthy();
+    expect(screen.queryByText(/10 секунд/)).toBeNull();
+  });
 });

@@ -14,7 +14,7 @@ from echo_api.publishing.repo_detect import DetectError, Suggestion, suggest
 
 BUDGET = 60.0  # секунд на все чтения одного предложения (дерево, конфиг, образцы, workflow)
 # отказ доступа: как у проверки в кабинете (422); сбой сети или предел GitHub: повторить позже (503)
-LATER = frozenset({"network", "rate_limited", "unexpected"})
+LATER = frozenset({"network", "github_rate_limited", "unexpected"})
 
 
 class Detector:
@@ -38,7 +38,8 @@ def get_detector() -> Detector:
 
 def suggest_format(db: Session, detector: Detector, client_id) -> dict:
     """Предложение для клиента. ConnectError: no_access 409, needs_action 409, no_site 422, rate_limited 429,
-    reconnect_needed 409, busy 503, коды проверки доступа 422, сбой GitHub 503. KeyUnavailable идет наружу."""
+    reconnect_needed 409, busy 503, коды проверки доступа 422, сбой GitHub 503 (network, unexpected,
+    github_rate_limited: предел GitHub, повторять позже, а не через 10 секунд). KeyUnavailable идет наружу."""
     row = repo_access.get(db, client_id)
     if row is None or row.status == "revoked":
         raise repo_access.ConnectError("no_access", 409)

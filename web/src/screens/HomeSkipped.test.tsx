@@ -47,7 +47,7 @@ describe("обзор и пропущенные подключения (Issue #43
     expect(screen.getByText(/Пропущено: 2, подключить можно позже/)).toBeTruthy();
     expect(screen.queryByText(/Осталось шагов до запуска/)).toBeNull();
     // пропуски считаются в строке «Подключено N из M», отдельного списка шагов на «Обзоре» нет
-    expect(screen.getByText(/Подключено \d+ из \d+, пропущено: 2\./)).toBeTruthy();
+    expect(screen.getByText(/Подключено 2 из 6, пропущено: 2/)).toBeTruthy();
   });
 
   it("без пометок про пропуск ничего не сказано", async () => {

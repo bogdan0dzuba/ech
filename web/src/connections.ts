@@ -2,7 +2,7 @@
 // Чистые функции без экрана, чтобы каждый случай проверялся тестом. Состояние берется только из ответов сервера;
 // пометка «пропущено» это выбор клиента, она хранится в браузере и никогда не выдается за факт подключения.
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
 import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
@@ -101,6 +101,76 @@ export type Loadable<T> = { status: "loading" } | { status: "failed" } | { statu
 export interface Extras {
   wordpress?: Loadable<WordPressAccess>;
   blog?: Loadable<BlogView>;
+}
+
+/** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. Общий для «Подключений» и «Обзора». */
+export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
+  const [state, setState] = useState<Loadable<T>>({ status: "loading" });
+  const [n, setN] = useState(0);
+  const alive = useRef(true);
+  const fn = useRef(load);
+  fn.current = load;
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    // Promise.resolve().then: синхронный сбой вызова тоже «нет данных», а не падение экрана.
+    Promise.resolve()
+      .then(() => fn.current())
+      .then(
+        (data) => alive.current && setState({ status: "ready", data }),
+        () => alive.current && setState({ status: "failed" }),
+      );
+  }, [enabled, n]);
+  // Повтор после сбоя: снова «загружаем», затем ответ или снова «нет данных».
+  return { ...state, retry: () => (setState({ status: "loading" }), setN((x) => x + 1)) } as Loadable<T> & { retry: () => void };
+}
+
+/** Состояние строки «Доступ к Яндексу» по ответу сервера: те же слова, что у Метрики и Вебмастера. */
+export function yandexState(status: string | undefined): { state: ConnState; note: string } {
+  if (status === "connected") return { state: "connected", note: "Яндекс ID подключен" };
+  if (status === "action_required") return { state: "action_required", note: "Доступ к Яндексу перестал работать: подключите Яндекс заново" };
+  if (status === "revoked") return { state: "action_required", note: "Доступ к Яндексу отозван: подключите Яндекс заново" };
+  if (status === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
+  return { state: "not_connected", note: "Яндекс ID не подключен" };
+}
+
+/**
+ * Строка «Доступ к Яндексу»: Яндекс нужен только Метрике и Вебмастеру, поэтому если клиент отложил обе, отложен и доступ
+ * (иначе он навсегда остался бы текущим шагом).
+ */
+export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; note: string; skipped: boolean } {
+  const base = yandexState(yandex(me)?.status);
+  const skipped = base.state === "not_connected" && ["metrika", "webmaster"].every((id) => views.find((v) => v.id === id)?.state === "skipped");
+  return skipped ? { state: "skipped", note: "Пропущено вместе с Метрикой и Вебмастером", skipped } : { ...base, skipped };
+}
+
+/** Строки списка «Подключения» в порядке экрана: сайт, доступ к Яндексу, остальное. Одни и те же и на «Подключениях», и на «Обзоре». */
+export function connectionRows(me: Me, views: ServiceView[]): { id: ServiceId | "yandex"; state: ConnState }[] {
+  const rows: { id: ServiceId | "yandex"; state: ConnState }[] = views.map((v) => ({ id: v.id, state: v.state }));
+  rows.splice(1, 0, { id: "yandex", state: yandexRow(me, views).state });
+  return rows;
+}
+
+/** Сводка «Подключено N из M» и заголовок экрана «Подключения»: единственный источник для обоих экранов. */
+export function summarizeRows(rows: { id: ServiceId | "yandex"; state: ConnState }[]) {
+  const isBad = (r: { state: ConnState }) => r.state === "action_required" || r.state === "error";
+  const yaBad = rows.some((r) => r.id === "yandex" && isBad(r));
+  // Метрика и Вебмастер с проблемой из-за доступа к Яндексу чинятся одним переподключением: в сводке это одно действие.
+  const viaYa = (r: { id: string }) => yaBad && (r.id === "metrika" || r.id === "webmaster");
+  const bad = rows.filter((r) => isBad(r) && !viaYa(r)).length;
+  const connected = rows.filter((r) => r.state === "connected").length;
+  const skipped = rows.filter((r) => r.state === "skipped").length;
+  // «Нет данных» (кабинет не видит, выдан ли доступ) не подключено и не долг клиента: в сводке называем отдельно, не прячем.
+  const noData = rows.filter((r) => r.state === "no_data").length;
+  const tail = `${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
+  const allDone = connected + skipped + noData === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData ? "Шаги пройдены" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
+  return { bad, connected, skipped, noData, total: rows.length, title };
 }
 
 export interface ServiceView {

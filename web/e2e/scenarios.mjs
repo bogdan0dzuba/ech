@@ -15,8 +15,10 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
     await noOverflow("обзор");
     await noYo("обзор");
-    check(await page.getByText(/Пройдено шагов: \d+ из \d+/).isVisible(), "на обзоре счетчик шагов запуска");
-    check(await page.getByText(/Следующий шаг: /).isVisible(), "на обзоре один ближайший шаг");
+    // «Следующий шаг» появляется после ответа по брифу
+    await page.getByText(/Следующий шаг: /).waitFor();
+    check(await page.getByText(/^(Подключено \d+ из \d+|Все подключено|Шаги пройдены|Нужно действие: \d+)/).first().isVisible(), "на обзоре сводка подключений");
+    check((await page.getByText(/Следующий шаг: /).count()) === 1, "на обзоре один ближайший шаг");
     await shot("2-home-fresh");
     await go("/settings");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
@@ -48,7 +50,8 @@ export const scenarios = {
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText(/Пройдено шагов: \d+ из \d+/).isVisible(), "на обзоре счетчик шагов запуска (вход по почте)");
+    await page.getByText(/Следующий шаг: /).waitFor();
+    check(await page.getByText(/^(Подключено \d+ из \d+|Все подключено|Шаги пройдены|Нужно действие: \d+)/).first().isVisible(), "на обзоре сводка подключений (вход по почте)");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
@@ -168,7 +171,16 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check(await page.getByText(/Пройдено шагов: [4-9] из \d+/).isVisible(), "на обзоре пройдены вход, сайт, Метрика, Вебмастер");
+    // Issue #568: сводка на обзоре и на «Подключениях» одна и та же строка
+    await page.getByText(/Следующий шаг: /).waitFor();
+    const sumRe = /^(Подключено \d+ из \d+|Все подключено|Шаги пройдены|Нужно действие: \d+)[^.]*/;
+    await page.getByText(sumRe).first().waitFor();
+    const homeSum = ((await page.getByText(sumRe).first().innerText()) ?? "").replace(/\.\s*$/, "").trim();
+    await go("/connect");
+    await page.locator("#c-summary").waitFor();
+    await page.getByText(homeSum.split(",")[0]).first().waitFor();
+    const connSum = (await page.locator("#c-summary").innerText()).trim();
+    check(homeSum === connSum, `на обзоре и «Подключениях» одна сводка: «${homeSum}» и «${connSum}»`);
   },
 
   async connectFailing({ page, check, go, start }) {
@@ -424,8 +436,10 @@ export const scenarios = {
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
-    await page.getByText(/Пройдено шагов: \d+ из \d+/).waitFor();
+    // «Следующий шаг» появляется только после ответа по брифу: ждем его, иначе проверка идет раньше загрузки брифа
+    await page.getByText(/Следующий шаг: /).waitFor();
     check(!(await page.getByText(/Следующий шаг: (Бриф|О компании)/).count()), "заполненный бриф не предлагается как следующий шаг");
+    check(await page.getByText(/^(Подключено \d+ из \d+|Все подключено|Шаги пройдены|Нужно действие: \d+)/).first().isVisible(), "на обзоре есть сводка подключений");
   },
 
   async revoke({ page, check, go, shot, start }) {

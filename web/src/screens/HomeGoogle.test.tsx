@@ -30,10 +30,11 @@ function Ready() {
     </>
   );
 }
-async function show(me: Me, path = "/") {
+// brief: null = ответ по брифу еще не пришел.
+async function show(me: Me, path = "/", brief: Record<string, string> | null = {}) {
   const api = {
     me: vi.fn().mockResolvedValue(me),
-    getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
+    getBrief: vi.fn().mockImplementation(() => (brief === null ? new Promise(() => {}) : Promise.resolve({ data: brief, updated_at: null }))),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
   };
@@ -47,6 +48,8 @@ async function show(me: Me, path = "/") {
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: /Здравствуйте/ });
+  // бриф и статьи отвечают позже заголовка
+  if (brief !== null) await waitFor(() => expect(screen.queryByText("Загружаем…")).toBeNull());
 }
 
 describe("обзор: возврат из Google и шаги запуска", () => {
@@ -88,7 +91,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.getAllByText(/Следующий шаг:/).length).toBe(1);
     expect(screen.queryByText("Google Search Console")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Подключения" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Все шаги и подключения" }).getAttribute("href")).toBe("/connect");
+    expect(screen.getByRole("link", { name: "Все подключения" }).getAttribute("href")).toBe("/connect");
   });
 
   it("«Следующий шаг»: обязательный раньше шага по желанию", async () => {
@@ -105,17 +108,48 @@ describe("обзор: возврат из Google и шаги запуска", ()
     window.localStorage.setItem("echo.connections.skipped.v1:c", '["google"]');
     await show({ ...base, google_available: true });
     expect(screen.getByText(/Пропущено: 1, подключить можно позже/)).toBeTruthy();
-    expect(screen.getByText(/пропущено: 1\./)).toBeTruthy();
+    expect(screen.getByText(/Подключено \d+ из \d+, пропущено: 1/)).toBeTruthy();
     window.localStorage.clear();
   });
-
-
 
   it("?connected=google при gsc: GA4 выдан раньше, текст возврата зовет выбрать и сайт, и ресурс", async () => {
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] }, "/?connected=google");
     await screen.findByText(/Теперь выберите сайт Search Console и ресурс GA4/);
   });
 
+  // Обязательный доступ к сайту не пропадает с «Обзора» (приемка PR 550): computeSteps всегда дает ему «нет данных».
+  const yandexDone: Me = {
+    ...base,
+    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
+    site: { ...site, metrika_counter_id: "101", webmaster_host_id: "https:ventprom.example:443" },
+  };
+  const briefDone = { company: "К", services: "У", regions: "Р" };
 
+  it("всё готово, кроме «нет данных» о доступе: следующим шагом остается доступ к сайту со ссылкой, а не необязательное", async () => {
+    await show({ ...yandexDone, google_available: true }, "/", briefDone);
+    const t = screen.getByText(/Следующий шаг: /).textContent ?? "";
+    expect(t).toMatch(/Доступ к сайту для публикации/);
+    expect(t).not.toMatch(/Google|Метрика|Вебмастер/);
+    expect(screen.getByRole("link", { name: "Открыть" }).getAttribute("href")).toBe("/connect?step=access");
+    expect(screen.getAllByText(/Нет данных/).length).toBeGreaterThan(0);
+  });
 
+  it("бриф не заполнен: следующий шаг бриф (точно не сделано), раньше доступа без данных", async () => {
+    await show(yandexDone, "/", {});
+    expect(screen.getByText(/Следующий шаг: /).textContent).toMatch(/Бриф о компании/);
+    expect(screen.getByRole("link", { name: "Открыть" }).getAttribute("href")).toBe("/brief");
+  });
+
+  it("ответ по брифу еще не пришел: следующий шаг не выбираем, необязательная Метрика не мигает", async () => {
+    await show(base, "/", null);
+    expect(screen.queryByText(/Следующий шаг: /)).toBeNull();
+    expect(screen.getAllByText("Загружаем…").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Метрика/)).toBeNull();
+  });
+
+  it("сервер предлагает только Search Console: GA4 не входит в «Подключений по желанию осталось»", async () => {
+    await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ scopes: [GSC_SCOPE] })] });
+    // Метрика, Вебмастер и Search Console; GA4 «Пока недоступно» не считается
+    expect(screen.getByText(/Подключений по желанию осталось: 3,/)).toBeTruthy();
+  });
 });

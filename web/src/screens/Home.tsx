@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type SetupStep } from "../setup";
-import { serviceViews, summary, useSkipped } from "../connections";
+import { type ConnState, connectionRows, type ServiceId, serviceViews, STATE_LABEL as CONN_LABEL, summarizeRows, useLoadable, useSkipped } from "../connections";
 import { connectErrorText } from "../errors";
 import { googleConnectErrorText, googleOffers, googleReturnNotice } from "../google";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
@@ -54,15 +54,40 @@ export default function Home() {
   const articles = useAsync(() => api.listArticles(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
   const skipped = useSkipped(me.client.id);
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped });
+  // Состояние сервисов считает та же функция, что и экран «Подключения» (serviceViews + доступ WordPress и блог): на обоих экранах одни статусы и счетчик.
+  const isWp = me.site?.engine === "wordpress";
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
+  const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blog : undefined });
+  const sum = summarizeRows(connectionRows(me, views));
+  const serviceOf = (id: SetupStep["id"]): ServiceId | null => (id === "search_console" || id === "ga4" ? "google" : id === "site" || id === "metrika" || id === "webmaster" || id === "access" ? id : null);
+  const toStepState: Record<ConnState, SetupStep["state"]> = { connected: "done", skipped: "skipped", in_progress: "todo", not_connected: "todo", action_required: "attention", error: "attention", no_data: "unknown", loading: "unknown" };
+  // Шаг, у которого есть строка на «Подключениях», берет оттуда состояние и подсказку; метка у карточки тоже оттуда (conn).
+  const conn = new Map<SetupStep["id"], ConnState>();
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped }).map((st): SetupStep => {
+    const view = views.find((v) => v.id === serviceOf(st.id));
+    if (!view || st.state === "not_offered") return st;
+    conn.set(st.id, view.state);
+    return { ...st, state: toStepState[view.state], note: view.note || st.note };
+  });
   const stepLinks = STEP_LINKS;
-  // Ближайший шаг: сначала обязательные, потом по желанию. Данных нет (unknown) не считается невыполненным.
-  const open = steps.filter((x) => x.state === "todo" || x.state === "attention");
-  const next = open.find((x) => !x.optional) ?? open[0] ?? null;
+  // Ближайший шаг по порядку: 1) нужно действие (отозванный или сломанный доступ), обязательные раньше; 2) обязательные, где точно не сделано;
+  // 3) обязательные без данных со ссылкой (бриф, если ответа нет; доступ к сайту всегда «нет данных»: кабинет не видит, выдан ли он, шаг не пропадает);
+  // 4) по желанию, где не сделано. Данных нет (unknown) не считается невыполненным, но и не скрывается. Пока бриф грузится, шаг не показываем (ниже «Загружаем…»):
+  // иначе вместо брифа мигнет необязательная Метрика.
+  const briefLoading = brief.status === "loading";
+  const has = (x: SetupStep, state: SetupStep["state"]) => x.state === state;
+  const pick = (f: (x: SetupStep) => boolean) => steps.find(f);
+  const next =
+    pick((x) => !x.optional && has(x, "attention")) ??
+    pick((x) => has(x, "attention")) ??
+    pick((x) => !x.optional && has(x, "todo")) ??
+    pick((x) => x.id === "brief" && has(x, "unknown")) ??
+    pick((x) => !x.optional && has(x, "unknown") && Boolean(stepLinks[x.id])) ??
+    pick((x) => Boolean(x.optional) && has(x, "todo")) ??
+    null;
+  const noData = steps.filter((x) => x.state === "unknown" && !(briefLoading && x.id === "brief")).map((x) => x.title);
   const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
-  // Строка «Подключено N из M» только из /api/me: доступ WordPress и блог требуют отдельных ответов, их состояние на экране «Подключения».
-  const conn = serviceViews(me, skipped).filter((v) => v.id === "site" || v.id === "metrika" || v.id === "webmaster" || v.id === "google");
-  const sum = summary(conn);
   // Подключения по желанию (Метрика, Вебмастер, Google) не условие начала работы: в «осталось до запуска» они не входят.
   const required = steps.filter((s) => !s.optional);
   const left = required.filter((s) => s.state === "todo" || s.state === "attention").length;
@@ -75,7 +100,7 @@ export default function Home() {
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={`${left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все обязательные шаги запуска пройдены."}${optionalNote}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
+        sub={`${left > 0 ? `Осталось шагов до запуска: ${left} (${required.filter((x) => x.state === "todo" || x.state === "attention").map((x) => x.title).join(", ")}). Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. Шагов без данных: ${unknown}.` : "Все обязательные шаги запуска пройдены."}${optionalNote}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">
@@ -83,25 +108,22 @@ export default function Home() {
           <h2 id="steps-h">Запуск</h2>
         </div>
         <p className="small muted">
-          Пройдено шагов: {steps.filter((s) => s.state === "done").length} из {steps.filter((s) => s.state !== "not_offered").length}. Подключено {sum.connected} из {sum.total}
-          {sum.skipped ? `, пропущено: ${sum.skipped}` : ""}.
+          {sum.title}.
         </p>
-        {next ? (
+        {briefLoading ? (
+          <p className="small muted">Загружаем…</p>
+        ) : next ? (
           <div className="list-item" style={{ cursor: "default" }} data-step={next.id}>
             <div className="grow">
               <div className="title">
                 Следующий шаг: {next.title}
-                {next.optional && (
-                  <>
-                    {" "}
-                    <Badge plain>По желанию</Badge>
-                  </>
-                )}
+                {" "}
+                <Badge plain>{next.optional ? "По желанию" : "Обязательный"}</Badge>
               </div>
               <div className="small muted">{next.note}</div>
             </div>
             <div className="row" style={{ flexShrink: 0 }}>
-              <Badge tone={STATE_LABEL[next.state].tone}>{STATE_LABEL[next.state].label}</Badge>
+              {conn.has(next.id) ? <Badge tone={CONN_LABEL[conn.get(next.id)!].tone}>{CONN_LABEL[conn.get(next.id)!].label}</Badge> : <Badge tone={STATE_LABEL[next.state].tone}>{STATE_LABEL[next.state].label}</Badge>}
               {stepLinks[next.id] && (
                 <Link className="btn sm" to={stepLinks[next.id]!}>
                   Открыть
@@ -110,12 +132,12 @@ export default function Home() {
             </div>
           </div>
         ) : (
-          <p className="small muted">{unknown > 0 ? `По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены или пропущены."}</p>
+          <p className="small muted">{noData.length > 0 ? `Нет данных по шагам: ${noData.join(", ")}. Состояние видно на экране «Подключения».` : "Все шаги запуска пройдены или пропущены."}</p>
         )}
         {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
         <div className="row">
           <Link className="btn sm" to="/connect">
-            Все шаги и подключения
+            Все подключения
           </Link>
         </div>
       </section>

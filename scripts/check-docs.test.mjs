@@ -3,8 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { checkAll, decisionGaps, AGENTS_MAX_BYTES } from './check-docs.mjs';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkAll, decisionGaps, lostDecisions, AGENTS_MAX_BYTES } from './check-docs.mjs';
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-docs.mjs');
+const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 
 const DECISIONS = '# Принятые решения\n\n1. a\n2. b\n3. c\n';
 
@@ -84,4 +89,30 @@ test('дубль и пропуск вместе: дубль ошибка, про
   assert.equal(e.length, 1);
   assert.match(e[0], /номер решения 3 уже занят строкой 2/);
   assert.deepEqual(decisionGaps(root), ['docs/DECISIONS.md:2: пропущен номер решения 2 (перед 3), ждет PR или освобожден']);
+});
+
+test('решение из базы пропало: ошибка; новый номер и пропуск: нет', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' });
+  assert.deepEqual(lostDecisions(root, '1. a\n2. b\n3. c\n'), [
+    'docs/DECISIONS.md: решение 3 есть в базе (main), а здесь пропало: потеряно при слиянии? Верните строку',
+  ]);
+  assert.deepEqual(lostDecisions(root, '1. a\n2. b\n'), []);
+  assert.deepEqual(lostDecisions(root, ''), []);
+});
+
+test('командная строка: пропуск номера дает код 0 и ::warning::, пропажа решения из базы код 1', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' });
+  const gap = cli(root);
+  assert.equal(gap.status, 0, gap.stderr);
+  assert.match(gap.stdout, /::warning::docs\/DECISIONS\.md:3: пропущен номер решения 3 \(перед 4\)/);
+  const baseOk = join(root, 'base-ok.md');
+  writeFileSync(baseOk, '1. a\n2. b\n');
+  assert.equal(cli('--base-decisions', baseOk, root).status, 0);
+  const baseLost = join(root, 'base-lost.md');
+  writeFileSync(baseLost, '1. a\n2. b\n3. c\n');
+  const lost = cli('--base-decisions', baseLost, root);
+  assert.equal(lost.status, 1);
+  assert.match(lost.stderr, /решение 3 есть в базе \(main\), а здесь пропало/);
+  assert.notEqual(cli('--base-decisions', join(root, 'нет-файла.md'), root).status, 0);
+  assert.equal(cli('--base-decisions').status, 2);
 });

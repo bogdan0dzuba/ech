@@ -79,6 +79,7 @@
 | Числа Метрики, Вебмастера, Google, история по дням, результаты статей, дни Яндекса по статьям, визиты и заявки по источнику визита | `site_metric`, `site_metric_history`, `article_result`, `yandex_qa_day`, `article_search_day` (миграция 0062, #608), `site_traffic_day`, `site_traffic_state` (миграция 0064, #613) | удалить |
 | Популярные запросы Яндекс Вебмастера (Issue #679) | `wm_query` | удалить (правило `DELETION_RULES` при исполнении заявки, PR 680; отключение и смена аккаунта Яндекса стирают раньше, вместе со следами в версиях стратегии) |
 | Калитка выпуска по индексации: пороги, итог расчета, флаг оповещения (#609) | `index_gate` | удалить |
+| Визиты роботов нейросетей на блоге (агрегаты без адресов, Issue #611) | `ai_bot_visit` | удалить (правило `DELETION_RULES`, явный порядок `DELETE_ORDER`); адреса и строки агента не хранятся (docs/AI-BOTS.md) |
 | Отчеты бесплатного аудита, привязанные к клиенту, с контактом заявки | `audit_report` (`client_id` обнуляется) | удалить строки клиента; заявки без клиента живут по сроку решения 73 |
 
 ### Е. Статьи и публикации
@@ -111,7 +112,7 @@
 | Конец срока | | уничтожить по истечении срока группы И (В2) отдельным плановым шагом, с актом |
 
 ### К. Служебные таблицы без данных клиента
-`admin_access`, `platform_secret`, `platform_setting`, `publisher_guard`, `finance.fin_account`, `finance.fin_balance_check`, `finance.fin_category`, `audit_hit` (HMAC адреса, сутки), `oauth_nonce`, `notify_tg_update`: правило «не данные клиента» в `DELETION_RULES`, чтобы тест видел решение, а не пропуск. Ссылки на `app_user` в них (`granted_by`, `created_by`, `updated_by`, `released_by`) обнуляются уже имеющимся `SET NULL` при удалении человека.
+`admin_access`, `platform_secret`, `platform_setting`, `publisher_guard`, `finance.fin_account`, `finance.fin_balance_check`, `finance.fin_category`, `audit_hit` (HMAC адреса, сутки), `oauth_nonce`, `notify_tg_update`, `ai_bot_collector` (состояние службы echo-ai-bots, одна строка на платформу): правило «не данные клиента» в `DELETION_RULES`, чтобы тест видел решение, а не пропуск. Ссылки на `app_user` в них (`granted_by`, `created_by`, `updated_by`, `released_by`) обнуляются уже имеющимся `SET NULL` при удалении человека.
 
 ### Л. Резервные копии
 | Где | Что в них | Срок сейчас |

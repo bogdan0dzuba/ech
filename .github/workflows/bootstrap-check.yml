@@ -129,6 +129,10 @@ jobs:
         run: |
           shellcheck -S warning ops/test-caddy-body.sh
           CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-body.sh
+      - name: Журнал роботов нейросетей на блогах на настоящем Caddy (Issue #611)
+        run: |
+          shellcheck -S warning ops/test-caddy-ai-bots.sh
+          CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-ai-bots.sh
       - name: Проверить чистую Ubuntu 26.04 с systemd
         shell: bash
         run: |
@@ -186,6 +190,8 @@ jobs:
             ufw status | grep -q "Status: active"
             ufw status
             systemctl is-active postgresql fail2ban caddy
+            systemctl is-active echo-ai-bots.socket
+            test "$(systemctl is-enabled echo-ai-bots.socket)" = enabled
             test "$(systemctl is-enabled caddy postgresql fail2ban | sort -u)" = enabled
             # sudo: только switch с 40 hex, rollback, status; чужие аргументы запрещены
             id=$(printf "a%.0s" {1..40})

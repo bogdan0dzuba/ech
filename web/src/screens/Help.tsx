@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { CONTACT_URL } from "../config";
-import { firstOpenService, serviceViews, STATE_LABEL, useSkipped } from "../connections";
+import { badgeOf, firstOpenService, serviceViews, useSkipped } from "../connections";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
@@ -73,7 +73,7 @@ export default function Help() {
         {attention.length > 0 && (
           <Banner kind="warn">
             <b>Сейчас у вас:</b>{" "}
-            {attention.map((v) => `${v.title}: ${STATE_LABEL[v.state].label.toLowerCase()}${v.note ? ` (${v.note})` : ""}`).join("; ")}.
+            {attention.map((v) => `${v.title}: ${badgeOf(v).label.toLowerCase()}${v.note ? ` (${v.note})` : ""}`).join("; ")}.
           </Banner>
         )}
         <div>

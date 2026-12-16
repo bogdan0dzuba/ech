@@ -120,7 +120,7 @@ export interface ServiceView {
   partial?: boolean;
 }
 
-/** Метка строки: у частично подключенного сервиса не общее «Подключено» (решение 14: не выдаем неполное за полное). */
+/** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
 export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Подключено частично", tone: "accent" };
 export function badgeOf(v: Pick<ServiceView, "state" | "partial">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
   return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
@@ -271,12 +271,12 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   if (site?.gsc_site_url) {
     const what = `сайт ${gscLabel(site.gsc_site_url).title}`;
     if (gsc === false) addStale(`Search Console: ${what}`, "gsc");
-    else chosen.push(`Search Console: подключен, ${what}`);
+    else chosen.push(gsc === null ? `Search Console: ${what}` : `Search Console: подключен, ${what}`); // права неизвестны: «подключен» без источника не пишем
   }
   if (site?.ga4_property_id) {
     const what = `ресурс №${site.ga4_property_id}`;
     if (ga4 === false) addStale(`GA4: ${what}`, "ga4");
-    else chosen.push(`GA4: подключен, ${what}`);
+    else chosen.push(ga4 === null ? `GA4: ${what}` : `GA4: подключен, ${what}`);
   }
   // Выбрана только половина: вторая названа прямо («не подключен, по желанию»), а общая метка карточки «Подключено частично», не «Подключено».
   const missing: string[] = [];
@@ -284,8 +284,9 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const gaOk = Boolean(site?.ga4_property_id) && ga4 !== false;
   if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push("GA4: не подключен (по желанию)");
   if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: не подключен (по желанию)");
-  // Неполным считаем, если из предлагаемого или уже выданного сервиса работает не каждый: выбора нет, право не выдано или снято.
-  const incomplete = (offers.gsc && !scOk) || (offers.ga4 && !gaOk);
+  // Неполным считаем, если из предлагаемого или уже выданного сервиса работает не каждый: выбора нет, право не выдано или снято,
+  // и выбранный сервис без права (stale) тоже: клиент его выбрал, а он не работает. Права неизвестны (null) недостающим не считаем: это «нет данных».
+  const incomplete = (offers.gsc && !scOk && gsc !== null) || (offers.ga4 && !gaOk && ga4 !== null) || stale.length > 0;
   // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
   if (chosen.length > 0) return { state: "connected", partial: incomplete, note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.

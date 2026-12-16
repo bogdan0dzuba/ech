@@ -4,7 +4,7 @@
 // Состояние подключений берется только из ответов сервера (connections.ts); нет данных = «нет данных».
 import type { Engine } from "./api/types";
 import { ENGINE_LABEL, GUIDE } from "./guides";
-import { STATE_LABEL, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
+import { badgeOf, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
 import type { Me } from "./api/types";
 
@@ -224,6 +224,7 @@ export const TOPICS: readonly HelpTopic[] = [
       { q: "Нет кнопки или шага Google", a: "Шаг появляется, когда Google включен у нас или у вас уже есть подключение. Если вы ждете его и не видите, напишите нам." },
       { q: "В списке нет моего сайта", a: "Сайт может быть не добавлен в Search Console или не подтвержден. Кабинет подключает только ваши сайты, чужие привязать нельзя.", link: { label: "Как добавить сайт в Search Console", guide: "google-search-console-verify" } },
       { q: "В списке нет ресурса Google Analytics", a: "Ресурса может не быть, или он на другом Google-аккаунте. Его можно создать и найти идентификатор.", link: { label: "Как создать ресурс GA4", guide: "google-ga4-create" } },
+      { q: "Написано «Подключено частично»", a: "Выбран один из двух сервисов, например Search Console, а GA4 нет. GA4 это счетчик посещаемости Google, как Яндекс Метрика: он нужен не всем, ничего делать не надо. Если он вам нужен, откройте шаг Google и выберите или создайте ресурс." },
       { q: "Я дал только часть прав", a: "Кабинет скажет, какого права не хватает. Нажмите «Подключить заново» и отметьте нужные права." },
       { q: "Google показывает предупреждение перед выдачей доступа", a: "Мы просим только чтение Search Console и Google Analytics. Если сомневаетесь, не разрешайте доступ, а сначала напишите нам: расскажем, что именно мы читаем." },
       { q: "Хочу отключить Google", a: "Откройте «Настройки», карточку Google и отключите ее. Доступ также можно проверить в вашем аккаунте Google.", link: { label: "Как отозвать доступ в Google", guide: "google-revoke-access" } },
@@ -555,7 +556,7 @@ export function buildHelpMessage(args: { me: Me; skipped: ReadonlySet<ServiceId>
     `Сайт: ${site?.url ?? "адрес не указан"}`,
     `Движок: ${site ? ENGINE_LABEL[site.engine] : "нет данных"}`,
     "Подключения:",
-    ...views.map((v) => `- ${v.title}: ${STATE_LABEL[v.state].label}${v.note ? ` (${v.note})` : ""}`),
+    ...views.map((v) => `- ${v.title}: ${badgeOf(v).label}${v.note ? ` (${v.note})` : ""}`),
   ];
   if (args.now) lines.push("", `Время: ${args.now.toISOString()}`);
   return lines.join("\n");

@@ -245,10 +245,19 @@ describe("состояния сервисов на экране «Подключ
     expect(kept.note).toContain("Search Console: подключен, сайт a.ru");
     expect(kept.note).toContain("GA4: ресурс №9 выбран, но доступ не выдан");
     expect(kept.note).toContain("Пока подключаем только Search Console");
+    // выбранный сервис не работает (право снято, сервер его не предлагает): «Подключено частично», а не «Подключено»
+    expect(kept.state).toBe("connected");
+    expect(kept.partial).toBe(true);
+    expect(badgeOf(kept).label).toBe("Подключено частично");
     // GA4 не предлагается и не выдан: молчим про него
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
     // список прав не пришел: не гадаем
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] })).note).not.toContain("не подключен (по желанию)");
+    // права неизвестны: нет данных, а не «не подключен»; «подключен» без источника не пишем, метки «частично» не ставим
+    const unknown = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] }));
+    expect(unknown.note).toBe("Search Console: сайт a.ru");
+    expect(unknown.partial).toBe(false);
+    expect(badgeOf(unknown).label).toBe("Подключено");
     // выбраны оба: лишнего нет
     expect(chosen.note).not.toContain("не выбран");
     // сервер предлагает только Search Console: осталось выбрать только сайт, GA4 не упоминаем и «отметьте оба права» не говорим

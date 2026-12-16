@@ -12,6 +12,8 @@
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
+#   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
+#   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
@@ -478,6 +480,67 @@ numbers_summary() {  # numbers_summary: сводка чисел клиентов
   cat -- "$numbers_work/out"; rm -rf -- "$numbers_work"
 }
 
+publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
+  # Журнал Actions публичный (Issue #180): наружу только вывод из белого списка знаков (ASCII без «://» и «@»), ошибки python с redaction адреса
+  # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
+  # status обязателен (без него нет alerts_pending, проверка A7-02 не идет: отказ); attention необязателен (релиз до PR 688): строка
+  # attention_unavailable. Итог оповещений считается здесь: alerts_overdue yes, если недоставленные есть и самое старое старше часа.
+  local cur api vid heads rc=0 bad part al_n al_age
+  local ro='-c default_transaction_read_only=on'   # только чтение закреплено на уровне базы, как READ ONLY у numbers
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: функция стоит в контексте `|| rc=$?`
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  pq_work=$(mktemp -d /var/tmp/echo-pq.XXXXXX) || die "publisher-status: не удалось создать временный каталог"
+  [[ -n "$pq_work" && -d "$pq_work" && ! -L "$pq_work" ]] || die "publisher-status: временный каталог не создан"
+  for part in status attention; do
+    rc=0
+    PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m echo_api.publishing "$part" >"$pq_work/$part" 2>"$pq_work/err" || rc=$?
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$pq_work/err" | head -c 4096 | sed "s/^/publisher-status $part: /" >> "$LOG" || true
+    if [[ $rc -eq 0 ]]; then cat -- "$pq_work/$part" >> "$pq_work/out"
+    elif [[ $part == status ]]; then rm -rf -- "$pq_work"; die "publisher-status: python (status) завершился с кодом $rc (подробности в журнале сервера)"
+    else echo "attention_unavailable $rc" >> "$pq_work/out"   # частичный вывод attention не печатается
+    fi
+  done
+  sed -i 's/нет данных/-/g' "$pq_work/out"   # единственная кириллица вывода: «нет данных» у возраста
+  if [[ "$(stat -c %s "$pq_work/out")" -gt 1048576 ]]; then rm -rf -- "$pq_work"; die "publisher-status: вывод больше 1 МБ"; fi
+  bad=$(grep -cvE '^[A-Za-z0-9 _=:.,+-]{0,300}$' "$pq_work/out" || true)
+  [[ "$bad" == 0 ]] || { rm -rf -- "$pq_work"; die "publisher-status: в выводе недопустимые знаки (строк: $bad)"; }
+  if grep -qE '://|@' "$pq_work/out"; then rm -rf -- "$pq_work"; die "publisher-status: в выводе адрес или почта"; fi
+  read -r al_n al_age < <(sed -n 's/^alerts_pending \([0-9][0-9]*\) oldest_age_s \([0-9-][0-9]*\) max_tries [0-9][0-9]*$/\1 \2/p' "$pq_work/out" | head -1) || true
+  [[ "${al_n:-}" =~ ^[0-9]+$ ]] || { rm -rf -- "$pq_work"; die "publisher-status: нет строки alerts_pending"; }
+  if [[ $al_n -gt 0 && "${al_age:-}" =~ ^[0-9]+$ && $al_age -gt 3600 ]]; then echo "alerts_overdue yes" >> "$pq_work/out"
+  elif [[ $al_n -gt 0 && ! "${al_age:-}" =~ ^[0-9]+$ ]]; then echo "alerts_overdue yes" >> "$pq_work/out"   # возраст неизвестен: не считать свежим
+  else echo "alerts_overdue no" >> "$pq_work/out"; fi
+  cat -- "$pq_work/out"; rm -rf -- "$pq_work"
+}
+
+publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО: решение по строке очереди (Issue #621, решение 150) кодом текущего релиза
+  # Только то, что не требует подтверждения человека, проверившего площадку: failed («не выйдет», повтора нет) и retry строки failed без
+  # возможного поста (иначе python откажет confirm_required). «Вышла» с адресом и «не вышла» с подтверждением только в админке со свежим входом.
+  # КТО: логин GitHub и номер запуска (из launch-api) или имя в консоли, для журнала сервера. Вывод python наружу только из белого списка;
+  # полный текст только в файл журнала сервера, не через log(): log() пишет и в stderr, а stderr идет в канал SSH (публичный журнал).
+  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid heads rc=0 out
+  local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  [[ "$cid" =~ $uuid_re && "$pid" =~ $uuid_re ]] || die "publication-decide: КЛИЕНТ и ПУБЛИКАЦИЯ: UUID строчными"
+  [[ "$outcome" == failed || "$outcome" == retry ]] || die "publication-decide: ИСХОД failed или retry («вышла» и «не вышла» только в админке)"
+  [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "publication-decide: КТО: логин:номер_запуска"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  local args=(-m echo_api.publishing)
+  if [[ "$outcome" == retry ]]; then args+=(retry "$cid" "$pid"); else args+=(decide "$cid" "$pid" "$outcome"); fi
+  out=$(run_py_as_echo "$vid" "$api" "${args[@]}" </dev/null 2>&1) || rc=$?
+  out=$(sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' <<< "$out" | head -c 2000)
+  printf '%s publication-decide %s %s %s by %s: вывод: %s\n' "$(date -u +%FT%TZ)" "$cid" "$pid" "$outcome" "$who" "$out" >> "$LOG" || true
+  log "publication-decide $cid $pid $outcome by $who: код $rc"
+  if grep -qvE '^[A-Za-z0-9 _:.-]{0,200}$' <<< "$out"; then echo "publication-decide: код $rc (подробности в журнале сервера)"; else printf '%s\n' "$out"; fi
+  return "$rc"
+}
+
 blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
@@ -664,6 +727,18 @@ case "$cmd" in
   content-import-ext)
     [[ $# -eq 3 ]] || die "нужны коммит ech-content (40 hex) и время коммита"
     content_import_ext "$2" "$3" ;;
+  publisher-status)
+    [[ $# -eq 1 ]] || die "publisher-status без аргументов: сводка по всем клиентам"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    pq_work=""; trap 'rm -rf -- "${pq_work:-}"' EXIT; trap 'exit 1' HUP INT TERM
+    rc=0; publisher_queue || rc=$?
+    log "publisher-status: код выхода $rc"
+    exit "$rc" ;;
+  publication-decide)
+    [[ $# -eq 5 ]] || die "нужны КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО"
+    trap '' PIPE
+    rc=0; publication_decide "$2" "$3" "$4" "$5" || rc=$?
+    exit "$rc" ;;
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
@@ -761,5 +836,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | numbers | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | numbers | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

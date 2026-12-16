@@ -14,6 +14,7 @@ from echo_api import mfa, totp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import PlatformAuditLog, UserSession, UserTotp
+from echo_api.source_limit import sessions as known_sessions
 
 pytestmark = pytest.mark.real_mfa
 H = {"Origin": ORIGIN}
@@ -447,8 +448,11 @@ def test_super_admin_resets_admin_totp(owner, gw, db):
     assert staff.get("/api/admin/ai-keys").status_code == 200
     items = {i["login"]: i for i in owner.get("/api/admin/admins").json()["items"]}
     assert items["olga"]["totp"] is True and items["ivan"]["totp"] is True
+    cookie = staff.cookies.get("echo_session")
+    assert known_sessions.kind(cookie)
     r = owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H)
     assert r.status_code == 200 and r.json()["totp"] is False
+    assert known_sessions.kind(cookie) is None  # приоритет снят сразу, до запроса самого человека
     assert staff.get("/api/admin/ai-keys").status_code == 401  # сессии закрыты
     assert db.scalar(select(UserTotp).where(UserTotp.user_id == staff_id)) is None
     assert db.scalar(select(UserSession.id).where(UserSession.user_id == staff_id)) is None

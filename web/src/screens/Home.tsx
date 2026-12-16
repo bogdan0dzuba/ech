@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, type SetupStep } from "../setup";
-import { connectionsSummary, serviceViews, STATE_LABEL as CONN_LABEL, useSkipped } from "../connections";
+import { connectionsSummary, publishKind, serviceViews, STATE_LABEL as CONN_LABEL, useSkipped } from "../connections";
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText } from "../errors";
@@ -69,22 +69,27 @@ export default function Home() {
   const skipped = useSkipped(me.client.id);
   // Доступ WordPress и блог на поддомене загружаются так же, как на «Подключениях» (Issue #568): одни ответы, одни статусы на обоих экранах.
   // Раньше «Обзор» брал только /api/me и не знал, выдан ли доступ WordPress, поэтому писал «нет данных» там, где «Подключения» видели «не выдан».
-  const isWp = me.site?.engine === "wordpress";
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
-  const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
-  const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blogRaw : undefined });
-  const blog: BlogLoad | undefined = me.site && !isWp ? blogRaw : undefined;
+  const kind = publishKind(me.site?.engine);
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
+  const views = serviceViews(me, skipped, {
+    wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
+    repo: me.site && kind === "repo" ? repo : undefined,
+    blog: me.site && kind === "blog" ? blogRaw : undefined,
+  });
+  const blog: BlogLoad | undefined = me.site && kind === "blog" ? blogRaw : undefined;
   const briefLoading = brief.status === "loading";
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && isWp ? wordpress : undefined });
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && kind === "wordpress" ? wordpress : undefined, repo: me.site && kind === "repo" ? repo : undefined });
   // Метка шага, у которого есть строка на «Подключениях», берется из нее: «В процессе» там значит «В процессе» и здесь.
   // Google в «Подключениях» одна строка на два шага (Search Console и GA4), поэтому у них метки свои.
-  const viewOf = (id: SetupStep["id"]) => (id === "site" || id === "metrika" || id === "webmaster" ? views.find((v) => v.id === id) : id === "access" ? views.find((v) => v.id === (isWp || !me.site ? "access" : "blog")) : undefined);
+  const viewOf = (id: SetupStep["id"]) => (id === "site" || id === "metrika" || id === "webmaster" ? views.find((v) => v.id === id) : id === "access" ? views.find((v) => v.id === (kind !== "blog" || !me.site ? "access" : "blog")) : undefined);
   const badgeOf = (st: SetupStep) => {
     const v = viewOf(st.id);
     // Пропущенное шагом так и называется: у блога пропуск может стоять на старой пометке «access», которую строка «Блог» не читает.
     return v && st.state !== "not_offered" && st.state !== "skipped" ? CONN_LABEL[v.state] : STATE_LABEL[st.state];
   };
-  const pending = briefLoading || (Boolean(me.site) && (isWp ? wordpress.status === "loading" : blogRaw.status === "loading"));
+  const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading"));
   const need = needFromYou(steps, articles, pending);
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);

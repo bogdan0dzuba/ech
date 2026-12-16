@@ -18,12 +18,30 @@ FastAPI читает тело в память целиком до проверк
 освобождается, когда приложение закончило запрос (разбор идет внутри), и при ошибке. Не хватает места: чтение
 прекращается, вместо ответа приложения уходит 503 `{"error": "server_busy"}` с Retry-After. Доля одного адреса
 (`scope["client"]`: uvicorn берет его из X-Forwarded-For только от 127.0.0.1, Caddy чужой заголовок переписывает)
-ограничена SOURCE_BUDGET; единственный запрос адреса может дойти до своего предела, но общий бюджет может отказать
-и ему.
+ограничена SOURCE_BUDGET (предел одного тела в общем пуле DEFAULT_LIMIT меньше доли адреса, поэтому один запрос адреса
+всегда помещается в долю; общий бюджет может отказать и ему).
 Запросы без тела (GET, /health) бюджет не трогают: служба отвечает им всегда.
 Счетчики живут в одном процессе uvicorn (один цикл событий, проверка и резерв без await между ними).
+
+Остаток по Issue #715 (решение 737):
+- Приоритет вошедших. Запросы без проверенной сессии (`source_limit.sessions`: все живые сессии, набор загружается из
+  базы при запуске службы и пополняется приложением; выдуманный cookie в набор не попадает)
+  ограничены трижды: тело не больше ANON_LIMIT (64 КиБ: входы, заявки аудита, вебхук Telegram), на источник
+  ANON_SOURCE_BUDGET, на сеть (IPv4 /24, IPv6 /48) ANON_NET_BUDGET, всего ANON_BUDGET общего бюджета. Остальное
+  место всегда свободно людям с сессией, а два адреса с медленными телами не закрывают вход всем.
+  Остаток: источники из четырех и более разных сетей (распределенная атака) все же заполняют анонимную долю.
+- Выписка банка вынесена из общего бюджета в свой пул на один запрос (BIG_BUDGET = IMPORT_LIMIT) и открыта только
+  администратору с проверенной сессией: ее тело `await request.body()` читает в память целиком (около 2 x 12 МиБ), а
+  множитель разбора JSON к ней не относится. Остальные (без сессии, клиенты) получают на этом маршруте обычный предел
+  DEFAULT_LIMIT и платят из общего бюджета: 16 МиБ «выписок» от посторонних общий бюджет больше не закрывают.
+  Параллельная вторая выписка получает 503 `server_busy`. Администратор после перезапуска службы уже в наборе (его
+  загружает запуск), поэтому выписка проходит и сразу после перезапуска.
+- Адрес: сеть IPv6 /64 (`source_limit.source_key`), а не отдельный адрес: абоненту выдают целую сеть, иначе 4 МиБ доли
+  умножались бы на 2^64 адресов.
 """
 import json
+
+from echo_api.source_limit import body_net, scope_source, session_kind
 
 DEFAULT_LIMIT = 1024 * 1024  # самое большое законное JSON-тело кабинета на порядок меньше (бриф до 40 000 знаков)
 IMPORT_LIMIT = 12 * 1024 * 1024  # выписка банка: сам обработчик отвечает 413 после 10 МиБ (finance/importer.MAX_BYTES)
@@ -33,6 +51,15 @@ IMPORT_LIMIT = 12 * 1024 * 1024  # выписка банка: сам обраб�
 # не больше четверти, обычный кабинет шлет тела в единицы КиБ.
 BODY_BUDGET = 16 * 1024 * 1024
 SOURCE_BUDGET = 4 * 1024 * 1024
+# Запросы без проверенной сессии (входы, заявки аудита, вебхук Telegram: тела до единиц КиБ, у вебхука до 64 КиБ):
+# тело не больше ANON_LIMIT, на источник ANON_SOURCE_BUDGET, на сеть (IPv4 /24, IPv6 /48) ANON_NET_BUDGET, всего
+# ANON_BUDGET. Нужно три границы: два адреса с медленными телами не должны занять весь анонимный бюджет и закрыть
+# вход всем (приемка «сломай» PR 737, С2).
+ANON_LIMIT = 64 * 1024
+ANON_SOURCE_BUDGET = 256 * 1024
+ANON_NET_BUDGET = 1024 * 1024
+ANON_BUDGET = 4 * 1024 * 1024
+BIG_BUDGET = IMPORT_LIMIT      # свой пул большого тела: один запрос выписки в работе
 RETRY_AFTER = "5"
 
 # (метод, точный путь) -> предел. Все остальные маршруты получают DEFAULT_LIMIT. Тот же перечень у Caddy.
@@ -43,78 +70,99 @@ _BUSY = json.dumps({"error": "server_busy"}).encode()  # не «busy»: тот �
 
 
 class Pool:
-    """Счетчик пришедших байт тел в работе: всего, по адресу и число запросов с телом у адреса."""
+    """Счетчик пришедших байт тел в работе: всего, по адресу и отдельно у запросов без проверенной сессии (всего, по
+    адресу и по сети)."""
 
-    def __init__(self, budget: int, source_budget: int):
+    def __init__(self, budget: int, source_budget: int, anon_budget: int | None = None,
+                 anon_source_budget: int | None = None, anon_net_budget: int | None = None):
         self.budget = budget
         self.source_budget = source_budget
+        self.anon_budget = budget if anon_budget is None else anon_budget
+        self.anon_source_budget = source_budget if anon_source_budget is None else anon_source_budget
+        self.anon_net_budget = self.anon_budget if anon_net_budget is None else anon_net_budget
         self.in_flight = 0
+        self.anon_in_flight = 0
         self.by_source: dict = {}
-        self.requests: dict = {}
+        self.anon_by_source: dict = {}
+        self.anon_by_net: dict = {}
 
-    def enter(self, source) -> None:
-        self.requests[source] = self.requests.get(source, 0) + 1
-
-    def take(self, source, n: int, limit: int) -> bool:
+    def take(self, source, n: int, anon: bool = False, net=None) -> bool:
         mine = self.by_source.get(source, 0)
-        # единственный запрос адреса может дойти до своего предела, иначе доля адреса
-        cap = max(self.source_budget, limit if self.requests.get(source) == 1 else 0)
-        if self.in_flight + n > self.budget or mine + n > cap:
+        if self.in_flight + n > self.budget or mine + n > self.source_budget:
+            return False
+        if anon and (self.anon_in_flight + n > self.anon_budget
+                     or self.anon_by_source.get(source, 0) + n > self.anon_source_budget
+                     or self.anon_by_net.get(net, 0) + n > self.anon_net_budget):
             return False
         self.in_flight += n
         self.by_source[source] = mine + n
+        if anon:
+            self.anon_in_flight += n
+            self.anon_by_source[source] = self.anon_by_source.get(source, 0) + n
+            self.anon_by_net[net] = self.anon_by_net.get(net, 0) + n
         return True
 
-    def leave(self, source, paid: int) -> None:
-        self.in_flight -= paid
-        left = self.by_source.get(source, 0) - paid
+    @staticmethod
+    def _sub(table: dict, key, paid: int) -> None:
+        left = table.get(key, 0) - paid
         if left > 0:
-            self.by_source[source] = left
+            table[key] = left
         else:
-            self.by_source.pop(source, None)
-        count = self.requests.get(source, 0) - 1
-        if count > 0:
-            self.requests[source] = count
-        else:
-            self.requests.pop(source, None)
+            table.pop(key, None)
+
+    def leave(self, source, paid: int, anon: bool = False, net=None) -> None:
+        self.in_flight -= paid
+        self._sub(self.by_source, source, paid)
+        if anon:
+            self.anon_in_flight -= paid
+            self._sub(self.anon_by_source, source, paid)
+            self._sub(self.anon_by_net, net, paid)
 
 
 class BodyLimit:
     def __init__(self, app, default: int = DEFAULT_LIMIT, overrides: dict | None = None,
-                 budget: int = BODY_BUDGET, source_budget: int = SOURCE_BUDGET):
+                 budget: int = BODY_BUDGET, source_budget: int = SOURCE_BUDGET, anon_budget: int = ANON_BUDGET,
+                 big_budget: int = BIG_BUDGET, anon_limit: int = ANON_LIMIT,
+                 anon_source_budget: int = ANON_SOURCE_BUDGET, anon_net_budget: int = ANON_NET_BUDGET):
         self.app = app
         self.default = default
         self.overrides = OVERRIDES if overrides is None else overrides
-        self.pool = Pool(budget, source_budget)
+        self.anon_limit = anon_limit
+        self.pool = Pool(budget, source_budget, anon_budget, anon_source_budget, anon_net_budget)
+        self.big = Pool(big_budget, big_budget)  # большое тело (выписка банка): один запрос, только администратору
 
-    def limit_for(self, scope) -> int:
-        return self.overrides.get((scope.get("method", ""), scope.get("path", "")), self.default)
+    def route(self, scope, kind) -> tuple[int, Pool]:
+        """Предел тела и пул запроса. Исключение из OVERRIDES получает только администратор с проверенной сессией."""
+        limit = self.overrides.get((scope.get("method", ""), scope.get("path", "")))
+        if limit is not None and limit > self.default and kind == "admin":
+            return limit, self.big
+        return (self.default if kind else min(self.default, self.anon_limit)), self.pool
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = self.limit_for(scope)
+        kind = session_kind(scope)
+        limit, pool = self.route(scope, kind)
         for name, value in scope.get("headers", ()):
             if name == b"content-length":
                 if value.isdigit() and int(value) > limit:
                     await self._refuse(send)
                     return
                 break
-        client = scope.get("client")
-        source = client[0] if client else ""
-        # paid: сколько байт этот запрос взял из бюджета; entered: адрес посчитан после первого байта тела
-        # (запрос без тела бюджет и счет запросов адреса не трогает)
+        source = scope_source(scope)
+        # paid: сколько байт этот запрос взял из бюджета; entered: запрос платил хотя бы за один байт
+        # (запрос без тела бюджет не трогает)
         state = {"seen": 0, "exceeded": False, "busy": False, "answered": False, "started": False,
-                 "paid": 0, "entered": False}
+                 "paid": 0, "entered": False, "anon": kind is None, "pool": pool, "net": body_net(source)}
         try:
             await self._run(scope, receive, send, limit, source, state)
         finally:
             if state["entered"]:
-                self.pool.leave(source, state["paid"])
+                pool.leave(source, state["paid"], state["anon"], state["net"])
 
     async def _run(self, scope, receive, send, limit, source, state):
-        pool = self.pool
+        pool = state["pool"]
 
         async def counting_receive():
             if state["exceeded"]:
@@ -128,12 +176,10 @@ class BodyLimit:
                     return {"type": "http.disconnect"}
                 # плата за пришедшие байты: заголовок без тела места не занимает
                 if n:
-                    if not state["entered"]:
-                        state["entered"] = True
-                        pool.enter(source)
-                    if not pool.take(source, n, limit):
+                    if not pool.take(source, n, state["anon"], state["net"]):
                         state["exceeded"] = state["busy"] = True
                         return {"type": "http.disconnect"}
+                    state["entered"] = True
                     state["paid"] += n
             return message
 

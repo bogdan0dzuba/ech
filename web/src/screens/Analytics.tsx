@@ -329,8 +329,8 @@ export default function Analytics() {
         )}
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
           {tab === "overview" && <Overview period={period} system={system} google={shown} />}
-          {/* режим поддержки: /api/site/traffic-sources и /api/published/results вне ALLOWED_GET (app/echo_api/support.py),
-              сервер ответил бы 403; не запрашиваем и говорим прямо */}
+          {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
+              запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} />)}
           {tab === "pages" && (support ? <SupportClosed /> : <PublishedList />)}
           {tab === "indexing" && <Indexing />}

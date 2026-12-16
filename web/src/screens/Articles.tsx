@@ -3,13 +3,14 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus } from "../api/types";
 import { errorText } from "../errors";
+import { articleSiteNote } from "../repoAccess";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { articleBadge, articleDateCaption } from "../ui/status";
 
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
   { id: "review", label: "Ждут решения", match: (s) => s === "in_review" },
-  { id: "work", label: "В работе", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "failed", "withdrawn"].includes(s) },
+  { id: "work", label: "В работе", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "awaiting_merge", "failed", "withdrawn"].includes(s) },
   { id: "published", label: "Опубликованные", match: (s) => s === "published" },
   { id: "all", label: "Все", match: () => true },
 ];
@@ -53,7 +54,9 @@ export default function Articles() {
                   <div className="grow">
                     <div className="title">{a.title}</div>
                     <div className="small muted">
-                      {articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}
+                      {(a.status === "awaiting_merge" || a.site_state?.kind === "published_note" ? articleSiteNote(a.site_state) : null) ??
+                        articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ??
+                        `Обновлена: ${fmtDate(a.updated_at)}`}
                     </div>
                   </div>
                   <Badge tone={st.tone}>{st.label}</Badge>

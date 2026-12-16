@@ -146,7 +146,7 @@ jobs:
           if [ "$REIMPORT" != true ] && [[ "$LAST" =~ ^[0-9a-f]{40}$ ]] \
              && git -C "$chk" merge-base --is-ancestor "$LAST" "$TIP" >/dev/null 2>&1; then base=$LAST; fi
           if [ -n "$base" ]; then echo "правила статей: от прошлого импортированного коммита $base"; else echo "правила статей: все дерево (прошлого коммита нет, он не предок или повторный импорт)"; fi
-          args=(--repo "$chk" --config content/quality.toml); [ -n "$base" ] && args+=(--base "$base")
+          args=(--repo "$chk" --config content/quality.toml --no-date-past); [ -n "$base" ] && args+=(--base "$base")
           rc=0
           env -u GITHUB_STEP_SUMMARY -u GITHUB_ACTIONS timeout 840 python3 -I scripts/check_articles.py "${args[@]}" >"$rep" 2>/dev/null || rc=$?
           line=$(grep -E '^Итог: блокирующих [0-9]+, проверяющему [0-9]+$' "$rep" | tail -n 1 || true)

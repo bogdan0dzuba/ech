@@ -336,3 +336,29 @@ describe("сводка «Подключений» и «Обзора» (connectio
     expect(connectionsSummary(bad, serviceViews(bad, none, { wordpress: wp("connected") })).title).toBe("Нужно действие: 1");
   });
 });
+
+describe("сайт из репозитория GitHub на «Подключениях» (решение 131)", () => {
+  const repoAcc = (status: string) => ({ status: "ready" as const, data: { status, reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: "v" } as unknown as import("./api/types").RepoAccess });
+  const m = me({ site: site({ engine: "static" }) });
+  it("строка доступа про репозиторий, без блога и без пароля WordPress", () => {
+    const v = by(m, none, { repo: repoAcc("active") });
+    expect(v.access.title).toBe("Доступ к репозиторию сайта");
+    expect(v.access.state).toBe("connected");
+    expect(v.blog).toBeUndefined();
+  });
+  it("нет ответа: загрузка и «нет данных», не «не выдан»", () => {
+    expect(by(m, none, {}).access.state).toBe("loading");
+    expect(by(m, none, { repo: { status: "failed" } }).access.state).toBe("no_data");
+  });
+  it("токен не выдан, ждет формат, перестал работать", () => {
+    expect(by(m, none, { repo: repoAcc("none") }).access.state).toBe("not_connected");
+    expect(by(m, none, { repo: repoAcc("no_format") }).access.state).toBe("in_progress");
+    expect(by(m, none, { repo: repoAcc("needs_action") }).access.state).toBe("action_required");
+  });
+  it("строка итога «Статьи» говорит про запрос на слияние и честна при отсутствии данных", () => {
+    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/запросом на слияние/);
+    expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
+    expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
+    expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);
+  });
+});

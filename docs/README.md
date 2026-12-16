@@ -38,6 +38,7 @@
 | Целостность связей статьи, варианта и публикации в схеме (миграция 0035, решение 88) | [DATA-INTEGRITY.md](DATA-INTEGRITY.md) | справка |
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
+| Независимые копии: схема, объем, стоимость, рекомендация (предложение, Issue #303, #631) | [research/backup-independent-2026-12.md](research/backup-independent-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |

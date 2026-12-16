@@ -109,6 +109,7 @@ class ClientRun:
         self.clock, self.counts, self.force = clock, counts, force
         self.subject = sh.norm_subject(host_id)
         self._token = None
+        self._issued = None  # поколение токенов Яндекса, с которым взят _token (webmaster_queries.generation)
         self._scopes = frozenset()
         self._stop = None
         self._after = None  # действие после удачной записи источника (журнал клиента)
@@ -125,7 +126,7 @@ class ClientRun:
                     self._stop = "not_active"
                     raise Stop(self._stop)
                 try:
-                    token, _used = conns.access(db, conn, self.gateway)
+                    token, used = conns.access(db, conn, self.gateway)
                 except conns.TemporaryError:
                     raise ApiError("unavailable") from None
                 except crypto.KeyUnavailable:
@@ -138,6 +139,7 @@ class ClientRun:
                     raise Stop(self._stop) from None
                 self._scopes = frozenset((db.scalar(select(Connection.scopes).where(Connection.id == conn.id)) or "")
                                          .split())
+                self._issued = wq.generation(db, self.client_id, used)  # токен сменился после access: None
             self._token = token
         return self._token
 
@@ -424,7 +426,8 @@ class ClientRun:
                 return
             try:
                 with self.factory() as db:
-                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started)
+                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started,
+                                        issued=self._issued)
                     db.commit()
             except (Stop, crypto.KeyUnavailable, ClientTimeout):
                 raise
@@ -437,7 +440,9 @@ class ClientRun:
 
     def _queries_error(self, code: str, started: datetime) -> None:
         with self.factory() as db:
-            wq.record_error(db, self.client_id, self.host_id, code, started)
+            # токен не взят (Яндекс не выдал, сбой до вызова): данных Яндекса в записи нет, поколение текущее
+            issued = self._issued if self._token is not None else wq.generation(db, self.client_id)
+            wq.record_error(db, self.client_id, self.host_id, code, started, issued=issued)
             db.commit()
         self.counts["queries_" + code] += 1
 

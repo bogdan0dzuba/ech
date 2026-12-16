@@ -688,8 +688,12 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
         return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
     old = _old(row.fetched_at, spec["fresh_days"]) or (
         row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
-    return _source(key, title, origin, "stale" if old else "ok", **common,
-                   note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
+    # note общий у источника (примечание отдельного замера) и свой у пустого ответа: передаются одним словарем, иначе
+    # TypeError «два значения note» превращал источник в error/internal; оба примечания сохраняются
+    over = dict(common)
+    own = "Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked
+    over["note"] = own if not common.get("note") else "%s %s" % (own, common["note"])
+    return _source(key, title, origin, "stale" if old else "ok", **over)
 
 
 def goals_for_capture(site: Site, data: dict) -> dict:

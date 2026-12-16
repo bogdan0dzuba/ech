@@ -935,3 +935,34 @@ def test_migration_0052_lists_match_models_and_database_accepts_genai(genv, web,
               attempted_at=now())
     db.commit()
     assert row(db, cid, "google_genai") is not None
+
+
+def test_generative_no_rows_after_numbers_keeps_old_numbers_and_both_notes(genv, web, db, gw, ggw, api, caplog):
+    """Приемка «сломай» PR 665 (О1): у источника два примечания (отдельный замер и «строк не вернула»); они не должны
+    давать TypeError и сбой internal, неделя без показов в генеративном поиске обычное дело."""
+    cid = world(web, db, ggw)
+    collect(cid, ggw, api)
+    first = row(db, cid, "google_genai").fetched_at
+    api.gen = None
+    collect(cid, ggw, api)
+    after = row(db, cid, "google_genai")
+    assert after.fetched_at == first and after.data["clicks"] == 4 and after.error == "no_rows"
+    with caplog.at_level(logging.WARNING):
+        gg = health(web)["google_genai"]
+    assert "не собран" not in caplog.text
+    assert (gg["status"], gg["reason"]) == ("ok", None) and values(gg) == {"impressions": 90, "clicks": 4, "ctr": 4.44}
+    assert "строк не вернула" in gg["note"] and "не складывается" in gg["note"]  # оба примечания
+    assert health(web)["google_search"]["note"] is None  # общий поиск примечания замера не получает
+    api.gen = dict(GEN)
+    collect(cid, ggw, api)  # числа вернулись: остается только примечание замера
+    gg = health(web)["google_genai"]
+    assert gg["status"] == "ok" and "строк не вернула" not in gg["note"] and "не складывается" in gg["note"]
+
+
+def test_generative_no_rows_without_old_numbers_is_no_data(genv, web, db, gw, ggw, api):
+    cid = world(web, db, ggw)
+    api.gen = None
+    collect(cid, ggw, api)
+    gg = health(web)["google_genai"]
+    assert (gg["status"], gg["reason"], gg["items"], gg["note"].startswith("Проверено: ")) == (
+        "no_data", "google_no_rows", [], True)

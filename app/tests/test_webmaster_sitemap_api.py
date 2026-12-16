@@ -262,7 +262,7 @@ def test_webmaster_history_both_shapes_and_request():
     {"history": [{"date": "x", "value": 1}]}, {"history": [{"date": "2026-13-45", "value": 1}]},
     {"history": [{"date": "2026-12-01", "value": -1}]}, {"history": [{"date": "2026-12-01", "value": True}]},
     {"history": [{"date": "2026-12-01", "value": float("nan")}]}, {"history": [{"date": "2026-12-01", "value": "5"}]},
-    {"history": [1]},
+    {"history": [1]}, {"history": [{"date": "2026-12-01", "value": 10**400}]},
 ])
 def test_webmaster_history_bad_shapes_are_bad_response(bad):
     api, _ = api_with((200, bad))

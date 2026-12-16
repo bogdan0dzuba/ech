@@ -50,6 +50,7 @@ SITEMAP_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ,])")
 SEARCH_INDICATORS = ("TOTAL_SHOWS", "TOTAL_CLICKS", "AVG_SHOW_POSITION")
 DIAG_SEVERITIES = ("FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION")
+HISTORY_MAX_VALUE = 10**12  # больше за день ни в одной истории Вебмастера быть не может: это уже непонятный ответ
 IN_SEARCH_PAGE = 100  # адресов в одном запросе выборки
 IN_SEARCH_MAX_PAGES = 30  # предел вызовов за прогон: больше 3000 адресов в поиске = «полного списка нет»
 MAX_URL_LEN = 2048
@@ -592,7 +593,7 @@ class YandexApi:
             out[name] = days
         return out
 
-    # Истории для свежести (Issue #607, решение 133): только даты и значения, чтобы найти последний ненулевой день.
+    # Истории для свежести (Issue #607, уточнение решения 117): даты и значения, чтобы найти последний ненулевой день.
     # Пути и параметры НЕ из реестра и НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое
     # отклонение (код, форма ответа) это ApiError, вызывающий считает «даты реального наблюдения нет» и числа
     # источника не трогает. Первый живой прогон на Лиде сверяет форму (docs/CABINET.md, «Свежесть Вебмастера»).
@@ -627,7 +628,8 @@ class YandexApi:
                 day = point.get("date") if isinstance(point, dict) else None
                 value = point.get("value") if isinstance(point, dict) else None
                 if not (isinstance(day, str) and DAY_RE.match(day)) or isinstance(value, bool) \
-                        or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+                        or not isinstance(value, int | float) or abs(value) > HISTORY_MAX_VALUE \
+                        or not math.isfinite(value) or value < 0:  # огромное целое: abs до isfinite, без OverflowError
                     raise ApiError("bad_response")
                 try:
                     date.fromisoformat(day[:10])  # 2026-13-45 по форме дата, по сути нет

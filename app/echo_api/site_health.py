@@ -630,8 +630,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     if history_stalled(spec, row):
         # Яндекс отвечает, но нового ненулевого наблюдения нет: так выглядит застывшая история (Issue #607). Отличить ее
         # от сайта, у которого просто нет показов, мы не можем, поэтому пишем оба объяснения и дату
-        stalled = ("Яндекс не присылает новых данных по этому сайту после %s. Это застывшая история Яндекса или "
-                   "у сайта пока нет показов: отличить одно от другого мы не можем."
+        stalled = ("В истории Яндекса по этому сайту нет новых данных после %s. Это застывшая история Яндекса или "
+                   "сайт перестал показываться в поиске: отличить одно от другого мы не можем."
                    % _aware(row.period_to).strftime("%d.%m.%Y"))
         common["note"] = (common["note"] + " " + stalled) if common.get("note") else stalled
         return _source(key, title, origin, "stale", reason="history_stalled", **common)

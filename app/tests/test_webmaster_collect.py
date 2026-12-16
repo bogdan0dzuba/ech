@@ -1201,37 +1201,51 @@ def test_history_rate_limit_stops_the_client_like_other_calls(web, db, gw):
     assert "history" not in api.names() and metric(db, cid, "indexing").status == "error"  # дальше клиента не трогаем
 
 
-def test_search_period_ends_at_the_last_day_with_shows(web, db, gw):
+def test_search_with_zero_days_is_unchanged_by_the_history_rule(web, db, gw):
+    """Источник search без изменений (Issue #607, замечание приемки): честные нули пишутся, период до последнего дня."""
     cid, _ = setup_client(web, db, gw)
     api = FakeWm()
-    start = (now() - timedelta(days=wc.SEARCH_LAG_DAYS + wc.SEARCH_WINDOW_DAYS - 1)).date()
-    days = [(start + timedelta(days=i)).isoformat() for i in range(wc.SEARCH_WINDOW_DAYS)]
-    real = days[:-12]  # последние 12 дней Яндекс присылает нулями
-
-    def history(token, host_id, date_from, date_to):
-        api._hit("history", token, host_id, (date_from, date_to))
-        return {"TOTAL_SHOWS": {d: (10.0 if d in real else 0.0) for d in days},
-                "TOTAL_CLICKS": {d: (1.0 if d in real else 0.0) for d in days},
-                "AVG_SHOW_POSITION": {d: (3.0 if d in real else 0.0) for d in days}}
-
-    api.webmaster_search_history = history
-    collect(gw, api)
-    row = metric(db, cid, "search")
-    assert row.period_to.date().isoformat() == real[-1]  # нули в конце периода не считаются данными
-    assert row.data == {"impressions": 10 * len(real), "clicks": len(real), "avg_position": 3.0}
-    src = health_of(web)["search"]
-    assert src["status"] == "stale" and src["reason"] == "history_stalled"  # по дате сбора она была бы «свежая»
-
-
-def test_search_with_only_zero_days_is_no_data_not_zero_shows(web, db, gw):
-    cid, _ = setup_client(web, db, gw)
-    api = FakeWm()
-    api.shows = 0.0
-    api.pos = 0.0
+    api.shows = api.clicks = api.pos = 0.0
     counts = collect(gw, api)
-    assert counts["search_no_real_days"] == 1 and counts["search_empty"] == 1
-    assert metric(db, cid, "search") is None  # строки нет: «нет данных», а не 0 показов со свежей датой
-    assert health_of(web)["search"]["status"] == "no_data"
+    assert counts["search_ok"] == 1
+    row = metric(db, cid, "search")
+    assert row.data["impressions"] == 0 and row.period_to.date() == (now() - timedelta(days=3)).date()
+    assert health_of(web)["search"]["status"] == "ok"
+
+
+def test_previous_real_date_is_kept_when_found_one_is_older_or_site_changed(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 5, "indexing": 5}
+    collect(gw, api)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(5)
+    api.hist_ago = {"in_search": 9, "indexing": 9}  # история «откатилась»: прежняя, более поздняя дата остается
+    collect(gw, api, force=True)
+    assert metric(db, cid, "indexing").period_to == midnight_ago(5)
+    # другой сайт Вебмастера: чужая дата не переносится, истории не получены -> даты нет
+    db.execute(text("UPDATE site SET webmaster_host_id = :h WHERE client_id = :c"),
+               {"h": "http:example.ru:80", "c": cid})
+    db.commit()
+    api2 = FakeWm()
+    api2.fail["history_in_search"] = ApiError("unavailable")
+    api2.fail["history_indexing"] = ApiError("unavailable")
+    collect(gw, api2, force=True)
+    row = metric(db, cid, "indexing")
+    assert row.subject == "http:example.ru:80" and row.period_to is None  # дата прежнего сайта не перенесена
+
+
+def test_future_history_days_are_ignored(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+
+    class Api(FakeWm):
+        def webmaster_history(self, token, host_id, kind, date_from, date_to):
+            self._hit("history_" + kind, token, host_id)
+            future = (date_to + timedelta(days=3)).isoformat()  # «завтра» по Москве и дальше: за окном
+            return {future: 7, date_to.isoformat(): 0, (date_to - timedelta(days=2)).isoformat(): 4}
+
+    counts = collect(gw, Api())
+    assert counts["indexing_ok"] == 1 and counts["error"] == 0  # день из будущего не превращается в сбой источника
+    assert metric(db, cid, "indexing").period_to == midnight_ago(2)
 
 
 def test_baseline_capture_skips_a_frozen_webmaster_source(web, db, gw):

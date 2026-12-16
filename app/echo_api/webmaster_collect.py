@@ -335,13 +335,8 @@ class ClientRun:
         if not shows:
             return None  # дней нет: нет данных, а не ноль показов
         days = [d for d in shows if begin.isoformat() <= d <= end.isoformat()]
-        real = [d for d in days if shows[d] > 0]
-        if not real:
-            # ни одного дня с показами: Яндекс прислал только нули. Это застывшая или пустая история, а не «0 показов»
-            # с свежей датой (Issue #607): нет данных, строку не трогаем
-            self.counts["search_no_real_days"] += 1
+        if not days:
             return None
-        days = [d for d in days if d <= max(real)]  # хвост нулей после последнего реального дня не период данных
         impressions = sum(shows[d] for d in days)
         clicks = got.get("TOTAL_CLICKS")
         clicks_sum = sum(clicks[d] for d in days) if clicks and all(d in clicks for d in days) else None

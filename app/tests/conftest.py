@@ -20,7 +20,7 @@ TABLES = (
     "strategy_topic_review, strategy_topic_veto, strategy, strategy_topic_set, site_index_page, site_index, "
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, "
-    "site_metric_history, service_package, service_plan, "
+    "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
     "client"

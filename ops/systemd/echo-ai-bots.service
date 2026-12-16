@@ -1,0 +1,59 @@
+# Счет роботов нейросетей на блогах клиентов (Issue #611, решение 152 предв., docs/AI-BOTS.md, app/echo_api/ai_bots_service.py).
+# Постоянная служба (не таймер, отступление от решения 4 записано в решении 152): Caddy шлет ей записи журнала доступа
+# блогов датаграммами UDP на 127.0.0.1:9124 (только запросы известных роботов), служба держит адрес и строку агента в
+# памяти и раз в 5 минут пишет в базу только агрегаты. Адрес держит echo-ai-bots.socket (дескриптор передается службе):
+# служба не запущена, ждет выката или выключена владельцем, а адрес занят, и Caddy не пишет журнал в stderr. Служба
+# не запущена: Caddy работает как обычно, визиты не считаются, кабинет через 30 минут без записи показывает «нет данных».
+# Условий запуска (Condition*) нет намеренно: служба, которую запускает сокет, при невыполненном условии не читала бы
+# датаграммы, сокет срабатывал бы снова и снова и после предела срабатываний закрылся бы, освободив адрес. Нет выката API,
+# нет кода службы или выключена владельцем (/etc/echo/ai-bots.off): процесс ждет, не читая сокет (systemd в это время
+# сокет не опрашивает).
+# Окружение и выбор venv как у echo-audit-retention.service (ключ шифрования не нужен). После смены релиза
+# (/opt/echo/current) служба сама завершается после записи, Restart=always запускает ее на новом коде.
+# Каталог состояния /var/lib/echo-ai-bots: только кэш опубликованных диапазонов издателей (адресов посетителей там нет).
+[Unit]
+Description=Echo AI: роботы нейросетей на блогах клиентов
+After=network-online.target postgresql.service echo-ai-bots.socket
+Wants=network-online.target postgresql.service
+Requires=echo-ai-bots.socket
+# Перезапуск без предела числа попыток: пауза RestartSec=10 сама не дает частых перезапусков
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=echo
+Group=echo
+# «-»: нет каталога или файла до выката, служба не падает на старте (ExecStart ждет сама)
+WorkingDirectory=-/opt/echo/current/api
+EnvironmentFile=-/etc/echo/database.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Environment=ECHO_AI_BOTS_LISTEN=127.0.0.1:9124 ECHO_AI_BOTS_STATE=/var/lib/echo-ai-bots ECHO_AI_BOTS_RELEASE=/opt/echo/current
+# Выключена владельцем (/etc/echo/ai-bots.off): ждать, не читая сокет. Нет выката API или кода службы (ops доставлен
+# раньше выката приложения): ждать 5 минут и выйти, Restart=always проверит снова; без этого служба падала бы каждые
+# 10 секунд до выката. exec сохраняет номер процесса: LISTEN_PID совпадает, Python берет дескриптор сокета.
+ExecStart=/bin/sh -c 'if [ -e /etc/echo/ai-bots.off ]; then echo "выключена владельцем (/etc/echo/ai-bots.off): счет не ведется"; exec sleep infinity; fi; if [ ! -e /var/lib/echo/api-enabled ] || [ ! -f /opt/echo/current/api/echo_api/ai_bots_service.py ]; then echo "нет выката API или echo_api/ai_bots_service.py: жду"; exec sleep 300; fi; exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.ai_bots_service'
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+StateDirectory=echo-ai-bots
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=50
+
+[Install]
+# Автозапуск после перезагрузки: без этого раздела systemctl enable ничего не делает (приемка PR 684, Б2).
+WantedBy=multi-user.target
+# Also=echo-ai-bots.socket здесь нельзя: тогда systemctl disable службы выключил бы и сокет, и после перезагрузки адрес
+# журнала был бы свободен (записи Caddy в journald). Сокет включают root-apply.sh и bootstrap.sh отдельной командой.

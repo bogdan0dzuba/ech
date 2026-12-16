@@ -54,7 +54,6 @@ STATUSES = {LIGHT: ("suspended", "closed", "deleted"), FULL: ("closed", "deleted
 # процессы и ступень, с которой они стоят (матрица 4.1); порядок = порядок показа на экране заявки
 PROCESSES = (
     ("publisher", LIGHT), ("site_edit", LIGHT), ("indexnow", LIGHT), ("generation", LIGHT), ("import", LIGHT),
-    ("index_gate", LIGHT),  # калитка индексации (#609): сигнал о выпуске, а выпуск при остановке стоит
     ("metrika", FULL), ("webmaster", FULL), ("google", FULL), ("article_results", FULL), ("token_health", FULL),
     ("notify", FULL),
 )

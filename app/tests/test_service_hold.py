@@ -84,12 +84,12 @@ def test_reasons_priority_and_levels():
 def test_processes_by_level():
     light = sh.processes("deletion_request")
     assert light["level"] == "light"
-    assert light["stopped"] == ["publisher", "site_edit", "indexnow", "generation", "import", "index_gate"]
+    assert light["stopped"] == ["publisher", "site_edit", "indexnow", "generation", "import"]
     assert light["running"] == ["metrika", "webmaster", "google", "article_results", "token_health", "notify"]
     full = sh.processes("deletion_approved")
-    assert full["level"] == "full" and full["running"] == [] and len(full["stopped"]) == 12
+    assert full["level"] == "full" and full["running"] == [] and len(full["stopped"]) == 11
     none = sh.processes(None)
-    assert none["stopped"] == [] and len(none["running"]) == 12 and none["level"] is None
+    assert none["stopped"] == [] and len(none["running"]) == 11 and none["level"] is None
 
 
 @pytest.mark.parametrize("created,today,overdue_day", [

@@ -6,7 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
-import { DECISION, fmtNumber, generationText, noDataText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import { DECISION, fmtNumber, generationText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -40,7 +40,10 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
           <>
             {t.nearest.title ?? "без заголовка"}
             {t.nearest.url ? (
-              <div className="muted">{t.nearest.url}</div>
+              <div className="muted">
+                {t.nearest.url}
+                {t.nearest.noindex ? " (закрыта от индексации, но своя)" : ""}
+              </div>
             ) : (
               t.nearest.slug && <div className="muted">статья {t.nearest.slug}, еще не вышла</div>
             )}
@@ -54,6 +57,7 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
       </td>
       <td>
         <Badge tone={d.tone}>{d.label}</Badge>
+        {t.review?.applied && <div className="small">Решение Echo AI</div>}
         <div className="small muted">{t.decision_reason}</div>
       </td>
       <td>
@@ -210,7 +214,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
       <details className="card">
         <summary>
           Все темы по группам ({r.topics.length})
-          {r.pages.status !== "ok" && <span className="muted"> · список страниц сайта {r.pages.status === "partial" ? "неполный" : "не получен"}</span>}
+          {r.pages.status !== "ok" && <span className="muted"> · {pagesText(r.pages)}</span>}
         </summary>
         <div className="stack" style={{ marginTop: 12 }}>
           {r.clusters.map((c) => (

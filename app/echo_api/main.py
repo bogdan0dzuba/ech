@@ -18,6 +18,7 @@ from echo_api import (
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
+    ai_bots_routes,
     ai_panel_routes,
     api_routes,
     article_results_routes,
@@ -141,6 +142,7 @@ app.include_router(site_health_routes.router)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
+app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)

@@ -1,0 +1,51 @@
+name: Проба check run
+# ВРЕМЕННО: проверка поведения check runs на настоящем API до слияния. Удаляется до приемки.
+on:
+  pull_request:
+permissions: {}
+jobs:
+  probe:
+    name: Проба
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проба
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "scripts")
+          import review_gate as g
+          g.CHECK_NAME = "Приемка-проба"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["SHA"]
+          api = g.Api(os.environ["GITHUB_TOKEN"], repo=repo)
+          rep = g.Reporter(api, "https://github.com/%s/actions/runs/%s" % (repo, os.environ["GITHUB_RUN_ID"]))
+          log = []
+          def latest(tag):
+              d = api.get("/repos/%s/commits/%s/check-runs" % (repo, sha), {"check_name": g.CHECK_NAME, "filter": "latest"})
+              log.append((tag, d["total_count"], [(r["id"], r["status"], r["conclusion"], r["app"]["id"], r["app"]["slug"]) for r in d["check_runs"]]))
+              d = api.get("/repos/%s/commits/%s/check-runs" % (repo, sha), {"check_name": g.CHECK_NAME, "filter": "all"})
+              log.append((tag + "/all", d["total_count"], [(r["id"], r["status"], r["conclusion"]) for r in d["check_runs"]]))
+          a = rep.begin(sha); latest("1 begin")
+          rep.finish(a, g.Result("success", "ok", ["x"])); latest("2 success")
+          b = rep.begin(sha); latest("3 новый in_progress после success")
+          rep.finish(b, g.Result("failure", "bad", ["x"])); latest("4 failure")
+          c = rep.begin(sha); rep.finish(c, g.Result("pending", "wait", ["x"])); latest("5 pending")
+          d = rep.begin(sha); rep.finish(d, g.Result("success", "ok", ["x"])); latest("6 success")
+          try:
+              api.patch("/repos/%s/check-runs/%d" % (repo, d), {"status": "in_progress"}); latest("7 patch completed->in_progress")
+          except Exception as e:
+              log.append(("7 ошибка", type(e).__name__, str(e)))
+          api.post("/repos/%s/check-runs" % repo, {"name": "Проба-итог", "head_sha": sha, "status": "completed", "conclusion": "success",
+                   "output": {"title": "итог пробы", "summary": "```\n" + "\n".join(json.dumps(x, ensure_ascii=False) for x in log) + "\n```"}})
+          print("\n".join(json.dumps(x, ensure_ascii=False) for x in log))
+          PY

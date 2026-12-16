@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
+from echo_api.domain_names import registrable_domain  # noqa: F401 - вынесено в domain_names (Issue #659), имя осталось здесь
 from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
 
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
@@ -109,33 +110,6 @@ def network_subject(ip: str | None) -> str | None:
     if addr.version != 6:
         return None
     return _visitor_hmac("net48|%s" % ipaddress.ip_network("%s/48" % addr, strict=False).network_address)
-
-
-# Вторые уровни, под которыми регистрируют отдельные сайты: домен считается по трем меткам (com.ru, msk.ru, tilda.ws).
-# Список приближенный (полного списка публичных суффиксов в коде нет): неполнота делает лимит строже для чужих
-# сайтов того же суффикса, а не мягче для одного сайта.
-_SLD_COMMON = frozenset("com co org net gov edu ac biz info pp mil int".split())
-_SLD_RU_REGIONS = frozenset((
-    "msk spb nov nnov kuban chel krsk kazan samara ekat yar vrn dp tula tver tom perm omsk nsk nsk irkutsk "
-    "vladimir vologda bryansk ryazan smolensk yaroslavl khv vl sakhalin altai bashkiria dagestan tatarstan").split())
-_SHARED_SUFFIXES = frozenset((
-    "github.io gitlab.io netlify.app vercel.app pages.dev tilda.ws wixsite.com wordpress.com blogspot.com "
-    "narod.ru ucoz.ru ucoz.net ucoz.com nethouse.ru 1gb.ru bget.ru beget.tech tb.ru myshopify.com herokuapp.com "
-    "web.app firebaseapp.com appspot.com ukit.me taplink.ws duckdns.org azurewebsites.net pythonanywhere.com glitch.me "
-    "onrender.com fly.dev weebly.com repl.co").split())
-
-
-def registrable_domain(host: str) -> str:
-    """Домен, который считается одним сайтом для лимита: s0.victim.ru и s1.victim.ru это victim.ru."""
-    labels = [x for x in host.lower().rstrip(".").split(".") if x]
-    if len(labels) <= 2:
-        return ".".join(labels)
-    tail2 = ".".join(labels[-2:])
-    if tail2 in _SHARED_SUFFIXES:
-        return ".".join(labels[-3:])
-    if len(labels[-1]) == 2 and (labels[-2] in _SLD_COMMON or (labels[-1] == "ru" and labels[-2] in _SLD_RU_REGIONS)):
-        return ".".join(labels[-3:])
-    return tail2
 
 
 def parse_site(raw) -> tuple[str, str, bool]:

@@ -24,18 +24,19 @@ function Where() {
 }
 const ADMIN_GROUP = "Управление · для админов";
 
-async function show(role: Me["platform_role"], sections: string[] = ["finance", "audit", "ai_keys"], who: Me = me(role, sections)) {
+async function show(role: Me["platform_role"], sections: string[] = ["finance", "audit", "ai_keys"], who: Me = me(role, sections), start = "/") {
   const logout = vi.fn().mockResolvedValue(undefined);
   const api = { me: vi.fn().mockResolvedValue(who), logout } as unknown as Api;
   render(
     <ApiProvider api={api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[start]}>
           <Routes>
             <Route element={<RequireAuth />}>
               <Route element={<Layout />}>
                 <Route index element={<span>экран</span>} />
                 <Route path="settings" element={<Where />} />
+                <Route path="notifications" element={<span>уведомления</span>} />
               </Route>
             </Route>
           </Routes>
@@ -43,7 +44,7 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByText("экран");
+  await screen.findByText(start === "/" ? "экран" : "уведомления");
   return { logout };
 }
 
@@ -234,9 +235,17 @@ describe("меню клиента: подписи и пункты", () => {
     for (const old of ["Блог", "Подключение", "Бриф"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
   });
 
-  it("«Настройки» из меню убраны: вход только из меню аккаунта", async () => {
+  it("на «Уведомлениях» подсвечены «Настройки»", async () => {
+    await show("client", undefined, undefined, "/notifications");
+    const link = sideLinks().getByRole("link", { name: /Настройки/ });
+    expect(link.className).toContain("active");
+    expect(link.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("«Настройки» последним пунктом меню клиента (решение 134), «Настройки аккаунта» остаются и в меню аккаунта", async () => {
     await show("client");
-    expect(sideLinks().queryByRole("link", { name: /Настройки/ })).toBeNull();
+    const link = sideLinks().getByRole("link", { name: /Настройки/ });
+    expect(link.getAttribute("href")).toBe("/settings");
   });
 
   it("«Аналитика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки; «Диагностика» не показывается (есть «План оптимизации»)", async () => {

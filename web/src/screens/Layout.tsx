@@ -54,7 +54,7 @@ export interface NavItem {
   also?: string[];
 }
 
-/** Разделы клиента. «Настройки» (/settings) в меню нет: вход в них из меню аккаунта. */
+/** Разделы клиента. «Настройки» (/settings, там же «Уведомления» из меню аккаунта) стоят последним пунктом. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
@@ -66,6 +66,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
+  { to: "/settings", label: "Настройки", icon: ICONS.set, also: ["/notifications"] },
 ];
 
 /** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
@@ -95,12 +96,25 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
   return (
     <nav className="nav" aria-label="Разделы кабинета">
-      {CLIENT_NAV.map((it) => (
-        <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
-          {it.icon}
-          {it.label}
-        </NavLink>
-      ))}
+      {CLIENT_NAV.map((it) => {
+        // Пункт подсвечен и на адресах своих вкладок (also), например «Уведомления» у «Настроек».
+        const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+        // NavLink сам ставит aria-current только на своем адресе, поэтому на чужой вкладке пункт рисуем обычной ссылкой
+        if (onTab) {
+          return (
+            <Link key={it.to} to={it.to} onClick={onNavigate} aria-current="page" className="active">
+              {it.icon}
+              {it.label}
+            </Link>
+          );
+        }
+        return (
+          <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
+            {it.icon}
+            {it.label}
+          </NavLink>
+        );
+      })}
       {SOON_NAV.map((it) => (
         <div key={it.label} className="nav-soon">
           {it.icon}

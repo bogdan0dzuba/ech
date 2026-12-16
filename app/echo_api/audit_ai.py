@@ -8,8 +8,9 @@
 Модуль нигде не подключен к отчету: заглушка `ai_mentions` в `audit_checks.PENDING` остается со статусом «готовится».
 Сети, базы и секретов в модуле нет; персональные данные в запросы к моделям не попадают (только имя сайта).
 """
-import re
 from datetime import UTC, datetime
+
+from echo_api.domain_names import ascii_domain, display_domain, find_mention  # noqa: F401 - прежние имена модуля (решение 141, Issue #659)
 
 PANEL_VERSION = "2026-12-2"
 LOCALE = "ru"  # язык и страна панели: панели на других языках и странах не смешиваются (AGENTS.md, «Отчеты клиентам»)
@@ -26,7 +27,6 @@ PANEL = (
     "Дайте краткую справку о компании с сайтом {domain} со ссылками.",
     "Какие услуги или товары предлагает {domain}?",
 )
-_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class PaidModeDisabled(Exception):
@@ -51,70 +51,10 @@ def mode(value) -> str:
     return MODE_FAKE if value == MODE_FAKE else MODE_OFF
 
 
-def ascii_domain(domain) -> str:
-    """Домен в виде ASCII (punycode для .рф и других). Строгая проверка: метки до 63 знаков, не меньше двух меток, последняя
-    не из одних цифр (не IP), без пробелов и переводов строки. Иначе ValueError(bad_domain)."""
-    if not isinstance(domain, str) or not domain or len(domain) > 253:
-        raise ValueError("bad_domain")
-    try:
-        ascii_form = domain.strip(".").lower().encode("idna").decode("ascii")
-    except UnicodeError:
-        raise ValueError("bad_domain") from None
-    labels = ascii_form.split(".")
-    if len(ascii_form) > 253 or len(labels) < 2 or not all(_LABEL.fullmatch(x) for x in labels) or labels[-1].isdigit():
-        raise ValueError("bad_domain")
-    return ascii_form
-
-
-def display_domain(domain: str) -> str:
-    """Домен для вопроса: кириллические домены пишем кириллицей, как их пишут люди и модели."""
-    ascii_form = ascii_domain(domain)
-    try:
-        return ascii_form.encode("ascii").decode("idna")
-    except UnicodeError:
-        return ascii_form
-
-
 def questions(domain: str) -> list[str]:
     """Панель с подставленным именем сайта. В запрос к модели попадает только домен (проверен строго)."""
     shown = display_domain(domain)
     return [q.format(domain=shown) for q in PANEL]
-
-
-def _name_forms(domain: str) -> list[str]:
-    """Обе записи домена: punycode и кириллическая; модель может написать любую."""
-    return sorted({ascii_domain(domain), display_domain(domain)})
-
-
-def _boundary_ok(text: str, i: int, name: str) -> tuple[bool, bool]:
-    """Вхождение name в text[i:] это упоминание именно этого домена? (упоминание, с адресом ссылки). Граница имени:
-    перед ним не буква, цифра, дефис или точка (допустимо только `www.`), после него не буква, цифра, дефис и не
-    продолжение имени через точку (`shop.ru.evil.example`); точка конца предложения допустима."""
-    end = i + len(name)
-    before = text[:i]
-    www = before.endswith("www.")
-    head = before[:-4] if www else before
-    if head and (head[-1].isalnum() or head[-1] in "-._"):
-        return False, False
-    if end < len(text):
-        nxt = text[end]
-        if nxt.isalnum() or nxt in "-_" or (nxt == "." and end + 1 < len(text) and (text[end + 1].isalnum() or text[end + 1] in "-_")):
-            return False, False
-    return True, head.endswith("//")
-
-
-def find_mention(text: str, domain: str) -> tuple[bool, bool]:
-    """(упомянут, со ссылкой) по границам имени домена в ответе; регистр не важен."""
-    low = text.lower()
-    mentioned = linked = False
-    for name in _name_forms(domain):
-        pos = low.find(name)
-        while pos >= 0:
-            ok, url = _boundary_ok(low, pos, name)
-            mentioned |= ok
-            linked |= ok and url
-            pos = low.find(name, pos + 1)
-    return mentioned, linked
 
 
 def estimate_kopeks(price_per_question_kop: int, n: int = len(PANEL)) -> int:

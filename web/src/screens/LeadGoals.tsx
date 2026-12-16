@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { LeadGoalsList } from "../api/types";
 import { useMe, useSession } from "../auth/session";
@@ -23,7 +24,24 @@ export function LeadGoalsCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!site || !site.metrika_counter_id) return null;
+  if (!site || !site.metrika_counter_id) {
+    // карточку не прячем: иначе непонятно, где выбираются цели и чего не хватает
+    return (
+      <section className="card stack" aria-labelledby="lead-h">
+        <div className="panel-title">
+          <h2 id="lead-h">Заявки на сайте</h2>
+          <Badge tone="warn">Цели не выбраны</Badge>
+        </div>
+        <p className="small">
+          {owner ? (
+            <>Чтобы выбрать цели, которые считаются заявками, сначала выберите счетчик Метрики в разделе <Link to="/connect">«Подключения»</Link>.</>
+          ) : (
+            <>Счетчик Метрики еще не выбран. Счетчик и цели заявок выбирает владелец клиента.</>
+          )}
+        </p>
+      </section>
+    );
+  }
 
   async function open() {
     setBusy(true);

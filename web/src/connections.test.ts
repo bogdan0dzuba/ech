@@ -188,7 +188,9 @@ describe("состояния сервисов на экране «Подключ
     const mixed = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(mixed.state).toBe("connected");
     expect(mixed.note).toContain("GA4: ресурс №9");
-    expect(mixed.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
+    // про Search Console сказано один раз (общий текст про недостающее право), без «выбран, но доступ не выдан»
+    expect(mixed.note).toContain("Search Console не подключен");
+    expect(mixed.note).not.toContain("выбран, но доступ не выдан");
     // GA4 не предлагается и не выдан: молчим про него
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
     // список прав не пришел: не гадаем

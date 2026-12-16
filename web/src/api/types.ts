@@ -711,7 +711,7 @@ export interface NotifyBot {
   webhook: NotifyBotWebhook | null;
 }
 
-/** Админка: чат оповещений команды (решение 161). Id чата и кода в ответах нет: тип чата и время. */
+/** Админка: чат оповещений команды (решение 162). Id чата и кода в ответах нет: тип чата и время. */
 export interface TeamAlertChat {
   linked: boolean;
   chat_type: "private" | "group" | "supergroup" | null;

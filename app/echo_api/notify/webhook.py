@@ -266,7 +266,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str:
-    if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 161)
+    if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 162)
         return TEXT_TEAM_OK if team.redeem(db, code, chat_id, chat_type) else TEXT_TEAM_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":

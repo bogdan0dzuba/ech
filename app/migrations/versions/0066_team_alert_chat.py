@@ -1,14 +1,14 @@
-"""Чат оповещений команды Echo AI: привязка кодом из админки вместо ручного TELEGRAM_ALERT_CHAT_ID (решение 161).
+"""Чат оповещений команды Echo AI: привязка кодом из админки вместо ручного TELEGRAM_ALERT_CHAT_ID (решение 162).
 
 Расширяющая: одна новая таблица `team_alert_chat` (одна строка `team`). Старый код ее не читает и продолжает брать
 чат из `TELEGRAM_ALERT_CHAT_ID`; новый код сначала смотрит в таблицу, потом в окружение. Строки нет или чат не
 привязан: поведение прежнее. Отключено по умолчанию: строка появляется только после нажатия «Подключить оповещения»
 суперадмином.
-Номер 0065 предварительный (0062-0064 заняты открытыми PR), перед слиянием сверяется с головой main
-(docs/COORDINATION.md, раздел 6). Откат миграции (downgrade): таблица удаляется, оповещения возвращаются к окружению.
+Номер 0066 предварительный (0065 у PR 717, 0063-0064 у открытых PR); родитель 0065 после слияния PR 717, перед
+слиянием сверяется с головой main (docs/COORDINATION.md, раздел 6). Откат миграции (downgrade): таблица удаляется, оповещения возвращаются к окружению.
 
-Revision ID: 0065
-Revises: 0062
+Revision ID: 0066
+Revises: 0065
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0065'
-down_revision: Union[str, Sequence[str], None] = '0062'
+revision: str = '0066'
+down_revision: Union[str, Sequence[str], None] = '0065'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -248,11 +248,13 @@ describe("меню клиента: подписи и пункты", () => {
     expect(link.getAttribute("href")).toBe("/settings");
   });
 
-  it("«Аналитика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки; «Диагностика» не показывается (есть «План оптимизации»)", async () => {
+  it("«Аналитика» с пометкой «скоро»: не ссылка и не кнопка; «Нейросети» ссылкой (Issue #610); «Диагностика» не показывается (есть «План оптимизации»)", async () => {
     await show("client");
     const nav = sideLinks();
     expect(nav.queryByText("Диагностика")).toBeNull();
-    for (const label of ["Аналитика", "Нейросети"]) {
+    expect(nav.getByRole("link", { name: "Нейросети" }).getAttribute("href")).toBe("/ai");
+    expect(nav.getByText("Нейросети").closest(".nav-soon")).toBeNull();
+    for (const label of ["Аналитика"]) {
       expect(nav.queryByRole("link", { name: new RegExp(label) })).toBeNull();
       const item = nav.getByText(label).closest(".nav-soon");
       expect(item).toBeTruthy();

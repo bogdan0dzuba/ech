@@ -34,6 +34,10 @@ import {
   type HealthStatus,
   type LeadGoalsList,
   type SiteHealth,
+  type AiAnswerFlags,
+  type AiRunRow,
+  type AiQuestionAnswers,
+  type AiResults,
   type SiteEditField,
   type SiteEditItem,
   type SiteEditProposal,
@@ -1150,6 +1154,84 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const AI_NOTES = ["small_sample", "not_done", "limit"] as const;
+const AI_ANSWER_STATUSES = ["ok", "partial", "no_answer", "limit"] as const;
+const aiObjs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+const triState = (v: unknown): boolean | null => (v === true ? true : v === false ? false : null);
+/** Доля 0..1 или null («вывода нет»): ничего вне диапазона не показываем. */
+const share = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+const aiKind = (v: unknown): "search" | "model" => (v === "model" ? "model" : "search");
+function aiFlags(a: Record<string, unknown>): AiAnswerFlags {
+  const status = AI_ANSWER_STATUSES.find((s) => s === a.status) ?? "no_answer";
+  const has = status === "ok" || status === "partial";
+  return { system: str(a.system), kind: aiKind(a.kind), status, mentioned: has ? triState(a.mentioned) : null, linked: has ? triState(a.linked) : null };
+}
+
+/** Замеры нейросетей (Issue #610). Неизвестное значение = «нет данных»: доля null, статус ответа no_answer. */
+export function normalizeAiResults(raw: unknown): AiResults {
+  const r = asObj(raw);
+  const version = nonNegOrNull(r.panel_version);
+  return {
+    panel_version: version,
+    next_planned: strOrNull(r.next_planned),
+    systems: aiObjs(r.systems)
+      .filter((s) => typeof s.system === "string" && s.system !== "")
+      .map((s) => ({
+        system: str(s.system),
+        kind: aiKind(s.kind),
+        route: str(s.route),
+        model: strOrNull(s.model),
+        model_version: strOrNull(s.model_version),
+        region_applied: strOrNull(s.region_applied),
+        history: aiObjs(s.history)
+          .filter((h) => typeof h.planned_for === "string")
+          .map((h) => {
+            const b = h.branded && typeof h.branded === "object" && !Array.isArray(h.branded) ? (h.branded as Record<string, unknown>) : {};
+            const conclusion = h.conclusion === true && share(h.mention_share) !== null && share(h.link_share) !== null;
+            return {
+              planned_for: str(h.planned_for),
+              status: (h.status === "limit" || h.status === "failed" ? h.status : "done") as AiRunRow["status"],
+              panel_version: intOr0(h.panel_version),
+              conclusion,
+              mention_share: conclusion ? share(h.mention_share) : null,
+              link_share: conclusion ? share(h.link_share) : null,
+              note: conclusion ? null : AI_NOTES.find((n) => n === h.note) ?? "not_done",
+              general_total: intOr0(h.general_total),
+              general_answered: intOr0(h.general_answered),
+              branded: { total: intOr0(b.total), answered: intOr0(b.answered), linked: intOr0(b.linked) },
+              series_break: h.series_break === true,
+            };
+          }),
+      }))
+      .filter((s) => s.history.length > 0),
+    questions: aiObjs(r.questions)
+      .filter((q) => typeof q.key === "string" && typeof q.text === "string")
+      .map((q) => ({ key: str(q.key), kind: q.kind === "branded" ? "branded" : "general", text: str(q.text), answers: aiObjs(q.answers).filter((a) => typeof a.system === "string").map(aiFlags) })),
+  };
+}
+
+export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
+  const r = asObj(raw);
+  return {
+    key: str(r.key),
+    text: str(r.text),
+    answers: aiObjs(r.answers)
+      .filter((a) => typeof a.system === "string")
+      .map((a) => {
+        const f = aiFlags(a);
+        const has = f.status === "ok" || f.status === "partial";
+        return {
+          ...f,
+          planned_for: str(a.planned_for),
+          model: strOrNull(a.model),
+          text: has ? strOrNull(a.text) : null,
+          purged: a.purged === true,
+          sources: has && Array.isArray(a.sources) ? a.sources.filter((x): x is string => typeof x === "string" && x !== "") : [],
+        };
+      }),
+  };
+}
+
 const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
 
 /** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
@@ -1765,6 +1847,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
+    getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),

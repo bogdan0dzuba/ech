@@ -18,6 +18,20 @@ const check = (cond, msg) => {
 async function noOverflow(page, label) {
   const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   check(sw <= iw + 1, `${label}: горизонтальная прокрутка ${sw} > ${iw}`);
+  // Кнопка или поле шире рамки шага прокрутки страницы не дает, но перечеркивает рамку (приемка PR 687, iPhone 13).
+  const out = await page.evaluate(() => {
+    const bad = [];
+    for (const box of document.querySelectorAll(".step, .ai-task, .dns-rec")) {
+      const r = box.getBoundingClientRect();
+      if (r.width === 0) continue;
+      for (const el of box.querySelectorAll("button, a.btn, input")) {
+        const e = el.getBoundingClientRect();
+        if (e.width > 0 && (e.right > r.right + 1 || e.left < r.left - 1)) bad.push(`${(el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 40)} (${Math.round(e.right - r.right)} px)`);
+      }
+    }
+    return bad;
+  });
+  check(out.length === 0, `${label}: выходит за рамку шага: ${out.join("; ")}`);
 }
 async function noYo(page, label) {
   const text = await page.locator("body").innerText();

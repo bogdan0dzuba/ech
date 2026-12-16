@@ -148,6 +148,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Разрешить доступ на сайте" }).waitFor(); // блок грузит состояние доступа
     check(await page.getByRole("button", { name: "Разрешить доступ на сайте" }).isVisible(), "главная кнопка «Разрешить доступ на сайте» на шаге");
     check((await page.getByRole("button", { name: "Проверить и сохранить" }).count()) === 0, "ручная форма сначала скрыта");
+    await noOverflow("шаг доступа WordPress");
     await page.getByRole("button", { name: /Подключить вручную/ }).click();
     await page.getByRole("button", { name: "Проверить и сохранить" }).waitFor();
     check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "ручная форма доступа WordPress открывается запасной ссылкой");

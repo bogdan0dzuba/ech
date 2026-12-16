@@ -257,7 +257,7 @@ export default function Settings() {
       <LeadGoalsCard />
       <PackageCard />
       <GoogleCard />
-      {me.site?.engine === "wordpress" && <WordPressAccess compact />}
+      {me.site?.engine === "wordpress" && <WordPressAccess />}
       <DeletionCard />
     </>
   );

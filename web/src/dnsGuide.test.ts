@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlogView, WebmasterStatus } from "./api/types";
-import { blogAiTask, guideRecords, parseHostInput, rowHint, rowState, shortName, webmasterAiTask, zoneFor } from "./dnsGuide";
+import { blogAiTask, CLOUDFLARE_HINT, guideRecords, parseHostInput, rowHint, rowState, shortName, webmasterAiTask, zoneFor } from "./dnsGuide";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
 const A = { type: "A", name: "blog.lida-ai.ru", value: "159.194.252.11" };
@@ -63,6 +63,14 @@ describe("ввод имени поддомена", () => {
     expect(parseHostInput("blog/", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog" });
   });
 
+  it("путь на чужом хосте (хвост #670): предлагается поддомен сайта, а не чужой хост", () => {
+    expect(parseHostInput("https://other.com/blog", "lida-ai.ru")).toMatchObject({ kind: "path", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("example.ru/blog", "shop.example.ru")).toMatchObject({ kind: "path", suggestion: "blog.shop.example.ru" });
+    expect(parseHostInput("https://news.shop.example.ru/x", "shop.example.ru")).toMatchObject({ kind: "path", suggestion: "news.shop.example.ru" });
+    expect(parseHostInput("https://xlida-ai.ru/blog", "lida-ai.ru")).toMatchObject({ kind: "path", suggestion: "blog.lida-ai.ru" }); // граница по точке
+    expect(parseHostInput("https://other.com/blog", null)).toMatchObject({ kind: "path", suggestion: "other.com" });
+  });
+
   it("адрес самого сайта: предлагается blog.<домен>", () => {
     expect(parseHostInput("https://www.lida-ai.ru/", "lida-ai.ru")).toEqual({ kind: "root", suggestion: "blog.lida-ai.ru" });
     expect(parseHostInput("lida-ai.ru", "lida-ai.ru")).toEqual({ kind: "root", suggestion: "blog.lida-ai.ru" });
@@ -108,6 +116,16 @@ describe("состояние каждой записи", () => {
     expect(rowHint("missing", a, "lida-ai.ru", [])).toContain("blog.lida-ai.ru.lida-ai.ru");
     expect(rowHint("found", a, "lida-ai.ru", [])).toBeNull();
     expect(rowHint("conflict", a, "lida-ai.ru", ["aaaa_present"])).toContain("AAAA");
+  });
+
+  it("подсказка про прокси Cloudflare (хвост #670): только при неизвестном провайдере или Cloudflare и только у «чужого адреса» и «лишней записи»", () => {
+    const [a, txt] = guideRecords([A, { type: "TXT", name: "_echo-blog.blog.lida-ai.ru", value: "k" }], "lida-ai.ru");
+    for (const st of ["wrong", "conflict"] as const) {
+      expect(rowHint(st, a, "lida-ai.ru", ["aaaa_present"], true)).toContain(CLOUDFLARE_HINT);
+      expect(rowHint(st, a, "lida-ai.ru", ["aaaa_present"], false)).not.toContain("Cloudflare");
+    }
+    expect(rowHint("missing", a, "lida-ai.ru", [], true)).not.toContain("Cloudflare");
+    expect(rowHint("missing", txt, "lida-ai.ru", [], true)).not.toContain("Cloudflare");
   });
 });
 

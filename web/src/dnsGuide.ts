@@ -37,7 +37,7 @@ export function zoneFor(host: string | null, providerZone: string | null, siteUr
   return null;
 }
 
-/** Что человек ввел в поле «Имя поддомена». ok: имя для сервера (адрес очищен от схемы, www и косой черты); path и root: подсказка у поля. */
+/** Что человек ввел в поле «Адрес блога». ok: имя для сервера (адрес очищен от схемы, www и косой черты); path и root: подсказка у поля. */
 export type HostInput =
   | { kind: "empty" }
   | { kind: "ok"; host: string }
@@ -64,7 +64,9 @@ export function parseHostInput(raw: string, siteDomain: string | null): HostInpu
   const isRoot = Boolean(domain) && host === domain;
   if (segs.length > 0 && host) {
     const seg = LABEL.test(segs[0]) ? segs[0] : "blog";
-    const suggestion = isRoot || !host.includes(".") ? `${seg}.${domain ?? host}` : host;
+    // Предлагаем сам хост, только если он поддомен сайта: иначе (сайт, чужой домен) сервер откажет host_not_subdomain.
+    const own = domain ? host.endsWith(`.${domain}`) : host.includes(".");
+    const suggestion = own ? host : `${seg}.${domain ?? host}`;
     return { kind: "path", typed: `${host}/${segs.join("/")}`, suggestion };
   }
   if (isRoot) return { kind: "root", suggestion: `blog.${domain}` };
@@ -140,8 +142,16 @@ export function rowState(view: Pick<BlogView, "ownership" | "dns">, key: RecordK
   return "found";
 }
 
-/** Что делать с этой строкой, простыми словами. Технические названия только в скобках «для специалиста». */
-export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, problems: string[]): string | null {
+/** Прокси Cloudflare подменяет адрес имени: проверка видит чужой адрес и запись AAAA, которых в панели нет. */
+export const CLOUDFLARE_HINT = "Домен в Cloudflare? Выключите прокси: облако серое.";
+
+/**
+ * Что делать с этой строкой, простыми словами. Технические названия только в скобках «для специалиста».
+ * proxyMaybe: провайдер не определен или это Cloudflare, тогда к «ведет не на наш сервер» и «мешает другая запись»
+ * добавляется подсказка про прокси (у известного другого провайдера ее нет).
+ */
+export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, problems: string[], proxyMaybe = false): string | null {
+  const proxy = proxyMaybe && rec.key !== "txt" ? ` ${CLOUDFLARE_HINT}` : "";
   switch (state) {
     case "missing":
       if (rec.key === "txt") return "Пока не видна или значение другое. Записи доходят до суток; значение вставляйте целиком.";
@@ -149,11 +159,13 @@ export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, 
         ? `Пока не видна, записи доходят до суток. Проверьте имя: «${rec.short}», без повтора домена (не ${rec.full}.${zone}).`
         : "Пока не видна, записи доходят до суток. Проверьте позже.";
     case "wrong":
-      return rec.key === "cname" ? "Ведет на другой адрес. Поставьте значение из поля «Значение»." : "Ведет не на наш сервер. Оставьте одно значение из поля «Значение».";
+      return (rec.key === "cname" ? "Ведет на другой адрес. Поставьте значение из поля «Значение»." : "Ведет не на наш сервер. Оставьте одно значение из поля «Значение».") + proxy;
     case "conflict":
-      return problems.includes("aaaa_present")
-        ? "У этого имени есть лишняя запись: удалите ее или напишите нам (для специалиста: запись AAAA)."
-        : "У этого имени есть другая запись: удалите ее, нужна только эта (для специалиста: запись CNAME или лишний адрес).";
+      return (
+        (problems.includes("aaaa_present")
+          ? "У этого имени есть лишняя запись: удалите ее или напишите нам (для специалиста: запись AAAA)."
+          : "У этого имени есть другая запись: удалите ее, нужна только эта (для специалиста: запись CNAME или лишний адрес).") + proxy
+      );
     case "no_data":
       return "Проверка не получила ответа. Это не значит, что запись неверна: повторите через пару минут.";
     default:

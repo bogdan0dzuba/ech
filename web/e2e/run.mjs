@@ -18,6 +18,20 @@ const check = (cond, msg) => {
 async function noOverflow(page, label) {
   const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   check(sw <= iw + 1, `${label}: горизонтальная прокрутка ${sw} > ${iw}`);
+  // Кнопка или поле шире рамки шага прокрутки страницы не дает, но перечеркивает рамку (приемка PR 687, iPhone 13).
+  const out = await page.evaluate(() => {
+    const bad = [];
+    for (const box of document.querySelectorAll(".step, .ai-task, .dns-rec")) {
+      const r = box.getBoundingClientRect();
+      if (r.width === 0) continue;
+      for (const el of box.querySelectorAll("button, a.btn, input")) {
+        const e = el.getBoundingClientRect();
+        if (e.width > 0 && (e.right > r.right + 1 || e.left < r.left - 1)) bad.push(`${(el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 40)} (${Math.round(e.right - r.right)} px)`);
+      }
+    }
+    return bad;
+  });
+  check(out.length === 0, `${label}: выходит за рамку шага: ${out.join("; ")}`);
 }
 async function noYo(page, label) {
   const text = await page.locator("body").innerText();
@@ -72,7 +86,26 @@ if (unknown.length) {
   console.error(`e2e: нет сценариев: ${unknown.join(", ")}. Есть: ${Object.keys(all).join(", ")}`);
   process.exit(2);
 }
-const scenarios = only ? Object.fromEntries(Object.entries(all).filter(([n]) => only.includes(n))) : all;
+const picked = only ? Object.entries(all).filter(([n]) => only.includes(n)) : Object.entries(all);
+// Часть сценариев для одной машины CI: E2E_SHARD=k/n берет сценарии с номерами k, k+n, k+2n... (.github/workflows/ci.yml).
+// Каждый сценарий ровно в одной части; часть без сценариев или неверное значение это ошибка, а не «все прошли».
+const shard = process.env.E2E_SHARD;
+let scenarios = Object.fromEntries(picked);
+if (shard !== undefined) {
+  const m = /^(\d+)\/(\d+)$/.exec(shard);
+  const k = m ? Number(m[1]) : 0;
+  const n = m ? Number(m[2]) : 0;
+  if (!m || k < 1 || k > n) {
+    console.error(`e2e: E2E_SHARD должна быть вида k/n (1 <= k <= n), а не «${shard}»`);
+    process.exit(2);
+  }
+  scenarios = Object.fromEntries(picked.filter((_, i) => i % n === k - 1));
+  if (!Object.keys(scenarios).length) {
+    console.error(`e2e: части ${shard} не досталось ни одного сценария`);
+    process.exit(2);
+  }
+  console.log(`e2e: часть ${shard}, сценарии (${Object.keys(scenarios).length} из ${picked.length}): ${Object.keys(scenarios).join(", ")}`);
+}
 const device = process.env.DEVICE;
 if (device && !["desktop", "iphone13"].includes(device)) {
   console.error(`e2e: DEVICE должен быть desktop или iphone13, а не «${device}»`);
@@ -94,4 +127,4 @@ if (failures.length) {
   for (const f of failures) console.error(" - " + f);
   process.exit(1);
 }
-console.log("e2e: все сценарии прошли (desktop + iPhone 13)");
+console.log(`e2e: все сценарии прошли (${device ?? "desktop + iPhone 13"}${shard ? `, часть ${shard}` : ""})`);

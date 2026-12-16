@@ -85,12 +85,13 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
       </ApiProvider>,
     );
 
-  it("готовый бриф: хеш, «не выгружался», текст", async () => {
+  it("готовый бриф: хеш, выгрузки и проверки еще не было", async () => {
     show(base);
     expect(await screen.findByText("Готов")).toBeTruthy();
     expect(screen.getByText("abc123def456")).toBeTruthy();
-    expect(screen.getByText("еще не выгружался")).toBeTruthy();
-    expect(screen.getByText("не пройден для этой версии")).toBeTruthy();
+    expect(screen.getByText("еще не было")).toBeTruthy();
+    expect(screen.getByText("этой версии еще не было")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/владел/);
   });
 
   it("находка ПДн: «Не готов» и причина", async () => {
@@ -99,10 +100,10 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
     expect(screen.getByText(/«Опыт компании»: похоже на личные данные \(ФИО\)/)).toBeTruthy();
   });
 
-  it("правка после выгрузки: сказано, какая версия ушла и какая текущая", async () => {
+  it("правка после выгрузки: сказано, какая версия ушла и когда правки начнут действовать", async () => {
     show({ ...base, exported_sha: "111111111111", exported_at: "2026-12-14T09:01:00Z" });
     expect(await screen.findByText(/После выгрузки бриф изменился/)).toBeTruthy();
-    expect(screen.getByText(/по версии 111111111111, текущая версия abc123def456/)).toBeTruthy();
+    expect(screen.getByText(/по прежней версии \(111111111111\)\. Правки начнут действовать после нашей проверки и выгрузки/)).toBeTruthy();
   });
 
   it("выгружена текущая версия или выгрузки не было: предупреждения нет", async () => {
@@ -121,7 +122,7 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
 
   it("ошибка загрузки показывается", async () => {
     show(new ApiRequestError("server_error", 500));
-    expect(await screen.findByText("Не удалось загрузить облачный бриф")).toBeTruthy();
+    expect(await screen.findByText("Не удалось загрузить текст для ИИ-автора")).toBeTruthy();
   });
 });
 

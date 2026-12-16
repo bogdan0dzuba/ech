@@ -19,6 +19,16 @@ import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
 import { WordPressAccess } from "./WordPressAccess";
 
+/** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
+const YANDEX_SCOPE: Record<string, string> = {
+  "login:info": "имя и логин",
+  "login:email": "почта",
+  "metrika:read": "чтение Метрики",
+  "webmaster:hostinfo": "чтение Вебмастера",
+  "webmaster:verify": "подтверждение прав в Вебмастере",
+};
+export const scopesText = (scopes: string[]): string => (scopes.length ? scopes.map((x) => YANDEX_SCOPE[x] ?? x).join(", ") : "нет данных");
+
 export default function Settings() {
   const me = useMe();
   const ya = yandex(me);
@@ -131,7 +141,7 @@ export default function Settings() {
           <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
           <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
           <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
-          <div><dt className="muted">Идентификатор для папки статей</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
+          <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
       <section className="card stack" aria-labelledby="login-h">
@@ -220,7 +230,7 @@ export default function Settings() {
           <Badge tone={st.tone}>{st.label}</Badge>
         </div>
         <p className="small muted">
-          Права: {ya && ya.scopes.length ? ya.scopes.join(", ") : "нет данных"}. Обновлено: {fmtDate(ya?.updated_at)}. Проверка доступа: {fmtDate(ya?.checked_at)}.
+          Доступ: {scopesText(ya?.scopes ?? [])}. Проверен: {fmtDate(ya?.checked_at)}.
         </p>
         {error && <Banner kind="crit">{error}</Banner>}
         {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
@@ -257,7 +267,7 @@ export default function Settings() {
       <LeadGoalsCard />
       <PackageCard />
       <GoogleCard />
-      {me.site?.engine === "wordpress" && <WordPressAccess compact />}
+      {me.site?.engine === "wordpress" && <WordPressAccess />}
       <DeletionCard />
     </>
   );

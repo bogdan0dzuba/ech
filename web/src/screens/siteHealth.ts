@@ -99,6 +99,27 @@ export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: 
   return null;
 }
 
+/** Причина «еще не подключено» коротко: такие источники показываются одной карточкой, а не блоком на каждый (Issue #569). */
+const SETUP: Record<string, string> = {
+  site_missing: "не указан адрес сайта",
+  not_connected: "Яндекс не подключен",
+  google_not_connected: "Google не подключен",
+};
+
+/** Источник без данных только потому, что еще не подключено (нет сайта, Яндекса или Google). Ключ причины или null. */
+export function setupReason(s: Pick<HealthSource, "status" | "reason" | "items" | "observed_at">): string | null {
+  if (s.items.length > 0 || s.observed_at) return null;
+  if (s.status === "not_connected") return "not_connected";
+  if (s.status === "no_data" && (s.reason === "site_missing" || s.reason === "google_not_connected")) return s.reason;
+  return null;
+}
+
+/** Строка для общей карточки: «не указан адрес сайта, Google не подключен». Порядок как у источников. */
+export function setupText(sources: Pick<HealthSource, "status" | "reason" | "items" | "observed_at">[]): string {
+  const keys = [...new Set(sources.map(setupReason).filter((k): k is string => !!k))];
+  return keys.map((k) => SETUP[k]).join(", ");
+}
+
 /** Нужна ли ссылка на «Подключения» (подключить, выбрать сайт, подтвердить права). */
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.reason?.startsWith("sitemap_")) return false; // карту сайта исправляют на сайте, а не в «Интеграциях»

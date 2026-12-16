@@ -36,6 +36,7 @@
 | Качество статей, допуск, чек-лист | [CONTENT-QUALITY.md](CONTENT-QUALITY.md) | правила |
 | Стратегия продвижения сайта: что считает сервер, набор тем, план месяца, согласование | [STRATEGY.md](STRATEGY.md) | спецификация |
 | Целостность связей статьи, варианта и публикации в схеме (миграция 0035, решение 88) | [DATA-INTEGRITY.md](DATA-INTEGRITY.md) | справка |
+| Удаление данных клиента: перечень, основания, сроки, остановка процессов, копии (решение 140 предв., #627) | [DATA-DELETION.md](DATA-DELETION.md) | спецификация |
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |

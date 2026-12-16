@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import BaselinePanel, { baselineBadge } from "./Baseline";
 import BriefPublicPanel from "./BriefPublic";
 import ServicePackagePanel from "./ServicePackage";
 import StrategyTopicsPanel from "./StrategyTopics";
@@ -32,6 +33,9 @@ export default function Clients() {
   const [briefFor, setBriefFor] = useState<{ id: string; name: string } | null>(null);
   const [packageFor, setPackageFor] = useState<{ id: string; name: string } | null>(null);
   const [strategyFor, setStrategyFor] = useState<{ id: string; name: string } | null>(null);
+  const [baselineFor, setBaselineFor] = useState<{ id: string; name: string } | null>(null);
+  // состояние среза после действий на панели: строку обновляем на месте, иначе перезагрузка списка закрыла бы панель
+  const [baselineNow, setBaselineNow] = useState<Record<string, AdminClient["baseline"]>>({});
   async function setPause(id: string, pause: boolean) {
     setPauseBusy(id);
     setOpenError(null);
@@ -69,12 +73,19 @@ export default function Clients() {
     return <div className="stack-lg">{head}<ErrorState title="Не удалось загрузить клиентов" hint={aiKeyErrorText(q.error)} onRetry={q.retry} /></div>;
   }
   const { total, with_site, yandex_connected, can_rename_slug, items } = q.data;
+  const baselineOf = (c: AdminClient) => baselineNow[c.id] ?? c.baseline;
+  const waitingBaseline = items.filter((c) => baselineOf(c).waiting > 0).length;
   return (
     <div className="stack-lg">
       {head}
       <Banner kind="admin">
         Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>
+      {waitingBaseline > 0 && (
+        <Banner kind="warn">
+          Ждут исходного среза (на этой странице): {waitingBaseline}. Пока срез не запечатан, их первая статья на сайт не выходит. Кнопка «Срез» в строке клиента; у клиента без сайта сначала нужен адрес сайта в его кабинете.
+        </Banner>
+      )}
       {openError && <Banner kind="crit">{openError}</Banner>}
       {reauth && <TotpReauth text="Для входа в режим поддержки подтвердите вход кодом из приложения." onDone={() => setReauth(false)} />}
       <DeletionRequests />
@@ -91,6 +102,7 @@ export default function Clients() {
                 <th>Создан</th>
                 <th>Последний вход</th>
                 <th>Яндекс</th>
+                <th>Исходный срез</th>
                 <th>Публикации</th>
                 <th>Кабинет</th>
                 <th>Облачный бриф</th>
@@ -101,6 +113,7 @@ export default function Clients() {
             <tbody>
               {items.map((c) => {
                 const ya = c.yandex ? YANDEX[c.yandex] : null;
+                const bl = baselineBadge(baselineOf(c));
                 return (
                   <tr key={c.id}>
                     <td>{c.name}</td>
@@ -109,6 +122,16 @@ export default function Clients() {
                     <td className="nowrap">{fmtDate(c.created_at)}</td>
                     <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                     <td>{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
+                    <td>
+                      <span className="stack">
+                        <Badge tone={bl.tone} plain={!bl.tone}>{bl.label}</Badge>
+                        {baselineOf(c).state !== "no_site" && baselineOf(c).state !== "unknown" && (
+                          <button className="btn sm" onClick={() => setBaselineFor({ id: c.id, name: c.name })}>
+                            Срез
+                          </button>
+                        )}
+                      </span>
+                    </td>
                     <td>
                       {c.publishing_paused ? (
                         <span className="stack">
@@ -177,6 +200,7 @@ export default function Clients() {
       )}
       {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
       {packageFor && <ServicePackagePanel key={packageFor.id} clientId={packageFor.id} name={packageFor.name} onClose={() => setPackageFor(null)} />}
+      {baselineFor && <BaselinePanel key={baselineFor.id} clientId={baselineFor.id} name={baselineFor.name} onClose={() => setBaselineFor(null)} onChanged={(b) => setBaselineNow((m) => ({ ...m, [baselineFor.id]: b }))} />}
       {strategyFor && <StrategyTopicsPanel key={strategyFor.id} clientId={strategyFor.id} name={strategyFor.name} onClose={() => setStrategyFor(null)} />}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>

@@ -762,9 +762,10 @@ class SiteMetric(Base):
     __tablename__ = "site_metric"
     __table_args__ = (
         # diagnostics добавлен миграцией 0044 (Issue #36, решение 117), google_* миграцией 0042 (решение 110):
-        # список только расширяется (решение 6)
+        # google_genai миграцией 0053 (решение 140, Issue #605); список только расширяется (решение 6)
         CheckConstraint(
-            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
+            ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
+            "'google_genai')"),
             name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
@@ -804,7 +805,8 @@ class SiteMetricHistory(Base):
         UniqueConstraint("client_id", "source", "subject", "grain", "day", name="uq_site_metric_history_day"),
         # тот же список, что ck_site_metric_source: расширяется вместе с ним (тест сверяет оба с SOURCES)
         CheckConstraint(
-            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
+            ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
+            "'google_genai')"),
             name="ck_site_metric_history_source"),
         CheckConstraint("grain IN ('window', 'day', 'snapshot')", name="ck_site_metric_history_grain"),
         CheckConstraint("origin IN ('observed', 'backfilled')", name="ck_site_metric_history_origin"),
@@ -1491,3 +1493,224 @@ class ArticleResult(Base):
     fetched_at: Mapped[datetime] = _ts(default=now)
     attempted_at: Mapped[datetime] = _ts(default=now)
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+# --- контрольные вопросы к нейросетям (Issue #658, docs/AI-VISIBILITY.md, 3.6; миграция 0052) -------------------------
+# Все шесть таблиц с client_id и составными ключами: строка ответа не может сослаться на замер или панель другого
+# клиента. Режим замера (fake или live) хранится в замере: поддельные данные тестов не смешиваются с настоящими.
+
+AI_PANEL_STATUS = "status IN ('draft', 'approved', 'superseded')"
+AI_QUESTION_KINDS = "kind IN ('general', 'branded')"
+AI_ALIAS_KINDS = "kind IN ('brand', 'domain', 'competitor_name', 'competitor_domain')"
+AI_RUN_STATUS = "status IN ('planned', 'running', 'done', 'limit', 'failed')"
+AI_ANSWER_STATUS = "status IN ('ok', 'partial', 'no_answer', 'limit')"
+AI_SPEND_OUTCOME = "outcome IN ('reserved', 'answered', 'not_sent', 'sent_no_answer')"
+
+
+class AiPanel(Base):
+    """Панель контрольных вопросов клиента и сайта: версия, язык и регион, статус (черновик, утверждена, заменена).
+    Вопросы утвержденной версии не меняются: правка создает новый черновик (версию). Не больше одной утвержденной и
+    одного черновика на клиента."""
+
+    __tablename__ = "ai_panel"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_ai_panel_site"),
+        UniqueConstraint("client_id", "version", name="uq_ai_panel_version"),
+        UniqueConstraint("id", "client_id", name="uq_ai_panel_id_client"),
+        CheckConstraint("version >= 1", name="ck_ai_panel_version"),
+        CheckConstraint(AI_PANEL_STATUS, name="ck_ai_panel_status"),
+        CheckConstraint("(status = 'draft') = (approved_at IS NULL)", name="ck_ai_panel_approved_pair"),
+        Index("uq_ai_panel_one_approved", "client_id", unique=True, postgresql_where=text("status = 'approved'")),
+        Index("uq_ai_panel_one_draft", "client_id", unique=True, postgresql_where=text("status = 'draft'")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer)
+    locale: Mapped[str] = mapped_column(String(16), default="ru", server_default="ru")
+    region: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="draft", server_default="draft")
+    brief_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)  # облачный бриф, по которому собрана
+    # ответ по передаче за границу (#16): до него `branded` с именем человека не утверждается (индивидуальный
+    # предприниматель)
+    transfer_ack: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = _ts(default=now)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    superseded_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class AiPanelQuestion(Base):
+    """Вопрос панели: постоянный question_key (одинаков во всех версиях, где вопрос есть), вид, текст, тема. Предложение
+    клиента заменить формулировку лежит рядом и ничего не меняет, пока админ не внесет его в новую версию."""
+
+    __tablename__ = "ai_panel_question"
+    __table_args__ = (
+        ForeignKeyConstraint(["panel_id", "client_id"], ["ai_panel.id", "ai_panel.client_id"], ondelete="CASCADE",
+                             name="fk_ai_panel_question_panel"),
+        CheckConstraint(AI_QUESTION_KINDS, name="ck_ai_panel_question_kind"),
+        CheckConstraint("question_key ~ '^[a-z0-9-]{1,32}$'", name="ck_ai_panel_question_key"),
+        CheckConstraint("char_length(text) BETWEEN 1 AND 300", name="ck_ai_panel_question_text"),
+        CheckConstraint("position BETWEEN 1 AND 99", name="ck_ai_panel_question_position"),
+        CheckConstraint("(suggested_text IS NULL) = (suggested_at IS NULL)", name="ck_ai_panel_question_suggest"),
+    )
+    panel_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(8))
+    text: Mapped[str] = mapped_column(String(300))
+    topic: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    position: Mapped[int] = mapped_column(SmallInteger)
+    suggested_text: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    suggested_at: Mapped[datetime | None] = _ts(nullable=True)
+    suggested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class AiBrandAlias(Base):
+    """Варианты названия и домены клиента и конкурентов для разбора ответов; утверждает админ вместе с панелью. У
+    конкурента label общий для названий и доменов одного конкурента."""
+
+    __tablename__ = "ai_brand_alias"
+    __table_args__ = (
+        ForeignKeyConstraint(["panel_id", "client_id"], ["ai_panel.id", "ai_panel.client_id"], ondelete="CASCADE",
+                             name="fk_ai_brand_alias_panel"),
+        CheckConstraint(AI_ALIAS_KINDS, name="ck_ai_brand_alias_kind"),
+        CheckConstraint("(kind IN ('competitor_name', 'competitor_domain')) = (label IS NOT NULL)",
+                        name="ck_ai_brand_alias_label"),
+        CheckConstraint("char_length(value) BETWEEN 1 AND 255", name="ck_ai_brand_alias_value"),
+    )
+    panel_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    label: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class AiProbeRun(Base):
+    """Замер: клиент, версия панели, система и вид (с поиском или знания модели), маршрут доступа, модель, регион
+    запрошенный и примененный, статус, сумма. Один замер на клиента, панель, систему и плановую дату. mode: fake
+    (тесты и проверки без денег) или live; в показатели и тренд входит только live."""
+
+    __tablename__ = "ai_probe_run"
+    __table_args__ = (
+        ForeignKeyConstraint(["panel_id", "client_id"], ["ai_panel.id", "ai_panel.client_id"], ondelete="CASCADE",
+                             name="fk_ai_probe_run_panel"),
+        UniqueConstraint("client_id", "panel_id", "system", "kind", "planned_for", name="uq_ai_probe_run_plan"),
+        UniqueConstraint("id", "client_id", name="uq_ai_probe_run_id_client"),
+        UniqueConstraint("id", "client_id", "panel_id", name="uq_ai_probe_run_scope"),
+        CheckConstraint("kind IN ('search', 'model')", name="ck_ai_probe_run_kind"),
+        CheckConstraint(AI_RUN_STATUS, name="ck_ai_probe_run_status"),
+        CheckConstraint("mode IN ('fake', 'live')", name="ck_ai_probe_run_mode"),
+        CheckConstraint("cost_kop >= 0", name="ck_ai_probe_run_cost"),
+        Index("ix_ai_probe_run_client_day", "client_id", "planned_for"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    panel_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    system: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(8))
+    route: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    model_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    region_requested: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    region_applied: Mapped[str | None] = mapped_column(String(100), nullable=True)  # NULL: система не сообщает
+    planned_for: Mapped[date] = mapped_column(Date)
+    started_at: Mapped[datetime | None] = _ts(nullable=True)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(8), default="planned", server_default="planned")
+    mode: Mapped[str] = mapped_column(String(4))
+    cost_kop: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    cost_estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class AiProbeAnswer(Base):
+    """Ответ системы на вопрос замера: текст (хранится 400 дней, потом очищается, остальное остается), источники,
+    признаки разбора (ai_answer.analyze), токены и стоимость. Нет ответа после повторов это no_answer с пустыми
+    признаками, а не «не упомянут»: у ok признаки обязательны, у остальных их нет."""
+
+    __tablename__ = "ai_probe_answer"
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id", "client_id", "panel_id"],
+                             ["ai_probe_run.id", "ai_probe_run.client_id", "ai_probe_run.panel_id"],
+                             ondelete="CASCADE", name="fk_ai_probe_answer_run"),
+        ForeignKeyConstraint(["panel_id", "question_key"],
+                             ["ai_panel_question.panel_id", "ai_panel_question.question_key"], ondelete="CASCADE",
+                             name="fk_ai_probe_answer_question"),
+        CheckConstraint(AI_ANSWER_STATUS, name="ck_ai_probe_answer_status"),
+        CheckConstraint("attempts BETWEEN 1 AND 9", name="ck_ai_probe_answer_attempts"),
+        CheckConstraint("text_purged_at IS NULL OR text IS NULL", name="ck_ai_probe_answer_purged"),
+        CheckConstraint(
+            "status <> 'ok' OR (brand_mentioned IS NOT NULL AND domain_mentioned IS NOT NULL "
+            "AND domain_linked IS NOT NULL AND site_linked IS NOT NULL)", name="ck_ai_probe_answer_ok_flags"),
+        CheckConstraint(
+            "status IN ('ok', 'partial') OR (brand_mentioned IS NULL AND domain_mentioned IS NULL "
+            "AND domain_linked IS NULL AND site_linked IS NULL)", name="ck_ai_probe_answer_empty_flags"),
+        CheckConstraint("cost_kop >= 0", name="ck_ai_probe_answer_cost"),
+        Index("ix_ai_probe_answer_text", "asked_at", postgresql_where=text("text IS NOT NULL")),
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    panel_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    asked_at: Mapped[datetime] = _ts()
+    status: Mapped[str] = mapped_column(String(10))
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_purged_at: Mapped[datetime | None] = _ts(nullable=True)
+    citations: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    # признаки разбора: NULL это «нет данных» (пустой или обрезанный ответ), False это «не найдено в полном ответе»
+    brand_mentioned: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    domain_mentioned: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    domain_linked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    site_linked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    links: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    competitors: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    first_order: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    parser_version: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    search_calls: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cost_estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # класс ошибки, не текст
+
+
+class AiProbeSpend(Base):
+    """Расходы замера: строка на каждую попытку (замер, вопрос, номер попытки). Повтор это новая попытка и новые деньги.
+    outcome: reserved (резерв взят, исхода нет: после сбоя службы считается потраченным по оценке), answered (факт или
+    оценка с пометкой estimated), not_sent (соединение не установлено: резерв снят, 0), sent_no_answer (запрос ушел,
+    ответа нет: потрачено по оценке резерва). Лимиты и их проверка это #661; здесь журнал и расчет потраченного."""
+
+    __tablename__ = "ai_probe_spend"
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id", "client_id", "panel_id"],
+                             ["ai_probe_run.id", "ai_probe_run.client_id", "ai_probe_run.panel_id"],
+                             ondelete="CASCADE", name="fk_ai_probe_spend_run"),
+        ForeignKeyConstraint(["panel_id", "question_key"],
+                             ["ai_panel_question.panel_id", "ai_panel_question.question_key"], ondelete="CASCADE",
+                             name="fk_ai_probe_spend_question"),
+        CheckConstraint(AI_SPEND_OUTCOME, name="ck_ai_probe_spend_outcome"),
+        CheckConstraint("attempt BETWEEN 1 AND 9", name="ck_ai_probe_spend_attempt"),
+        CheckConstraint("reserved_kop >= 0 AND (actual_kop IS NULL OR actual_kop >= 0)", name="ck_ai_probe_spend_sums"),
+        CheckConstraint("(outcome = 'answered') = (actual_kop IS NOT NULL)", name="ck_ai_probe_spend_actual"),
+        CheckConstraint("estimated IS FALSE OR outcome = 'answered'", name="ck_ai_probe_spend_estimated"),
+        Index("ix_ai_probe_spend_system_day", "system", "day"),
+        Index("ix_ai_probe_spend_client_day", "client_id", "day"),
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    attempt: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    panel_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    system: Mapped[str] = mapped_column(String(32))
+    day: Mapped[date] = mapped_column(Date)  # день попытки по Москве: по нему считаются суточный и месячный лимиты
+    reserved_kop: Mapped[int] = mapped_column(Integer)
+    actual_kop: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    outcome: Mapped[str] = mapped_column(String(14), default="reserved", server_default="reserved")
+    created_at: Mapped[datetime] = _ts(default=now)
+    settled_at: Mapped[datetime | None] = _ts(nullable=True)

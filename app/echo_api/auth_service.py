@@ -242,6 +242,14 @@ MERGE_RULES = {
     "site": BLOCK,
     "site_metric": BLOCK,
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
+    # контрольные вопросы к нейросетям (Issue #658): панель утверждает админ, замеры стоят денег, текст ответа это
+    # доказательство; каскад при слиянии стер бы все молча
+    "ai_panel": BLOCK,
+    "ai_panel_question": BLOCK,
+    "ai_brand_alias": BLOCK,
+    "ai_probe_run": BLOCK,
+    "ai_probe_answer": BLOCK,
+    "ai_probe_spend": BLOCK,
     "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 117)
     "indexnow_submission": BLOCK,  # журнал уведомлений IndexNow по блогу клиента: привязан к имени блога (решение 128)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его

@@ -6,8 +6,19 @@ on:
 permissions: {}
 
 jobs:
+  only-main:
+    name: Только с main
+    # Issue 617: задания с секретами пропускаются вне main; без этого запуск из ветки выглядел бы зеленым
+    if: ${{ github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "::error::запуск разрешен только с ветки main (сейчас ${GITHUB_REF}), docs/DEPLOY-SECURITY.md"; exit 1
   diagnose:
     name: Диагностика по SSH
+    # Issue #617: секреты только в окружении с правилом «только main» и только на main (docs/DEPLOY-SECURITY.md)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

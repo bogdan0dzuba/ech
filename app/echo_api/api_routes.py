@@ -1,7 +1,7 @@
 """Клиентский API кабинета (/api/*). Клиент берется из членства пользователя в сессии, не из запроса."""
 import re
 from ipaddress import ip_address
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -149,6 +149,9 @@ def _site_view(site, db=None):
         "ga4_property_id": site.ga4_property_id,
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
+        # где выходят статьи по ответу клиента (решение NNN): path, subdomain, none; null = клиент еще не ответил
+        "blog_place": site.blog_place,
+        "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
@@ -447,6 +450,9 @@ def put_site(
             site.ga4_property_id = None
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
+    if host_of(site.url or "") != host_of(url):
+        # ответ «где выходят статьи» относился к прежнему сайту (адрес раздела там другой): спросим заново
+        site.blog_place, site.blog_url = None, None
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
@@ -455,6 +461,67 @@ def put_site(
     view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
     return view
+
+
+class BlogPlaceBody(BaseModel):
+    place: Literal["path", "subdomain", "none"]
+    url: str | None = Field(default=None, max_length=300)
+
+
+_BLOG_PATH = re.compile(r"^(/[A-Za-z0-9._~%-]+)+/?$")
+
+
+def blog_path_url(site_url: str, raw: str) -> str:
+    """Адрес раздела блога на основном сайте: https://хост-сайта/путь/. Принимает «lida-ai.ru/blog»,
+    «https://www.lida-ai.ru/blog/» и «/blog». Хост должен быть хостом сайта (www не важен), путь не пустой, без запроса,
+    якоря и «..». ValueError: не подходит, первым аргументом код ошибки (bad_blog_url или blog_url_other_site)."""
+    value = raw.strip()
+    if not value:
+        raise ValueError("bad_blog_url")
+    if value.startswith("/") and not value.startswith("//"):
+        path = value
+    else:
+        if "//" not in value:
+            value = "https://" + value
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+        except ValueError:
+            raise ValueError("bad_blog_url") from None
+        if parts.scheme not in ("http", "https") or parts.username or parts.password or port is not None:
+            raise ValueError("bad_blog_url")
+        if parts.query or parts.fragment or value.endswith(("?", "#")):
+            raise ValueError("bad_blog_url")
+        if host_of(value) != host_of(site_url):
+            raise ValueError("blog_url_other_site")
+        path = parts.path
+    if not _BLOG_PATH.match(path) or any(seg in (".", "..") for seg in path.split("/")) or len(path) > 200:
+        raise ValueError("bad_blog_url")
+    return site_url.rstrip("/") + path.rstrip("/") + "/"
+
+
+@router.put("/site/blog-place")
+def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Ответ клиента «где выходят статьи» (решение NNN): раздел основного сайта (place=path, url обязателен), блог
+    на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
+    сайта; 422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
+    site = db.scalar(
+        select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
+    )
+    if site is None:
+        raise HTTPException(409, "no_site")
+    blog_url = None
+    if body.place == "path":
+        if not body.url:
+            raise HTTPException(422, "blog_url_needed")
+        try:
+            blog_url = blog_path_url(site.url, body.url)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+    site.blog_place, site.blog_url = body.place, blog_url
+    site.updated_at = now()
+    db.commit()
+    return _site_view(site, db)
 
 
 class ProbeBody(BaseModel):

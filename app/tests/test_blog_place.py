@@ -1,0 +1,144 @@
+"""Где выходят статьи по ответу клиента (решение NNN): PUT /api/site/blog-place, поля site.blog_place и site.blog_url."""
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select
+
+from echo_api import yandex_oauth as y
+from echo_api.api_routes import blog_path_url
+from echo_api.main import app
+from echo_api.models import AppUser, Connection, Membership, Site
+
+H = {"Origin": ORIGIN}
+URL = "/api/site/blog-place"
+
+
+def owner_with_site(web, db, url="https://lida-ai.ru", engine="unknown"):
+    sign_in(web)
+    cid = db.scalar(select(Connection.client_id))
+    db.add(Site(client_id=cid, url=url, engine=engine))
+    db.commit()
+    return cid
+
+
+def site_of(db, cid):
+    db.expire_all()
+    return db.scalar(select(Site).where(Site.client_id == cid))
+
+
+def test_not_answered_is_null_in_me(web, db):
+    owner_with_site(web, db)
+    s = web.get("/api/me").json()["site"]
+    assert s["blog_place"] is None and s["blog_url"] is None  # не ответил: поддомен по умолчанию не выбран
+
+
+def test_path_stores_canonical_section_address(web, db):
+    cid = owner_with_site(web, db)
+    r = web.put(URL, json={"place": "path", "url": "www.lida-ai.ru/blog"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["blog_place"] == "path" and r.json()["blog_url"] == "https://lida-ai.ru/blog/"
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == ("path", "https://lida-ai.ru/blog/")
+    assert web.get("/api/me").json()["site"]["blog_url"] == "https://lida-ai.ru/blog/"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("https://lida-ai.ru/blog/", "https://lida-ai.ru/blog/"),
+    ("/blog", "https://lida-ai.ru/blog/"),
+    ("lida-ai.ru/ru/articles/", "https://lida-ai.ru/ru/articles/"),
+    ("HTTP://Lida-AI.ru/blog", "https://lida-ai.ru/blog/"),
+    ("https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/", "https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/"),
+])
+def test_blog_path_url_accepts(raw, want):
+    assert blog_path_url("https://lida-ai.ru", raw) == want
+
+
+@pytest.mark.parametrize("raw, code", [
+    ("", "bad_blog_url"),
+    ("https://lida-ai.ru", "bad_blog_url"),  # корень сайта это не раздел
+    ("https://lida-ai.ru/", "bad_blog_url"),
+    ("/", "bad_blog_url"),
+    ("https://lida-ai.ru/blog?x=1", "bad_blog_url"),
+    ("https://lida-ai.ru/blog#top", "bad_blog_url"),
+    ("https://lida-ai.ru:8443/blog", "bad_blog_url"),
+    ("https://user:pw@lida-ai.ru/blog", "bad_blog_url"),
+    ("/blog/../admin", "bad_blog_url"),
+    ("/blog/<script>", "bad_blog_url"),
+    ("javascript:alert(1)", "bad_blog_url"),
+    ("//evil.ru/blog", "bad_blog_url"),  # адрес без схемы с // не принимаем
+    ("https://blog.lida-ai.ru/", "blog_url_other_site"),  # поддомен это другой ответ
+    ("https://evil.ru/blog", "blog_url_other_site"),
+    ("/" + "a" * 250, "bad_blog_url"),
+])
+def test_blog_path_url_rejects(raw, code):
+    with pytest.raises(ValueError) as e:
+        blog_path_url("https://lida-ai.ru", raw)
+    assert str(e.value) == code
+
+
+def test_path_errors_do_not_change_saved_answer(web, db):
+    cid = owner_with_site(web, db)
+    assert web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    r = web.put(URL, json={"place": "path", "url": "https://other.ru/blog/"}, headers=H)
+    assert r.status_code == 422 and "blog_url_other_site" in r.text
+    r = web.put(URL, json={"place": "path"}, headers=H)
+    assert r.status_code == 422 and "blog_url_needed" in r.text
+    assert web.put(URL, json={"place": "elsewhere"}, headers=H).status_code == 422
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == ("path", "https://lida-ai.ru/blog/")
+
+
+@pytest.mark.parametrize("place", ["subdomain", "none"])
+def test_subdomain_and_none_drop_section_address(web, db, place):
+    cid = owner_with_site(web, db)
+    assert web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    r = web.put(URL, json={"place": place, "url": "/ignored/"}, headers=H)
+    assert r.status_code == 200
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == (place, None)
+
+
+def test_needs_site_first(web, db):
+    sign_in(web)
+    r = web.put(URL, json={"place": "none"}, headers=H)
+    assert r.status_code == 409 and "no_site" in r.text
+
+
+def test_requires_login(web):
+    assert web.put(URL, json={"place": "none"}, headers=H).status_code == 401
+
+
+def test_only_owner_answers(web, db, gw):
+    cid = owner_with_site(web, db)
+    user = AppUser(yandex_uid="3003", yandex_login="olga", display_name="Ольга")
+    db.add(user)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=cid, role="member"))
+    db.commit()
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    assert member.put(URL, json={"place": "none"}, headers=H).status_code == 403
+    assert site_of(db, cid).blog_place is None
+
+
+def test_other_site_host_resets_answer_same_host_keeps(web, db):
+    cid = owner_with_site(web, db)
+    assert web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    # тот же хост (движок поменялся): ответ остается
+    assert web.put("/api/site", json={"url": "https://www.lida-ai.ru", "engine": "static"}, headers=H).status_code == 200
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == ("path", "https://lida-ai.ru/blog/")
+    # другой сайт: адрес раздела относился к прежнему, вопрос задается заново
+    assert web.put("/api/site", json={"url": "https://other-site.ru", "engine": "static"}, headers=H).status_code == 200
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == (None, None)
+
+
+def test_db_rejects_url_without_path_place(db, web):
+    cid = owner_with_site(web, db)
+    s = site_of(db, cid)
+    s.blog_place, s.blog_url = "subdomain", "https://lida-ai.ru/blog/"
+    with pytest.raises(Exception):
+        db.commit()
+    db.rollback()

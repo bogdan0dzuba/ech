@@ -84,6 +84,7 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type NotifyPurpose,
+  type BlogPlace,
   type Site,
   type LeadGoalsList,
   type SiteHealth,
@@ -1869,7 +1870,35 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
         ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
         lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
+        // как сервер (решение NNN): ответ «где выходят статьи» относится к сайту, другой домен спрашивает заново
+        blog_place: sameHost ? (state.site?.blog_place ?? null) : null,
+        blog_url: sameHost ? (state.site?.blog_url ?? null) : null,
       };
+      save();
+      return state.site;
+    },
+    async saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      let blogUrl: string | null = null;
+      if (place === "path") {
+        if (!url?.trim()) throw new ApiRequestError("blog_url_needed", 422);
+        const raw = url.trim();
+        const full = raw.startsWith("/") ? state.site.url + raw : /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
+        let u: URL;
+        try {
+          u = new URL(full);
+        } catch {
+          throw new ApiRequestError("bad_blog_url", 422);
+        }
+        if (googleHost(u.origin) !== googleHost(state.site.url)) throw new ApiRequestError("blog_url_other_site", 422);
+        const path = u.pathname.replace(/\/+$/, "");
+        if (!path || u.search || u.hash) throw new ApiRequestError("bad_blog_url", 422);
+        blogUrl = state.site.url.replace(/\/+$/, "") + path + "/";
+      }
+      state.site = { ...state.site, blog_place: place, blog_url: blogUrl };
       save();
       return state.site;
     },

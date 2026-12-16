@@ -28,10 +28,44 @@ def test_no_access_wordpress_site(db):
 
 def test_no_access_other_engine_points_to_blog(db):
     cid = make_client(db, slug="t", site="https://t.example")
-    db.scalar(select(Site).where(Site.client_id == cid)).engine = "tilda"
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.engine, site.blog_place = "tilda", "subdomain"
     db.commit()
     got, has = parity(db, cid)
     assert got == {"ready": False, "kind": "blog", "reason": "no_access"} and not has
+
+
+def test_other_engine_without_answer_asks_where_not_subdomain(db):
+    """Решение NNN: клиент не ответил, где выходят статьи: причина place_unknown, блог на поддомене не навязываем."""
+    cid = make_client(db, slug="q", site="https://q.example")
+    db.scalar(select(Site).where(Site.client_id == cid)).engine = "unknown"
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "place_unknown"} and not has
+
+
+def test_section_on_other_engine_is_manual_not_missing_access(db):
+    cid = make_client(db, slug="m", site="https://m.example")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.engine, site.blog_place, site.blog_url = "other", "path", "https://m.example/blog/"
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "manual_section"} and not has
+
+
+def test_static_site_with_subdomain_answer_points_to_blog(db):
+    cid = make_client(db, slug="s", site="https://s.example")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.engine, site.blog_place = "static", "none"
+    db.commit()
+    got, has = parity(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "no_access"} and not has
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.blog_place, site.blog_url = "path", "https://s.example/blog/"
+    db.commit()
+    got, has = parity(db, cid)
+    # раздел сайта из GitHub: статьи идут через репозиторий
+    assert got == {"ready": False, "kind": "repo", "reason": "no_access"} and not has
 
 
 def test_active_wordpress_is_ready(db):
@@ -65,6 +99,11 @@ def test_blog_only_is_ready_and_unverified_blog_is_not(db):
     got, has = parity(db, ready)
     assert got == {"ready": True, "kind": "blog", "reason": None} and has
     waiting = blog_client(db, slug="b2", host="blog.b2.example", site="https://b2.example", verified=False)
+    got, has = parity(db, waiting)
+    # неподтвержденная заявка без ответа «где выходят статьи» ответом не считается (решение NNN): спрашиваем
+    assert got["ready"] is False and not has and got["reason"] == "place_unknown"
+    db.scalar(select(Site).where(Site.client_id == waiting)).blog_place = "subdomain"
+    db.commit()
     got, has = parity(db, waiting)
     assert got["ready"] is False and not has and got["reason"] == "no_access"
 

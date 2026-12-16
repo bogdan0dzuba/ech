@@ -182,6 +182,9 @@ export function errorText(e: unknown): string {
     if (e.code === "webmaster_rate_limited") return "Вебмастер уже запрашивали несколько секунд назад. Подождите 10 секунд и повторите.";
     if (e.code === "yandex_rate_limited") return "Яндекс просит подождать: слишком много запросов. Повторите позже.";
     if (e.code === "webmaster_forbidden") return "Яндекс не разрешил менять Вебмастер с текущим доступом. Подключение работает; нужно отдельное разрешение добавить сайт.";
+    if (e.code === "bad_blog_url") return "Адрес раздела не подходит: нужен адрес страницы раздела на вашем сайте, например ваш-сайт.ru/blog/, без знаков ? и #.";
+    if (e.code === "blog_url_other_site") return "Раздел должен быть на вашем сайте. Если статьи выходят на поддомене, выберите вариант «На поддомене».";
+    if (e.code === "blog_url_needed") return "Укажите адрес раздела, например ваш-сайт.ru/blog/.";
     if (e.code === "reason_required") return "Укажите причину паузы.";
     if (e.code === "reason_too_long") return "Причина слишком длинная: до 500 символов.";
     if (e.code === "already_paused") return "Публикации уже на паузе.";

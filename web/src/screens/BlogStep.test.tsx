@@ -3,20 +3,22 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, Engine, Me } from "../api/types";
+import type { Api, BlogPlace, Engine, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { CONSENT_VERSION } from "../repoAccess";
 import Connect from "./Connect";
 
 // Issue #567: шаг «Доступ» у Тильды, Битрикса, «другого» и «не знаю» ведет к блогу на поддомене и говорит простыми словами, как выходят статьи.
 
-const meWith = (engine: Engine): Me => ({
+// По умолчанию клиент уже ответил «на поддомене» (решение NNN): тесты блога ниже проверяют путь поддомена. Без ответа: place null.
+const meWith = (engine: Engine, place: BlogPlace | null = "subdomain", blogUrl: string | null = null): Me => ({
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c1", name: "ВентПром", slug: "v" },
   platform_role: "client",
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null, blog_place: place, blog_url: blogUrl },
 });
 const blogView = (over: Record<string, unknown> = {}) => ({
   configured: false,
@@ -57,6 +59,8 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
     getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue(blogView()),
+    saveBlogPlace: vi.fn(),
+    saveSite: vi.fn(),
     ...over,
   };
   render(
@@ -77,7 +81,7 @@ describe("шаг «Доступ» у сайта не на WordPress", () => {
   it.each(["tilda", "bitrix", "other", "unknown"] as const)("%s: заголовок про статьи, блог на поддомене на этом же шаге, пароли не просим", async (engine) => {
     await show(meWith(engine), "/connect?step=access");
     await screen.findByRole("heading", { name: "Как будут выходить статьи" });
-    expect(screen.getByText(/мы не заходим в сайт, и пароли у вас не просим/)).toBeTruthy();
+    expect(screen.getByText(/Мы не заходим в сайт и пароли у вас не просим/)).toBeTruthy();
     // карточка блога встроена в шаг: клиенту не нужно искать ее в «Настройках»
     expect(await screen.findByRole("heading", { name: "Блог на вашем поддомене" })).toBeTruthy();
     expect(screen.queryByText(/отмечается у нас вручную/)).toBeNull();
@@ -85,20 +89,18 @@ describe("шаг «Доступ» у сайта не на WordPress", () => {
     expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
   });
 
-  it("падежи в инструкции: «для Тильды», «для Битрикса», «на Тильде»", async () => {
+  it("падежи в инструкции: «для Тильды», «для Битрикса»", async () => {
     await show(meWith("tilda"), "/connect?step=access");
     expect(await screen.findByRole("link", { name: "Инструкция для Тильды" })).toBeTruthy();
-    expect(screen.getByText(/Для сайта на Тильде/)).toBeTruthy();
   });
   it("Битрикс: «для Битрикса»", async () => {
     await show(meWith("bitrix"), "/connect?step=access");
     expect(await screen.findByRole("link", { name: "Инструкция для Битрикса" })).toBeTruthy();
-    expect(screen.getByText(/Для сайта на Битриксе/)).toBeTruthy();
   });
 
   it("«Не знаю»: объясняет, что это не мешает, и ведет к блогу", async () => {
     await show(meWith("unknown"), "/connect?step=access");
-    expect(await screen.findByText(/это не мешает, блог на своем адресе подходит любому сайту/)).toBeTruthy();
+    expect(await screen.findByText(/Вы не знаете, на чем сделан сайт: это не мешает/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Инструкция: блог на поддомене" })).toBeTruthy();
     await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
   });
@@ -180,13 +182,32 @@ describe("итог мастера называет способ публикац
 
 describe("шаг «Доступ» у сайта из репозитория GitHub (решение 131)", () => {
   beforeEach(() => window.localStorage.clear());
-  it("static: шаг про репозиторий, токен GitHub, блог только под спойлером", async () => {
-    const api = await show(meWith("static"), "/connect?step=access");
+  it("static без ответа: шаг про репозиторий и токен GitHub, поддомен не предлагается", async () => {
+    const api = await show(meWith("static", null), "/connect?step=access");
     await screen.findByRole("heading", { name: "Как будут выходить статьи" });
     await waitFor(() => expect(api.getRepoAccess).toHaveBeenCalled());
     expect(screen.getByText(/запросом на слияние/)).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
-    expect(screen.getByText("Не хотите давать доступ к репозиторию?")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
+    expect(api.getBlog).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Где будут выходить статьи?" })).toBeTruthy();
+  });
+  it("static и раздел сайта: адрес раздела в тексте и в задании для ИИ, записей домена нет", async () => {
+    const api = await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: CONSENT_VERSION }),
+    });
+    await screen.findByRole("heading", { name: "Как будут выходить статьи" });
+    await waitFor(() => expect(api.getRepoAccess).toHaveBeenCalled());
+    expect(screen.getAllByText("https://ventprom.example/blog/").length).toBeGreaterThan(0);
+    const task = await screen.findByText(/Задание: помочь владельцу выдать Echo AI доступ к репозиторию/);
+    expect(task.textContent).toContain("Статьи будут выходить в разделе https://ventprom.example/blog/");
+    expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT/);
+    expect(api.getBlog).not.toHaveBeenCalled();
+  });
+  it("static, но клиент выбрал поддомен: блог на поддомене, без токена GitHub", async () => {
+    await show(meWith("static", "subdomain"), "/connect?step=access");
+    await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
+    expect(screen.queryByText(/Создайте токен на GitHub/)).toBeNull();
   });
   it("WordPress без выданного доступа к репозиторию: карточки репозитория нет", async () => {
     await show(meWith("wordpress"), "/connect?step=access");
@@ -199,5 +220,78 @@ describe("шаг «Доступ» у сайта из репозитория GitH
     });
     await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
     expect(await screen.findByRole("button", { name: /Отключить/ })).toBeTruthy();
+  });
+});
+
+describe("вопрос «Где будут выходить статьи?» (решение NNN)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it.each(["tilda", "bitrix", "other", "unknown"] as const)("%s без ответа: только вопрос, поддомен и записи домена не показываем", async (engine) => {
+    const api = await show(meWith(engine, null), "/connect?step=access");
+    await screen.findByRole("group", { name: "Где будут выходить статьи?" });
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Скопировать для ИИ" })).toBeNull();
+    expect(screen.queryByText(/159\.194|A-запис|CNAME/)).toBeNull();
+    expect(api.getBlog).not.toHaveBeenCalled();
+    // варианты с примерами на домене клиента
+    expect(screen.getByText(/например ventprom\.example\/blog\//)).toBeTruthy();
+    expect(screen.getByText(/например blog\.ventprom\.example/)).toBeTruthy();
+    expect(screen.getByText(/Пока вы не ответили, где выходят статьи/)).toBeTruthy();
+  });
+
+  it("проверка сайта нашла раздел /blog/: первый вариант отмечен, адрес подставлен, сохраняется ответ клиента", async () => {
+    const saved = { url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null, blog_place: "path", blog_url: "https://ventprom.example/blog/" };
+    const api = await show(meWith("unknown", null), "/connect?step=access", {
+      getProbe: vi.fn().mockResolvedValue({ status: "ok", url: "https://ventprom.example", engine: "unknown", counters: { status: "not_in_html", ids: [] }, blog: { status: "found", url: "https://ventprom.example/blog/", via: "link" } }),
+      saveBlogPlace: vi.fn().mockResolvedValue(saved),
+    });
+    const path = await screen.findByRole("radio", { name: /В разделе моего сайта/ });
+    await waitFor(() => expect((path as HTMLInputElement).checked).toBe(true));
+    expect((screen.getByLabelText("Адрес раздела, где выходят статьи") as HTMLInputElement).value).toBe("https://ventprom.example/blog/");
+    expect(screen.getByText(/Проверка сайта нашла раздел https:\/\/ventprom\.example\/blog\//)).toBeTruthy();
+    expect(api.saveBlogPlace).not.toHaveBeenCalled(); // подсказка сама ничего не сохраняет
+    api.me.mockResolvedValue(meWith("unknown", "path", "https://ventprom.example/blog/"));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить ответ" }));
+    expect(api.saveBlogPlace).toHaveBeenCalledWith("path", "https://ventprom.example/blog/");
+    expect(await screen.findByText(/Статьи будут выходить в разделе/)).toBeTruthy();
+  });
+
+  it("раздел сайта на движке без канала: публикует клиент, задание для ИИ про раздел, без записей домена и поддомена", async () => {
+    const api = await show(meWith("unknown", "path", "https://ventprom.example/blog/"), "/connect?step=access");
+    await screen.findByText(/Статьи будут выходить в разделе/);
+    expect(screen.getByText(/Статьи выходят:/).textContent).toContain("в разделе вашего сайта https://ventprom.example/blog/");
+    const task = screen.getByText(/Задание: размещать статьи Echo AI в разделе https:\/\/ventprom\.example\/blog\//);
+    expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT|пароль приложения/);
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
+    expect(api.getBlog).not.toHaveBeenCalled();
+  });
+
+  it("раздел сайта: «Да, сайт из репозитория GitHub» сохраняет движок static", async () => {
+    const api = await show(meWith("unknown", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      saveSite: vi.fn().mockResolvedValue({}),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Да, сайт из репозитория GitHub" }));
+    expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "static", metrika_counter_id: null, webmaster_host_id: null });
+  });
+
+  it("блога нет: объясняем блог на поддомене и показываем его карточку", async () => {
+    await show(meWith("tilda", "none"), "/connect?step=access");
+    expect(await screen.findByText(/Блога нет, это не мешает/)).toBeTruthy();
+    await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
+  });
+
+  it("ответ можно изменить: «Изменить» открывает вопрос с сохраненным вариантом", async () => {
+    await show(meWith("tilda"), "/connect?step=access");
+    await userEvent.click(await screen.findByRole("button", { name: "Изменить" }));
+    expect((screen.getByRole("radio", { name: /На поддомене/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("итог мастера без ответа просит ответить, а не подключить поддомен", async () => {
+    await show(meWith("tilda", null), "/connect?step=done");
+    expect(await screen.findByText("Статьи: не выбрано, где они выходят; ответьте на шаге «Статьи»")).toBeTruthy();
+  });
+  it("итог мастера у раздела сайта: адрес раздела, ставит клиент", async () => {
+    await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=done");
+    expect(await screen.findByText("Статьи: выходят в разделе https://ventprom.example/blog/, ставите их вы, мы проверяем выход")).toBeTruthy();
   });
 });

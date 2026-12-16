@@ -231,7 +231,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {showForm && (
             <div className="stack">
               {!has && siteUrl && (
-                <CopyForAi text={repoAiTask({ repo: repo.trim() || null, siteUrl })}>
+                <CopyForAi text={repoAiTask({ repo: repo.trim() || null, siteUrl, blogUrl: me.site?.blog_place === "path" ? me.site.blog_url : null })}>
                   Объяснит по шагам, как создать токен на GitHub. Самого токена в задании нет, и ИИ его не получает: вы вставляете его только сюда.
                 </CopyForAi>
               )}

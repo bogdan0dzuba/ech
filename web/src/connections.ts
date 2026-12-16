@@ -105,9 +105,9 @@ export interface Extras {
   repo?: Loadable<RepoAccess>;
 }
 
-/** Чем у этого сайта выходят статьи: доступом WordPress, запросами на слияние в репозиторий сайта (static, решение 131) или блогом на поддомене. */
-export type PublishKind = "wordpress" | "repo" | "blog";
-export const publishKind = (engine: string | null | undefined): PublishKind => (engine === "wordpress" ? "wordpress" : engine === "static" ? "repo" : "blog");
+// publishKind живет в blogPlace.ts (его читает и setup.ts, который connections.ts импортирует): здесь тот же экспорт.
+export { publishKind, type PublishKind } from "./blogPlace";
+import { publishKind } from "./blogPlace";
 
 export interface ServiceView {
   id: ServiceId;
@@ -212,8 +212,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   }
 
   // У WordPress шаг «Доступ» это пароль приложения, у сайта из репозитория токен GitHub (запросы на слияние). У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
-  if (!site || publishKind(site.engine) !== "blog") {
-    const repo = site && publishKind(site.engine) === "repo";
+  if (!site || publishKind(site.engine, site.blog_place) !== "blog") {
+    const repo = site && publishKind(site.engine, site.blog_place) === "repo";
     out.push({
       id: "access",
       title: repo ? "Доступ к репозиторию сайта" : "Доступ к сайту для публикации",
@@ -227,12 +227,19 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
 
-  // Блог на поддомене: для сайтов, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»). У WordPress этого сервиса нет, как и в «Настройках».
-  if (!site || publishKind(site.engine) === "blog") {
+  // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение NNN),
+  // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
+  if (!site || publishKind(site.engine, site.blog_place) === "blog") {
+    const place = site?.blog_place ?? null;
     out.push({
       id: "blog",
-      title: "Блог на поддомене",
-      about: "Для сайтов не на WordPress (Тильда, Битрикс и другие): статьи выходят в блоге на вашем домене, доступ в сайт и пароли не нужны.",
+      title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Где выходят статьи" : "Блог на поддомене",
+      about:
+        place === "path"
+          ? "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст и проверяем, что страница вышла."
+          : place === null
+            ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
+            : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
       skippable: true,
@@ -302,13 +309,13 @@ function googleState(me: Me): { state: ConnState; note: string } {
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
-  if (publishKind(site.engine) === "repo") {
+  if (publishKind(site.engine, site.blog_place) === "repo") {
     if (!repo || repo.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
     if (repo.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
     return repoStateNote(repo.data);
   }
-  // Не WordPress: доступа в сайт нет, способ публикации это блог на поддомене (строка «blog»).
-  if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен: статьи выходят в блоге на поддомене" };
+  // Не WordPress: доступа в сайт нет, способ публикации по ответу клиента (строка «blog»).
+  if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен" };
   if (!wp || wp.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
@@ -323,6 +330,12 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
+  // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение NNN).
+  if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
+  // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
+  if (me.site.blog_place === "path") {
+    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы, мы проверяем выход` };
+  }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
   const v = blog.data;
@@ -405,7 +418,7 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
 export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<ServiceId>): string {
   const site = me.site;
   if (!site) return "Статьи: сначала нужен адрес сайта";
-  if (publishKind(site.engine) === "repo") {
+  if (publishKind(site.engine, site.blog_place) === "repo") {
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан, сливаете запросы вы",
@@ -433,6 +446,8 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     };
     return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
   }
+  if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Статьи»";
+  if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы, мы проверяем выход`;
   const b = blogState(me, extras.blog);
   const host = extras.blog?.status === "ready" && extras.blog.data.host ? ` ${extras.blog.data.host}` : "";
   switch (b.state) {

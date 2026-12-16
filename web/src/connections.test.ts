@@ -134,12 +134,12 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it("строка блога говорит, что доступ в сайт и пароли не нужны (Issue #567)", () => {
-    expect(by(me({ site: site({ engine: "tilda" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
+    expect(by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
     expect(by(me({ site: site() })).blog).toBeUndefined();
-    const m = me({ site: site({ engine: "tilda" }) });
+    const m = me({ site: site({ engine: "tilda", blog_place: "subdomain" }) });
     expect(by(m).blog.state).toBe("loading");
     expect(by(m, none, { blog: { status: "failed" } }).blog.state).toBe("no_data");
     expect(by(m, none, { blog: blog("not_configured") }).blog.state).toBe("not_connected");
@@ -318,7 +318,7 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
   });
   it("блог: нет ответа это «нет данных»", () => {
-    const m = me({ site: site({ engine: "bitrix" }) });
+    const m = me({ site: site({ engine: "bitrix", blog_place: "subdomain" }) });
     expect(publishingLine(m, { blog: { status: "loading" } }, none)).toBe("Статьи: состояние блога: нет данных");
     expect(publishingLine(m, { blog: { status: "failed" } }, none)).toBe("Статьи: состояние блога: нет данных");
   });

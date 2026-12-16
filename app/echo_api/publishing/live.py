@@ -108,7 +108,8 @@ def site_target(db, client_id) -> dict:
     или blog: чем должен быть доступ у этого сайта; repo это PR в репозиторий сайта, решение 131); reason (None, no_access:
     доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла или доступ относится к другому адресу,
     format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
-    определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет)."""
+    определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет; place_unknown:
+    клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
@@ -130,4 +131,14 @@ def site_target(db, client_id) -> dict:
     if blog_channel_for(db, client_id) is not None:
         return {"ready": True, "kind": "blog", "reason": None}
     kind = {"wordpress": "wordpress", "static": "repo"}.get(engine, "blog")  # чем у этого сайта должен быть доступ
+    place = site.blog_place if site is not None else None
+    if kind == "repo" and place in ("subdomain", "none"):
+        kind = "blog"  # сайт из репозитория, но клиент выбрал блог на поддомене (решение NNN)
+    if kind == "blog" and site is not None:
+        # ответ клиента «где выходят статьи» (решение NNN): без ответа поддомен не навязываем; раздел сайта на движке,
+        # куда сами мы не публикуем, означает ручную публикацию клиентом (решение 94), а не «нет доступа»
+        if place is None:
+            return {"ready": False, "kind": "blog", "reason": "place_unknown"}
+        if place == "path":
+            return {"ready": False, "kind": "blog", "reason": "manual_section"}
     return {"ready": False, "kind": kind, "reason": "no_access"}

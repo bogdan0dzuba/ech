@@ -79,9 +79,10 @@ def _num(value) -> str:
 
 
 def _pct(value: float) -> str:
-    if value == 0:
+    shown = round(abs(value), 1)
+    if shown == 0:  # меньше 0,05 %: «+0 %» и «-0 %» ничего не говорят
         return "без изменений"
-    return "%s%s %%" % ("+" if value > 0 else "-", ("%.1f" % abs(value)).replace(".", ",").removesuffix(",0"))
+    return "%s%s %%" % ("+" if value > 0 else "-", ("%.1f" % shown).replace(".", ",").removesuffix(",0"))
 
 
 def _why(source: dict) -> str:
@@ -150,7 +151,7 @@ def _has_numbers(*sources: Optional[dict]) -> bool:
     return False
 
 
-def render(parts: dict, week: date, built_on: Optional[date] = None) -> Optional[str]:
+def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Optional[str]:
     """Текст отчета недели или None, если сказать нечего (ни одного числа Яндекса и Метрики). parts: части отчета
     {имя: {status, body}}; читаются header, summary_yandex, articles и статус summary_google (в Telegram только строка
     «Google: в кабинете»)."""
@@ -175,7 +176,7 @@ def render(parts: dict, week: date, built_on: Optional[date] = None) -> Optional
     if (parts.get("summary_google") or {}).get("status") in ("ok", "partial"):
         lines.append("Google: в кабинете")
     lines.append("Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета%s." % (
-        ", данные на %s" % built_on.strftime("%d.%m.%Y") if built_on else ""))
+        ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else ""))
     lines.append(FOOTER)
     text = "\n".join(lines)
     if tg_len(text) > TEXT_LIMIT:  # при нынешнем составе недостижимо; длинный текст не уходит обрезанным
@@ -185,7 +186,8 @@ def render(parts: dict, week: date, built_on: Optional[date] = None) -> Optional
 
 # ---------- очередь ----------
 
-def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime) -> Counter:
+def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime,
+            data_as_of: Optional[date] = None) -> Counter:
     """Строки очереди для чатов клиента с видом weekly_report. Вызывается при сборке недели в свой срок (не пересборка,
     не `late`) внутри транзакции сборки: части и строки очереди либо появляются вместе, либо нет. Чат, подключенный
     или давший согласие после сборки, этой недели не получает. Повтор вызова строк не дублирует (UNIQUE)."""
@@ -200,7 +202,7 @@ def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime,
         .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
         return counts
-    text = render(parts, week, built_at.astimezone(MSK).date())
+    text = render(parts, week, data_as_of)
     body = text or ""
     for chat in chats:
         made = db.execute(pg_insert(NotifyReportMessage).values(

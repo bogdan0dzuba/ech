@@ -749,12 +749,13 @@ def _locked(db: Session, client_id) -> bool:
     return bool(db.scalar(select(func.pg_try_advisory_xact_lock(LOCK_NS, _lock_key(client_id)))))
 
 
-def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: datetime, info: Counter) -> None:
+def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: datetime, info: Counter,
+                    data_as_of: date | None = None) -> None:
     """Текст отчета в очередь Telegram для чатов клиента с видом weekly_report (Issue #722). Под своей точкой
     сохранения: сбой текста или очереди не отменяет сам отчет (код queue_error в итоге запуска, строк очереди нет)."""
     savepoint = db.begin_nested()
     try:
-        info.update(notify_report.enqueue(db, client_id, week, parts, built_at, _moment()))
+        info.update(notify_report.enqueue(db, client_id, week, parts, built_at, _moment(), data_as_of))
         savepoint.commit()
     except DBAPIError as e:
         savepoint.rollback()
@@ -801,9 +802,12 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
                 db.rollback()
                 return "exists"
             rest = {k: v for k, v in parts.items() if k != "header"}
-            db.execute(insert(WeeklyReportPart).values(_rows(ctx, rest)))
+            rest_rows = _rows(ctx, rest)
+            db.execute(insert(WeeklyReportPart).values(rest_rows))
             if not replace and not late:
-                _enqueue_report(db, client_id, week, parts, ctx.built_at, info)
+                # «данные на» в тексте: последний день данных общих частей (без Google), а не день сборки
+                as_of = next((r["data_as_of"] for r in rest_rows if not r["google"]), None)
+                _enqueue_report(db, client_id, week, parts, ctx.built_at, info, as_of)
             _cleanup(db, client_id, today)
             db.commit()
         except DBAPIError as e:

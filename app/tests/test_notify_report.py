@@ -24,6 +24,7 @@ from test_weekly_report import (  # noqa: F401  (фикстуры и помощ�
 )
 
 from echo_api import numbers_summary
+from echo_api import telegram_publisher as tp
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
 from echo_api.models import Client, NotifyReportMessage
@@ -223,7 +224,7 @@ def test_text_has_whole_site_labels_numbers_percent_and_footer(db, full):
     assert "Визиты без роботов (Метрика): 350, было 350, без изменений" in t
     assert "Заявки по отмеченным целям (Метрика): цели для заявок не отмечены в кабинете" in t
     assert "Наши статьи Echo AI: вышло за неделю 0, всего 0" in t
-    assert "Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета, данные на 30.12.2026" in t
+    assert "Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета, данные на 27.12.2026" in t  # день данных, не день сборки (30.12)
     assert t.endswith(FOOTER)
     assert nr.tg_len(t) <= nr.TEXT_LIMIT and "ё" not in t
 
@@ -305,6 +306,20 @@ def test_google_line_only_when_google_has_numbers_and_never_a_number():
     base["summary_google"]["status"] = "no_data"
     assert "Google" not in nr.render(base, W0, date(2026, 12, 30))
     assert "+25 %" in t and "было 400" in t
+
+
+def test_pct_below_rounding_is_no_change():
+    assert nr._pct(0.04) == "без изменений" and nr._pct(-0.04) == "без изменений"
+    assert nr._pct(0.05) == "+0,1 %" and nr._pct(-12.0) == "-12 %"
+
+
+def test_render_says_data_day_not_the_build_day():
+    parts = {"header": {"body": {"site": "https://x.ru"}},
+             "summary_yandex": {"status": "ok", "body": {"sources": [
+                 {"key": "search", "status": "ok", "week": {"values": {"impressions": 5, "clicks": 1}},
+                  "changes": {}}]}}}
+    assert "данные на 27.12.2026" in nr.render(parts, W0, date(2026, 12, 27))
+    assert "данные на" not in nr.render(parts, W0, None)
 
 
 def test_render_returns_none_when_nothing_to_say():
@@ -425,7 +440,7 @@ def test_unknown_outcome_is_not_retried(db, tgw, queued):
     assert tgw.sent() == []
 
 
-def test_429_retries_later_and_stops_after_three_takes(db, tgw, queued):
+def test_429_retries_later_and_is_not_limited_by_attempts(db, tgw, queued):
     chat, row = queued
     tgw.on("sendMessage", fail(429, "Too Many Requests", retry_after=30))
     c = run(tgw)
@@ -436,6 +451,55 @@ def test_429_retries_later_and_stops_after_three_takes(db, tgw, queued):
     assert rows(db, chat)[0].attempts == 1
     run(tgw, H10 + timedelta(minutes=2))
     assert rows(db, chat)[0].status == "sent"
+
+
+def test_short_connection_failure_does_not_lose_the_report(db, tgw, queued):
+    """Сбой связи дольше трех прогонов: строка остается pending, пока не вышел срок годности (у отчета нет другой
+    попытки: следующего выпуска недели не будет), и уходит, когда связь вернулась."""
+    chat, row = queued
+    tgw.on("sendMessage", *[tp.NotSent("OSError") for _ in range(5)])
+    at = H10
+    for n in range(1, 6):
+        run(tgw, at)
+        got = rows(db, chat)[0]
+        assert (got.status, got.attempts, got.error) == ("pending", n, "no_connection")
+        at += timedelta(minutes=5)
+    run(tgw, at)  # связь вернулась
+    assert rows(db, chat)[0].status == "sent" and rows(db, chat)[0].attempts == 6
+
+
+def test_revoked_token_keeps_the_report_until_expiry(db, tgw, queued):
+    chat, row = queued
+    tgw.on("sendMessage", *[fail(401, "Unauthorized") for _ in range(4)])
+    at = H10
+    for n in range(1, 5):
+        c = run(tgw, at)
+        got = rows(db, chat)[0]
+        assert (got.status, got.attempts, got.error) == ("pending", n, "unauthorized")
+        assert c["rpt_unauthorized"] == 1
+        at += timedelta(minutes=31)  # пауза 30 минут после 401
+    run(tgw, at)  # владелец заменил токен
+    assert rows(db, chat)[0].status == "sent"
+
+
+def test_persistent_failure_ends_at_expiry_not_by_attempts(db, tgw, queued):
+    chat, row = queued
+    tgw.on("sendMessage", *[tp.NotSent("OSError") for _ in range(10)])
+    run(tgw, H10)
+    assert rows(db, chat)[0].status == "pending"
+    c = run(tgw, NOW + timedelta(hours=48, minutes=1))  # срок годности вышел: отмена, а не failed
+    got = rows(db, chat)[0]
+    assert c["rpt_expired"] == 1 and got.status == "cancelled" and got.error == "expired"
+
+
+def test_run_limit_is_shared_between_digests_and_reports(db, tgw, queued):
+    from notify_support import make_published
+
+    chat, row = queued
+    tick(db, row.client_id, 1002, kinds=("published",))  # сводка в один Telegram-чат, отчет в другой
+    make_published(db, client_row(db, row.client_id), "Как выбрать кухню", H10 - timedelta(hours=3))
+    c = run(tgw, max_per_run=1)
+    assert len(tgw.sent()) == 1 and c["sent"] + c["rpt_sent"] == 1 and c["rpt_run_limit"] + c["run_limit"] >= 1
 
 
 def test_bot_removed_blocks_chat_and_cancels_other_pending_reports(db, tgw, queued):

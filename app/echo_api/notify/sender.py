@@ -13,8 +13,9 @@
 6. пределы Telegram: по одному сообщению, не меньше 50 мс между ними, один слот на чат за прогон, не больше 1000
    сообщений за прогон, 429 останавливает прогон.
 7. недельный отчет (Issue #722, docs/WEEKLY-REPORT.md, раздел 7.2) идет второй очередью той же машины (таблица
-   notify_report_message, ключ (chat_id, week_start)) после сводок: те же инварианты 1-6, плюс окно отправки 10:00-20:00
-   по Москве, срок годности строки (expires_at, 48 часов от сборки), условие в UPDATE: у чата выбран вид weekly_report.
+   notify_report_message, ключ (chat_id, week_start)) после сводок: те же инварианты 1-6 (предел 1000 сообщений общий
+   на прогон; у отчета повтор после 429, 401 и несостоявшегося соединения без предела взятий: границей служит срок
+   годности, потому что следующего выпуска той же недели нет), плюс окно отправки 10:00-20:00 по Москве, срок годности строки (expires_at, 48 часов от сборки), условие в UPDATE: у чата выбран вид weekly_report.
    Сводки и отчет не делят таблицу, слоты и окно сводки; в один Telegram-чат за прогон уходит одно сообщение.
 В вывод, журнал и ошибки не попадают ни токен, ни тексты сводок, ни ответы Telegram: только счетчики и коды.
 """
@@ -56,12 +57,18 @@ class Queue:
     kinds_sql: str  # условие на c.kinds: чат согласился на этот вид сообщений
     extra_sql: str = ""  # дополнительное условие взятия на строку m (срок годности)
     prefix: str = ""  # приставка счетчиков итога прогона
+    # предел взятий строки при «точно не принято» (429, нет соединения, 401); None: границей служит срок годности строки
+    # (expires_at): отчету недели следующего выпуска нет, а сбой связи на несколько прогонов его не отменяет
+    max_attempts: Optional[int] = MAX_ATTEMPTS
+
+    def exhausted(self, attempts: int) -> bool:
+        return self.max_attempts is not None and attempts >= self.max_attempts
 
 
 _DIGEST_KINDS = "ARRAY[%s]::varchar[]" % ", ".join("'%s'" % k for k in digest.KINDS)
 DIGESTS = Queue(NotifyMessage, "notify_message", "c.kinds && " + _DIGEST_KINDS)
 REPORTS = Queue(NotifyReportMessage, "notify_report_message", "c.kinds @> ARRAY['%s']::varchar[]" % report.KIND,
-                "AND m.expires_at > :now", "rpt_")
+                "AND m.expires_at > :now", "rpt_", None)
 
 
 def utcnow() -> datetime:
@@ -108,6 +115,7 @@ class Runner:
         self._last_request: Optional[float] = None
         self.counts: Counter = Counter()
         self._queue = DIGESTS  # очередь, которую обрабатывает нынешний проход
+        self._total = 0  # отправок за прогон по обеим очередям (предел max_per_run общий)
 
     def _count(self, key: str, n: int = 1) -> None:
         self.counts[self._queue.prefix + key] += n
@@ -146,6 +154,7 @@ class Runner:
             return self.counts
         self.create_slots()
         api = TelegramApi(TelegramConfig(token), self._transport)
+        self._total = 0
         sent_chats: set = set()  # по tg_chat_id: одно сообщение в Telegram-чат за прогон (сводка, затем отчет)
         if self.send_pending(api, sent_chats):
             return self.counts  # 429 или нет соединения: отчету в этом прогоне тоже не шлем
@@ -308,9 +317,8 @@ class Runner:
         """Отправить готовые строки очереди. True: прогон надо остановить (429, нет соединения, отозван токен).
         sent_chats по tg_chat_id: один Telegram-чат могут привязать несколько клиентов."""
         sent_chats = set() if sent_chats is None else sent_chats
-        total = 0
         for message_id, chat_id, pending_tg_chat in self._pending(self._max):
-            if total >= self._max:
+            if self._total >= self._max:
                 self._count("run_limit")
                 break
             if pending_tg_chat in sent_chats:  # одно сообщение в Telegram-чат за прогон (предел 1 в секунду)
@@ -324,7 +332,7 @@ class Runner:
             body, tg_chat_id, attempts, chat_type, thread = claimed
             sent_chats.add(pending_tg_chat)
             sent_chats.add(tg_chat_id)  # id мог смениться (миграция группы) между выборкой и взятием
-            total += 1
+            self._total += 1
             self._pace()
             payload = {"chat_id": tg_chat_id, "text": body, "link_preview_options": {"is_disabled": True}}
             if thread is not None:
@@ -363,7 +371,7 @@ class Runner:
         if reply.kind == RETRY:  # точно не принято: 429 или соединение не установлено
             pause = timedelta(seconds=reply.retry_after) if reply.retry_after else RETRY_NO_CONNECTION
             code = "rate_limited" if reply.code == 429 else "no_connection"
-            if attempts >= MAX_ATTEMPTS:
+            if self._queue.exhausted(attempts):
                 self._finish(message_id, "failed", code)
                 self._count("failed")
             else:
@@ -409,7 +417,7 @@ class Runner:
             self._count("migrated" if moved else "failed")
             return False
         if reply.code == 401:  # токен отозван: ничего не уйдет, строку не теряем
-            if attempts >= MAX_ATTEMPTS:
+            if self._queue.exhausted(attempts):
                 self._finish(message_id, "failed", "unauthorized")
             else:
                 self._finish(message_id, "pending", "unauthorized", not_before=moment + timedelta(minutes=30))

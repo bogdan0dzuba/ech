@@ -19,6 +19,9 @@ import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
   type ClientPayment,
+  type AdminAttention,
+  type AdminAttentionPublication,
+  type AttentionOutcome,
   type AdminDeletion,
   type AdminDeletionList,
   type ClientStatus,
@@ -92,6 +95,7 @@ import {
   type PackageView,
   type ServicePlan,
   type GenerationInputPreview,
+  type TopicsInputPreview,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -130,6 +134,16 @@ const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", 
 let demoAdminDeletions: AdminDeletion[] = [
   { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
   { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null },
+];
+// «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
+let demoAttentionPubs: AdminAttentionPublication[] = [
+  { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "pr_state_unknown", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
+  { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "tg_chat_not_found", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
+  { id: "p3", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", site_url: null, article_id: "a3", article_slug: "svet-dlya-prihozhey", title: "Свет для прихожей: расчет количества светильников", channel: "site", status: "awaiting", reason: "pr_open_too_long", needs_human: true, maybe_posted: false, attempts: 1, attempt_started_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:05:00Z", url: "https://github.com/light-example/site/pull/3", actions: ["published", "failed"] },
+];
+const demoAttentionArticles: AdminAttention["articles"] = [
+  { id: "a4", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", slug: "ceny-na-fasady", title: "Цены на фасады для кухни", status: "revision_requested", comment: "Уберите абзац про рассрочку.\nИ поправьте цену на МДФ.", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z" },
+  { id: "a5", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", slug: "led-lenta", title: "Светодиодная лента: как подобрать", status: "rejected", comment: "Не подходит. Звоните на 8 900 000-00-00.", comment_pii: ["phone"], content_sha256: "b".repeat(64), updated_at: "2026-12-14T09:00:00Z" },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -571,11 +585,11 @@ function demoPlan(url: string): OptimizationPlan {
         priority: "high",
         title: "Внутренние ссылки ведут на несуществующие страницы",
         what: "Внутренние ссылки ведут на несуществующие страницы: 1 из 23 адресов, на которые ведут ссылки. Внешние ссылки не проверяются",
-        where: ["/uslugi/staraya-stranitsa (код 404) ← /, /uslugi"],
+        where: ["/uslugi/staraya-stranitsa (страницы нет, код 404), ссылки с /, /uslugi"],
         count: 1,
         of: 23,
         why: "Ссылки на несуществующие страницы ведут посетителей и роботов в тупик.",
-        fix: "Исправить ссылку или вернуть страницу; для удаленных страниц поставить переадресацию 301 на близкую.",
+        fix: "Исправить ссылку или вернуть страницу; с удаленной страницы поставить постоянную переадресацию (301) на близкую.",
         fix_by: fixBy(["client"]),
         adapter: { fits: false, available: false, note: null },
         source: src,
@@ -620,7 +634,7 @@ function demoPlan(url: string): OptimizationPlan {
       { id: "speed_pagespeed", title: "Низкая скорость по замеру PageSpeed Insights", group: "speed", status: "no_data", reason: "источник не подключен или данных пока нет", source: null },
     ],
     totals: { items: 3, high: 1, medium: 1, low: 1, checks: 4, ok: 3, no_data: 1 },
-    groups: { indexing: "Индексация", metadata: "Метаданные", structured_data: "Структурированные данные", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
+    groups: { indexing: "Индексация", metadata: "Заголовки и описания", structured_data: "Разметка для поиска", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
     note: "План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.",
   };
 }
@@ -1387,6 +1401,49 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       demoDeletion = { ...demoDeletion, status: "withdrawn", can_withdraw: false };
       return demoDeletionState();
+    },
+    async listAttention(): Promise<AdminAttention> {
+      needAdmin();
+      await delay(120);
+      const c = (st: string) => demoAttentionPubs.filter((p) => p.status === st);
+      return {
+        publications: demoAttentionPubs,
+        articles: demoAttentionArticles,
+        counts: {
+          unknown: c("unknown").length,
+          unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
+          failed: c("failed").length,
+          awaiting_needs_human: c("awaiting").filter((p) => p.needs_human).length,
+          revision_requested: demoAttentionArticles.filter((a) => a.status === "revision_requested").length,
+          rejected: demoAttentionArticles.filter((a) => a.status === "rejected").length,
+        },
+        limit: 200,
+      };
+    },
+    async decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean) {
+      needFresh();
+      await delay(120);
+      const p = demoAttentionPubs.find((x) => x.client_id === clientId && x.id === publicationId);
+      if (!p) throw new ApiRequestError("not_found", 404);
+      if (outcome === "not_published" && !confirmed) throw new ApiRequestError("confirm_required", 400);
+      if (outcome === "published" && url && !/^https:\/\//.test(url)) throw new ApiRequestError("invalid_url", 400);
+      demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
+      return { status: outcome === "published" ? "published" : outcome === "failed" ? "failed" : "queued" };
+    },
+    async retryPublication(clientId: string, publicationId: string, confirmed?: boolean) {
+      needFresh();
+      await delay(120);
+      const p = demoAttentionPubs.find((x) => x.client_id === clientId && x.id === publicationId);
+      if (!p) throw new ApiRequestError("not_found", 404);
+      if (p.actions.includes("retry_confirmed") && !confirmed) throw new ApiRequestError("confirm_required", 400);
+      demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
+      return { status: "queued" };
+    },
+    async downloadRevisions(clientId: string): Promise<Blob> {
+      needFresh();
+      await delay(120);
+      const list = demoAttentionArticles.filter((a) => a.client_id === clientId);
+      return new Blob([list.map((a) => `## ${a.title}\n\n${a.comment_pii.length ? "(комментарий не выгружен: персональные данные)" : a.comment}\n`).join("\n")], { type: "text/markdown" });
     },
     async listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList> {
       needAdmin();
@@ -2391,6 +2448,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(150);
       return new Blob(["демо: архив content/ventprom/ с plan.tsv, site-pages.tsv и brief-public.md"], { type: "application/zip" });
+    },
+    // Вход треда набора тем (Issue #516): в демо бриф одобрен, три страницы сайта.
+    async getClientTopicsInput(): Promise<TopicsInputPreview> {
+      needAdmin();
+      await delay(100);
+      return { slug: "ventprom", blocked: null, brief: { ready: true, approved: true, full_sha: demoAdminStrategy.brief_sha, deletion_pending: false }, pages: 3 };
+    },
+    async exportClientTopicsInput(): Promise<Blob> {
+      needFresh();
+      await delay(150);
+      return new Blob(["демо: архив content/ventprom/ с brief-public.md и site-pages.tsv"], { type: "application/zip" });
     },
     // Решение человека по «нужна проверка» (Issue #624): в демо меняется только отметка решения.
     async reviewClientStrategyTopic(_id: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics> {

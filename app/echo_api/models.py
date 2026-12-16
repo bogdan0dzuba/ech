@@ -1716,7 +1716,7 @@ class AiProbeSpend(Base):
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
-# Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 148 предв., docs/AI-BOTS.md). Агрегаты:
+# Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 152 предв., docs/AI-BOTS.md). Агрегаты:
 # адреса и строки агента в базу не попадают. Пишет служба echo-ai-bots, кабинет читает по client_id. Срок 400 дней.
 AI_BOT_CLASS = "bot_class IN ('search', 'ai_training', 'ai_search', 'ai_user')"
 AI_BOT_STATUS = "verification IN ('confirmed', 'unconfirmed', 'no_ranges', 'fake')"

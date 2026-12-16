@@ -55,12 +55,20 @@ SOURCES = {
     "openai_search": "https://openai.com/searchbot.json",
     "openai_user": "https://openai.com/chatgpt-user.json",
     "anthropic": "https://claude.com/crawling/bots.json",
-    "perplexity_bot": "https://www.perplexity.ai/perplexitybot.json",
-    "perplexity_user": "https://www.perplexity.ai/perplexity-user.json",
+    "perplexity_bot": "https://www.perplexity.com/perplexitybot.json",
+    "perplexity_user": "https://www.perplexity.com/perplexity-user.json",
     "mistral_user": "https://mistral.ai/mistralai-user-ips.json",
     "duckduckgo_assist": "https://duckduckgo.com/duckassistbot.json",
     "commoncrawl": "https://index.commoncrawl.org/ccbot.json",
 }
+# Строгие источники: адрес и назначение списка подтверждены страницей самого издателя (Google, OpenAI gptbot и
+# chatgpt-user, Anthropic, DuckDuckGo по приемке PR 684; Perplexity www.perplexity.com по странице docs.perplexity.ai,
+# прочитанной через поиск 16.12.2026, сайт вне сети среды). Адрес вне их диапазонов дает «подделку». Остальные
+# нестрогие: Bing, Apple, OpenAI searchbot, Common Crawl (адрес на странице commoncrawl.org через поиск, но издатель
+# советует еще обратную запись DNS) и Mistral (адрес первично не подтвержден); неполный или неверный список дал бы
+# ложную «подделку», поэтому промах там дает «не подтвержден».
+STRICT_SOURCES = frozenset({"google", "openai_gptbot", "openai_user", "anthropic", "perplexity_bot", "perplexity_user",
+                            "duckduckgo_assist"})
 # Обратная запись DNS с прямой проверкой: способ, который издатель называет сам (Яндекс диапазонов не публикует).
 RDNS = {"yandex": ("yandex.ru", "yandex.net", "yandex.com")}
 
@@ -121,11 +129,21 @@ def classify(user_agent: str) -> Bot | None:
 
 # Заголовки посредника: адрес соединения тогда принадлежит посреднику (CDN клиента перед CNAME), а не роботу, и
 # «подделка» была бы ложным обвинением. Такой запрос получает «не подтвержден».
-PROXY_HEADERS = ("x-forwarded-for", "forwarded", "via", "cf-connecting-ip", "cf-ray", "true-client-ip", "x-real-ip")
+# Тот же перечень добавляется полями px_* в ops/Caddyfile (log_append), тест сверяет.
+PROXY_HEADERS = ("x-forwarded-for", "forwarded", "via", "cf-connecting-ip", "cf-ray", "true-client-ip", "x-real-ip",
+                 "cdn-loop", "fastly-client-ip", "akamai-origin-hop")
+
+
+def proxy_field(header: str) -> str:
+    """Имя поля признака посредника в записи Caddy (log_append в ops/Caddyfile): px_x_forwarded_for и т. д."""
+    return "px_" + header.replace("-", "_")
+
+
 MAX_DATAGRAM = 64 * 1024
 MAX_PATH = 300
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
+_SLASHES = re.compile(r"/{2,}")
 
 
 @dataclass(frozen=True)
@@ -143,8 +161,7 @@ def normalize_path(uri: str) -> str:
     управляющих знаков (NUL роняет запись в PostgreSQL), не длиннее 300."""
     path = unquote(uri.split("?", 1)[0].split("#", 1)[0], errors="replace")
     path = _CTRL.sub("", path)
-    if not path.startswith("/"):
-        path = "/" + path
+    path = "/" + _SLASHES.sub("/", path).lstrip("/")  # //index.html и /index.html один адрес
     return path[:MAX_PATH]
 
 
@@ -170,9 +187,11 @@ def parse_entry(raw: bytes) -> Visit | None:
         status = int(e["status"])
         if status not in (200, 304) or req.get("method") not in ("GET", "HEAD"):
             return None
+        # Боевой Caddyfile удаляет заголовки и добавляет строку агента (ua) и признаки посредника (px_*, «1» или пусто):
+        # так запись всегда влезает в датаграмму. Заголовки в записи (другой формат журнала) тоже понимаются.
         headers = {str(k).lower(): v for k, v in (req.get("headers") or {}).items()}
         agents = headers.get("user-agent") or []
-        ua = agents[0] if isinstance(agents, list) and agents else ""
+        ua = e["ua"] if isinstance(e.get("ua"), str) else (agents[0] if isinstance(agents, list) and agents else "")
         bot = classify(str(ua))
         if bot is None:
             return None
@@ -183,7 +202,7 @@ def parse_entry(raw: bytes) -> Visit | None:
         return None
     if host is None:
         return None
-    proxied = any(h in headers for h in PROXY_HEADERS)
+    proxied = any(e.get(proxy_field(h)) for h in PROXY_HEADERS) or any(h in headers for h in PROXY_HEADERS)
     return Visit(ts.astimezone(MSK).date(), host, normalize_path(str(req.get("uri", "/"))), ip, bot, proxied)
 
 
@@ -233,7 +252,11 @@ def verify(bot: Bot, ip: str, proxied: bool, ranges: Ranges, now: float, rdns_ok
     if not nets:
         return UNCONFIRMED
     addr = ipaddress.ip_address(ip)
-    return CONFIRMED if any(addr in n for n in nets if n.version == addr.version) else FAKE
+    same = [n for n in nets if n.version == addr.version]
+    if any(addr in n for n in same):
+        return CONFIRMED
+    # у источника нет сетей этой версии адреса (у Anthropic только IPv4) или источник не подтвержден первично
+    return FAKE if same and bot.source in STRICT_SOURCES else UNCONFIRMED
 
 
 def rdns_matches(names: list[str], suffixes: tuple[str, ...]) -> bool:

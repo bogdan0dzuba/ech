@@ -146,13 +146,31 @@ https:// {
 		on_demand
 	}
 	import security
-	# Роботы нейросетей на статьях (Issue #611, решение 148 предв., docs/AI-BOTS.md): журнал доступа блогов только для
+	# Роботы нейросетей на статьях (Issue #611, решение 152 предв., docs/AI-BOTS.md): журнал доступа блогов только для
 	# запросов известных роботов (перечень app/echo_api/ai_bots.py, тест сверяет выражение); запросы людей в журнал не
-	# пишутся совсем. Записи уходят датаграммами UDP службе echo-ai-bots на 127.0.0.1 и на диск не ложатся: служба держит
-	# адрес и строку агента в памяти до проверки и пишет в базу только агрегаты. Служба не запущена: датаграммы теряются,
-	# Caddy не ждет и не падает (soft_start). Проверка на настоящем Caddy: ops/test-caddy-ai-bots.sh.
+	# пишутся совсем. Записи уходят датаграммами UDP службе echo-ai-bots на 127.0.0.1 и на диск не ложатся. Служба не
+	# запущена: датаграммы теряются, Caddy не ждет и не падает (soft_start).
+	# Размер записи ограничен, иначе она не влезает в датаграмму, и Caddy при ошибке записи сбрасывает ее целиком в stderr
+	# (journald) вместе с адресом (приемка PR 684, Б1): строка агента длиннее 512 знаков в журнал не пишется (log_skip),
+	# заголовки удаляются целиком (нужные службе поля добавляет log_append), путь, имя и метод обрезаются фильтром.
+	# Итог: запись не больше примерно 8 КБ при пределе датаграммы 65 507 байт. Проверка: ops/test-caddy-ai-bots.sh.
 	@not_ai_bot not header_regexp User-Agent (?i)(chatgpt-user|oai-searchbot|gptbot|claude-user|claude-searchbot|claudebot|perplexity-user|perplexitybot|mistralai-user|duckassistbot|meta-externalfetcher|meta-externalagent|ccbot|bytespider|amazonbot|yandexadditional|yandexbot|yandexmobilebot|googlebot|bingbot|applebot)
 	log_skip @not_ai_bot
+	@long_ua header_regexp User-Agent ^.{513}
+	log_skip @long_ua
+	log_append ua {http.request.header.User-Agent}
+	# Признаки посредника (CDN клиента): по полю на заголовок (log_append берет одно значение), в журнал уходит только
+	# «1», если заголовок есть (фильтр ниже), значение заголовка не уходит. Перечень совпадает с ai_bots.PROXY_HEADERS, тест сверяет.
+	log_append px_x_forwarded_for {http.request.header.X-Forwarded-For}
+	log_append px_forwarded {http.request.header.Forwarded}
+	log_append px_via {http.request.header.Via}
+	log_append px_cf_connecting_ip {http.request.header.CF-Connecting-IP}
+	log_append px_cf_ray {http.request.header.CF-Ray}
+	log_append px_true_client_ip {http.request.header.True-Client-IP}
+	log_append px_x_real_ip {http.request.header.X-Real-IP}
+	log_append px_cdn_loop {http.request.header.CDN-Loop}
+	log_append px_fastly_client_ip {http.request.header.Fastly-Client-IP}
+	log_append px_akamai_origin_hop {http.request.header.Akamai-Origin-Hop}
 	log {
 		output net udp/127.0.0.1:9124 {
 			soft_start
@@ -161,9 +179,25 @@ https:// {
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "[?].*$" ""
+				request>headers delete
+				request>tls delete
 				request>remote_port delete
 				resp_headers delete
+				request>uri regexp "^([^?]{0,400})[\s\S]*$" "${1}"
+				request>host regexp "^([\s\S]{0,253})[\s\S]*$" "${1}"
+				request>method regexp "^([\s\S]{0,10})[\s\S]*$" "${1}"
+				request>proto regexp "^([\s\S]{0,10})[\s\S]*$" "${1}"
+				ua regexp "^([\s\S]{0,512})[\s\S]*$" "${1}"
+				px_x_forwarded_for regexp "^[\s\S]+$" "1"
+				px_forwarded regexp "^[\s\S]+$" "1"
+				px_via regexp "^[\s\S]+$" "1"
+				px_cf_connecting_ip regexp "^[\s\S]+$" "1"
+				px_cf_ray regexp "^[\s\S]+$" "1"
+				px_true_client_ip regexp "^[\s\S]+$" "1"
+				px_x_real_ip regexp "^[\s\S]+$" "1"
+				px_cdn_loop regexp "^[\s\S]+$" "1"
+				px_fastly_client_ip regexp "^[\s\S]+$" "1"
+				px_akamai_origin_hop regexp "^[\s\S]+$" "1"
 			}
 		}
 	}

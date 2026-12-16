@@ -39,6 +39,11 @@ for u in "${units[@]}"; do
         echo "ОШИБКА: у oneshot $(basename "$u") нет конечного TimeoutStartSec (итог: ${tso:-не найден}), зависший запуск не остановится"; fail=1
       fi
     fi
+    # постоянная служба (без таймера) должна запускаться после перезагрузки: без [Install] с WantedBy systemctl enable
+    # ничего не делает, is-enabled дает static (приемка PR 684, Б2)
+    if [[ ! -e ${u%.service}.timer ]] && ! awk '/^[[:space:]]*\[/ { sec = $0 } sec ~ /^\[Install\]/ && /^[[:space:]]*WantedBy[[:space:]]*=[[:space:]]*[^[:space:]]/ { f = 1 } END { exit !f }' "$u"; then
+      echo "ОШИБКА: у службы $(basename "$u") без таймера нет [Install] с WantedBy: после перезагрузки она не запустится"; fail=1
+    fi
   fi
   # предел перезапусков echo-api (Issue 301): в дамп systemd он не попадает, поэтому читается текст файла. Любое из имен StartLimitIntervalSec, StartLimitInterval и
   # StartLimitBurst (в [Service] systemd принимает старые имена и они меняют тот же предел), пробелы вокруг «=» допустимы; для каждого параметра действует ПОСЛЕДНЯЯ строка.

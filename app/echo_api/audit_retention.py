@@ -34,7 +34,7 @@ def run(factory) -> dict:
                 audit_leads.beat(db)
                 # тексты ответов нейросетей старше 400 дней (Issue #658): признаки и числа остаются; пока замеров нет, 0
                 ai_texts = ai_probe_store.purge_expired_texts(db)
-                # агрегаты визитов роботов нейросетей старше 400 дней (Issue #611, решение 148 предв.)
+                # агрегаты визитов роботов нейросетей старше 400 дней (Issue #611, решение 152 предв.)
                 ai_bots = ai_bots_store.purge_expired(db)
                 db.commit()
             return {"expired": expired, "still_expired": left, "ai_texts_purged": ai_texts, "ai_bot_rows_purged": ai_bots}

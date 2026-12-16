@@ -365,10 +365,10 @@ fi
 if (( aibots_keep_off )); then
   log "echo-ai-bots.service выключен владельцем: не включаю (автоматический режим)"
   aibotsmsg="служба echo-ai-bots выключена владельцем и не тронута"
-elif ! systemctl enable echo-ai-bots.service; then
-  aibotsmsg="служба echo-ai-bots НЕ включена (systemctl enable не удался, нужен агент)"; log "ВНИМАНИЕ: $aibotsmsg"
+elif ! systemctl enable echo-ai-bots.service || [[ "$(systemctl is-enabled echo-ai-bots.service 2>/dev/null)" != enabled ]]; then
+  aibotsmsg="служба echo-ai-bots НЕ включена (systemctl enable не удался или служба не enabled, нужен агент)"; log "ВНИМАНИЕ: $aibotsmsg"
 elif [[ ! -e /var/lib/echo/api-enabled || ! -e /opt/echo/current/api ]]; then
-  aibotsmsg="служба echo-ai-bots включена, запустится вместе с API (нет /var/lib/echo/api-enabled или релиза API)"
+  aibotsmsg="служба echo-ai-bots включена, но не запущена: нет /var/lib/echo/api-enabled или релиза API; запустится при следующей перезагрузке или следующем запуске этого скрипта"
 elif systemctl restart echo-ai-bots.service && sleep 2 && systemctl is-active --quiet echo-ai-bots.service; then
   aibotsmsg="служба echo-ai-bots работает"
 else

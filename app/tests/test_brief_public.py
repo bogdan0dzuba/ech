@@ -102,6 +102,12 @@ def test_pii_ordinary_text_clean(text):
     ("ключ a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8", "секрет"),
     ("почта ivan sobaka mail tochka ru", "email"),
     ("ivan(a)mail.ru", "email"),
+    ("Директор Хабибуллин Ильдар", "ФИО"),
+    ("директор Иван Петров ведет прием", "ФИО"),
+    ("родилась 1 февраля 1985 года", "дата рождения"),
+    ("pass Qwerty2024!", "секрет"),
+    ("admin / Qwerty123", "секрет"),
+    ("Личный канал telegram.me/sergey_1985", "ссылка на аккаунт"),
 ])
 def test_pii_second_wave_found(text, kind):
     assert kind in pii.kinds(text)
@@ -120,6 +126,12 @@ def test_pii_second_wave_found(text, kind):
     "Подробности на example.com/very-long-page-name-with-digits-2026-and-more-text",
     "восемь тысяч девятьсот рублей, пять тысяч двести рублей",
     "Директор по развитию отвечает за проект",
+    "Ремонт квартиры 45 м²",
+    "Ремонт квартиры 1-3 комнатные и студии",
+    "Отделка квартира 2-комнатная под ключ",
+    "Канал компании t.me/acmekotly и страница vk.com/acmekotly",
+    "Менеджер Яндекс Директа настроит рекламу",
+    "Основатель Школы Котлов рассказывает о монтаже",
 ])
 def test_pii_second_wave_ordinary_text_clean(text):
     assert pii.kinds(text) == [], pii.kinds(text)

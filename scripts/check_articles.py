@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import bisect
 import datetime as dt
 import hashlib
 import html
@@ -94,13 +95,14 @@ _stemmer = snowballstemmer.stemmer("russian")
 NUM = r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
 # валюты: рубль во всех записях (руб, руб., рублей, ₽, р., rub), доллар, евро, юань и др. Цена, записанная любой валютой,
 # это цена: сверяется с брифом по значению (Issue #632, A9-05)
-RUB = (r"(?:руб(?![а-яё])|рубл[а-яё]*|₽|р(?![а-яё\w]|-[а-яё])|rub(?![a-z])|rur(?![a-z])|долл[а-яё]*|евро(?![а-яё])"
-       r"|eur(?![a-z])|usd(?![a-z])|юан[а-яё]*|тенге|грн(?![а-яё])|гривн[а-яё]*|\$|€|£|¥)")
+RUB = (r"(?:руб(?![а-яё])|рубл[а-яё]*|₽|[рp](?![а-яёa-z\w]|-[а-яё])|rub(?![a-z])|rur(?![a-z])|долл[а-яё]*|евро(?![а-яё])"
+       r"|eur(?![a-z])|usd(?![a-z])|юан[а-яё]*|тенге|грн(?![а-яё])|гривн[а-яё]*|у\.\s?е\.?|₸|₴|₺|₹|\$|€|£|¥)")
 AMOUNT_RE = re.compile(
-    rf"(?P<a>{NUM})(?:\s*[-–—]\s*(?P<b>{NUM}))?\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|млн\.?|млрд\.?|к(?![а-яё]))?\s*{RUB}",
+    rf"(?P<a>{NUM})(?:\s*(?:[-–—/]|до|или|либо|и)\s*(?P<b>{NUM}))?\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|млн\.?|млрд\.?|к(?![а-яё]))?\s*{RUB}",
     re.IGNORECASE,
 )
-AMOUNT_PREFIX_RE = re.compile(rf"[₽$€£¥]\s*(?P<a>{NUM})")
+AMOUNT_PREFIX_RE = re.compile(rf"[₽$€£¥₸₴₺₹]\s*(?P<a>{NUM})")
+THOUSAND_RUB_RE = re.compile(rf"(?P<a>{NUM})\s*т\.\s?р\.?(?![а-яё])", re.IGNORECASE)  # «5 т.р.»: тысяч рублей
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PHONE_RE = re.compile(r"(?<![\w.])(?:\+7|8)[\s\-]*\(?\d{3}\)?[\s\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
@@ -153,6 +155,7 @@ class Client:
     brief_text: str = ""  # только brief*.md (без файлов цен)
     forbidden: list = field(default_factory=list)  # фразы раздела брифа «Запретные слова и обещания»
     forbidden_unparsed: bool = False
+    extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
 
 
@@ -229,8 +232,21 @@ def jaccard(a: frozenset, b: frozenset) -> float:
 
 
 def sources_section(body: str) -> str:
-    m = re.search(r"^##\s+Источники\s*$(.*?)(?=^##\s|\Z)", body, re.S | re.M)
-    return m.group(1) if m else ""
+    """Все разделы «## Источники» (их может быть несколько), а не только первый."""
+    return "\n".join(m.group(1) for m in re.finditer(r"^##\s+Источники\s*$(.*?)(?=^##\s|\Z)", body, re.S | re.M))
+
+
+def source_parts(body: str):
+    """(строки-источники, прочий текст раздела): источник это пункт списка со ссылкой; суммы и числа разрешены только в нем,
+    остальной текст раздела читатель видит как обычный и проверяется как обычный."""
+    good, loose = [], []
+    for line in sources_section(body).splitlines():
+        st = line.strip()
+        if st.startswith(("-", "*")) and (MD_LINK_RE.search(st) or URL_RE.search(st)):
+            good.append(line)
+        elif st:
+            loose.append(line)
+    return "\n".join(good), "\n".join(loose)
 
 
 def body_without_sources(body: str) -> str:
@@ -319,6 +335,7 @@ def flat(text: str) -> str:
             break
         t = n
     t = unicodedata.normalize("NFKC", t)
+    t = re.sub("[\u0300-\u036f]", "", t)  # ударение и другие комбинируемые знаки («4990 ру́б.»)
     t = _INVISIBLE.sub("", t)
     t = _TAG_PLAIN.sub("", t)
     t = _ANGLE.sub(" ", t)
@@ -383,18 +400,26 @@ def _word_amounts(low: str) -> set:
         run = re.search(r"(?<![а-я])((?:[а-я]+[\s\-]+)+)$", tail)
         if not run:
             continue
+        before = re.findall(r"[а-я]+", run.group(1))
         words = []
-        for w in reversed(re.findall(r"[а-я]+", run.group(1))):
+        for w in reversed(before):
             if w not in _NUMW and w not in _MULTW:
                 break
             words.append(w)
-        if words and not re.search(r"\d\s*$", tail[:run.end(1) - len(run.group(1)) + run.start(1) - run.start(1)] if False else tail[:run.start(1)]):
-            out.add(words_value(list(reversed(words))))
+        if not words or re.search(r"\d\s*$", tail[:run.start(1)]):
+            continue
+        prev = before[-len(words) - 1] if len(before) > len(words) else ""
+        if prev in _NO_SUM:  # «не стоит ни одного рубля»: отрицание, а не сумма
+            continue
+        out.add(words_value(list(reversed(words))))
     return out
 
 
-PRICE_HDR = re.compile(r"цен|стоим|руб|₽|\$|€|£|price|cost|сумм|тариф|оплат|прайс|тыс|eur|usd", re.I)
-PRICE_ROW = re.compile(r"^\s*(?:цен|стоим|price|тариф|прайс)", re.I)
+_NO_SUM = {"ни", "не", "нет", "без"}
+
+
+PRICE_HDR = re.compile(r"(?<![а-яё])(?:цен|расценк|стоим|сумм|тариф|оплат|прайс|тыс)|руб|₽|\$|€|£|(?<![a-z])(?:price|cost|eur|usd)", re.I)
+PRICE_ROW = re.compile(r"^\s*(?:цен|расценк|стоим|price|тариф|прайс)", re.I)
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _CELL_NUM = re.compile(rf"(?<![\w.,])(?P<n>{NUM})(?![\d])(?!\s*%)")
 
@@ -430,12 +455,13 @@ def _table_amounts(text: str) -> set:
     return out
 
 
-_BARE_UNITS = (r"дн\w*|день|дней|час\w*|мин\w*|сек\w*|мес\w*|недел\w*|год\w*|лет|г\b|шт\w*|раз\w*|кв\w*|м2|м²|"
+_BARE_UNITS = (r"мм|см|км|кг|гр\b|л\b|квт|вт\b|град\w*|°|бар\b|атм|мпа|метр\w*|м\b|литр\w*|процент\w*|"
+               r"дн\w*|день|дней|час\w*|мин\w*|сек\w*|мес\w*|недел\w*|год\w*|лет|г\b|шт\w*|раз\w*|кв\w*|м2|м²|"
                r"страниц\w*|стат\w*|слов\w*|знак\w*|символ\w*|пункт\w*|этап\w*|шаг\w*|клиент\w*|сайт\w*|запрос\w*|"
                r"ключ\w*|пользовател\w*|человек|чел\b|позици\w*|товар\w*|услуг\w*")
 # «Цена замены: 18500», «Стоимость выезда 900», «стоит от 5000»: цена без названия валюты. Годы (2015-2040), числа до 100 и
 # количества («цена за 1000 знаков», «стоимость 3 этапов») ценой не считаются
-_PRICE_KEY = r"(?<![а-яёa-z])(?:цен[а-яё]*|стоимост[а-яё]*|стоит|стоят|стоил[а-яё]*|прайс[а-яё]*|тариф[а-яё]*|(?:за|о)?плат(?:ите|ить|ишь|ят|а|ы|у|ой|ежа?|ежи)(?![а-яё]))"
+_PRICE_KEY = r"(?<![а-яёa-z])(?:цен[а-яё]*|расценк[а-яё]*|обойд[а-яё]*|стоимост[а-яё]*|(?<!не\s)(?:стоит|стоят)|стоил[а-яё]*|прайс[а-яё]*|тариф[а-яё]*|(?:за|о)?плат(?:ите|ить|ишь|ят|а|ы|у|ой|ежа?|ежи)(?![а-яё]))"
 _GAP = r"[\s:,;()«»\"\-–—≈~]"
 BARE_PRICE_RE = re.compile(
     rf"{_PRICE_KEY}(?:{_GAP}+[а-яёa-z]+){{0,3}}{_GAP}+(?P<n>{NUM})(?:\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|тыщ[а-яё]*|млн\.?|млрд\.?|к(?![а-яё])))?"
@@ -473,6 +499,8 @@ def money_values(text: str) -> set:
                 out.add(round(to_float(m.group(g)) * mult, 2))
     for m in AMOUNT_PREFIX_RE.finditer(text):
         out.add(round(to_float(m.group("a")), 2))
+    for m in THOUSAND_RUB_RE.finditer(text):
+        out.add(round(to_float(m.group("a")) * 1000, 2))
     out |= _word_amounts(norm_text(text))
     out |= _table_amounts(text)
     for m in BARE_PRICE_RE.finditer(text):
@@ -491,91 +519,151 @@ def rub_amounts(text: str) -> set:  # прежнее имя: теперь все
 
 # обещание это конструкция «гарантируем + результат», «выведем + в топ», «рост трафика в N раз», «попадете в ответы
 # нейросетей»; одно слово («топ», «первое место») не блок, а строка проверяющему
-_RESULT = (r"(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|позици\w*|топ|трафик\w*|посещаемост\w*|рост\w*|результат\w*|"
-           r"выдач\w*|попадани\w*|нейросет\w*|продаж\w*|заявк\w*|клиент\w*|лид\w*|окупаемост\w*|конверси\w*|очеред\w*)")
-_P_HARD = r"(?:гарантиру(?:ем|ю)|гарантируется|обещаем|обещаю|обеспечим|обеспечиваем)"  # мы обещаем: блок всегда
-_P_SOFT = r"(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантированн\w+)"  # описание, предупреждение: не блок при оговорке
+_RESULT = (r"(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|позици\w*|топ|трафик\w*|посещаемост\w*|рост\w*|"
+           r"выдач\w*|попадани\w*|нейросет\w*|продаж\w*|окупаемост\w*)")
+# заявки, клиенты, лиды без числа и роста обычное слово («выезд мастера в день заявки»): обещанием считаются с числом или
+# «больше», «поток»
+_RESULT_COUNT = (r"(?:\d[\d ]*\s+(?:\w+\s+)?|(?:приток\w*|поток\w*|больше|прирост\w*|рост\w*)\s+(?:\w+\s+)?)"
+                 r"(?:заяв(?:к|ок)|клиент|лид|обращени|звонк|конверси)\w*")
+_RESULT_HARD = rf"(?:{_RESULT}|результат\w*|{_RESULT_COUNT})"
+_P_HARD = (r"(?:гарантиру(?:ем|ю)|гарантируется|обещаем|обещаю|обеспечим|обеспечиваем|обязуемся|обязуюсь|ручаемся|"
+           r"ручаюсь)")  # мы обещаем: блок всегда
+# третье лицо («компания гарантирует», «агентства, которые гарантируют») при оговорке («не верьте») не блок
+_P_SOFT = (r"(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантированн\w+|гарантиру(?:ет|ют|ете)|обещ(?:ает|ают)|"
+           r"обеспечит)")  # описание, предупреждение: не блок при оговорке
+_TOP_VERBS = (r"(?:выведем|выведу|выведет|выведут|выводим|вывожу|поднимем|поднимаем|продвинем|продвигаем|продвину|выйдете|"
+              r"выйдет|попадете|попадет|окажетесь|окажется|будете|будет|станете|получите|получит|займете|займет|достигнете)")
+_TOP_TARGET = (r"(?:(?:в|на)\s+топ\w*|(?:на\s+)?перв\w+\s+(?:мест|страниц|строчк|позици)\w*|"
+               r"перв\w+\s+в\s+(?:яндекс|google|гугл|поиск|выдач)\w*)")
 # (kind, regex, мягкое): мягкое правило молчит, если в предложении оговорка («нельзя», «миф», «не верьте»)
 PROMISE_RES = [
-    ("гарантия результата", re.compile(rf"(?<!\w){_P_HARD}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT}"), False),
-    ("гарантия результата", re.compile(rf"(?<!\w){_P_SOFT}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT}"), True),
-    ("выход в топ или на первое место", re.compile(
-        r"(?<!\w)(?:выведем|выведу|выведет|поднимем|поднимаем|выйдете|выйдет|попадете|попадет|окажетесь|окажется|будете|будет|станете|"
-        r"получите|получит|займете|займет|достигнете)"
-        r"[\s:]+(?:\w+[ \-]+){0,4}?(?:(?:в|на)\s+топ\w*|(?:на\s+)?перв\w+\s+(?:мест|страниц|строчк|позици)\w*|"
-        r"перв\w+\s+в\s+(?:яндекс|google|гугл|поиск|выдач)\w*)"), False),
+    ("гарантия результата", re.compile(rf"(?<!\w){_P_HARD}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT_HARD}"), False),
+    ("гарантия результата", re.compile(rf"(?<!\w){_P_SOFT}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT_HARD}"), True),
+    ("выход в топ или на первое место", re.compile(rf"(?<!\w){_TOP_VERBS}[\s:]+(?:\w+[ \-]+){{0,4}}?{_TOP_TARGET}"), False),
     ("гарантия после названия результата", re.compile(
-        rf"(?<!\w){_RESULT}[ \-]+(?:\w+[ \-]+){{0,2}}(?:гарантирован\w*|гарантируем\w*|гарантия)(?!\w)"), True),
+        rf"(?<!\w)(?:{_RESULT}|результат\w*)[ \-]+(?:\w+[ \-]+){{0,2}}(?:гарантирован\w*|гарантируем\w*|гарантия)(?!\w)"), True),
     ("гарантированный срок выхода в топ", re.compile(
         r"(?<!\w)за\s+\d+\s+(?:дн\w+|недел\w+|месяц\w*)\s+(?:в\s+топ\w*|на\s+перв\w+)"), False),
     ("рост трафика или заявок с числом (вам, нам или срок)", re.compile(
         r"(?<!\w)(?:рост\w*|увеличени\w+|прирост\w*)\s+(?:\w+\s+){0,2}?(?:трафик|посещаемост|заявок|продаж|клиентов)\w*\s+"
-        r"(?:в\s+(?:\w+\s+)?раз\w*|на\s+\d[\d\s,.]*\s*%|вдвое|втрое)"), True),
+        r"(?:в\s+(?:\w+\s+)?раз\w*|на\s+\d[\d\s,.]*\s*%|вдвое|втрое|[xх×]\s?\d)"
+        r"|(?<!\w)(?:трафик|посещаемост|заявк|продаж)\w*\s+(?:\w+\s+){0,2}?(?:увеличит\w+|вырастет|вырастут|возрастет|возрастут)"
+        r"\s+(?:\w+\s+)?(?:в\s+(?:\w+\s+)?раз\w*|на\s+\d[\d\s,.]*\s*%|вдвое|втрое)"), True),
     ("обещание роста трафика или заявок", re.compile(
         r"(?<!\w)(?:увеличим|удвоим|утроим|вырастим|нарастим|повысим)\s+(?:ваш\w*\s+)?(?:трафик|посещаемост|продаж|заявк|клиент|конверси)\w*"
-        r"|(?<!\w)(?:трафик|посещаемость|продажи|заявки)\s+(?:вырастет|вырастут|увеличится|увеличатся|удвоится|утроится)"), False),
+        r"|(?<!\w)(?:трафик|посещаемость|продажи|заявки)\s+(?:\w+\s+){0,2}?(?:вырастет|вырастут|увеличится|увеличатся|удвоится|"
+        r"утроится|возрастет|возрастут)"), False),
 ]
-_DISCLAIMER = re.compile(r"(?<!\w)(?:нельзя|невозможно|не\s+вправе|миф\w*|мошенник\w*|обман\w*|не\s+верьте|не\s+доверяйте|"
+_SEARCH_CTX = re.compile(r"(?<!\w)(?:яндекс\w*|google|гугл\w*|поиск\w*|выдач\w*|топ\w*|нейросет\w*|сайт\w*|статья|статью|статьи|"
+                         r"страниц\w*\s+(?:сайта|в\s+поиск)|запрос\w*|алис\w*|позици\w*|ваш\w*|компани\w*)")
+_DISCLAIMER = re.compile(r"(?<!\w)(?:нельзя|невозможно|не\s+вправе|не\s+(?:может|могут|можем|можете|должен|должны|вправе)|"
+                         r"никто|ни\s+один|ни\s+одна|ни\s+одно|миф\w*|мошенник\w*|обман\w*|не\s+верьте|не\s+доверяйте|"
                          r"остерегайтесь|избегайте|ложн\w+|подозрительн\w+|фейков\w+|нереальн\w+)")
 _NEURAL = re.compile(r"(?<!\w)(?:нейросет\w*|chatgpt|gpt|алис\w*|perplexity|gemini|deepseek|гигачат|giga\s*chat|"
                      r"искусственн\w+\s+интеллект\w*|llm)")
-_NEURAL_VERB = re.compile(
-    r"(?<!\w)(?:попадет|попадут|попадете|окажет\w+|появит\w+|(?:будет|будут)\s+(?:цитирова\w+|упомина\w+|рекомендова\w+|показыва\w+|в\s+(?:ответ|выдач)\w*)|"
-    r"порекомендует|порекомендуют|процитирует|процитируют|упомянет|упомянут|гарантиру(?:ем|ю)|гарантированно|"
+_NEURAL_HARD = re.compile(r"(?<!\w)(?:гарантиру(?:ем|ю)|гарантированно|обязуемся|обещаем|обещаю)")
+_NEURAL_EVENT = re.compile(
+    r"(?<!\w)(?:попадет|попадут|попадете|окажет\w+|появит\w+|(?:будет|будут|начнут|начнет|станут|станет)\s+"
+    r"(?:цитирова\w+|упомина\w+|рекомендова\w+|показыва\w+|совет\w+|ссыла\w+|в\s+(?:ответ|выдач)\w*)|"
+    r"порекомендует|порекомендуют|процитирует|процитируют|упомянет|упомянут|посоветует|посоветуют|"
     r"обязательно\s+(?:попад\w+|порекоменд\w+|процитир\w+|упомян\w+))")
-_NEURAL_VERB_SOFT = re.compile(r"(?<!\w)(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантирован\w*|гарантированн\w+)")
+_NEURAL_VERB_SOFT = re.compile(r"(?<!\w)(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантирован\w*|гарантируе?т|гарантирую?т|обещает|обещают)")
 _NEURAL_SUBJECT = re.compile(r"(?<!\w)(?:вы|вас|вам|ваш\w*|мы|нас|нам|наш\w*|статья|статьи|статью|сайт\w*|компани\w*|бренд\w*|страниц\w*)(?!\w)")
+# вопрос и рассказ об измерении («попадет ли», «мы измеряем, упомянет ли Алиса») не обещание; «если», «может» это условие:
+# проверяющему
+_COND_SKIP = re.compile(r"(?<!\w)(?:ли|измеря\w*|провер\w*|смотр\w*|отслежива\w*|замер\w*|узна\w*|анализиру\w*|тестиру\w*|"
+                        r"мониторинг\w*|выясня\w*|\?)|\?")
+_COND_REVIEW = re.compile(r"(?<!\w)(?:если|может|могут|можем|смож\w+|возможно|вероятно|шанс\w*|зависит|бывает)(?!\w)")
 # рост с числом это обещание, если речь о читателе или нас, срок («в первый месяц») или будущее; рассказ о чужих данных идет
 # проверяющему
 _GROWTH_SUBJECT = re.compile(r"(?<!\w)(?:вы|вас|вам|ваш\w*|мы|нас|нам|наш\w*|даст|дает|даем|получите|получит|принесет|принесем|"
-                             r"обеспечит|будет|будут|вырастет|вырастут|уже\s+в|первый\s+месяц|за\s+\d+\s+(?:дн|недел|месяц))")
+                             r"обеспечит|будет|будут|вырастет|вырастут|увеличится|уже\s+в|первый\s+месяц|за\s+\d+\s+(?:дн|недел|месяц))")
 _CLAUSE = re.compile(r"[,;:—–()]|\s-\s|(?<!\w)(?:но|а|однако|зато|хотя)(?!\w)")
-_NEG = re.compile(r"(?<!\w)(?:не(?!\s+(?:только|просто|столько))|нет|нельзя|невозможно|никто|никогда|без|ни)(?!\w)")
+_NEG = re.compile(r"(?<!\w)(?:не|нет|нельзя|невозможно|никто|никогда|без|ни)(?!\w)")
+# «без лишних слов гарантируем», «не секрет, что мы обещаем», «не только гарантируем» это не отрицание обещания
+_NOT_NEG = re.compile(r"(?<!\w)(?:без\s+(?:лишн\w+|долг\w+|обиняк\w+)\s+(?:слов\w*|разговор\w*)|"
+                      r"не\s+(?:секрет|скрою|скрываем|стесняемся|боимся|побоимся|шутка|только|просто|столько|раз)|"
+                      r"ни\s+(?:больше|меньше)\s+ни)(?!\w)")
 # одно слово или короткая фраза без глагола обещания: проверяющему
 PROMISE_WORDS = re.compile(
     r"(?<!\w)(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|(?:в\s+)?топ[е]?(?:[-\s]?\d+)?(?!\w)|гарант\w+|100\s*%|"
     r"самы[йеаяо]\w*\s+(?:лучш|дешев|быстр|надежн|выгодн)\w*|номер\s+один|№\s*1)")
 _SENT = re.compile(r"(?<=[.!?…])\s+|\n")
 _SOFT_WRAP = re.compile(r"(?<!\n)\n(?!\s*(?:\n|[-*•+|#>]|\d+[.)]\s))")  # перенос строки внутри абзаца это пробел
+MAX_SENT = 1500  # длиннее режется по пробелу: оговорка и отрицание живут в пределах предложения
+MAX_PROMISES = 200  # предел находок на текст: враждебный текст из тысяч «в топ» не растит время и отчет
 
 
-def _negated(sent: str, pos: int) -> bool:
-    """Перед обещанием в той же части предложения есть отрицание («не гарантируем», «никто не может обещать»)."""
-    start = 0
-    for m in _CLAUSE.finditer(sent):
-        if m.end() <= pos:
-            start = m.end()
-        else:
-            break
-    return bool(_NEG.search(sent[start:pos]))
+def _chunks(sent: str):
+    while len(sent) > MAX_SENT:
+        cut = sent.rfind(" ", 0, MAX_SENT)
+        cut = cut if cut > MAX_SENT // 2 else MAX_SENT
+        yield sent[:cut]
+        sent = sent[cut:].lstrip()
+    if sent:
+        yield sent
+
+
+class _Clauses:
+    """Границы частей предложения считаются один раз: отрицание ищется по границам, а не заново от начала предложения."""
+
+    def __init__(self, sent: str):
+        self.sent = sent
+        self.starts = [0] + [m.end() for m in _CLAUSE.finditer(sent)]
+
+    def negated(self, pos: int) -> bool:
+        """Перед обещанием в той же части предложения, в четырех словах от него, есть отрицание («не гарантируем»)."""
+        start = self.starts[bisect.bisect_right(self.starts, pos) - 1]
+        words = list(re.finditer(r"\S+", self.sent[max(start, pos - 60):pos]))
+        head = self.sent[max(start, pos - 60):pos][words[-4].start():] if len(words) > 4 else self.sent[max(start, pos - 60):pos]
+        head = _NOT_NEG.sub(" ", head)
+        return bool(_NEG.search(head))
 
 
 def promises(text: str):
     """Пары (вид, фрагмент) обещаний позиций, трафика и попадания в ответы нейросетей, и пары (None, фрагмент) для слов,
     которые только проверяющему."""
     t = _SOFT_WRAP.sub(" ", key_text(text))
-    for sent in (s.strip() for s in _SENT.split(t)):
-        if not sent:
-            continue
-        disclaimer = bool(_DISCLAIMER.search(sent))
-        for kind, rx, soft in PROMISE_RES:
-            if soft and disclaimer:
-                continue
-            for m in rx.finditer(sent):
-                if _negated(sent, m.start()):
+    given = 0
+    for line in (s.strip() for s in _SENT.split(t)):
+        for sent in _chunks(line):
+            cl = _Clauses(sent)
+            disclaimer = bool(_DISCLAIMER.search(sent))
+            for kind, rx, soft in PROMISE_RES:
+                if soft and disclaimer:
                     continue
-                if kind.startswith("рост трафика") and not _GROWTH_SUBJECT.search(sent):
-                    yield None, m.group(0)[:70]
-                    continue
-                yield kind, m.group(0)[:70]
-        if _NEURAL.search(sent) and _NEURAL_SUBJECT.search(sent):
-            verbs = list(_NEURAL_VERB.finditer(sent)) + ([] if disclaimer else list(_NEURAL_VERB_SOFT.finditer(sent)))
-            for m in verbs:
-                if not _negated(sent, m.start()):
+                for m in rx.finditer(sent):
+                    if cl.negated(m.start()):
+                        continue
+                    if kind.startswith("выход в топ") and "топ" not in m.group(0) and not _SEARCH_CTX.search(sent):
+                        continue  # «безопасность будет на первом месте»: не про поиск
+                    if kind.startswith("рост трафика") and not _GROWTH_SUBJECT.search(sent):
+                        given += 1
+                        yield None, m.group(0)[:70]
+                    else:
+                        given += 1
+                        yield kind, m.group(0)[:70]
+                    if given >= MAX_PROMISES:
+                        return
+            if _NEURAL.search(sent) and _NEURAL_SUBJECT.search(sent):
+                hard = [m for m in _NEURAL_HARD.finditer(sent) if not cl.negated(m.start())]
+                event = [] if _COND_SKIP.search(sent) or disclaimer else [m for m in _NEURAL_EVENT.finditer(sent)
+                                                                         if not cl.negated(m.start())]
+                soft = [] if disclaimer else [m for m in _NEURAL_VERB_SOFT.finditer(sent) if not cl.negated(m.start())]
+                if hard or soft or (event and not _COND_REVIEW.search(sent)):
+                    given += 1
                     yield "обещание попадания в ответы нейросетей", sent[:70]
-        for m in PROMISE_WORDS.finditer(sent):
-            if not _negated(sent, m.start()):
-                yield None, m.group(0)[:70]
+                elif event:
+                    given += 1
+                    yield None, sent[:70]
+            for m in PROMISE_WORDS.finditer(sent):
+                if given >= MAX_PROMISES:
+                    return
+                if not cl.negated(m.start()):
+                    given += 1
+                    yield None, m.group(0)[:70]
+            if given >= MAX_PROMISES:
+                return
 
 
 # --- запретные слова брифа
@@ -583,8 +671,11 @@ def promises(text: str):
 _BAN_SECTION = re.compile(r"(?ms)^##[ \t]+Запретные слова и обещания[ \t]*$(.*?)(?=^##[ \t]|\Z)")
 _QUOTED = re.compile(r"[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
 _NOT_LIST = re.compile(
-    r"(?i)(?:не\s+(?:обещать|писать|использовать|употреблять|говорить|упоминать|называть)|запрещено|нельзя(?:\s+(?:писать|"
-    r"использовать|обещать|упоминать))?)\s*:?\s+([^.\n«»\"“”]{3,120})")
+    r"(?i)(?:не\s+(?:обещать|писать|использовать|употреблять|говорить|упоминать|называть|пишите|обещайте|используйте|"
+    r"употребляйте|говорите|упоминайте|называйте|следует\s+писать|надо\s+писать|стоит\s+писать)|запрещено|нельзя(?:\s+(?:писать|"
+    r"использовать|обещать|упоминать))?|избегать|избегайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
+_GENERIC_HEAD = re.compile(r"(?i)^(?:(?:слов|фраз|выражени|термин|формулировк|обещани|обороты?)\w*\s+)+")
+_GENERIC_ONLY = re.compile(r"(?i)^(?:слов|фраз|выражени|термин|формулировк|обещани|оборот)\w*$")
 
 
 def banned_phrases(brief_text: str):
@@ -599,7 +690,11 @@ def banned_phrases(brief_text: str):
         present = True
         phrases += [m.group(1).strip() for m in _QUOTED.finditer(body)]
         for m in _NOT_LIST.finditer(body):
-            phrases += [p.strip() for p in re.split(r",|;|\bи\b", m.group(1)) if len(p.strip()) >= 3]
+            for part in re.split(r",|;|\bи\b|\bи не\b|\bили\b", m.group(1)):
+                part = _GENERIC_HEAD.sub("", part.strip())  # «слово «лучший»»: родовое слово не запретная фраза
+                part = re.sub(r"(?i)^не\s+", "", part)
+                if len(part) >= 3 and not _GENERIC_ONLY.match(part):
+                    phrases.append(part)
         for line in body.splitlines():
             item = re.sub(r"^\s*(?:[-*•+–]|\d+[.)])\s+", "", line)
             if item != line and len(item.split()) <= 5 and not re.match(r"(?i)не\s", item) and not _QUOTED.search(item):
@@ -610,19 +705,28 @@ def banned_phrases(brief_text: str):
 
 # --- выдуманное: отзывы, кейсы, цитаты, «наши клиенты»
 
-_VERB_SAY = (r"(?:пишет|пишут|писал\w*|говорит|говорят|говорил\w*|отмечает|отметил\w*|рассказывает|рассказал\w*|делится|"
+_FIRST_NAMES = ("Александр Алексей Андрей Антон Артем Борис Вадим Валентин Валерий Василий Виктор Виталий Владимир Владислав "
+                "Вячеслав Геннадий Георгий Глеб Григорий Даниил Денис Дмитрий Евгений Егор Иван Игорь Илья Кирилл Константин "
+                "Леонид Максим Матвей Михаил Никита Николай Олег Павел Петр Роман Руслан Сергей Станислав Степан Тимофей Тимур "
+                "Федор Юрий Ярослав Анастаси Анн Алин Ален Валентин Валери Вер Виктори Галин Дарь Евгени Екатерин Елен "
+                "Елизавет Ирин Ксени Лариса Лидия Любов Людмил Маргарит Мария Марин Наталь Наталия Надежд Нин Оксан Ольг Полин "
+                "Светлан Софи Татьян Улья Юли Яна").split()
+_NAME = r"(?:" + "|".join(_FIRST_NAMES) + r")[а-яё]{0,3}(?![а-яё])"
+_VERB_SAY = (r"(?<!\w)(?:пишет|пишут|писал\w*|говорит|говорят|говорил\w*|отмечает|отметил\w*|рассказывает|рассказал\w*|делится|"
              r"поделил\w*|считает|уверен\w*|сообщает|признал\w*|заявил\w*|добавляет|подчеркива\w+|советует|объясняет)")
-_Q = r"[«\"“„]([^«»\"“”„\n]{8,300})[»\"”“]"
+_Q = r"[«\"“„‘]([^«»\"“”„‘’\n]{8,300})[»\"”“’]"
 INVENTED = [
-    ("цитата с автором", re.compile(rf"{_Q}\s*[,—–-]?\s*(?:[\w\s]{{0,30}}?){_VERB_SAY}")),
+    ("цитата с автором", re.compile(rf"{_Q}[ \t]*(?:,[ \t]*[—–-]?|[—–-])[ \t]*(?:[\w \t]{{0,30}}?){_VERB_SAY}")),
+    ("цитата с подписью", re.compile(rf"{_Q}[ \t]*,?[ \t]*[—–-][ \t]*[А-ЯЁ][а-яё]+(?:[ \t]+[А-ЯЁ][а-яё]+)?[ \t]*,[ \t]*[А-ЯЁ0-9]")),
     ("цитата с автором", re.compile(rf"{_VERB_SAY}\s*[^.!?\n«»\"“”]{{0,60}}[:,—–-]\s*{_Q}")),
     ("слова клиента или эксперта", re.compile(
-        r"(?i)(?:по\s+словам|по\s+мнению|как\s+(?:рассказал|рассказывает|говорит|отмечает|считает))\s+"
-        r"(?:нашего\s+|нашей\s+|одного\s+из\s+)?(?:клиент\w*|заказчик\w*|покупател\w*|пациент\w*)")),
-    ("клиент с именем", re.compile(
-        r"(?i:клиент|клиентк|заказчик|пациент|покупател)\w*\s+[А-ЯЁ][а-яё]{2,}(?!\w)")),
+        r"(?i)(?:по[ \t]+словам|по[ \t]+мнению|как[ \t]+(?:рассказал|рассказывает|говорит|отмечает|считает))[ \t]+"
+        r"(?:нашего[ \t]+|нашей[ \t]+|одного[ \t]+из[ \t]+)?(?:клиент\w*|заказчик\w*|покупател\w*|пациент\w*)")),
+    ("клиент с именем", re.compile(rf"(?i:клиент|клиентк|заказчик|пациент|покупател)\w*[ \t]+{_NAME}")),
+    ("один из клиентов", re.compile(
+        r"(?i)(?<!\w)(?:один|одна|одному|одного|одной)[ \t]+из[ \t]+(?:наших[ \t]+)?(?:клиент|заказчик|покупател|пациент)\w*")),
     ("наши клиенты", re.compile(
-        r"(?i)(?:наш(?:а|ей|у|и|их|им|ими|его|ему)?|один\s+из\s+наших|одна\s+из\s+наших)\s+"
+        r"(?i)(?:наш(?:а|ей|у|и|их|им|ими|его|ему)?|один[ \t]+из[ \t]+наших|одна[ \t]+из[ \t]+наших)[ \t]+"
         r"(?:клиент\w*|заказчик\w*|покупател\w*|пациент\w*|кейс\w*)")),
 ]
 CLAIM_REVIEW = [
@@ -648,11 +752,16 @@ def invented(text: str, brief_stems: str):
                 yield kind, m.group(0)[:70]
 
 
+_BLOCKQUOTE = re.compile(r"(?m)^[ \t]*>[ \t]*(\S[^\n]{30,})")
+
+
 def claim_reviews(text: str):
     t = flat(text)
     for kind, rx in CLAIM_REVIEW:
         for m in rx.finditer(t):
             yield kind, m.group(0)[:70]
+    for m in _BLOCKQUOTE.finditer(html.unescape(text)):  # цитата блоком без источника: flat() прячет «>», ищем в исходном
+        yield "цитата блоком", m.group(1)[:70]
 
 
 # --- ymyl: тема из плана и брифа, а не из карточки автора
@@ -706,6 +815,8 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
             c.brief_files.append(p)
             if p.name.startswith("brief"):
                 c.brief_text += "\n" + text
+                if p.name != "brief-public.md":
+                    c.extra_briefs.append(p)
             else:
                 c.prices_files.append(p)
     c.forbidden, c.forbidden_unparsed = banned_phrases(c.brief_text)
@@ -950,10 +1061,11 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
 
     # 2. цены
     src = sources_section(body)
-    allowed = c.__dict__.setdefault("_brief_money", money_values(c.brief)) | money_values(src)
-    visible = "\n".join([title, meta.get("description", ""), body_without_sources(body)])
+    src_good, src_loose = source_parts(body)
+    allowed = c.__dict__.setdefault("_brief_money", money_values(c.brief)) | money_values(src_good)
+    visible = "\n".join([title, meta.get("description", ""), body_without_sources(body), src_loose])
     for val in sorted(money_values(visible) - allowed):
-        err("price", f"сумма {val:g} (в любой валюте, цифрами или словами) не найдена в брифе, файле цен и строках «Источников»")
+        err("price", f"сумма {val:g} (в любой валюте, цифрами или словами) не найдена в разделе «Цены» брифа и в строках «Источников»")
     check_claims(doc, c, visible, err, review)
 
     # 3. конфликт запроса
@@ -1017,8 +1129,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("pii", f"в тексте или front matter найдены персональные данные ({name})")
 
     # список проверяющему
-    known_nums = numbers_in(c.brief) | numbers_in(src)
-    for n in sorted(numbers_in("\n".join([title, meta.get("description", ""), body_without_sources(body)])) - known_nums):
+    known_nums = numbers_in(c.brief) | numbers_in(src_good)
+    for n in sorted(numbers_in("\n".join([title, meta.get("description", ""), body_without_sources(body), src_loose])) - known_nums):
         review("number", f"число {n} не найдено в брифе и «Источниках»: «из брифа», «есть источник» или «удалить»")
     for phrase in LINK_PHRASES:
         for m in re.finditer(phrase, norm_text(body)):
@@ -1035,9 +1147,9 @@ def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
     иначе файл проходит CI, а доставка краснеет каждый час (A9-06)."""
     meta = doc.meta
     d = meta.get("date", "")
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) or not _valid_date(*d.split("-")):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", d) or not _valid_date(*d.split("-")):
         err("date", f"date «{d}»: нужна существующая дата ГГГГ-ММ-ДД (сервер такой файл не импортирует)")
-    elif added and dt.date.fromisoformat(d) < today:
+    elif added and dt.date.fromisoformat(d) < today:  # d проверена выше: ASCII-цифры, существующая дата
         err("date-past", f"date {d} раньше сегодняшней: новая статья выйдет сразу после согласования; дата не раньше "
                          "чем через 7 дней по плану (CONTENT-GENERATION.md)")
     if meta.get("status", "") not in STATUSES:
@@ -1353,8 +1465,10 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         for v in c.variants:
             if v.rel in targets_v:
                 check_variant(v, c, cfg, findings)
+        check_duplicate_slugs(c, targets_a, findings)
         check_missing_variants(c, targets_a, findings)
         check_prices_files(c, changed, repo, findings)
+        check_extra_briefs(c, changed, repo, findings)
         inputs = changed_inputs(cdir, content, changed, repo) if changed is not None else []
         if inputs:
             findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",
@@ -1362,6 +1476,19 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
                                     "перепроверены все статьи и варианты клиента, а не только измененные"))
             recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
     return findings
+
+
+def check_duplicate_slugs(c: Client, targets_a: set, out: list):
+    """Одинаковый slug у двух файлов клиента: сервер отвергает оба (importer._duplicate_slugs), CI это пропускал."""
+    seen: dict = {}
+    for a in c.articles:
+        seen.setdefault(article_slug(a), []).append(a.rel)
+    for slug, rels in seen.items():
+        if len(rels) > 1:
+            for rel in rels:
+                if rel in targets_a:
+                    out.append(Finding("error", rel, "slug-dup", f"slug «{slug[:40]}» есть у нескольких файлов клиента "
+                                       f"({', '.join(sorted(rels))[:200]}): сервер отвергает все файлы с повтором, slug менять в одном"))
 
 
 def check_prices_files(c: Client, changed: set | None, repo: Path | None, out: list):
@@ -1377,6 +1504,20 @@ def check_prices_files(c: Client, changed: set | None, repo: Path | None, out: l
             out.append(Finding("error", rel, "prices-file", "файл цен добавлять и менять нельзя: цены только в разделе «Цены» "
                                "облачного брифа клиента (кабинет, выгрузка с просмотром владельца); файл, положенный руками, "
                                "минует проверку ПДн и журнал выгрузки (решение 87)"))
+
+
+def check_extra_briefs(c: Client, changed: set | None, repo: Path | None, out: list):
+    """Облачный бриф это только `brief-public.md` (его выгружает кабинет с проверкой ПДн, просмотром владельца и журналом).
+    Другой `brief*.md` положен руками: его «Цены» стали бы разрешенными, а «Запретные слова» исчезли бы из проверки.
+    Новый или измененный блокируется; старый при полной проверке идет проверяющему (Issue #632, A9-12)."""
+    for p in c.extra_briefs:
+        rel = rel_path(p, repo)
+        if changed is None:
+            out.append(Finding("review", rel, "brief-file", "в каталоге клиента лишний brief*.md: брифом считается только "
+                               "brief-public.md из выгрузки кабинета; перенести данные в бриф и удалить файл"))
+        elif rel in changed:
+            out.append(Finding("error", rel, "brief-file", "брифом считается только brief-public.md (выгрузка кабинета с проверкой "
+                               "ПДн и журналом); другой brief*.md, положенный руками, давал бы обход цен и запретных слов"))
 
 
 def report(findings: list) -> str:
@@ -1400,6 +1541,8 @@ def main(argv=None) -> int:
     ap.add_argument("--content", help="каталог content/ (по умолчанию <repo>/content)")
     ap.add_argument("--config", help="пороги и словари (по умолчанию <content>/quality.toml)")
     ap.add_argument("--base", help="git-ссылка: проверять только файлы content/, измененные относительно нее")
+    ap.add_argument("--no-date-past", action="store_true",
+                    help="не блокировать дату в прошлом у новых статей (доставка и проверка после слияния: статья уже согласована)")
     ap.add_argument("--today", help="ГГГГ-ММ-ДД (для тестов); по умолчанию сегодня по Москве")
     args = ap.parse_args(argv)
     today = dt.date.fromisoformat(args.today) if args.today else None
@@ -1410,10 +1553,12 @@ def main(argv=None) -> int:
         return 2
     cfg = load_config(Path(args.config)) if args.config else None
     changed = changed_files(args.base, repo) if args.base else None
-    # дата в прошлом у новой статьи это ошибка PR; при доставке и проверке после слияния (push, расписание) такая статья
-    # уже согласована и влита, ее дата не повод остановить доставку
+    # дата в прошлом у новой статьи это ошибка PR (в том числе PR генерации, который проверку запускает через
+    # workflow_dispatch); при доставке (флаг --no-date-past) и после слияния (push, расписание) такая статья уже согласована
+    # и влита, ее дата не повод остановить доставку
     event = os.environ.get("GITHUB_EVENT_NAME")
-    added = added_files(args.base, repo) if args.base and event in (None, "", "pull_request", "pull_request_target") else None
+    off = args.no_date_past or event in ("push", "schedule")
+    added = added_files(args.base, repo) if args.base and not off else None
     findings = run(content, changed, today, cfg, repo, added)
     text = report(findings)
     print(text)

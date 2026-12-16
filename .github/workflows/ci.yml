@@ -75,7 +75,9 @@ jobs:
         part: [1, 2]
     services:
       postgres:
-        image: postgres:18
+        # Зеркало Docker Hub: скачивания не считаются в лимит Docker Hub (тот же официальный образ, тот же дайджест, что у postgres:18 на Docker Hub).
+        # docker.io отвечал 429 Too Many Requests (16.12.2026, запуск 49895023911) и красил backend у всех PR.
+        image: mirror.gcr.io/library/postgres:18
         env:
           POSTGRES_USER: echo
           POSTGRES_PASSWORD: echo_ci_test_only

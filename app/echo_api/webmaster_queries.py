@@ -20,13 +20,14 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from echo_api import connections as conns
 from echo_api import pii
 from echo_api import site_health as sh
 from echo_api import strategy as st
-from echo_api.models import Connection, Site, Strategy, WmQuery, now
+from echo_api.models import Connection, Site, Strategy, WeeklySignal, WmQuery, now
 
 MAX_ROWS = 500
 MAX_QUERY = 200  # как запрос темы в наборе (strategy.LIMITS)
@@ -246,8 +247,17 @@ def erase(db: Session, client_id) -> None:
     """Стереть запросы Вебмастера клиента: снимок и их следы в сохраненных версиях стратегии (показы, клики, позиция в
     карточке и причинах). Вызывается при отключении Яндекса и смене аккаунта Яндекса (connections). Версии стратегии
     иначе не меняются: это единственное исключение из «после записи меняется только согласование» (приемка PR 699,
-    С1). Не фиксирует транзакцию."""
+    С1). Не фиксирует транзакцию.
+    Сначала блокировка сборки недельного отчета клиента (как у connections.erase_google_data): сборка читает снимок
+    запросов в своей транзакции и без этого записала бы находки по запросам уже после стирания (Issue #720)."""
+    db.execute(select(func.pg_advisory_xact_lock(conns.REPORT_LOCK_NS, conns.report_lock_key(client_id))))
     db.execute(delete(WmQuery).where(WmQuery.client_id == client_id))
+    # находки недельных сигналов по запросам Яндекса (Issue #720): HMAC-ключи запросов, текста в них нет, но и ключей
+    # после отключения Яндекса не остается
+    db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.system == "yandex",
+                                          WeeklySignal.subject_kind == "query"))
+    from echo_api import weekly_signals as wsig  # здесь, а не наверху: weekly_signals читает этот модуль
+    wsig.forget_queries(db, client_id)
     for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
         cleaned = _scrub(row.result) if isinstance(row.result, dict) else None
         if cleaned is not None:

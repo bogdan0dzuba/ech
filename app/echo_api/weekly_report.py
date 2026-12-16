@@ -43,6 +43,7 @@ from echo_api import metric_days as md
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
 from echo_api import traffic_sources as ts
+from echo_api import weekly_signals as wsig
 from echo_api.models import (
     AiBotCollector,
     AiBotVisit,
@@ -57,6 +58,7 @@ from echo_api.models import (
     SiteMetricHistory,
     SiteTrafficDay,
     WeeklyReportPart,
+    WeeklySignal,
     YandexQaDay,
     now,
 )
@@ -304,6 +306,13 @@ class Ctx:
         self.g_no_numbers = []
         self.g_errors = []  # части Google (`*_google`), не собравшиеся по нашей ошибке
         self._summaries = {}
+        self.signal_rows = []  # строки weekly_signal этой недели (echo_api.weekly_signals.build)
+        self.signal_failed = []
+        self.scope = "general"  # проход правил сигналов: general (Яндекс, сайт) или google
+
+    def summary(self, key: str) -> dict:
+        """Числа источника за неделю и прошлую неделю (общие для частей summary, notes и сигналов)."""
+        return _source_summary(self, key)
 
     def gate(self, key: str):
         return sh.gate(key, self.site, self.conn, self.gconn if key in GOOGLE_SOURCES else None)
@@ -714,6 +723,8 @@ def build_parts(ctx: Ctx) -> dict:
             log.error("недельный отчет: часть %s не собрана (%s)", name, type(e).__name__)
             (ctx.g_errors if name.endswith("_google") else ctx.errors).append(name)
             parts[name] = {"status": "no_data", "body": {"reason": "internal"}}
+    # сигналы читают числа недели из ctx; сбой модуля не отменяет части (echo_api.weekly_signals.build не бросает)
+    parts.update(wsig.build(ctx))
     # header и header_google собираются последними: их код зависит от неполных источников и сбоев частей
     parts["header"]["body"]["code"] = _code_of(ctx)
     parts["header"]["body"]["failed_parts"] = sorted(ctx.errors)
@@ -742,6 +753,8 @@ def _cleanup(db: Session, client_id, today: date) -> None:
     db.execute(delete(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id,
         WeeklyReportPart.week_start < today - timedelta(days=sh.HISTORY_DAYS)))
+    db.execute(delete(WeeklySignal).where(
+        WeeklySignal.client_id == client_id, WeeklySignal.week_start < today - timedelta(days=sh.HISTORY_DAYS)))
 
 
 def _locked(db: Session, client_id) -> bool:
@@ -796,6 +809,8 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
             if replace:
                 db.execute(delete(WeeklyReportPart).where(WeeklyReportPart.client_id == client_id,
                                                           WeeklyReportPart.week_start == week))
+                db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id,
+                                                      WeeklySignal.week_start == week))
             made = db.execute(insert(WeeklyReportPart).values(_rows(ctx, {"header": parts["header"]}))
                               .on_conflict_do_nothing().returning(WeeklyReportPart.part)).first()
             if made is None:  # параллельная сборка успела раньше
@@ -804,6 +819,8 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
             rest = {k: v for k, v in parts.items() if k != "header"}
             rest_rows = _rows(ctx, rest)
             db.execute(insert(WeeklyReportPart).values(rest_rows))
+            if ctx.signal_rows:
+                db.execute(insert(WeeklySignal).values(ctx.signal_rows))
             if not replace and not late:
                 # «данные на» в тексте: последний день данных общих частей (без Google), а не день сборки
                 as_of = next((r["data_as_of"] for r in rest_rows if not r["google"]), None)
@@ -976,28 +993,34 @@ def status_of(db: Session, client_id, today: date | None = None) -> dict:
 
 # ---------- чтение для API ----------
 
-def list_weeks(db: Session, client_id, limit: int = 26, today: date | None = None) -> dict:
+def list_weeks(db: Session, client_id, limit: int = 26, today: date | None = None, hide_google: bool = False) -> dict:
+    """Недели проекта. signals_new: число новых находок для клиента (у недели без сигналов None); в режиме «поддержка»
+    находки Google в счет не входят (решение 110)."""
     today = today or _today()
     rows = db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.part == "header")
         .order_by(WeeklyReportPart.week_start.desc()).limit(limit)).all()
     pending = status_of(db, client_id, today)
+    new = wsig.new_counts(db, client_id, [r.week_start for r in rows], hide_google)
     return {"weeks": [{"week_start": r.week_start.isoformat(), "week_end": (r.week_start + timedelta(days=6)).isoformat(),
                        "status": r.status, "late": r.late, "built_at": _iso(r.built_at), "data_as_of": _iso(r.data_as_of),
-                       "code": (r.body or {}).get("code"), "signals_new": None} for r in rows],
+                       "code": (r.body or {}).get("code"), "signals_new": new.get(r.week_start)} for r in rows],
             "pending": {"week_start": pending["week"], "state": pending["report"], "reason": pending["reason"]}
             if pending["report"] in ("waiting", "error") else None,
-            "signals": {"status": "not_available", "reason": "signals_not_built_yet"}}
+            "signals": {"rules_version": wsig.RULES_VERSION}}
 
 
-def week_view(db: Session, client_id, week: date, hide_google: bool = False) -> dict | None:
-    """Отчет недели целиком или None, если его нет. hide_google: режим «поддержка», части Google без чисел (110)."""
+def week_view(db: Session, client_id, week: date, hide_google: bool = False, team: bool = False) -> dict | None:
+    """Отчет недели целиком или None, если его нет. hide_google: режим «поддержка», части Google без чисел (110). team:
+    админка и режим «поддержка», видны и находки сигналов для команды."""
     rows = db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week)).all()
     if not rows:
         return None
     parts = {}
     for r in sorted(rows, key=lambda r: r.part):
+        if r.part in wsig.VIEW_PARTS:  # статусы правил отдает signals (командные правила клиенту не показываются)
+            continue
         if r.google and hide_google:
             parts[r.part] = {"status": "no_data", "reason": "support_hidden", "body": None}
         else:
@@ -1006,7 +1029,7 @@ def week_view(db: Session, client_id, week: date, hide_google: bool = False) -> 
     return {"week_start": week.isoformat(), "week_end": (week + timedelta(days=6)).isoformat(), "status": head.status,
             "late": head.late, "built_at": _iso(head.built_at), "data_as_of": _iso(head.data_as_of),
             "rules_version": head.rules_version, "parts": parts,
-            "signals": {"status": "not_available", "reason": "signals_not_built_yet", "items": []}}
+            "signals": wsig.view(db, client_id, week, team=team, hide_google=hide_google)}
 
 
 # ---------- команда ----------

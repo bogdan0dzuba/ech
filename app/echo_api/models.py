@@ -2062,6 +2062,53 @@ class WeeklyReportPart(Base):
     late: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+class WeeklySignal(Base):
+    """Сигнал недельного отчета (Issue #720, B5.9, docs/WEEKLY-REPORT.md, разделы 5 и 6, решение 786,
+    миграция 0071): находка правила за неделю. Ключ: клиент, неделя (понедельник по Москве), правило, система, место
+    (1-10 по очкам).
+    Основание находки это numbers (числа, по которым правило сработало); refs называют исходные строки на дату данных
+    отчета и после замены этих строк не воспроизводятся.
+
+    Правила стирания: google = true у всех находок системы google (числа Search Console и GA4): их стирает
+    connections.erase_google_data одним условием, поддержка видит у них только число по правилу (решение 110). У находки
+    на данных Google audience всегда client (CHECK). subject_kind query: текст запроса не хранится никогда (решение
+    153): subject это первые 16 байт HMAC-SHA256 ключа запроса (query_norm.key) с ключом платформы и client_id; такие
+    находки Яндекса стирает webmaster_queries.erase. audience team видят только админка и режим «поддержка».
+    Строки после сборки не обновляются; пересборка заменяет их вместе с частями недели. Срок хранения
+    site_health.HISTORY_DAYS."""
+
+    __tablename__ = "weekly_signal"
+    __table_args__ = (
+        CheckConstraint("EXTRACT(ISODOW FROM week_start) = 1", name="ck_weekly_signal_monday"),
+        CheckConstraint("rule ~ '^[a-z][a-z_]{0,31}$'", name="ck_weekly_signal_rule"),
+        CheckConstraint("system IN ('yandex', 'google', 'site')", name="ck_weekly_signal_system"),
+        CheckConstraint("audience IN ('client', 'team')", name="ck_weekly_signal_audience"),
+        CheckConstraint("subject_kind IN ('page', 'article', 'query', 'source', 'site')", name="ck_weekly_signal_kind"),
+        CheckConstraint("google = (system = 'google')", name="ck_weekly_signal_google"),
+        CheckConstraint("NOT google OR audience = 'client'", name="ck_weekly_signal_google_audience"),
+        CheckConstraint("place BETWEEN 1 AND 10", name="ck_weekly_signal_place"),
+        CheckConstraint("rules_version >= 1", name="ck_weekly_signal_version"),
+        CheckConstraint("subject <> ''", name="ck_weekly_signal_subject"),
+        # находки по запросам Яндекса стирает webmaster_queries.erase одним условием
+        Index("ix_weekly_signal_query", "client_id", postgresql_where=text("subject_kind = 'query'")),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    rule: Mapped[str] = mapped_column(String(32), primary_key=True)
+    system: Mapped[str] = mapped_column(String(8), primary_key=True)
+    place: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    google: Mapped[bool] = mapped_column(Boolean)
+    audience: Mapped[str] = mapped_column(String(8))
+    subject_kind: Mapped[str] = mapped_column(String(8))
+    subject: Mapped[str] = mapped_column(String(64))
+    numbers: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    refs: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    score: Mapped[float] = mapped_column(Float)
+    is_new: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    rules_version: Mapped[int] = mapped_column(SmallInteger)
+    built_at: Mapped[datetime] = _ts()
+
+
 class IndexGate(Base):
     """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
 

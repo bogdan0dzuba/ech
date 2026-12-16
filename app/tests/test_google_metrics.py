@@ -930,9 +930,10 @@ def test_migration_0052_lists_match_models_and_database_accepts_genai(genv, web,
     assert "'google_genai'" in mod.NEW and "'google_genai'" not in mod.OLD
     assert mod.OLD in mod.NEW.replace(", 'google_genai'", "")  # прежний список только расширен
     cid = world(web, db, ggw)
+    moment = now()  # одно время на попытку и получение: два вызова now() расходятся на микросекунды
     sh.record(db, cid, "google_genai", "sc-domain:example.ru", {"impressions": 1, "clicks": 0, "ctr": 0.0},
-              period_from=now() - timedelta(days=30), period_to=now() - timedelta(days=3), fetched_at=now(),
-              attempted_at=now())
+              period_from=moment - timedelta(days=30), period_to=moment - timedelta(days=3), fetched_at=moment,
+              attempted_at=moment)
     db.commit()
     assert row(db, cid, "google_genai") is not None
 

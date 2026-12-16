@@ -1,0 +1,209 @@
+import type { ChartSeries } from "../ui/LineChart";
+import type { HealthStatus, MetricChange, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
+import { reasonByCode, reasonText } from "./siteHealth";
+
+/** Чистые функции экрана «Аналитика» (B14.13): форматы, причины, сборка рядов графика. Нет данных = «нет данных», не ноль. */
+
+export const NO_DATA = "нет данных";
+export type System = "all" | "yandex" | "google";
+export type ChartMetric = "clicks" | "impressions" | "visits";
+
+export const PERIOD_LABEL: Record<MetricPeriod, string> = { "28": "28 дней", "90": "90 дней", start: "С начала работы" };
+export const SYSTEM_LABEL: Record<System, string> = { all: "Все системы", yandex: "Яндекс", google: "Google" };
+export const CHART_METRIC_LABEL: Record<ChartMetric, string> = { clicks: "Переходы", impressions: "Показы", visits: "Посещения" };
+
+export type MetricKind = "int" | "dec" | "pct";
+export interface TileMetric {
+  key: string;
+  label: string;
+  kind: MetricKind;
+  /** Позиция: чем меньше число, тем выше; изменение не окрашиваем. */
+  lowerIsBetter?: boolean;
+}
+export interface TileSource {
+  source: "search" | "google_search" | "goals" | "google_traffic";
+  system: Exclude<System, "all">;
+  title: string;
+  origin: string;
+  metrics: TileMetric[];
+}
+
+/** Плитки Обзора: Яндекс и Google отдельно, в одно число не складываются. Метрика относится к блоку Яндекса. */
+export const TILE_SOURCES: TileSource[] = [
+  {
+    source: "search", system: "yandex", title: "Поиск Яндекса", origin: "Яндекс Вебмастер",
+    metrics: [
+      { key: "impressions", label: "Показы", kind: "int" },
+      { key: "clicks", label: "Клики", kind: "int" },
+      { key: "avg_position", label: "Средняя позиция", kind: "dec", lowerIsBetter: true },
+    ],
+  },
+  {
+    source: "goals", system: "yandex", title: "Визиты и заявки", origin: "Яндекс Метрика",
+    metrics: [
+      { key: "visits_no_robots", label: "Визиты без роботов", kind: "int" },
+      { key: "visits", label: "Все визиты", kind: "int" },
+      { key: "leads", label: "Заявки", kind: "int" },
+    ],
+  },
+  {
+    source: "google_search", system: "google", title: "Поиск Google", origin: "Google Search Console",
+    metrics: [
+      { key: "impressions", label: "Показы", kind: "int" },
+      { key: "clicks", label: "Клики", kind: "int" },
+      { key: "ctr", label: "CTR", kind: "pct" },
+      { key: "avg_position", label: "Средняя позиция", kind: "dec", lowerIsBetter: true },
+    ],
+  },
+  {
+    source: "google_traffic", system: "google", title: "Визиты по данным Google Analytics 4", origin: "Google Analytics 4",
+    metrics: [{ key: "sessions", label: "Сеансы", kind: "int" }],
+  },
+];
+
+export const tilesFor = (system: System): TileSource[] => TILE_SOURCES.filter((t) => system === "all" || t.system === system);
+
+const nf = (n: number, digits = 0) => n.toLocaleString("ru-RU", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+/** Значение плитки. null и неизвестное = «нет данных», ноль остается нулем. */
+export function fmtValue(v: number | null | undefined, kind: MetricKind = "int"): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return NO_DATA;
+  if (kind === "pct") return `${nf(v, 2)} %`;
+  if (kind === "dec") return nf(v, v % 1 === 0 ? 0 : Math.abs(v) < 100 ? 1 : 0);
+  return nf(Math.round(v));
+}
+
+const signed = (n: number, digits: number) => `${n > 0 ? "+" : n < 0 ? "-" : ""}${nf(Math.abs(n), digits)}`;
+
+/** Изменение к прошлому периоду: «+12,3 % (+345)», у позиции и CTR только разница. Нет сравнения = «нет данных». */
+export function fmtChange(c: MetricChange | null | undefined, kind: MetricKind = "int"): string {
+  if (!c || (c.delta === null && c.pct === null)) return NO_DATA;
+  if (kind !== "int") return c.delta === null ? NO_DATA : `${signed(c.delta, 2)}${kind === "pct" ? " п. п." : ""}`;
+  if (c.pct !== null && c.delta !== null) return `${signed(c.pct, 1)} % (${signed(c.delta, 0)})`;
+  if (c.pct !== null) return `${signed(c.pct, 1)} %`;
+  // прошлое число было нулем: процент не определен, показываем только разницу (без процента)
+  return c.delta === null ? NO_DATA : `${signed(c.delta, 0)} (без процента)`;
+}
+
+/** Значение для окна: у окна нет ключа или окна нет = null. */
+export const windowValue = (w: MetricWindow | null | undefined, key: string): number | null => w?.values?.[key] ?? null;
+
+export const periodRange = (w: Pick<MetricWindow, "from" | "to">, fmtDate: (iso: string) => string): string => `${fmtDate(w.from)} - ${fmtDate(w.to)}`;
+
+/** Подпись под плитками: дни без точки и дни «проверено, чисел нет». Пусто, если все дни на месте. */
+export function gapsText(w: MetricWindow | null | undefined): string | null {
+  if (!w) return null;
+  const parts: string[] = [];
+  if (w.days_missing) parts.push(`${w.days_missing} дн. не собраны`);
+  if (w.days_empty) parts.push(`за ${w.days_empty} дн. сервис чисел не прислал`);
+  return parts.length ? `Дни без данных: ${parts.join(", ")}. Числа с такими днями показаны как «${NO_DATA}», а не нулем.` : null;
+}
+
+/** Подпись сравнения: для «с начала» это средний месяц к месяцу до начала работы, без контрольной группы. */
+export function compareCaption(p: Pick<MetricPeriods, "period" | "no_control" | "previous">): string {
+  if (p.period === "start") return "в среднем за месяц, к месяцу до начала работы, без контрольного сравнения";
+  return p.no_control ? "к прошлому периоду, без контрольного сравнения" : "к прошлому периоду той же длины";
+}
+
+/** Причина закрытого источника словами (статус не ok). */
+export function blockedText(status: HealthStatus, reason: string | null, key: string): string {
+  return reasonText({ status, reason, key }) ?? reasonByCode(reason, key) ?? "Данных пока нет.";
+}
+
+export interface SourceNote {
+  /** Что показать вместо чисел; null: числа есть. */
+  blocked: string | null;
+  /** Почему нет сравнения (числа при этом есть). */
+  compare: string | null;
+}
+
+/** Причины словами: закрытый источник (status не ok) и отсутствие сравнения. Незнакомый код: общая фраза, не выдумка. */
+export function periodNotes(p: MetricPeriods): SourceNote {
+  const blocked = p.status === "ok" && p.current ? null : blockedText(p.status, p.reason, p.source);
+  const compare = p.status === "ok" && p.current && !p.changes ? (reasonByCode(p.compare_reason, p.source) ?? "Сравнения с прошлым периодом нет.") : null;
+  return { blocked, compare };
+}
+
+/** Окно 28 дней в ряде: точка это сумма за 28 дней на дату сбора, а не число одного дня. */
+export const WINDOW_NOTE = "Сумма за 28 дней на каждую дату сбора (точка ряда это окно 28 дней, не один день); пропуск рвет линию";
+
+const COLORS = { yandex: "var(--accent)", google: "#d9531e", visits: "var(--ok, #2e7d32)" };
+
+/** Все даты рядов по порядку без повторов: чтобы линии разных источников делили одну ось. */
+export function unionDays(list: (MetricSeries | null | undefined)[]): string[] {
+  return [...new Set(list.flatMap((s) => (s ? s.points.map((p) => p.day) : [])))].sort();
+}
+
+/** Линия ряда по ключу показателя на общей оси дней. День без точки или без числа = null (пропуск), не ноль. */
+export function lineFor(series: MetricSeries | null | undefined, key: string, days: string[], label: string, color: string, k: string): ChartSeries {
+  const byDay = new Map((series?.points ?? []).map((p) => [p.day, p.values?.[key] ?? null] as const));
+  return { key: k, label, color, points: days.map((d) => ({ x: d, y: byDay.get(d) ?? null })) };
+}
+
+/** Есть ли в линии хоть одно число. */
+export const hasNumbers = (s: ChartSeries): boolean => s.points.some((p) => p.y !== null);
+
+export interface ChartInput {
+  search: MetricSeries | null;
+  google: MetricSeries | null;
+  goals: MetricSeries | null;
+}
+
+/**
+ * Линии графика Обзора. Переходы и Показы: Яндекс и Google отдельными линиями (при выбранной системе одна).
+ * Посещения: только Метрика (visits_no_robots), у Google такого показателя в ряде нет.
+ * Источник, который не открыт (status не ok), линией не рисуется: причина идет подписью, ноль не подставляется.
+ */
+export function chartLines(metric: ChartMetric, system: System, input: ChartInput): ChartSeries[] {
+  const open = (s: MetricSeries | null) => (s && s.status === "ok" ? s : null);
+  const days = unionDays([open(input.search), open(input.google), open(input.goals)]);
+  const out: ChartSeries[] = [];
+  if (metric === "visits") {
+    const g = open(input.goals);
+    if (g && system !== "google") out.push(lineFor(g, "visits_no_robots", days, "Визиты без роботов (Метрика)", COLORS.visits, "goals"));
+    return out;
+  }
+  if (system !== "google") out.push(lineFor(open(input.search), metric, days, "Яндекс", COLORS.yandex, "yandex"));
+  if (system !== "yandex") out.push(lineFor(open(input.google), metric, days, "Google", COLORS.google, "google"));
+  return out.filter((l) => l.points.length > 0);
+}
+
+/** Какие ряды нужны для выбора (для подписей о закрытых источниках). */
+export function chartSources(metric: ChartMetric, system: System): ("search" | "google_search" | "goals")[] {
+  if (metric === "visits") return system === "google" ? [] : ["goals"];
+  return system === "yandex" ? ["search"] : system === "google" ? ["google_search"] : ["search", "google_search"];
+}
+
+/** Ряд индексации (snapshot): точка это состояние на день. */
+export function indexingLines(series: MetricSeries | null | undefined): ChartSeries[] {
+  if (!series || series.status !== "ok") return [];
+  const days = unionDays([series]);
+  return [
+    lineFor(series, "pages_in_search", days, "Страниц сайта в поиске Яндекса", COLORS.yandex, "pages"),
+    lineFor(series, "articles_in_search", days, "Наших статей в поиске", COLORS.visits, "articles"),
+  ];
+}
+
+/** Подпись строки источников: «данные с ...», причины. */
+export function trafficNotes(t: TrafficSources, fmtDate: (iso: string) => string): string[] {
+  const out: string[] = [];
+  if (t.data_from) out.push(`Данные с ${fmtDate(t.data_from)}: раньше визитов на сайте не было.`);
+  if (t.leads && t.leads !== "ok") out.push(t.leads_text ?? (t.leads === "not_chosen" ? "Цели-заявки не выбраны: заявок нет данных." : "Заявок нет данных."));
+  const prev = reasonByCode(t.previous_reason ?? undefined);
+  if (prev) out.push(prev);
+  else if (t.previous_reason) out.push("Сравнения с прошлым периодом нет.");
+  return out;
+}
+
+/** Закрыта ли вкладка источников: причина словами или null. */
+export function trafficBlocked(t: TrafficSources): string | null {
+  if (t.status === "ok" && t.total) return null;
+  return reasonText({ status: t.status, reason: t.reason, key: "goals" }) ?? reasonByCode(t.reason) ?? "Данных пока нет.";
+}
+
+/** Изменение строки источников: визиты и заявки двумя строками. */
+export function lineChangeText(l: TrafficLine): { visits: string; leads: string } {
+  return { visits: fmtChange(l.change?.visits), leads: fmtChange(l.change?.leads) };
+}
+
+export const isClosed = (status: HealthStatus): boolean => status !== "ok";

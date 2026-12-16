@@ -53,6 +53,7 @@ DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ,])")
 SEARCH_INDICATORS = ("TOTAL_SHOWS", "TOTAL_CLICKS", "AVG_SHOW_POSITION")
 DIAG_SEVERITIES = ("FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION")
 HISTORY_MAX_VALUE = 10**12  # больше за день ни в одной истории Вебмастера быть не может: это уже непонятный ответ
+POPULAR_LIMIT = 500  # популярных запросов за один вызов (справочник Вебмастера: limit 1-500); больше не просим
 IN_SEARCH_PAGE = 100  # адресов в одном запросе выборки
 IN_SEARCH_MAX_PAGES = 30  # предел вызовов за прогон: больше 3000 адресов в поиске = «полного списка нет»
 MAX_URL_LEN = 2048
@@ -602,6 +603,59 @@ class YandexApi:
                 days[day[:10]] = value
             out[name] = days
         return out
+
+    def webmaster_popular_queries(self, token, host_id, date_from, date_to):
+        """GET .../search-queries/popular (Issue #679, справочник Вебмастера «host-search-queries-popular»; чтение,
+        право webmaster:hostinfo): популярные запросы сайта за период, сортировка по показам, одна страница до
+        POPULAR_LIMIT строк (Яндекс отдает не больше 3000 лучших запросов, страница до 500). date_from, date_to: date.
+
+        Возвращает {"rows": [{"query", "shows", "clicks", "position"}], "total", "date_from", "date_to"}: total это
+        поле count ответа (сколько запросов у Яндекса всего, None если нет), даты периода из ответа (YYYY-MM-DD или
+        None). Показатель, которого нет у строки, это None («нет данных»), не 0; строка без показов отбрасывается
+        (сортировать и сравнивать ее не по чему). 404 HOST_NOT_INDEXED (сайт еще не в поиске): ApiError("not_indexed").
+        Форма ответа по справочнику и клиентам npm и PyPI, живьем на нашем приложении не проверена: любое отклонение
+        (не словарь, не список, число вне формы) дает ApiError("bad_response"), строки не выдумываются."""
+        query = [("order_by", "TOTAL_SHOWS"), *[("query_indicator", name) for name in SEARCH_INDICATORS],
+                 ("device_type_indicator", "ALL"), ("date_from", date_from.isoformat()),
+                 ("date_to", date_to.isoformat()), ("offset", 0), ("limit", POPULAR_LIMIT)]
+        url = self._wm_url(token, host_id, "search-queries/popular") + "?" + urllib.parse.urlencode(query)
+        status, data = self._write_call("GET", url, token)
+        if status == 404 and _error_code(data) == "HOST_NOT_INDEXED":
+            raise ApiError("not_indexed")
+        data = self._wm_data(status, data)
+        items = data.get("queries") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ApiError("bad_response")
+        rows = []
+        for item in items[:POPULAR_LIMIT]:
+            if not isinstance(item, dict) or not isinstance(item.get("indicators"), dict):
+                raise ApiError("bad_response")
+            text_ = item.get("query_text")
+            if not isinstance(text_, str):
+                raise ApiError("bad_response")
+            ind = item["indicators"]
+            values = {}
+            for name in SEARCH_INDICATORS:
+                value = ind.get(name)
+                if value is None:
+                    values[name] = None
+                    continue
+                if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) \
+                        or value < 0 or value > HISTORY_MAX_VALUE:
+                    raise ApiError("bad_response")
+                values[name] = value
+            if not values["TOTAL_SHOWS"]:
+                continue  # без показов (или без числа показов) строка ничего не говорит о спросе
+            position = values["AVG_SHOW_POSITION"]
+            rows.append({"query": text_, "shows": int(round(values["TOTAL_SHOWS"])),
+                         "clicks": None if values["TOTAL_CLICKS"] is None else int(round(values["TOTAL_CLICKS"])),
+                         "position": round(position, 2) if position is not None and position >= 1 else None})
+
+        def day(value):
+            return value[:10] if isinstance(value, str) and DAY_RE.match(value) else None
+
+        return {"rows": rows, "total": _count(data.get("count")), "date_from": day(data.get("date_from")),
+                "date_to": day(data.get("date_to"))}
 
     # Истории для свежести (Issue #607, уточнение решения 117): даты и значения, чтобы найти последний ненулевой день.
     # Пути и параметры НЕ из реестра и НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое

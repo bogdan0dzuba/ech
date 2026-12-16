@@ -929,4 +929,10 @@ def test_password_in_query_never_logged_by_server_config():
     logged = re.sub(pattern, lambda m: (m.group(2) or "") + "REDACTED", uri)
     assert logged == CALLBACK + "?REDACTED"
     assert PLAIN not in logged and "echo-ai" not in logged and "state=" not in logged
-    assert caddy.count("log {") == 1  # только общий журнал; у сайтов отдельного журнала доступа нет
+    # Журналов два: общий (ошибки) и журнал роботов блогов (решение 152, docs/AI-BOTS.md): он только в блоке блогов
+    # (api., где адрес возврата, исключен), только для строк агента роботов, строку запроса Caddy срезает до отправки,
+    # и записи уходят в память службы по UDP, а не в файл или journald.
+    assert caddy.count("log {") == 2
+    blog = caddy[caddy.index("\nhttps:// {"):]
+    assert blog.count("log {") == 1 and "output net udp/127.0.0.1:9124" in blog and "log_skip @not_ai_bot" in blog
+    assert caddy.index("log_skip @not_ai_bot") > caddy.index("\nhttps:// {")

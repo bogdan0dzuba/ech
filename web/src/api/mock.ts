@@ -1063,7 +1063,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const from = addMonths(open.started_on, n - 1);
       const next = addMonths(open.started_on, n);
       const state = today < from ? "future" : today < next ? "current" : "past";
-      const row: PackageMonth = { n, from, to: addMonths(next, 0) === next ? new Date(new Date(next + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10) : next, state, paid: open.articles_per_month, carried_in: carried, due: open.articles_per_month + carried, prepared: null, approved: null, published: null, shortfall: null, carried_out: null };
+      const to = new Date(new Date(next + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10);
+      const known = state !== "future";
+      const row: PackageMonth = { n, from, to, state, paid: open.articles_per_month, carried_in: known ? carried : null, due: known ? open.articles_per_month + carried : null, prepared: null, approved: null, published: null, shortfall: null, carried_out: null };
       if (state !== "future") {
         const published = Math.max(0, open.articles_per_month - 1);
         cum += published;

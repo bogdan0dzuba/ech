@@ -127,7 +127,7 @@ def test_only_site_published_not_withdrawn_counts(db):
     publish(db, client, date(2026, 10, 7), status="failed")
     publish(db, client, date(2026, 10, 8), withdrawn=True)  # снята: ее нет на сайте
     publish(db, other, date(2026, 10, 9))  # чужая
-    v = sp.view(db, pkg, date(2026, 10, 20))
+    v = sp.view(db, pkg, date(2026, 11, 20))
     assert months(v)[1]["published"] == 1
     assert v["pipeline"] == {"waiting_client": 0, "awaiting_site_merge": 1, "publish_problem": 1, "queued": 0}
     assert v["reasons"] == ["waiting_site_merge", "publication_problem"]
@@ -136,14 +136,59 @@ def test_only_site_published_not_withdrawn_counts(db):
 def test_reasons_come_only_from_facts(db):
     client, _ = make_client(db)
     pkg = make_pkg(db, client)
-    v = sp.view(db, pkg, date(2026, 10, 20))
-    assert v["reasons"] == ["no_articles_prepared"]  # статей нет вовсе
+    late = date(2026, 11, 5)  # октябрь прошел с недовыполнением
+    assert sp.view(db, pkg, late)["reasons"] == ["no_articles_prepared"]  # статей нет вовсе
     art = make_article(db, client, status="in_review")
-    art.created_at = at(date(2026, 10, 10))
+    art.created_at = at(date(2026, 9, 10))  # подготовлена до начала пакета: все равно причина
     db.commit()
-    assert sp.view(db, pkg, date(2026, 10, 20))["reasons"] == ["waiting_client_approval"]
+    assert sp.view(db, pkg, late)["reasons"] == ["waiting_client_approval"]
     publish(db, client, date(2026, 10, 12), status="awaiting")
-    assert set(sp.view(db, pkg, date(2026, 10, 20))["reasons"]) == {"waiting_client_approval", "waiting_site_merge"}
+    assert set(sp.view(db, pkg, late)["reasons"]) == {"waiting_client_approval", "waiting_site_merge"}
+
+
+def test_no_reasons_without_shortfall(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    assert sp.view(db, pkg, date(2026, 10, 2))["reasons"] == []  # первый день: недовыполнения еще нет
+    for d in (date(2026, 10, 3), date(2026, 10, 9), date(2026, 10, 12)):
+        publish(db, client, d)
+    art = make_article(db, client, status="in_review")
+    art.created_at = at(date(2026, 10, 14))
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 10, 20))["reasons"] == []  # идет по графику, согласование не причина
+
+
+def test_pause_and_missing_target_are_named(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = make_article(db, client, status="approved", approved=True)
+    art.created_at = at(date(2026, 10, 5))
+    db.commit()
+    reasons = sp.view(db, pkg, date(2026, 11, 5))["reasons"]
+    assert reasons == ["approved_in_queue", "no_publish_target"]  # доступа к сайту и блога нет
+    client.publishing_paused_at = at(date(2026, 10, 20))
+    db.commit()
+    assert "publishing_paused" in sp.view(db, pkg, date(2026, 11, 5))["reasons"]
+
+
+def test_future_months_have_no_carry_or_due(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=date(2026, 12, 1))
+    m = months(sp.view(db, pkg, date(2026, 12, 16)))
+    assert (m[1]["state"], m[1]["carried_in"], m[1]["due"]) == ("current", 0, 3)
+    for n in (2, 3):
+        assert m[n]["state"] == "future"
+        assert (m[n]["carried_in"], m[n]["due"], m[n]["published"], m[n]["shortfall"]) == (None, None, None, None)
+        assert m[n]["paid"] == 3
+
+
+def test_due_counts_surplus_of_past_months(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    for i in range(5):
+        publish(db, client, date(2026, 10, 2 + i))
+    m = months(sp.view(db, pkg, date(2026, 11, 20)))
+    assert (m[2]["carried_in"], m[2]["due"]) == (0, 1)  # пять вышло в октябре: к концу ноября нужна еще одна
 
 
 def test_package_not_started_has_no_numbers(db):
@@ -172,6 +217,40 @@ def test_assign_replaces_open_package_and_carries_remainder(db):
     third, carried = sp.assign(db, client.id, None, old_plan.id, date(2026, 12, 16), carry_over=False,
                                at=date(2026, 12, 16))
     assert carried == 0 and third.opening_balance == 0
+
+
+def test_replace_does_not_count_an_article_twice(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 3, 3)
+    sp.assign(db, client.id, None, plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
+    publish(db, client, date(2026, 12, 2))
+    publish(db, client, date(2026, 12, 5))
+    # новый пакет с 1 декабря: обе декабрьские статьи считает он, остаток старого берет только вышедшее до 1 декабря
+    new, carried = sp.assign(db, client.id, None, plan.id, date(2026, 12, 1), at=date(2026, 12, 16))
+    assert carried == 9
+    v = sp.view(db, new, date(2026, 12, 16))
+    assert v["totals"]["obligation"] == 18 and v["totals"]["published"] == 2 and v["totals"]["remaining"] == 16
+    # замена в день замены: статья, вышедшая сегодня, принадлежит новому пакету
+    publish(db, client, date(2026, 12, 16))
+    again, carried = sp.assign(db, client.id, None, plan.id, date(2026, 12, 16), at=date(2026, 12, 16))
+    assert carried == 16  # до 16 декабря вышло две статьи из 18
+    v = sp.view(db, again, date(2026, 12, 16))
+    assert (v["totals"]["obligation"], v["totals"]["published"], v["totals"]["remaining"]) == (25, 1, 24)
+
+
+def test_replace_with_future_start_and_too_large_carry_are_refused(db):
+    client, _ = make_client(db)
+    big = plan_of(db, 60, 36, "Большой")
+    sp.assign(db, client.id, None, big.id, date(2026, 12, 1), at=date(2026, 12, 16))
+    with pytest.raises(sp.PackageError) as exc:
+        sp.assign(db, client.id, None, big.id, date(2026, 12, 20), at=date(2026, 12, 16))
+    assert exc.value.code == "bad_start_replace"
+    sp.assign(db, client.id, None, big.id, date(2026, 12, 16), at=date(2026, 12, 16))  # перенос 2160: ровно предел
+    with pytest.raises(sp.PackageError) as exc:
+        sp.assign(db, client.id, None, big.id, date(2026, 12, 16), at=date(2026, 12, 16))  # 4320: молча не режется
+    assert exc.value.code == "carry_too_large"
+    pkg, carried = sp.assign(db, client.id, None, big.id, date(2026, 12, 16), carry_over=False, at=date(2026, 12, 16))
+    assert (carried, pkg.opening_balance) == (0, 0)
 
 
 def test_one_open_package_per_client_in_database(db):
@@ -384,3 +463,68 @@ def test_package_tables_have_no_money_columns(db):
     cols = db.execute(text("SELECT column_name FROM information_schema.columns "
                            "WHERE table_name IN ('service_package', 'service_plan')"))
     assert not {r[0] for r in cols if any(w in r[0] for w in ("price", "amount", "rub", "cost"))}
+
+
+def test_changes_need_fresh_totp_reads_do_not(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    pid = str(plan_of(db).id)
+    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11)"))
+    db.commit()
+    url = "/api/admin/clients/%s/package" % cid
+    stale_calls = [("post", "/api/admin/tariffs", {"title": "Т", "articles_per_month": 1, "term_months": 1}),
+                   ("patch", "/api/admin/tariffs/%s" % pid, {"active": False}),
+                   ("put", url, {"plan_id": pid, "started_on": sp.today().isoformat()}),
+                   ("post", url + "/end", None)]
+    for method, path, body in stale_calls:
+        r = getattr(b, method)(path, headers=H, **({"json": body} if body is not None else {}))
+        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"}), path
+    assert b.get("/api/admin/tariffs").status_code == 200  # чтение свежего кода не требует
+    assert b.get(url).status_code == 200
+    assert db.scalar(select(ServicePackage.id)) is None
+
+
+def test_support_mode_reads_package_without_internal_ids(web, db, gw, monkeypatch):
+    from echo_api import yandex_oauth as y
+
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    cid = petr.get("/api/me").json()["client"]["id"]
+    make_pkg(db, db.get(Client, uuid.UUID(cid)), apm=4, term=2, started=sp.today() - timedelta(days=3))
+    assert web.post("/api/support/start", json={"client_id": cid, "reason": "Проверка тарифа"},
+                    headers=H).status_code == 200
+    r = web.get("/api/package")
+    assert r.status_code == 200 and r.json()["package"]["articles_per_month"] == 4
+    assert "id" not in r.json()["package"] and "plan_id" not in r.json()["package"]
+    assert web.get("/api/package/history").json() == {"items": [], "total": 0}  # префикс разрешен целиком, это чтение
+
+
+def test_bad_input_variants(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    pid = str(plan_of(db).id)
+    url = "/api/admin/clients/%s/package" % cid
+    for raw in ("2026-W51-3", "٢٠٢٦-١٢-٠١", "2026-12-01T00", "2026-1-01"):
+        r = b.put(url, json={"plan_id": pid, "started_on": raw}, headers=H)
+        assert (r.status_code, r.json()) == (422, {"error": "bad_start"}), raw
+    for title in ("a‮b", "a​b", "a⁦b", "a\x9bb"):
+        r = b.post("/api/admin/tariffs", json={"title": title, "articles_per_month": 1, "term_months": 1}, headers=H)
+        assert (r.status_code, r.json()) == (422, {"error": "bad_title"}), repr(title)
+    assert b.patch("/api/admin/tariffs/%s" % pid, json={}, headers=H).json() == {"error": "nothing_to_change"}
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "tariff.update")) is None
+
+
+def test_duplicate_title_is_refused_with_409_code(db):
+    plan_of(db, title="Гонка")
+    with pytest.raises(sp.PackageError) as exc:
+        sp.create_plan(db, None, "Гонка", 1, 1)  # гонку ловит уникальный индекс
+    assert exc.value.code == "title_taken"
+    other = plan_of(db, title="Другой")
+    with pytest.raises(sp.PackageError) as exc:
+        sp.update_plan(db, other.id, title="Гонка")
+    assert exc.value.code == "title_taken"

@@ -17,16 +17,19 @@
 """
 import calendar
 import re
+import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, Client, Publication, ServicePackage, ServicePlan, now
+from echo_api.publishing.live import site_target
 from echo_api.site_health import MSK
 
-MAX_OPENING = 2160  # 60 статей в месяц на 36 месяцев: больше остаток быть не может
+MAX_OPENING = 2160  # 60 статей в месяц на 36 месяцев; перенос больше этого не записывается молча, а отклоняется
 START_PAST_DAYS = 400  # дата начала не раньше этого срока назад и не позже START_FUTURE_DAYS вперед (ошибка ввода)
 START_FUTURE_DAYS = 400
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -67,7 +70,8 @@ def _title(value) -> str:
     if not isinstance(value, str):
         raise PackageError("bad_title")
     text = " ".join(value.split())
-    if not 1 <= len(text) <= 80 or _CONTROL.search(text):
+    if not 1 <= len(text) <= 80 or _CONTROL.search(text) or any(
+            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") for c in text):
         raise PackageError("bad_title")
     return text
 
@@ -96,7 +100,10 @@ def create_plan(db: Session, actor, title, articles_per_month, term_months) -> S
     if db.scalar(select(ServicePlan.id).where(ServicePlan.title == text)) is not None:
         raise PackageError("title_taken", 409)
     db.add(plan)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:  # одновременное создание того же названия: уникальный индекс
+        raise PackageError("title_taken", 409) from None
     return plan
 
 
@@ -105,6 +112,8 @@ def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
     plan = db.get(ServicePlan, plan_id, with_for_update=True)
     if plan is None:
         raise PackageError("not_found", 404)
+    if all(fields.get(k) is None for k in ("title", "articles_per_month", "term_months", "active")):
+        raise PackageError("nothing_to_change")
     if fields.get("title") is not None:
         text = _title(fields["title"])
         other = db.scalar(select(ServicePlan.id).where(ServicePlan.title == text, ServicePlan.id != plan.id))
@@ -120,7 +129,10 @@ def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
             raise PackageError("bad_active")
         plan.active = fields["active"]
     plan.updated_at = now()
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        raise PackageError("title_taken", 409) from None
     return plan
 
 
@@ -149,12 +161,13 @@ def work_started_on(db: Session, client_id) -> date | None:
 
 
 def _facts(db: Session, client_id, since: date) -> dict:
-    """События клиента по статьям с даты `since` (по Москве): три списка дат и состояние очереди сейчас. Статья со
-    снятием из main (withdrawn_at) не считается ни подготовленной, ни вышедшей: ее нет на сайте."""
+    """События клиента по статьям с даты `since` (по Москве): списки дат и состояние очереди сейчас. Очередь строится
+    по всем статьям клиента, а не только по созданным после `since`: статья, подготовленная до назначения тарифа и
+    ждущая согласования, остается причиной. Статья со снятием из main (withdrawn_at) не считается ни подготовленной,
+    ни вышедшей: ее нет на сайте."""
     start = datetime.combine(since, datetime.min.time(), tzinfo=MSK)
     arts = db.execute(select(Article.id, Article.created_at, Article.approved_at, Article.status).where(
-        Article.client_id == client_id, Article.withdrawn_at.is_(None),
-        (Article.created_at >= start) | (Article.approved_at >= start))).all()
+        Article.client_id == client_id, Article.withdrawn_at.is_(None))).all()
     pubs = db.execute(select(Publication.article_id, Publication.published_at, Publication.status,
                              Publication.needs_human).join(Article, Article.id == Publication.article_id).where(
         Publication.client_id == client_id, Publication.channel == "site", Article.withdrawn_at.is_(None))).all()
@@ -179,7 +192,7 @@ def _facts(db: Session, client_id, since: date) -> dict:
     return {"prepared": [local_day(a.created_at) for a in arts if a.created_at >= start],
             "approved": [local_day(a.approved_at) for a in arts
                          if a.approved_at is not None and a.approved_at >= start],
-            "published": [d for d in published if d >= since], "pipeline": pipeline}
+            "published": [d for d in published if d >= since], "pipeline": pipeline, "any_article": bool(arts)}
 
 
 def _count(days: list, low: date, high: date | None) -> int:
@@ -190,6 +203,16 @@ REASONS = (("waiting_client", "waiting_client_approval"), ("awaiting_site_merge"
            ("publish_problem", "publication_problem"), ("queued", "approved_in_queue"))
 
 
+def _stoppers(db: Session, client_id, queued: int) -> list[str]:
+    """Факты, при которых согласованная статья из очереди не выйдет: пауза выпуска и нет площадки для канала site."""
+    out = []
+    if db.scalar(select(Client.publishing_paused_at).where(Client.id == client_id)) is not None:
+        out.append("publishing_paused")
+    if queued and not site_target(db, client_id)["ready"]:
+        out.append("no_publish_target")
+    return out
+
+
 def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool = False) -> dict:
     """Учет пакета по месяцам. Нарастающий итог и перенос см. в описании модуля. `at`: «сегодня» для тестов."""
     at = at or today()
@@ -198,23 +221,28 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
     ends_on = add_months(pkg.started_on, term)  # первый день после срока
     months = []
     cum_pub = 0
-    carried_in = opening  # перенесено из прошлого месяца (у первого: из прежнего пакета)
+    behind = False  # есть прошедший месяц с недовыполнением
     for n in range(1, term + 1):
         low, high = month_window(pkg.started_on, n)
         state = "future" if at < low else ("current" if at < high else "past")
         row = {"n": n, "from": low.isoformat(), "to": (high - timedelta(days=1)).isoformat(), "state": state,
-               "paid": apm, "carried_in": carried_in, "due": apm + carried_in}
-        if state == "future":
-            row.update(prepared=None, approved=None, published=None, shortfall=None, carried_out=None)
+               "paid": apm}
+        if state == "future":  # перенос еще не известен: он зависит от месяцев, которые не закончились
+            row.update(carried_in=None, due=None, prepared=None, approved=None, published=None, shortfall=None,
+                       carried_out=None)
         else:
+            # к выпуску в месяц: обязательство к концу месяца минус вышедшее до его начала (лишние статьи прошлых
+            # месяцев уменьшают его); перенесено из прошлого месяца: то же для конца прошлого месяца
+            carried_in = max(0, opening + (n - 1) * apm - cum_pub)
+            due = max(0, opening + n * apm - cum_pub)
             pub = _count(facts["published"], low, high)
             cum_pub += pub
-            due_cum = opening + n * apm
-            shortfall = max(0, due_cum - cum_pub)
-            row.update(prepared=_count(facts["prepared"], low, high), approved=_count(facts["approved"], low, high),
-                       published=pub, shortfall=shortfall,
-                       carried_out=shortfall if state == "past" else None)  # текущий месяц еще идет: перенос не итог
-            carried_in = shortfall
+            shortfall = max(0, opening + n * apm - cum_pub)
+            carried_out = shortfall if state == "past" else None  # текущий месяц еще идет: перенос не итог
+            behind = behind or bool(carried_out)
+            row.update(carried_in=carried_in, due=due, prepared=_count(facts["prepared"], low, high),
+                       approved=_count(facts["approved"], low, high), published=pub, shortfall=shortfall,
+                       carried_out=carried_out)
         months.append(row)
     in_term = _count(facts["published"], pkg.started_on, ends_on)
     obligation = opening + term * apm
@@ -227,9 +255,12 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
     owed = max(0, obligation - min(obligation, _count(facts["published"], pkg.started_on, None)))
     started = at >= pkg.started_on
     pipe = facts["pipeline"]
-    reasons = [name for key, name in REASONS if pipe[key] > 0] if owed and started else []
-    if owed and started and not reasons and not facts["prepared"]:
-        reasons = ["no_articles_prepared"]
+    reasons = []
+    if started and owed and (behind or (after is not None and after["remaining"] > 0)):
+        reasons = [name for key, name in REASONS if pipe[key] > 0]
+        reasons += _stoppers(db, pkg.client_id, pipe["queued"])
+        if not reasons and not facts["any_article"]:
+            reasons = ["no_articles_prepared"]
     return {"package": package_row(pkg, admin), "ends_on": (ends_on - timedelta(days=1)).isoformat(), "months": months,
             "totals": {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
                        "published": _count(facts["published"], pkg.started_on, None) if started else None,
@@ -238,12 +269,13 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
 
 
 def package_row(pkg: ServicePackage, admin: bool = False) -> dict:
-    """Кабинет клиента видит условия и даты; ссылка на справочник (внутренний id) только админ."""
-    row = {"id": str(pkg.id), "title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
+    """Кабинет клиента видит условия и даты; внутренние id пакета и справочника только админ."""
+    row = {"title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
            "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
            "opening_balance": pkg.opening_balance, "closed": pkg.closed_at is not None,
            "closed_reason": pkg.closed_reason}
     if admin:
+        row["id"] = str(pkg.id)
         row["plan_id"] = str(pkg.plan_id) if pkg.plan_id else None
     return row
 
@@ -268,20 +300,23 @@ def admin_view(db: Session, client_id) -> dict:
     return out
 
 
-def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None) -> int:
-    """Сколько статей пакету еще должно (обязательство минус вышедшее с начала). Нужно при замене пакета."""
+def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None, until: date | None = None) -> int:
+    """Сколько статей пакету еще должно: обязательство минус вышедшее с его начала и до дня `until` (не включая).
+    Нужно при замене: вышедшее с даты начала нового пакета считает уже новый пакет, дважды статья не засчитывается."""
     at = at or today()
+    obligation = pkg.opening_balance + pkg.term_months * pkg.articles_per_month
     if at < pkg.started_on:
-        return pkg.opening_balance + pkg.term_months * pkg.articles_per_month
-    done = _count(_facts(db, pkg.client_id, pkg.started_on)["published"], pkg.started_on, None)
-    return max(0, pkg.opening_balance + pkg.term_months * pkg.articles_per_month - done)
+        return obligation
+    done = _count(_facts(db, pkg.client_id, pkg.started_on)["published"], pkg.started_on, until)
+    return max(0, obligation - done)
 
 
 def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool = True,
            at: date | None = None) -> tuple[ServicePackage, int]:
     """Назначить тариф клиенту (админ, раздел finance). Открытый пакет закрывается как replaced; его остаток переносится
-    в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное). Возвращает пакет и
-    перенесенное число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
+    в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное); вышедшее с даты начала
+    нового пакета считает новый. Дата начала при замене не позже сегодняшнего дня. Возвращает пакет и перенесенное
+    число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
     at = at or today()
     if db.scalar(select(Client.id).where(Client.id == client_id).with_for_update()) is None:
         raise PackageError("not_found", 404)
@@ -296,8 +331,12 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     carried = 0
     old = open_package(db, client_id, lock=True)
     if old is not None:
+        if started_on > at:  # статьи между заменой и датой начала не принадлежали бы ни одному пакету
+            raise PackageError("bad_start_replace")
         if carry_over:
-            carried = min(remaining_of(db, old, at), MAX_OPENING)
+            carried = remaining_of(db, old, at, until=started_on)
+            if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
+                raise PackageError("carry_too_large")
         old.closed_at, old.closed_reason = now(), "replaced"
         db.flush()  # частичный уникальный индекс: старый закрыт до вставки нового
     pkg = ServicePackage(client_id=client_id, plan_id=plan.id, plan_title=plan.title,

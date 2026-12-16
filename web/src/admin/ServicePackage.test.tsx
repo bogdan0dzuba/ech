@@ -54,8 +54,13 @@ describe("Тариф клиента (админка)", () => {
     const api = panel({ getClientPackage: vi.fn().mockResolvedValue(assigned) });
     await userEvent.click(await screen.findByLabelText(/Перенести остаток/));
     await userEvent.click(screen.getByRole("button", { name: "Заменить" }));
+    expect(api.assignClientPackage).not.toHaveBeenCalled(); // первое нажатие только спрашивает
+    expect(screen.getByText(/остаток не переносится/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
     expect(api.assignClientPackage).toHaveBeenCalledWith("c1", expect.objectContaining({ carry_over: false }));
     await userEvent.click(await screen.findByRole("button", { name: "Снять тариф" }));
+    expect(api.endClientPackage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, снять тариф" }));
     expect(api.endClientPackage).toHaveBeenCalledWith("c1");
     expect(await screen.findByText("Тариф снят.")).toBeTruthy();
   });

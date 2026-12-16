@@ -184,6 +184,9 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
         <label className="small" htmlFor={`st-month-${clientId}`}>
           Потолок статей в месяц (по договору; это потолок, а не цель)
         </label>
+        {v.month_articles_source === "package" && (
+          <span className="small muted">Сейчас действует потолок открытого пакета услуги ({v.month_articles}); ручное значение вступит в силу, когда пакета не будет.</span>
+        )}
         <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
         <button className="btn sm" disabled={busy} onClick={saveMonth}>
           Сохранить потолок

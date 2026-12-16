@@ -1143,7 +1143,15 @@ export function normalizeStrategy(raw: unknown): StrategyState {
 
 const nonNegOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 const intOr0 = (v: unknown): number => nonNegOrNull(v) ?? 0;
-const PACKAGE_REASONS: PackageReason[] = ["waiting_client_approval", "waiting_site_merge", "publication_problem", "approved_in_queue", "no_articles_prepared"];
+const PACKAGE_REASONS: PackageReason[] = [
+  "waiting_client_approval",
+  "waiting_site_merge",
+  "publication_problem",
+  "approved_in_queue",
+  "no_articles_prepared",
+  "publishing_paused",
+  "no_publish_target",
+];
 
 export function normalizePlans(raw: unknown): ServicePlan[] {
   return (Array.isArray(raw) ? raw : [])
@@ -1155,7 +1163,7 @@ function packageInfo(raw: unknown): PackageInfo | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   return {
-    id: str(r.id),
+    ...(typeof r.id === "string" ? { id: r.id } : {}),
     title: str(r.title),
     articles_per_month: intOr0(r.articles_per_month),
     term_months: intOr0(r.term_months),
@@ -1184,15 +1192,15 @@ export function normalizePackageView(raw: unknown): PackageView {
       to: str(m.to),
       state: m.state === "past" || m.state === "current" ? m.state : "future",
       paid: intOr0(m.paid),
-      carried_in: intOr0(m.carried_in),
-      due: intOr0(m.due),
+      carried_in: nonNegOrNull(m.carried_in),
+      due: nonNegOrNull(m.due),
       prepared: nonNegOrNull(m.prepared),
       approved: nonNegOrNull(m.approved),
       published: nonNegOrNull(m.published),
       shortfall: nonNegOrNull(m.shortfall),
       carried_out: nonNegOrNull(m.carried_out),
     })),
-    totals: t
+    totals: t && nonNegOrNull(t.paid) !== null && nonNegOrNull(t.obligation) !== null
       ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), remaining: nonNegOrNull(t.remaining) }
       : null,
     after_term: a ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,

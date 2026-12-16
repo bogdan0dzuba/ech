@@ -19,7 +19,9 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
   const q = useAsync(() => api.getClientPackage(clientId), [api, clientId]);
   const [view, setView] = useState<PackageView | null>(null);
   const [planId, setPlanId] = useState("");
-  const [start, setStart] = useState(new Date().toISOString().slice(0, 10));
+  // сегодня по Москве: ночью по UTC это был бы вчерашний день
+  const [start, setStart] = useState(new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" }));
+  const [ask, setAsk] = useState<"replace" | "end" | null>(null);
   const [carry, setCarry] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,15 +90,30 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
           </label>
         )}
         <div className="row">
-          <button className="btn primary sm" disabled={busy || !chosen} onClick={() => void run(() => api.assignClientPackage(clientId, { plan_id: chosen, started_on: start.trim(), carry_over: carry }), "Тариф назначен.")}>
-            {busy ? "Сохраняем…" : v.package ? "Заменить" : "Назначить"}
+          <button
+            className="btn primary sm"
+            disabled={busy || !chosen}
+            onClick={() => (v.package && ask !== "replace" ? setAsk("replace") : void run(() => api.assignClientPackage(clientId, { plan_id: chosen, started_on: start.trim(), carry_over: carry }), "Тариф назначен.").then(() => setAsk(null)))}
+          >
+            {busy ? "Сохраняем…" : v.package ? (ask === "replace" ? "Да, заменить" : "Заменить") : "Назначить"}
           </button>
           {v.package && (
-            <button className="btn danger sm" disabled={busy} onClick={() => void run(() => api.endClientPackage(clientId), "Тариф снят.")}>
-              Снять тариф
+            <button
+              className="btn danger sm"
+              disabled={busy}
+              onClick={() => (ask !== "end" ? setAsk("end") : void run(() => api.endClientPackage(clientId), "Тариф снят.").then(() => setAsk(null)))}
+            >
+              {ask === "end" ? "Да, снять тариф" : "Снять тариф"}
+            </button>
+          )}
+          {ask && (
+            <button className="btn ghost sm" disabled={busy} onClick={() => setAsk(null)}>
+              Отмена
             </button>
           )}
         </div>
+        {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? ", его остаток перенесется в новый" : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
+        {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
         <p className="small muted">Назначение пишется в журнал платформы. Клиент тариф не выбирает и не меняет. Правка справочника уже назначенные пакеты не меняет.</p>
       </div>
       {v.previous.length > 0 && (

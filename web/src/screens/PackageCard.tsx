@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { PackageHistoryItem, PackageView } from "../api/types";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { safeHttps } from "./ManualPublishing";
 import { carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText } from "./packageText";
 
 /** Месяцы пакета таблицей: оплачено, перенесено, подготовлено, согласовано, вышло. Общая для кабинета и админки. */
@@ -28,8 +29,8 @@ export function PackageMonths({ view }: { view: PackageView }) {
                 {fmtDate(m.from)} – {fmtDate(m.to)}
               </td>
               <td>
-                {m.due}
-                {m.carried_in > 0 && <span className="small muted"> ({m.paid} оплачено + {m.carried_in} перенесено)</span>}
+                {countText(m.due)}
+                {m.state === "future" && <span className="small muted"> ({m.paid} оплачено, перенос пока неизвестен)</span>}
               </td>
               <td>{countText(m.prepared)}</td>
               <td>{countText(m.approved)}</td>
@@ -68,7 +69,7 @@ function History() {
       <ul className="plain">
         {items.map((i, n) => (
           <li key={`${i.published_at}-${n}`} className="small">
-            {fmtDate(i.published_at)}: {i.url ? <a href={i.url} rel="noopener noreferrer" target="_blank">{i.title}</a> : i.title}
+            {fmtDate(i.published_at)}: {safeHttps(i.url) ? <a href={safeHttps(i.url) ?? undefined} rel="noopener noreferrer" target="_blank">{i.title}</a> : i.title}
             {i.package && <span className="muted"> · {i.after_term ? "после срока пакета" : i.month ? `месяц ${i.month} пакета` : "вне срока пакета"}</span>}
           </li>
         ))}
@@ -103,7 +104,7 @@ export function PackageCard() {
         <h2 id="pkg-h">Тариф и статьи</h2>
         {p ? <Badge tone="ok">Назначен</Badge> : <Badge tone="warn">Не назначен</Badge>}
       </div>
-      {!p && <p className="small">Тариф еще не назначен. Его назначает администратор Echo AI после оплаты, учет статей начнется с даты начала работы.</p>}
+      {!p && <p className="small">Тариф еще не назначен. Его назначает администратор Echo AI, учет статей начнется с даты начала работы.</p>}
       {p && v.totals && (
         <>
           <p className="small">
@@ -113,7 +114,7 @@ export function PackageCard() {
           <p data-testid="package-remaining">{remainingText(v)}</p>
           {v.reasons.length > 0 && (
             <Banner kind="info">
-              <b>Почему вышло меньше, чем оплачено.</b>
+              <b>Почему вышло меньше, чем по графику.</b>
               <ul className="plain">
                 {v.reasons.map((r) => (
                   <li key={r}>{PACKAGE_REASON_TEXT[r]}</li>

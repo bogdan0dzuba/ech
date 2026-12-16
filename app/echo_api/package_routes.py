@@ -2,11 +2,13 @@
 (раздел «finance», решение 52: по умолчанию закрыт обычному админу), учет пакета по месяцам в кабинете клиента (только
 чтение). Тариф клиент не выбирает и не меняет. Цен в ответах кабинета нет. Журнал платформы: tariff.create,
 tariff.update, package.assign, package.end; только id, числа и дата, без названий и текстов.
+Изменения требуют свежего кода TOTP (ADMIN.md, правило 5), чтение нет.
 """
+import re
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 from sqlalchemy import select
@@ -15,7 +17,7 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api import service_package as sp
 from echo_api import site_baseline as sb
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 from echo_api.models import Client
@@ -24,6 +26,15 @@ NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 admin_router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 client_router = APIRouter(prefix="/api/package")
 require_finance = require_section("finance")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # только ASCII-цифры: ISO-недели и другие формы не принимаются
+
+
+def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
+    """Изменение тарифов и назначение: свежий код TOTP не старше 10 минут, как у остальных изменений раздела «finance»
+    (docs/ADMIN.md, правило 5)."""
+    if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
 
 
 class PlanIn(BaseModel):
@@ -78,7 +89,7 @@ def tariffs_get(admin: Admin = Depends(require_finance), db: Session = Depends(g
 
 
 @admin_router.post("/tariffs")
-def tariffs_create(body: PlanIn, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def tariffs_create(body: PlanIn, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     try:
         plan = sp.create_plan(db, admin.user, body.title, body.articles_per_month, body.term_months)
         access.audit(db, admin.user, "tariff.create", object_id=plan.id, articles_per_month=plan.articles_per_month,
@@ -90,7 +101,7 @@ def tariffs_create(body: PlanIn, admin: Admin = Depends(require_finance), db: Se
 
 
 @admin_router.patch("/tariffs/{plan_id}")
-def tariffs_update(plan_id: str, body: PlanPatch, admin: Admin = Depends(require_finance),
+def tariffs_update(plan_id: str, body: PlanPatch, admin: Admin = Depends(require_finance_fresh),
                    db: Session = Depends(get_db)):
     pid = _uuid(plan_id)
     if pid is None:
@@ -114,17 +125,17 @@ def package_get(client_id: str, admin: Admin = Depends(require_finance), db: Ses
 
 
 @admin_router.put("/clients/{client_id}/package")
-def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(require_finance),
+def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(require_finance_fresh),
                    db: Session = Depends(get_db)):
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)
     plan_id = _uuid(body.plan_id)
     try:
+        if not _DATE.fullmatch(body.started_on):
+            raise ValueError
         started = date.fromisoformat(body.started_on)
     except ValueError:
-        return _reply({"error": "bad_start"}, 422)
-    if len(body.started_on) != 10:  # только ГГГГ-ММ-ДД: другие формы fromisoformat разбирает по-своему
         return _reply({"error": "bad_start"}, 422)
     try:
         pkg, carried = sp.assign(db, cid, admin.user, plan_id, started, body.carry_over)
@@ -137,7 +148,7 @@ def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(requir
 
 
 @admin_router.post("/clients/{client_id}/package/end")
-def package_end(client_id: str, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def package_end(client_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)

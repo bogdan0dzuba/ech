@@ -16,9 +16,10 @@ describe("Пакет услуги: тексты", () => {
 
   it("перенос называет обе стороны и молчит у будущего месяца", () => {
     expect(carryText(month())).toBe("");
-    expect(carryText(month({ carried_in: 2, carried_out: 1 }))).toBe("перенесено из прошлого месяца: 2; переходит на следующий месяц: 1");
-    expect(carryText(month({ state: "future", carried_in: 2, carried_out: null }))).toBe("");
-    expect(carryText(month({ state: "current", carried_out: null, carried_in: 2 }))).toBe("перенесено из прошлого месяца: 2");
+    expect(carryText(month({ n: 2, carried_in: 2, carried_out: 1 }))).toBe("перенесено из прошлого месяца: 2; переходит на следующий месяц: 1");
+    expect(carryText(month({ state: "future", carried_in: null, due: null, carried_out: null }))).toBe("");
+    expect(carryText(month({ n: 1, carried_in: 4, carried_out: 0 }))).toBe("остаток прежнего тарифа: 4");
+    expect(carryText(month({ n: 2, state: "current", carried_out: null, carried_in: 2 }))).toBe("перенесено из прошлого месяца: 2");
   });
 
   it("итог: без начала счета, в срок, после срока", () => {

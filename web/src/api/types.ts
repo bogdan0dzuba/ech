@@ -1983,8 +1983,9 @@ export interface PackageMonth {
   to: string;
   state: "past" | "current" | "future";
   paid: number;
-  carried_in: number;
-  due: number;
+  /** null у месяца, который еще не начался: перенос зависит от прошлых месяцев и пока не известен. */
+  carried_in: number | null;
+  due: number | null;
   prepared: number | null;
   approved: number | null;
   published: number | null;
@@ -1993,7 +1994,8 @@ export interface PackageMonth {
 }
 
 export interface PackageInfo {
-  id: string;
+  /** Только в ответе админа. */
+  id?: string;
   title: string;
   articles_per_month: number;
   term_months: number;
@@ -2006,7 +2008,14 @@ export interface PackageInfo {
   closed_at?: string;
 }
 
-export type PackageReason = "waiting_client_approval" | "waiting_site_merge" | "publication_problem" | "approved_in_queue" | "no_articles_prepared";
+export type PackageReason =
+  | "waiting_client_approval"
+  | "waiting_site_merge"
+  | "publication_problem"
+  | "approved_in_queue"
+  | "no_articles_prepared"
+  | "publishing_paused"
+  | "no_publish_target";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
 export interface PackageView {

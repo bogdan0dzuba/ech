@@ -6,11 +6,24 @@ name: Выкат
 # (docs/LAUNCH-CABINET.md), выкат только кладет окружение. Когда API работает, перед переключением выполняется
 # echo-ctl migrate: свежая внешняя копия, проверенное восстановление, затем alembic (решение 21, расширяющие миграции).
 on:
+  # Автовыкат (Issue 728, этап 1 решения 143): push в main по всем путям релиза, задание verify ждет зеленых обязательных
+  # проверок этого коммита. Без человека только если с текущего релиза (version.txt сайта) не менялись миграции и
+  # app/requirements.lock (шаг «Автовыкат: можно ли без человека», scripts/deploy-auto-gate.sh); иначе ручной запуск.
+  # Раньше push выкатывал только site/ и content/echo-ai/, код кабинета и API ждал ручного запуска
+  # (docs/research/pr-to-deploy-2026-12.md: медиана 27 минут от слияния до сервера). workflow_run это этап 3 (отложен).
   push:
     branches: [main]
     paths:
       - 'site/**'
       - 'content/echo-ai/**'
+      - 'web/**'
+      - '!web/e2e/**'
+      - '!web/**/*.test.ts'
+      - '!web/**/*.test.tsx'
+      - 'app/echo_api/**'
+      - 'app/migrations/**'
+      - 'app/alembic.ini'
+      - 'app/requirements.lock'
   workflow_dispatch:
     inputs:
       ref:
@@ -44,6 +57,7 @@ jobs:
       checks: read
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
+      go: ${{ steps.auto.outputs.go || 'true' }}
     steps:
       - id: pick
         name: Какой коммит выкатывать (main или полный sha из main)
@@ -72,19 +86,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/wait-checks.sh
+          sparse-checkout: |
+            scripts/wait-checks.sh
+            scripts/deploy-auto-gate.sh
           sparse-checkout-cone-mode: false
       - name: Обязательные проверки CI этого коммита прошли
         env:
           SHA: ${{ steps.pick.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/wait-checks.sh "$SHA"
+      - id: auto
+        name: 'Автовыкат: можно ли без человека (миграции и зависимости только вручную)'
+        if: ${{ github.event_name == 'push' }}
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/deploy-auto-gate.sh "$SHA"
 
   build:
     name: Сборка
     # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md); коммит выбран и проверен заданием verify.
     needs: verify
-    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
+    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -378,3 +401,10 @@ jobs:
           want=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p' || true)
           ssh $SSH_OPTS echo "printf '%s\n' '$(date -u +%FT%TZ) run=${{ github.run_id }} manual-rollback to=${want:-none} result=$rc' >> /var/log/echo-deploy/deploy.log" || true
           exit "$rc"
+
+  # Живые проверки без входа сразу после успешного выката (Issue 728): тот же workflow, что и ручной, без секретов.
+  # server-verify.yml (окружение production) остается ручным до этапа 3 решения 143.
+  live-checks:
+    name: Живые проверки после выката
+    needs: deploy
+    uses: ./.github/workflows/live-checks.yml

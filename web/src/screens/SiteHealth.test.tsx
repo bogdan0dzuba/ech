@@ -74,10 +74,35 @@ describe("Здоровье сайта", () => {
     show(health([src()]));
     await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
     const page = document.body.textContent ?? "";
-    expect(page).toMatch(/поисковую выдачу мы сами не снимаем/);
+    expect(page).toMatch(/Выдачу сами не снимаем/);
     expect(page).toMatch(/позиции не обещаем/);
     expect(page).not.toMatch(/гарант|рост трафика|топ-/i);
     expect(page).not.toMatch(/\u0451/i);
+  });
+
+  it("нет сайта: одна карточка вместо блока на каждый источник (Issue #569)", async () => {
+    const miss = (key: string, title: string) => src({ key, title, status: "no_data", reason: "site_missing", items: [], observed_at: null, period: null });
+    const conn = src({ key: "connection", title: "Подключение Яндекса", status: "no_data", reason: "not_checked_yet", items: [{ key: "access", label: "Доступ", value: null, text: "Подключено", unit: "" }], observed_at: null, period: null });
+    show({ ...health([miss("probe", "Проверка сайта"), conn, miss("search", "Показы и клики в Яндексе"), miss("goals", "Цели и визиты"), miss("google_search", "Показы и клики в Google")]), site: null });
+    const card = await screen.findByRole("region", { name: "Нет данных" });
+    expect(within(card).getByText("Причина: не указан адрес сайта.")).toBeTruthy();
+    expect(within(card).getByText(/Проверка сайта, Показы и клики в Яндексе, Цели и визиты, Показы и клики в Google/)).toBeTruthy();
+    expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
+    expect(screen.queryByRole("article", { name: "Проверка сайта" })).toBeNull();
+    expect(screen.queryByRole("article", { name: "Показы и клики в Google" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Google", level: 2 })).toBeNull();
+    // у подключения есть строка «Подключено»: это данные, блок остается своим
+    expect(screen.getByRole("article", { name: "Подключение Яндекса" })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /Подключения/ })).toHaveLength(1);
+  });
+
+  it("Яндекс отключен и Google не подключен: причины одной строкой, источник с числами остается блоком", async () => {
+    const off = (key: string, title: string) => src({ key, title, status: "not_connected", items: [], observed_at: null, period: null });
+    show(health([off("search", "Показы и клики в Яндексе"), off("goals", "Цели и визиты"), gsc({ status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null }), src({ key: "speed", title: "Скорость главной страницы", origin: "PageSpeed" })]));
+    const card = await screen.findByRole("region", { name: "Нет данных" });
+    expect(within(card).getByText("Причина: Яндекс не подключен, Google не подключен.")).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "Скорость главной страницы" })).getByText("Данные свежие")).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "Цели и визиты" })).toBeNull();
   });
 
   it("ошибка загрузки показывает сообщение", async () => {

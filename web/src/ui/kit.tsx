@@ -12,6 +12,14 @@ export function plural(n: number, one: string, few: string, many: string) {
 }
 
 /** Дата ISO в вид 08.12.2026. Нет данных = «нет данных», не ноль и не пусто. */
+/** Текст как предложение: с заглавной буквы и с точкой в конце. Для причин с сервера внутри наших фраз (Issue #569). */
+export function sentence(text: string): string {
+  const t = text.trim();
+  if (!t) return t;
+  const head = t[0].toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(head) ? head : `${head}.`;
+}
+
 export function fmtDate(iso: string | null | undefined) {
   if (!iso) return "нет данных";
   const d = new Date(iso);

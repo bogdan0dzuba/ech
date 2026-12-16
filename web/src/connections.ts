@@ -3,7 +3,8 @@
 // пометка «пропущено» это выбор клиента, она хранится в браузере и никогда не выдается за факт подключения.
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
-import type { BlogView, Me, WordPressAccess } from "./api/types";
+import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
+import { repoStateNote } from "./repoAccess";
 import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
 import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
@@ -101,7 +102,12 @@ export type Loadable<T> = { status: "loading" } | { status: "failed" } | { statu
 export interface Extras {
   wordpress?: Loadable<WordPressAccess>;
   blog?: Loadable<BlogView>;
+  repo?: Loadable<RepoAccess>;
 }
+
+/** Чем у этого сайта выходят статьи: доступом WordPress, запросами на слияние в репозиторий сайта (static, решение 131) или блогом на поддомене. */
+export type PublishKind = "wordpress" | "repo" | "blog";
+export const publishKind = (engine: string | null | undefined): PublishKind => (engine === "wordpress" ? "wordpress" : engine === "static" ? "repo" : "blog");
 
 export interface ServiceView {
   id: ServiceId;
@@ -205,13 +211,16 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
 
-  // У WordPress шаг «Доступ» это пароль приложения. У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
-  if (!site || site.engine === "wordpress") {
+  // У WordPress шаг «Доступ» это пароль приложения, у сайта из репозитория токен GitHub (запросы на слияние). У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
+  if (!site || publishKind(site.engine) !== "blog") {
+    const repo = site && publishKind(site.engine) === "repo";
     out.push({
       id: "access",
-      title: "Доступ к сайту для публикации",
-      about: "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
-      ...withSkip("access", accessState(me, extras.wordpress), skipped),
+      title: repo ? "Доступ к репозиторию сайта" : "Доступ к сайту для публикации",
+      about: repo
+        ? "Токен GitHub на один репозиторий: статьи приходят запросом на слияние, сливаете их вы."
+        : "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
+      ...withSkip("access", accessState(me, extras.wordpress, extras.repo), skipped),
       needsSite: !site,
       skippable: true,
       canDisconnect: false,
@@ -219,7 +228,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   }
 
   // Блог на поддомене: для сайтов, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»). У WordPress этого сервиса нет, как и в «Настройках».
-  if (!site || site.engine !== "wordpress") {
+  if (!site || publishKind(site.engine) === "blog") {
     out.push({
       id: "blog",
       title: "Блог на поддомене",
@@ -290,9 +299,14 @@ function googleState(me: Me): { state: ConnState; note: string } {
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
-function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {
+function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
+  if (publishKind(site.engine) === "repo") {
+    if (!repo || repo.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
+    if (repo.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
+    return repoStateNote(repo.data);
+  }
   // Не WordPress: доступа в сайт нет, способ публикации это блог на поддомене (строка «blog»).
   if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен: статьи выходят в блоге на поддомене" };
   if (!wp || wp.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
@@ -391,6 +405,20 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
 export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<ServiceId>): string {
   const site = me.site;
   if (!site) return "Статьи: сначала нужен адрес сайта";
+  if (publishKind(site.engine) === "repo") {
+    const r = accessState(me, undefined, extras.repo);
+    const tail: Record<ConnState, string> = {
+      connected: "доступ выдан, сливаете запросы вы",
+      action_required: "доступ перестал работать, проверьте или выдайте заново",
+      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "токен пока не выдан, без него статьи на сайт не выйдут",
+      loading: "состояние доступа: нет данных",
+      no_data: "состояние доступа: нет данных",
+      in_progress: "доступ сохранен, ждем настройки формата статьи командой Echo AI",
+      skipped: "доступ пропущен",
+      error: "ошибка доступа",
+    };
+    return `Статьи: выходят запросом на слияние в репозиторий вашего сайта, ${tail[r.state]}`;
+  }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);
     const tail: Record<ConnState, string> = {

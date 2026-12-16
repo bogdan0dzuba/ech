@@ -140,7 +140,7 @@ jobs:
         if: matrix.part == 1
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths test_review_gate)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths test_deploy_auto_gate test_review_gate)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
       - name: Установить age (шифрование акта удаления, Issue 627)

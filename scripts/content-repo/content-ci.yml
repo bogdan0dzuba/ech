@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Основа сравнения (PR и ручной запуск: main, push: коммит до пуша)
+      - name: "Основа сравнения (PR и ручной запуск: main, push: коммит до пуша)"
         id: base
         env:
           EVENT: ${{ github.event_name }}
@@ -63,7 +63,7 @@ jobs:
           else
             echo "ref=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Граница клиента для ветки gen/<клиент>/... (только новые статьи одного клиента, Issue #587)
+      - name: "Граница клиента для ветки gen/<клиент>/... (только новые статьи одного клиента, Issue #587)"
         # У тредов доступ ко всему репозиторию, защиты ветки нет (бесплатный тариф): PR генерации не может менять бриф, цены,
         # план, чужого клиента и уже влитые файлы. Имя ветки только через env: оно задается автором PR.
         env:
@@ -72,7 +72,7 @@ jobs:
         run: |
           [ -f ech/scripts/check_gen_branch.py ] || { echo "::error::ech.sha указывает на версию ech без проверки границы клиента (Issue 587): обновите ech.sha"; exit 1; }
           python3 -I ech/scripts/check_gen_branch.py --repo . --base "origin/${BASE_REF}" --branch "$HEAD_BRANCH"
-      - name: Диапазон main (push): граница клиента от коммита до пуша
+      - name: "Диапазон main (push): граница клиента от коммита до пуша"
         # те же правила, что перед доставкой на сервер (scripts/check_content_range.py): режимы файлов, имена, один клиент на коммит
         if: ${{ github.event_name == 'push' }}
         env:

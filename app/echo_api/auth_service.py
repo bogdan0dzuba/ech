@@ -273,11 +273,15 @@ MERGE_RULES = {
     "strategy_topic_set": BLOCK,
     "strategy": BLOCK,
     "strategy_topic_veto": BLOCK,
+    "strategy_topic_review": BLOCK,  # решения Echo AI по темам (Issue #624): каскад стер бы их молча
     # восстанавливает одна кнопка или человек сам: подключение Яндекса, проба сайта; одноразовый код привязки чата тоже
     # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается
     "connection": DROP,
     "site_probe": DROP,
     "site_plan": DROP,  # последний план оптимизации сайта (решение 96): строится заново кнопкой
+    # индекс страниц сайта для стратегии (Issue #624): заново наполняет следующий запуск плана оптимизации
+    "site_index": DROP,
+    "site_index_page": DROP,
     "notify_link_code": DROP,
 }
 

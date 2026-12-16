@@ -1,4 +1,4 @@
-import type { StrategyDecision, StrategyPriority } from "../api/types";
+import type { StrategyDecision, StrategyPageIndex, StrategyPriority } from "../api/types";
 import type { Tone } from "../ui/kit";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
@@ -25,6 +25,8 @@ const STALE: Record<string, string> = {
   brief_changed: "изменилась анкета компании",
   month_changed: "изменилось число статей в месяц",
   plan_changed: "план оптимизации сайта собран заново",
+  index_changed: "дочитан список страниц сайта",
+  reviews_changed: "Echo AI принял решение по теме",
 };
 
 export const staleText = (stale: string[]): string => stale.map((s) => STALE[s] ?? "изменились входные данные").join(", ");
@@ -33,6 +35,12 @@ export const staleText = (stale: string[]): string => stale.map((s) => STALE[s] 
 const NO_DATA: Record<string, string> = {
   not_collected_yet: "данные еще не собирались",
   collector_not_ready: "сбор чисел этого сервиса еще не подключен",
+  google_not_connected: "Google не подключен",
+  google_scope_not_granted: "при подключении Google доступ к этому сервису не выдан",
+  gsc_not_selected: "сайт в Google Search Console не выбран",
+  ga4_not_selected: "ресурс Google Analytics 4 не выбран",
+  google_no_rows: "Google не вернул данных за период (это не ноль)",
+  support_hidden: "числа Google в режиме поддержки скрыты",
   host_not_selected: "сайт в Вебмастере не выбран",
   counter_not_selected: "счетчик Метрики не выбран",
   site_missing: "адрес сайта не указан",
@@ -56,6 +64,19 @@ export function strategyErrorText(e: unknown): string {
   }
   return errorText(e);
 }
+
+/** Список страниц сайта для проверки дублей (Issue #624): сколько прочитано из карты сайта. */
+export const pagesText = (p: { status: string; checked: number; index: StrategyPageIndex | null }): string => {
+  if (p.status === "ok") return "";
+  if (!p.index) return p.status === "partial" ? "список страниц сайта неполный" : "список страниц сайта не получен";
+  const i = p.index;
+  return (
+    `список страниц сайта неполный: прочитано ${i.read} из ${i.total}` +
+    (i.pending ? (i.running ? ", чтение идет" : ", остальное прочитает следующий запуск плана оптимизации") : "") +
+    (i.lost ? ", на прочитанных страницах видны не все ссылки" : "") +
+    (i.cut ? ", страниц больше, чем помещается в список" : "")
+  );
+};
 
 export const fmtNumber = (n: number): string => n.toLocaleString("ru-RU");
 

@@ -332,6 +332,9 @@ ISOLATION = {
     "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
+    # визиты и заявки по источнику визита (Issue #613): пишет сборщик Метрики, кабинет читает по client_id из current
+    "site_traffic_day": ROUTE + " (traffic-sources); запись: " + WORKER,
+    "site_traffic_state": ROUTE + " (traffic-sources); запись: " + WORKER,
     # снимки вклада статей (Issue #604): пишет задание article_contribution, кабинет читает по client_id из current
     "article_window": ROUTE + " (articles-contribution); запись: " + WORKER,
     "article_window_page": ROUTE + " (articles-contribution); запись: " + WORKER,

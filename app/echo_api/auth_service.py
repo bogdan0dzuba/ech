@@ -242,6 +242,9 @@ MERGE_RULES = {
     "site": BLOCK,
     "site_metric": BLOCK,
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
+    # визиты и заявки по источнику визита по дням и итог их сбора (Issue #613): как site_metric_history
+    "site_traffic_day": BLOCK,
+    "site_traffic_state": BLOCK,
     # снимки вклада статей за период (Issue #604): как site_metric_history, пересобираются сборщиком
     "article_window": BLOCK,
     # контрольные вопросы к нейросетям (Issue #658): панель утверждает админ, замеры стоят денег, текст ответа это

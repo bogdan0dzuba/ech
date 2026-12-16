@@ -264,6 +264,9 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("steps.pack.outputs.files == '1'", self.code)
         self.assertIn("id: upload\n        if: ${{ steps.pack.outcome == 'success' }}", self.code)
         self.assertIn("id: import\n        if: ${{ steps.upload.outcome == 'success' }}", self.code)
+        # file_removed в итоге: предупреждение даже при коде 0 (коммит «удалить все» снимает согласование всех клиентов)
+        self.assertIn('if [[ "$summary" =~ file_removed\\ ([0-9]+) ]] && (( BASH_REMATCH[1] > 0 )); then', self.code)
+        self.assertIn('echo "::warning::Импорт снял или отказал статьям', self.code)
 
     def test_purge_input(self):
         self.assertIn("PURGE: ${{ inputs.purge || false }}", self.code)

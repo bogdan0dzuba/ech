@@ -18,7 +18,9 @@
   статья, slug которой нет ни в одном файле статьи клиента, снимается так же, как `status: draft` (`withdraw_article`,
   итог `withdrawn file_removed`, событие `article_withdrawn` с причиной `file_removed_from_main`); с начатой и не
   завершенной публикацией отказ `refused file_removed_article_<статус>` (код выхода 3, решает человек); вышедшая
-  остается вышедшей (`skipped file_removed_article_published`, без отказа). Переименование (новый slug) поэтому дает
+  остается вышедшей, но первый раз дает отказ `refused file_removed_article_published` (код 3, событие в журнале,
+  согласование не начатых вариантов снято), дальше молча (`content._file_removed_published`). Файл тех же байтов под
+  новым slug при начатой или вышедшей статье с этими байтами новой статьей не становится (`refused same_text_started`). Переименование (новый slug) поэтому дает
   новую статью на согласование, а прежняя снимается: второй публикации нет. Уже снятая статья без согласования отчет не
   засоряет. Сверка только при импорте всего каталога клиента: месяц или один файл не полный снимок. Если slug хотя бы
   одного файла клиента не прочитан (файл и так ошибка), сверка пропускается целиком (`skipped file_removed_check`):
@@ -321,7 +323,7 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
                     db.rollback()
                 else:
                     db.commit()
-            if result.status == "skipped" and result.reason == REMOVED:  # уже снята: каждый импорт строку не повторяет
+            if result.status == "skipped":  # уже снята или о вышедшей уже сказано: каждый импорт строку не повторяет
                 continue
             reports.append(FileReport(NO_FILE, result.status, result.reason, slug))
         except Exception as e:  # как у файлов: один сбой не останавливает остальные, в отчет только тип

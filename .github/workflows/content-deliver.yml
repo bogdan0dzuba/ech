@@ -233,6 +233,11 @@ jobs:
           echo "$out"
           summary=$(printf '%s\n' "$out" | grep -E '^итого: ' | tail -n 1)
           echo "### Импорт коммита ech-content $TIP: код $rc. ${summary:-итога нет}" >> "$GITHUB_STEP_SUMMARY"
+          # статьи без файла сняты или отказаны (Issue #619): даже при коде 0 человек должен увидеть, что тему сняли удалением,
+          # а коммит вида «удалить все» снял согласование у всех клиентов (их статьи вернет только возврат файлов и новое согласование)
+          if [[ "$summary" =~ file_removed\ ([0-9]+) ]] && (( BASH_REMATCH[1] > 0 )); then
+            echo "::warning::Импорт снял или отказал статьям, файлов которых нет в main ech-content: file_removed ${BASH_REMATCH[1]}. Если файлы удалены по ошибке, вернуть их новым коммитом; согласование потребуется заново"
+          fi
           case "$rc" in
             0) echo "done=1" >> "$GITHUB_OUTPUT" ;;
             3) echo "done=1" >> "$GITHUB_OUTPUT"

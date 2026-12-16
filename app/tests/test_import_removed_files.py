@@ -11,10 +11,10 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, update
 from test_publisher import Alerts, FakeChannel, FakeClock, Platform, Source, approve, make_client, publisher
-from test_publishing_import import MERGE, NOW, art, card, export_brief, run_import, write
+from test_publishing_import import MERGE, NOW, art, card, export_brief, run_import, write, write_variant
 
 from echo_api.database import session_factory
-from echo_api.models import Article, AuditLog, Publication
+from echo_api.models import Article, ArticleVariant, AuditLog, Publication
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
 from echo_api.publishing.importer import import_release, import_tree
@@ -125,22 +125,94 @@ def test_removed_file_with_started_publication_is_refused_and_untouched(db, cid,
     assert "итого: refused 1, unchanged 1, file_removed 1" in out
 
 
-def test_published_article_whose_file_was_removed_is_reported_but_not_refused(db, cid, tmp_path, capsys):
-    """Вышла и сверена: снимать нечего и человеку решать нечего, поэтому не отказ (код 0), а строка skipped; иначе
-    каждый следующий импорт был бы красным (приемка PR 686, Ж1)."""
+def test_published_article_whose_file_was_removed_is_refused_once(db, cid, tmp_path, capsys):
+    """Вышла и сверена: с площадки не снимаем, но человек должен узнать (код 3 один раз, событие в журнале); следующие
+    импорты молчат, чтобы не краснел каждый (приемки PR 686: Ж1 на 326ec56, С1 на 2e7b2f4)."""
     p = write(tmp_path, date="2026-12-01")
     write(tmp_path, name="02-drugaya-tema.md", date="2026-12-01", title="Другая тема про кухни: расчет и таблица")
     run_import(tmp_path)
     approve(db, cid, art(db).id)
     assert publish(db).calls == 1
     p.unlink()
-    assert ("-", "skipped", "file_removed_article_published", "kak-vybrat") in statuses(run_import(tmp_path))
-    assert art(db).withdrawn_at is None
-    for _ in range(2):
-        assert cli.main(["import-release", str(tmp_path / "content"), "--merge-sha", MERGE]) == 0
+    d = str(tmp_path / "content")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 3
     out = capsys.readouterr().out
-    assert "skipped\tkuhni\t-\tkak-vybrat\tfile_removed_article_published" in out
-    assert "итого: skipped 1, unchanged 1\n" in out  # счетчик file_removed только у снятых и отказов
+    assert "refused\tkuhni\t-\tkak-vybrat\tfile_removed_article_published" in out
+    assert "итого: refused 1, unchanged 1, file_removed 1" in out
+    assert art(db).withdrawn_at is None  # вышедшая остается в счетчиках пакета, результатах и блоге
+    events = db.scalars(select(AuditLog.object_id).where(AuditLog.action == "article_file_removed_published")).all()
+    assert events == [str(art(db).id)]
+    for _ in range(2):
+        assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+        assert "итого: unchanged 1\n" in capsys.readouterr().out
+
+
+def test_published_article_file_removed_resets_unstarted_variant_each_time(db, cid, tmp_path):
+    p = write(tmp_path, date="2026-12-01", channels="site, tg")
+    write_variant(p)
+    run_import(tmp_path)
+    a = art(db)
+    approve(db, cid, a.id)
+    assert publish(db).calls == 1  # сайт вышел, анонс не согласован
+    vsha = db.scalar(select(ArticleVariant.content_sha256))
+
+    def approve_tg():
+        assert c.approve_variant(db, cid, a.id, "tg", vsha, user_id=None, role="client", now=LATER)
+        db.commit()
+
+    approve_tg()
+    p.unlink()
+    shutil.rmtree(p.parent / "channels")
+    assert statuses(run_import(tmp_path)) == [("-", "refused", "file_removed_article_published", "kak-vybrat")]
+    assert db.scalar(select(ArticleVariant.approved_sha256).execution_options(populate_existing=True)) is None
+    assert statuses(run_import(tmp_path)) == []  # сказано один раз
+    approve_tg()  # клиент согласовал анонс снова: импорт снова снимает и снова зовет человека
+    assert statuses(run_import(tmp_path)) == [("-", "refused", "file_removed_article_published", "kak-vybrat")]
+    assert db.scalar(select(ArticleVariant.approved_sha256).execution_options(populate_existing=True)) is None
+
+
+def test_renamed_published_file_same_bytes_is_not_a_new_article(db, cid, tmp_path):
+    p = write(tmp_path, date="2026-12-01")
+    run_import(tmp_path)
+    approve(db, cid, art(db).id)
+    assert publish(db).calls == 1
+    p.rename(p.with_name("01-kak-vybrat-kuhnyu.md"))  # те же байты, slug из имени файла
+    got = {r.slug: (r.status, r.reason) for r in run_import(tmp_path)}
+    assert got == {"kak-vybrat-kuhnyu": ("refused", "same_text_started"),
+                   "kak-vybrat": ("refused", "file_removed_article_published")}
+    assert art(db, "kak-vybrat-kuhnyu") is None
+    assert run_import(tmp_path)[0].reason == "same_text_started"  # пока файл не вернут, новая статья не появится
+
+
+def test_renamed_published_by_slug_field_calls_human(db, cid, tmp_path):
+    """Смена поля slug меняет байты: новая статья появится, но первый импорт дает код 3 по вышедшей."""
+    write(tmp_path, date="2026-12-01")
+    run_import(tmp_path)
+    approve(db, cid, art(db).id)
+    assert publish(db).calls == 1
+    write(tmp_path, date="2026-12-01", slug="kak-vybrat-kuhnyu")
+    got = {r.slug: (r.status, r.reason) for r in run_import(tmp_path)}
+    assert got == {"kak-vybrat-kuhnyu": ("created", ""), "kak-vybrat": ("refused", "file_removed_article_published")}
+
+
+def test_public_client_lists_match():
+    """Три списка публичных клиентов: от brief.PUBLIC_REPO_CLIENTS зависит, какой источник снимает статьи (#619);
+    разойдись они, импорт ech-content снимал бы публичного клиента, а импорт релиза возвращал."""
+    import re
+    import sys
+    from pathlib import Path
+
+    from echo_api.brief import PUBLIC_REPO_CLIENTS
+
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root / "scripts"))
+    try:
+        from check_public_content import PUBLIC_CLIENTS
+    finally:
+        sys.path.remove(str(root / "scripts"))
+    m = re.search(r'^PUBLIC_CLIENTS="([^"]*)"$', (root / "ops" / "echo-ctl").read_text(encoding="utf-8"), re.M)
+    assert m is not None
+    assert set(PUBLIC_REPO_CLIENTS) == set(PUBLIC_CLIENTS) == set(m.group(1).split())
 
 
 # ---------- клиент, у которого в снимке не осталось каталога (приемка PR 686, С1) ----------

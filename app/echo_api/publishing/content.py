@@ -118,6 +118,15 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     restore_guard.new_rows_need_check(db)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
     if art is None:
+        # тот же файл байт в байт под другим slug (файл вышедшей или уходящей статьи переименовали): новая статья
+        # вышла бы второй записью с тем же текстом; отказ, решает человек (Issue #619)
+        twin = db.scalar(select(Article.id).join(Publication, (Publication.article_id == Article.id)
+                                                 & (Publication.channel == "site"))
+                         .where(Article.client_id == client_id, Article.content_sha256 == item.content_sha256,
+                                Article.slug != item.slug,
+                                Publication.status.in_(STARTED) | Publication.maybe_posted.is_(True)).limit(1))
+        if twin is not None:
+            return ImportResult("refused", None, "same_text_started")
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       meta_description=item.meta_description,
@@ -184,8 +193,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
         return ImportResult("skipped", None, reason)
     site = _pub(db, art.id, "site")
     if reason == "file_removed" and site is not None and site.status == "published":
-        # вышла и сверена: снимать нечего, человеку решать тоже нечего (отказ делал бы красным каждый импорт, #619)
-        return ImportResult("skipped", art.id, "file_removed_article_published")
+        return _file_removed_published(db, client_id, art, now)
     if _started(site):
         return ImportResult("refused", art.id, "%s_article_%s" % (reason, site.status))
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
@@ -203,6 +211,29 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
     audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason=WITHDRAW_REASONS[reason],
           was_approved=was_approved)
     return ImportResult("withdrawn", art.id, reason)
+
+
+PUBLISHED_FILE_REMOVED = "article_file_removed_published"  # событие: файла вышедшей статьи нет в main (Issue #619)
+
+
+def _file_removed_published(db: Session, client_id, art, now: datetime) -> ImportResult:
+    """Файла вышедшей статьи нет в main (удалили или переименовали). С площадки ее никто не снимает, но человек должен
+    узнать: переименование вышедшей это кандидат во вторую публикацию того же текста, а удаление значит «тему сняли».
+    Первый такой импорт дает отказ (код 3) и событие в журнале, следующие молча пропускаются, чтобы не краснел каждый
+    импорт. Согласование не начатых вариантов каналов снимается (анонс снятой темы не уходит); если клиент согласует
+    вариант снова, следующий импорт снова снимет его и снова откажет. Признак `withdrawn_at` не ставится: вышедшая
+    статья остается в счетчиках пакета, результатах и блоге."""
+    variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
+                if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
+    for v in variants:
+        v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
+    seen = db.scalar(select(AuditLog.id).where(AuditLog.client_id == client_id, AuditLog.action == PUBLISHED_FILE_REMOVED,
+                                               AuditLog.object_id == str(art.id)).limit(1))
+    if seen is not None and not variants:
+        return ImportResult("skipped", art.id, "file_removed_article_published")
+    audit(db, client_id, PUBLISHED_FILE_REMOVED, role="system", object_id=art.id, now=now,
+          variants_reset=[v.channel for v in variants])
+    return ImportResult("refused", art.id, "file_removed_article_published")
 
 
 def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:

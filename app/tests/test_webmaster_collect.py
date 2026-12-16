@@ -44,6 +44,7 @@ class FakeWm:
         self.shows, self.clicks, self.pos = 100.0, 7.0, 4.5
         self.history_days = None  # None: все дни окна; список строк: только они
         self.diag = {"FATAL": 0, "CRITICAL": 1, "POSSIBLE_PROBLEM": 2, "RECOMMENDATION": 3, "checked": 9}
+        self.verified = True  # что Яндекс отвечает про права на сайт (GET сайта); None: поля нет
 
     def _hit(self, name, token, host, extra=()):
         self.calls.append((name, token, host) + tuple(extra))
@@ -55,6 +56,10 @@ class FakeWm:
 
     def names(self, token=None):
         return [c[0] for c in self.calls if token is None or c[1] == token]
+
+    def webmaster_host_verified(self, token, host_id):
+        self._hit("host_verified", token, host_id)
+        return self.verified
 
     def webmaster_summary(self, token, host_id):
         self._hit("summary", token, host_id)
@@ -429,14 +434,154 @@ def test_rejected_token_stops_client_and_leaves_connection_status(web, db, gw):
 # ---- кого собираем ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kw", [{"wm_state": "NONE"}, {"wm_state": None}, {"host": "https:other.ru:443"},
-                                {"host": None}])
-def test_skips_unverified_mismatched_or_unselected_sites(web, db, gw, kw):
+@pytest.mark.parametrize("kw", [{"host": "https:other.ru:443"}, {"host": None}])
+def test_skips_mismatched_or_unselected_sites(web, db, gw, kw):
     setup_client(web, db, gw, **kw)
     api = FakeWm()
     counts = collect(gw, api)
     assert api.calls == [] and counts["clients"] == 0
     assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+
+
+# ---- права на сайт Вебмастера: состояние читает сам прогон (решение 132) ------------------------------------------
+
+
+def site_row(db, cid):
+    db.expire_all()
+    return db.scalar(select(Site).where(Site.client_id == cid))
+
+
+@pytest.mark.parametrize("old", [None, "NONE", "IN_PROGRESS", "VERIFICATION_FAILED", "INTERNAL_ERROR"])
+def test_unrecorded_rights_are_read_from_yandex_and_collected(web, db, gw, old):
+    """Клиент выбрал сайт, но кнопку проверки не нажимал (Лида): сборщик читает права сам и собирает числа."""
+    cid, token = setup_client(web, db, gw, wm_state=old)
+    db.execute(text("UPDATE site SET wm_checked_at = NULL, wm_fail_reason = :r, wm_method = 'META_TAG', "
+                    "wm_uin = 'code-123456' WHERE client_id = :c"),
+               {"c": cid, "r": "META_TAG_NOT_FOUND" if old else None})
+    db.commit()
+    api = FakeWm()
+    before = now()
+    counts = collect(gw, api)
+    assert counts["rights_verified"] == 1 and counts["error"] == 0 and counts["search_ok"] == 1
+    assert api.names() == ["host_verified", "summary", "history", "diagnostics"]  # одно чтение прав, потом числа
+    assert all(c[1] == token and c[2] == HOST for c in api.calls)
+    site = site_row(db, cid)
+    assert site.wm_state == "VERIFIED" and site.wm_checked_at is not None and site.wm_checked_at >= before
+    assert site.wm_fail_reason is None and site.wm_method == "META_TAG" and site.wm_uin == "code-123456"
+    view = web.get("/api/site/webmaster").json()  # кабинет показывает то же, без нажатия
+    assert view["state"] == "verified" and view["instructions"] is None
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
+    assert health["webmaster"]["status"] == "ok" and health["search"]["status"] == "ok"
+
+
+def test_already_verified_rights_cost_no_extra_call(web, db, gw):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert "host_verified" not in api.names() and not any(k.startswith("rights_") for k in counts)
+
+
+@pytest.mark.parametrize("old", [None, "NONE", "VERIFICATION_FAILED"])
+def test_not_verified_by_yandex_is_skipped_and_state_is_not_written(web, db, gw, old):
+    cid, _ = setup_client(web, db, gw, wm_state=old)
+    db.execute(text("UPDATE site SET wm_checked_at = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    api = FakeWm()
+    api.verified = False
+    site = FakeSite()
+    counts = collect(gw, api, fetch=site)
+    assert counts["rights_not_verified"] == 1 and not wc.failed(counts)
+    assert api.names() == ["host_verified"] and site.calls == []  # ни чисел, ни чтения карты
+    row = site_row(db, cid)
+    assert row.wm_state == old and row.wm_checked_at is None  # «нет данных» не становится ни «подтвержден», ни датой
+    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+
+
+def test_answer_without_the_flag_is_no_data(web, db, gw):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    api.verified = None
+    counts = collect(gw, api)
+    assert counts["rights_unknown"] == 1 and api.names() == ["host_verified"]
+    assert site_row(db, cid).wm_state is None
+
+
+def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    for code in ("unavailable", "host_not_found", "forbidden", "bad_response"):
+        api = FakeWm()
+        api.fail["host_verified"] = ApiError(code)
+        counts = collect(gw, api)
+        assert counts["rights_" + code] == 1 and api.names() == ["host_verified"] and not wc.failed(counts)
+        assert site_row(db, cid).wm_state is None
+    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+
+
+def test_rights_read_rate_limit_waits_and_rejected_token_stops(web, db, gw):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("rate_limited", 300)
+    counts = collect(gw, api)
+    assert counts["rights_rate_limited"] == 1 and counts["stopped_rate_limited"] == 1
+    assert state(db, cid).retry_after_at is not None
+    again = FakeWm()
+    assert collect(gw, again, force=True)["rate_limit_wait"] == 1 and again.calls == []  # до срока клиента не трогаем
+    db.execute(text("DELETE FROM wm_sync"))
+    db.commit()
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["stopped_token_rejected"] == 1 and api.names() == ["host_verified"]
+    db.expire_all()
+    assert db.scalar(select(Connection.status)) == "active"  # статус подключения решает token_health
+    assert site_row(db, cid).wm_state is None
+
+
+def test_site_changed_during_rights_read_is_not_written(web, db, gw):
+    """Клиент сменил сайт Вебмастера, пока шел вызов: «подтвержден» про прежний сайт к новому не относится."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+
+    class Api(FakeWm):
+        def webmaster_host_verified(self, token, host_id):
+            with session_factory()() as other:
+                other.execute(text("UPDATE site SET webmaster_host_id = 'https:www.example.ru:443' "
+                                   "WHERE client_id = :c"), {"c": cid})
+                other.commit()
+            return super().webmaster_host_verified(token, host_id)
+
+    api = Api()
+    counts = collect(gw, api)
+    assert counts["rights_site_changed"] == 1 and api.names() == ["host_verified"]
+    row = site_row(db, cid)
+    assert row.wm_state is None and row.webmaster_host_id == "https:www.example.ru:443"
+
+
+def test_rights_are_read_only_for_own_client_with_own_token(web, db, gw):
+    cid_a, token_a = setup_client(web, db, gw, wm_state=None, token="TOKEN-AAAA")
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    cid_b = other.get("/api/me").json()["client"]["id"]
+    conn_b = db.scalar(select(Connection).where(Connection.client_id == cid_b))
+    db.add(Site(client_id=cid_b, url="https://shop.ru", engine="wordpress", webmaster_host_id="https:shop.ru:443",
+                wm_state=None))
+    db.commit()
+    conn_svc.save_tokens(db, cid_b, conn_b.created_by, conn_b.provider_uid,
+                         y.Tokens("TOKEN-BBBB", "R", 9999999999, None))
+
+    class Api(FakeWm):
+        def webmaster_host_verified(self, token, host_id):
+            super().webmaster_host_verified(token, host_id)
+            return host_id == HOST  # у второго клиента Яндекс прав не подтверждает
+
+    api = Api()
+    counts = collect(gw, api, fetch=FakeSite({SITE + "/sitemap.xml": resp(SITE + "/sitemap.xml", body=urlset("/"))}))
+    assert counts["rights_verified"] == 1 and counts["rights_not_verified"] == 1
+    reads = {(c[1], c[2]) for c in api.calls if c[0] == "host_verified"}
+    assert reads == {("TOKEN-AAAA", HOST), ("TOKEN-BBBB", "https:shop.ru:443")}
+    assert {c[1] for c in api.calls if c[0] == "summary"} == {"TOKEN-AAAA"}  # числа только у подтвержденного
+    assert site_row(db, cid_a).wm_state == "VERIFIED" and site_row(db, cid_b).wm_state is None
+    assert metric(db, cid_b, "search") is None
 
 
 def test_skips_revoked_and_needs_action_connection(web, db, gw):

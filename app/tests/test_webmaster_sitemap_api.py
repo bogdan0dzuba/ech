@@ -129,6 +129,36 @@ def test_user_id_is_asked_once_and_errors_are_mapped():
     assert e.value.code == "bad_response"
 
 
+# ---- права на сайт (чтение) ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply, want", [({"verified": True}, True), ({"verified": False}, False),
+                                         ({}, None), ({"verified": "true"}, None), ({"verified": 1}, None),
+                                         ({"verified": None}, None)])
+def test_host_verified_reads_the_flag_with_get_only(reply, want):
+    api, rec = api_with((200, reply))
+    assert api.webmaster_host_verified("T", HOST) is want
+    assert [(c[0], c[1]) for c in rec.calls] == [("GET", USER), ("GET", BASE)]  # только чтение, тела нет
+    assert rec.calls[1][3] is None
+
+
+@pytest.mark.parametrize("reply, code", [((401, {}), "token_rejected"),
+                                         ((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found"),
+                                         (ApiError("rate_limited", 90), "rate_limited"), ((500, {}), "unavailable")])
+def test_host_verified_maps_errors(reply, code):
+    api, _ = api_with(reply)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_host_verified("T", HOST)
+    assert e.value.code == code
+
+
+def test_host_verified_refuses_bad_host_id_before_any_request():
+    api, rec = api_with()
+    with pytest.raises(ApiError) as e:
+        api.webmaster_host_verified("T", "../x")
+    assert e.value.code == "bad_host_id" and rec.calls == []
+
+
 # ---- чтение ----------------------------------------------------------------------------------------------------
 
 

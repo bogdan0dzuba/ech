@@ -513,6 +513,14 @@ class YandexApi:
             raise ApiError("bad_url")
         return self._wm_data(status, data)  # всегда ApiError: 2xx выше
 
+    def webmaster_host_verified(self, token, host_id):
+        """GET .../hosts/{host-id}/ (чтение, право webmaster:hostinfo): подтверждены ли права на сайт. True или False;
+        None, если поля нет или оно не логическое («нет данных»). Формат по справочнику Яндекса, живьем не проверен.
+        Ничего не создает в аккаунте клиента (в отличие от GET .../verification, который выдает код)."""
+        data = self._wm_get(token, host_id, "")
+        flag = data.get("verified") if isinstance(data, dict) else None
+        return flag if isinstance(flag, bool) else None
+
     def webmaster_summary(self, token, host_id):
         """GET .../summary/: число страниц в поиске и исключенных; нет поля = None («нет данных»), не 0."""
         data = self._wm_get(token, host_id, "summary/")

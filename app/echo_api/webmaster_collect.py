@@ -2,7 +2,8 @@
 [--force]`. Один прогон по команде; раз в сутки запускается из token_health.main (таймер echo-token-health, решение 118;
 работает, только если таймер включен: Issue #511). Описание: docs/CABINET.md, раздел «Сборщик Вебмастера».
 
-Что делает для клиента с активным подключением Яндекса, выбранным и подтвержденным сайтом Вебмастера:
+Что делает для клиента с активным подключением Яндекса и выбранным сайтом Вебмастера, чьи права подтверждены (если
+состояние в базе не «подтвержден», прогон один раз читает его у Яндекса, решение 132):
 - indexing: статей опубликовано, из них в поиске, не в поиске дольше 14 дней, страниц сайта в поиске;
 - search: показы, клики, средняя позиция за 28 дней с отступом 3 дня (оба края периода передаются);
 - diagnostics: число проблем сайта по важности;
@@ -404,11 +405,58 @@ class ClientRun:
             until = db.scalar(select(WmSync.retry_after_at).where(WmSync.client_id == self.client_id))
         return until is not None and self.clock() < until
 
+    def rights(self) -> bool:
+        """Права на сайт Вебмастера подтверждены? Клиент выбрал сайт, но состояние в базе пусто или не «подтвержден»
+        (его пишет только кнопка проверки в кабинете): читаем у Яндекса один раз за прогон (GET сайта, право
+        webmaster:hostinfo, ничего не создает и не меняет в аккаунте клиента) и записываем в `site` только
+        «подтвержден». «Не подтвержден» и «нет данных» в базу не пишутся: прежнее состояние остается, клиент
+        пропускается, причина в счетчиках (rights_*). Решение 132."""
+        with self.factory() as db:
+            site = db.scalar(select(Site).where(Site.client_id == self.client_id,
+                                                Site.webmaster_host_id == self.host_id, Site.url == self.site_url))
+            if site is None:  # выбор сайта или адрес сменили после отбора клиентов
+                self.counts["rights_site_changed"] += 1
+                return False
+            if site.wm_state == "VERIFIED":
+                return True
+        self.budget.check()
+        token = self.token()
+        try:
+            verified = self.api.webmaster_host_verified(token, self.host_id)
+        except ApiError as e:
+            self.counts["rights_" + e.code] += 1
+            if e.code == "rate_limited":
+                self._hold(e.retry_after)
+                self._stop = "rate_limited"
+                raise Stop(self._stop) from None
+            if e.code == "token_rejected":  # статус подключения решает ежедневная проверка (token_health)
+                self._stop = "token_rejected"
+                raise Stop(self._stop) from None
+            return False
+        if verified is None:
+            self.counts["rights_unknown"] += 1
+            return False
+        if not verified:
+            self.counts["rights_not_verified"] += 1
+            return False
+        with self.factory() as db:
+            site = db.scalar(select(Site).where(Site.client_id == self.client_id,
+                                                Site.webmaster_host_id == self.host_id, Site.url == self.site_url))
+            if site is None or not wm.store(db, site, self.site_url, self.host_id, self.host_id,
+                                            {"state": "VERIFIED", "method": site.wm_method, "uin": site.wm_uin,
+                                             "fail_reason": None}):
+                self.counts["rights_site_changed"] += 1  # сайт или выбор сменили, пока шел вызов: к новому не относится
+                return False
+        self.counts["rights_verified"] += 1
+        return True
+
     def run(self) -> None:
         if self.waiting():
             self.counts["rate_limit_wait"] += 1
             return
         try:
+            if not self.rights():
+                return
             self.stored("indexing", self.indexing)
             self.stored("search", self.search)
             self.stored("diagnostics", self.diagnostics)
@@ -422,13 +470,15 @@ class ClientRun:
 
 
 def eligible(db: Session, only_slug: str | None = None):
-    """Клиенты с активным подключением, выбранным и подтвержденным сайтом Вебмастера. Давно не собиравшиеся первыми."""
+    """Клиенты с активным подключением и выбранным сайтом Вебмастера (то же имя, что у сайта клиента). Давно не
+    собиравшиеся первыми. Подтвержденность прав здесь не смотрим: состояние в базе может быть пустым, пока клиент
+    не нажал проверку, поэтому ее перед сбором читает сам прогон клиента (ClientRun.rights, решение 132)."""
     query = (
         select(Client.id, Site.webmaster_host_id, Site.url, Site)
         .join(Site, Site.client_id == Client.id)
         .join(Connection, (Connection.client_id == Client.id) & (Connection.provider == conns.PROVIDER))
         .outerjoin(SiteMetric, (SiteMetric.client_id == Client.id) & (SiteMetric.source == "indexing"))
-        .where(Connection.status == "active", Site.webmaster_host_id.is_not(None), Site.wm_state == "VERIFIED")
+        .where(Connection.status == "active", Site.webmaster_host_id.is_not(None))
         .order_by(SiteMetric.attempted_at.asc().nulls_first(), Client.created_at)
     )
     if only_slug:

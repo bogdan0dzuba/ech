@@ -1,4 +1,4 @@
-import type { ArticleStatus, ConnectionStatus } from "../api/types";
+import type { ArticleStatus, ConnectionStatus, PublishTarget } from "../api/types";
 import type { Tone } from "./kit";
 
 export const CONNECTION_STATUS: Record<ConnectionStatus, { label: string; tone?: Tone }> = {
@@ -21,12 +21,34 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   withdrawn: { label: "Снята, ждет нового импорта", tone: "warn" },
 };
 
+/** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */
+export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
+  (status === "approved" || status === "scheduled") && target?.ready === false;
+
+/** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
+export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {
+  return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
+}
+
+/** Почему статья не выйдет и что сделать. Без обещаний сверх известного: пауза и другие условия публикатора здесь не видны. */
+export function publishBlockText(target: PublishTarget): string {
+  if (target.reason === "needs_attention") return "Статья утверждена, но не выйдет, пока не заработает доступ к сайту: проверка доступа WordPress не прошла или он выдан для другого адреса. Обновите доступ, и статья встанет в очередь публикации.";
+  if (target.reason === "engine_unknown") return "Статья утверждена, но не выйдет: у сайта не определен движок, а доступ WordPress подключен. Укажите на шаге «Сайт», что сайт на WordPress. Доступ отключать не нужно.";
+  if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Проверьте движок на шаге «Сайт»; если сайт теперь не на WordPress, отключите прежний доступ и подключите блог на поддомене.";
+  if (target.kind === "blog") return "Статья утверждена, но не выйдет, пока не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статья встанет в очередь публикации.";
+  return "Статья утверждена, но не выйдет, пока нет доступа к сайту. Выдайте доступ WordPress, и статья встанет в очередь публикации.";
+}
+
+/** Куда вести кнопку под плашкой: при неопределенном движке на шаг «Сайт», иначе на шаг «Доступ». */
+export const publishBlockLink = (target: PublishTarget): string => (target.reason === "engine_unknown" || target.reason === "engine_changed" ? "/connect?step=site" : "/connect?step=access");
+
 /**
  * Честная подпись даты статьи (A-UI-01, Issue 379): «Выйдет» только для утвержденной
- * и запланированной статьи; для остальных дата плановая, у отклоненной даты нет.
+ * и запланированной статьи при рабочей площадке (Issue #574); для остальных дата плановая, у отклоненной даты нет.
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
-export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string): string | null {
+export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null): string | null {
+  if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
   if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;

@@ -1490,18 +1490,26 @@ class ArticleResult(Base):
     after7/after28 (первые 7 и 28 дней с даты выхода) или before7/before28 (такие же отрезки до выхода); отрезок
     записывается один раз, когда он весь закончился и данные окончательные (3 дня задержки), и больше не меняется.
     source yandex_index: отрезок index, состояние страницы в поиске Яндекса (state) на дату проверки; строка
-    обновляется каждым прогоном Вебмастера. status no_rows: источник ответил без строк (нет данных, не ноль).
+    обновляется каждым прогоном Вебмастера. source yandex_search (решение 154, миграция 0062): показы, клики, CTR и
+    оценка средней позиции из мониторинга запросов Вебмастера за after7/after28, собранные из дней ArticleSearchDay;
+    status error с error = gap: день отрезка не прочитан окончательным и уже вне двух недель истории Яндекса.
+    status no_rows: источник ответил без строк (нет данных, не ноль).
     Пишет только сборщик (echo_api.article_results); токенов и ответов поставщиков здесь нет."""
 
     __tablename__ = "article_result"
     __table_args__ = (
-        CheckConstraint("source IN ('google_search', 'yandex_index')", name="ck_article_result_source"),
+        CheckConstraint("source IN ('google_search', 'yandex_index', 'yandex_search')",
+                        name="ck_article_result_source"),
         CheckConstraint("span IN ('after7', 'after28', 'before7', 'before28', 'index')", name="ck_article_result_span"),
         CheckConstraint("status IN ('ok', 'no_rows', 'error')", name="ck_article_result_status"),
         CheckConstraint("(status = 'error') = (error IS NOT NULL)", name="ck_article_result_error"),
         CheckConstraint("(source = 'yandex_index') = (span = 'index')", name="ck_article_result_span_source"),
         CheckConstraint("status <> 'ok' OR source <> 'google_search' OR (impressions IS NOT NULL"
                         " AND clicks IS NOT NULL)", name="ck_article_result_google_ok"),
+        CheckConstraint("status <> 'ok' OR source <> 'yandex_search' OR (impressions IS NOT NULL"
+                        " AND clicks IS NOT NULL)", name="ck_article_result_yandex_ok"),
+        CheckConstraint("source <> 'yandex_search' OR span IN ('after7', 'after28')",
+                        name="ck_article_result_yandex_span"),
         CheckConstraint("status <> 'ok' OR source <> 'yandex_index' OR state IN ('in_search', 'not_in_search')",
                         name="ck_article_result_index_ok"),
         CheckConstraint("status = 'ok' OR (impressions IS NULL AND clicks IS NULL AND ctr IS NULL"
@@ -1525,6 +1533,52 @@ class ArticleResult(Base):
     fetched_at: Mapped[datetime] = _ts(default=now)
     attempted_at: Mapped[datetime] = _ts(default=now)
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class YandexQaDay(Base):
+    """День мониторинга запросов Вебмастера клиента (Issue #608, решение 154, миграция 0062): когда день последний раз
+    прочитан целиком (все страницы выдачи по адресам, уникальных адресов столько же, сколько count), сколько дней было
+    дню в этом чтении (read_age = дата чтения UTC минус день) и суммы показов и кликов всего сайта за день (по ним
+    видно, пересматривает ли Яндекс прошлые дни; адресов здесь нет). День засчитывается в отрезок статьи, только если
+    read_age не меньше порога окончательности (article_results.FINAL_DAYS). Пишет только сборщик Вебмастера."""
+
+    __tablename__ = "yandex_qa_day"
+    __table_args__ = (
+        CheckConstraint("read_age >= 0 AND read_age < 60", name="ck_yandex_qa_day_age"),
+        CheckConstraint("impressions >= 0 AND clicks >= 0", name="ck_yandex_qa_day_counts"),
+        CheckConstraint("(impressions IS NULL) = (clicks IS NULL)", name="ck_yandex_qa_day_sums"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Вебмастера, откуда день
+    read_at: Mapped[datetime] = _ts(default=now)
+    read_age: Mapped[int] = mapped_column(SmallInteger)
+    # суммы сайта; NULL: день отмечен чтением с неверной чужой строкой, суммы неполные и для пересмотра не годятся
+    impressions: Mapped[int | None] = mapped_column(BigInteger)
+    clicks: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class ArticleSearchDay(Base):
+    """Показы и клики Яндекса по адресу вышедшей статьи за один день (Issue #608, решение 154, миграция 0062): строка
+    из того же полного чтения, что записало YandexQaDay клиента за этот день (оба пишутся одной транзакцией, прежние
+    строки дня заменяются). Нет строки при прочитанном дне = Яндекс не прислал адрес за день. Только адреса наших
+    статей; запросы и чужие страницы сайта не хранятся."""
+
+    __tablename__ = "article_search_day"
+    __table_args__ = (
+        CheckConstraint("impressions >= 0 AND clicks >= 0", name="ck_article_search_day_counts"),
+        CheckConstraint("position IS NULL OR position >= 1", name="ck_article_search_day_position"),
+        Index("ix_article_search_day_client_day", "client_id", "day"),
+    )
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    subject: Mapped[str] = mapped_column(String(300))
+    impressions: Mapped[int] = mapped_column(BigInteger)
+    clicks: Mapped[int] = mapped_column(BigInteger)
+    position: Mapped[float | None] = mapped_column(Float, nullable=True)  # средняя позиция показа за день
+    read_at: Mapped[datetime] = _ts(default=now)
 
 
 # --- контрольные вопросы к нейросетям (Issue #658, docs/AI-VISIBILITY.md, 3.6; миграция 0052) -------------------------

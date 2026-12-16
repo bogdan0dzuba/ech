@@ -10,7 +10,10 @@
 - queries: популярные запросы сайта (Issue #679, решение 153 предв.) в wm_query, только при ECHO_WM_QUERIES=1 (по
   умолчанию выключено), не чаще раза в 20 часов (webmaster_queries, docs/STRATEGY.md, раздел 12);
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify.
+  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify;
+- article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
+  за две недели, дни сайта и наших статей (article_results.record_search), отрезки after7 и after28 статей
+  (article_results.close_spans, только при установленном пороге окончательности дня). Счетчики qa_* без значений.
 
 Правила (решение 78, AGENTS.md «Честность»):
 - два прогона одного клиента и источника одновременно не идут: pg_try_advisory_lock на пару клиент+источник; занятая
@@ -35,19 +38,20 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import article_results as ar
 from echo_api import connections as conns
 from echo_api import crypto, service_hold
+from echo_api import metric_days as md
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api import webmaster_queries as wq
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
-from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync
+from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
 from echo_api.yandex_api import ApiError, host_of
 
 log = logging.getLogger("echo_api.webmaster_collect")
@@ -359,6 +363,13 @@ class ClientRun:
                 position = round(avg, 2) if avg >= 1 else None  # позиция меньше 1 не бывает: не выдаем
         data = {"impressions": round(impressions), "clicks": None if clicks_sum is None else round(clicks_sum),
                 "avg_position": position}
+        # числа одного дня из того же ответа (Issue #643, metric_days): без лишнего вызова, только присланные дни,
+        # пишутся после того, как легло окно (отдельной транзакцией: сбой их записи окно не отменяет); непонятный
+        # ответ (показатель пропал целиком, md.search_history_whole) дней не пишет, их догрузит задание дня
+        if md.search_history_whole(got):
+            per_day = md.days_from_search_history(got, begin, end)
+            self._after = lambda: md.remember_days_safely(self.factory, self.client_id, "search", self.subject,
+                                                          per_day, "observed", self.clock())
         # период только по дням, которые Яндекс прислал: последние дни бывают неполными или не пришедшими, а
         # отсутствующий день нулем не считаем (подпись «28 дней» над суммой за меньшее число дней была бы ложной)
         first, last = min(days), max(days)
@@ -434,6 +445,80 @@ class ClientRun:
             wq.record_error(db, self.client_id, self.host_id, code, started, issued=issued)
             db.commit()
         self.counts["queries_" + code] += 1
+
+    def article_search(self) -> None:
+        """Мониторинг запросов по адресам (Issue #608, решение 154): одно полное чтение двух недель и запись дней.
+        Отрезки статей решает close_yandex_spans после всех шагов клиента, в том числе после отказа (приемка PR 690,
+        С3). Не site_metric: сбой не трогает числа сайта; 429 и отвергнутый токен останавливают клиента, как у
+        остальных вызовов. Не чаще MIN_GAP (6 часов, по последнему полному чтению; --force снимает). В строку итога
+        идут только исходы и возрасты дней (решение 133), число адресов и найденных статей только в закрытый журнал
+        службы."""
+        self.budget.check()
+        with self.lock("article_search") as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            started = self.clock()
+            with self.factory() as db:
+                last = db.scalar(select(func.max(YandexQaDay.read_at)).where(YandexQaDay.client_id == self.client_id,
+                                                                             YandexQaDay.subject == self.subject))
+            if last is not None and started - last < MIN_GAP and not self.force:
+                self.counts["qa_recent"] += 1
+                return
+            token = self.token()
+            try:
+                listing = self.api.webmaster_query_analytics_urls(token, self.host_id, check=self.budget.check)
+            except ApiError as e:
+                self.counts["qa_" + (e.code if e.code == "bad_request" else CODE_MAP.get(e.code, "error"))] += 1
+                if e.code == "rate_limited":
+                    self._hold(e.retry_after)
+                    self._stop = "rate_limited"
+                    raise Stop(self._stop) from None
+                if e.code == "token_rejected":
+                    self._stop = "token_rejected"
+                    raise Stop(self._stop) from None
+                return
+            except ClientTimeout:
+                self.counts["qa_timeout"] += 1
+                raise
+            self.counts["qa_ok" if listing["complete"] else "qa_incomplete_listing"] += 1
+            self.counts["qa_dupes_seen"] += int(bool(listing["dupes"]))  # клиентов с повторами между страницами
+            try:
+                with self.factory() as db:
+                    got, detail = ar.record_search(db, self.client_id, self.subject, self._yandex_host(), listing,
+                                                   started, url_key)
+            except Exception as e:  # noqa: BLE001 - запись дней не должна отнимать у клиента карту сайта
+                log.error("Вебмастер, мониторинг запросов: запись упала (%s)", type(e).__name__)
+                self.counts["qa_store_error"] += 1
+                return
+            self._merge(got)
+            # Закрытый журнал службы (в token-health-run не уходит: метка не из белого списка, решение 133)
+            log.info("Вебмастер, мониторинг запросов, подробно: %s", ", ".join(
+                "%s=%d" % kv for kv in sorted({"count": listing["count"] or 0, "unique": listing["unique"],
+                                               "rows": listing["rows"], "pages": listing["pages"],
+                                               "dupes": listing["dupes"], **detail}.items())))
+
+    def _yandex_host(self) -> str:
+        return host_of(wm.origin_of(self.host_id) or "")
+
+    def _merge(self, got: Counter) -> None:
+        for key, value in got.items():
+            if key.endswith("_age"):  # возраст дня: по клиентам берется наибольший, не сумма
+                self.counts[key] = max(self.counts[key], value)
+            else:
+                self.counts[key] += value
+
+    def close_yandex_spans(self) -> None:
+        """Решить отрезки Яндекса по базе (без вызовов Яндекса). Вызывается после шагов клиента всегда: и при отказе
+        чтения (403, bad_response, пропуск по правам), и при исчерпанном времени клиента, иначе отрезки навсегда
+        оставались бы pending с прошедшей датой готовности (приемка PR 690, С3)."""
+        try:
+            with self.factory() as db:
+                self._merge(ar.close_spans(db, self.client_id, self.subject, self._yandex_host(),
+                                           self.clock().astimezone(UTC).date()))
+        except Exception as e:  # noqa: BLE001 - сбой записи отрезков не отменяет остальные шаги прогона
+            log.error("Вебмастер, отрезки Яндекса: запись упала (%s)", type(e).__name__)
+            self.counts["qa_store_error"] += 1
 
     def sitemap(self) -> None:
         """Прочитать карту, при необходимости отправить в Вебмастер (запись в аккаунт клиента). Не site_metric."""
@@ -566,24 +651,31 @@ class ClientRun:
             self._error(source, code, started)
 
     def run(self) -> None:
-        if self.waiting():
-            self.counts["rate_limit_wait"] += 1
-            return
         try:
-            if not self.rights():
-                return
-            self.stored("indexing", self.indexing)
-            self.stored("search", self.search)
-            self.stored("diagnostics", self.diagnostics)
-            if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
-                self.queries()
-            self.sitemap()  # запись в Вебмастер последней: чтение важнее
+            self.steps()
         except Stop as stop:
             self.counts["stopped_" + stop.why] += 1
         except ClientTimeout:  # время клиента вышло: остальное в следующем запуске, сообщение нам шлет token_health
             self.counts["client_timeout"] += 1
         except ApiError as e:  # токен не получен (Яндекс недоступен): отмечено у источников, дальше не идем
             self.counts["token_" + e.code] += 1
+        if ar.yandex_enabled():
+            self.close_yandex_spans()
+
+    def steps(self) -> None:
+        if self.waiting():
+            self.counts["rate_limit_wait"] += 1
+            return
+        if not self.rights():
+            return
+        self.stored("indexing", self.indexing)
+        self.stored("search", self.search)
+        self.stored("diagnostics", self.diagnostics)
+        if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
+            self.queries()
+        if ar.yandex_enabled():
+            self.article_search()
+        self.sitemap()  # запись в Вебмастер последней: чтение важнее
 
 
 def eligible(db: Session, only_slug: str | None = None):

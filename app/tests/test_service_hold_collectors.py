@@ -104,9 +104,9 @@ def test_google_collector_stops_only_on_full_hold(genv, web, db, gw, ggw, state)
     if state in FULL_STATES:
         assert counts == Counter(service_hold=1) and api.seen("gsc") == [] and api.seen("ga4") == []
         release(db, cid)
-        assert collect_google(cid, ggw, api)["ok"] == 2
+        assert collect_google(cid, ggw, api)["ok"] == 3
     else:
-        assert counts["ok"] == 2 and counts["service_hold"] == 0
+        assert counts["ok"] == 3 and counts["service_hold"] == 0
 
 
 # ---------- результаты статей ----------

@@ -95,7 +95,9 @@ upload() {  # локальный файл -> подкаталог хранили
 dump_db() {  # база -> зашифрованный файл; открытый дамп живет секунды в каталоге root 0700 и проверяется до шифрования
   local db=$1 out=$2 plain
   plain=$(mktemp "$DIR/plain.XXXXXX")
-  if ! pg pg_dump --format=custom --no-owner --dbname="$db" > "$plain" || ! pg_restore --list "$plain" >/dev/null; then
+  # Через конвейер, а не прямым перенаправлением в файл: pg_dump, у которого stdout - обычный файл, в конце дописывает второе оглавление
+  # (проверено на PostgreSQL 16: файл почти вдвое больше). Хвост не читает pg_restore из конвейера, age получал SIGPIPE (аудит A5-01).
+  if ! pg pg_dump --format=custom --no-owner --dbname="$db" | cat > "$plain" || ! pg_restore --list "$plain" >/dev/null; then
     shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "дамп базы $db не создан или не читается pg_restore"
   fi
   age "${AGE_R[@]}" -o "$out" < "$plain" || { shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "шифрование дампа не удалось"; }
@@ -115,16 +117,39 @@ table_digest() {  # сверка содержимого: для каждой т�
   done < <(table_list "$db")
 }
 
+RESTORE_DB=""      # база, созданная restore_into в этом запуске; ставится после createdb
+KEPT_DB=""         # база уже помечена keep_failed_db
+FAILED_DB=keep     # keep: при сбое восстановления база остается (restore, restore-set); caller: удаляет вызывающий (drill-restore, selftest)
+keep_failed_db() {  # восстановление не завершено: база не удаляется (в ней могут быть все данные, A5-01), а помечается и называется в журнале
+  local db=$1 why=$2
+  KEPT_DB=$db
+  pg psql -X -q -d postgres -c "COMMENT ON DATABASE \"$db\" IS 'echo-backup: восстановление НЕ завершено ($(date -u +%FT%TZ), $why), не использовать как боевую'" >/dev/null 2>&1 || true
+  log "база $db НЕ удалена и помечена «восстановление не завершено» ($why): посмотреть, затем удалить вручную (runuser -u postgres -- dropdb $db) или восстановить в базу с другим именем"
+}
+
 restore_into() {  # зашифрованный файл + ключ -> новая база; владелец объектов echo_app (роль приложения), как в боевой базе
-  local f=$1 key=$2 db=$3 owner_opts=() restore_opts=()
+  # При сбое база НЕ удаляется (помечается комментарием): ошибка конвейера уже удаляла полностью восстановленную базу (аудит A5-01).
+  # Удаляет базу только drill-restore (своя проверочная база echo_drill, решение 75) и selftest (пробные базы).
+  local f=$1 key=$2 db=$3 owner_opts=() restore_opts=() st=()
   [[ "$db" =~ ^[a-z][a-z0-9_]{2,40}$ && "$db" != echo && "$db" != postgres && "$db" != template* ]] || die "недопустимое имя базы для восстановления"
   [[ -z "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$db'")" ]] || die "база $db уже существует, восстановление поверх запрещено"
   if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname='echo_app'")" ]]; then
     owner_opts=(-O echo_app); restore_opts=(--role=echo_app)
   fi
   pg createdb "${owner_opts[@]}" "$db"
-  if ! age -d -i "$key" "$f" | pg pg_restore --no-owner "${restore_opts[@]}" --exit-on-error --dbname="$db"; then
-    pg dropdb --if-exists "$db"; die "восстановление не удалось"
+  RESTORE_DB=$db
+  # pg_restore из конвейера заканчивает чтение на последнем элементе и не дочитывает хвост (второе оглавление в копиях, снятых до
+  # исправления dump_db): остаток дочитывает cat, иначе age получает SIGPIPE (код 141) при полностью восстановленной базе.
+  # Дочитывание заодно проверяет целостность всего файла: age сверяет подлинность каждого блока до конца. Код конвейера:
+  # age (расшифровка и целостность), затем pg_restore; любой ненулевой код это сбой.
+  if age -d -i "$key" "$f" | { rc=0; pg pg_restore --no-owner "${restore_opts[@]}" --exit-on-error --dbname="$db" || rc=$?; cat > /dev/null; exit "$rc"; }; then
+    st=(0 0)
+  else
+    st=("${PIPESTATUS[@]}")
+  fi
+  if [[ "${st[*]}" != "0 0" ]]; then
+    [[ "$FAILED_DB" != keep ]] || keep_failed_db "$db" "код age ${st[0]:-?}, pg_restore ${st[1]:-?}"
+    die "восстановление не удалось (код age ${st[0]:-?}, pg_restore ${st[1]:-?})"
   fi
 }
 
@@ -308,7 +333,7 @@ case "$cmd" in
     [[ $# -eq 2 ]] || die "нужен файл ключа"
     key=$2; [[ -f "$key" ]] || die "нет файла ключа"
     [[ "$(age-keygen -y "$key")" == "$RECIPIENT" ]] || die "этот приватный ключ не подходит к публичному в $CONF"
-    src=echo_selftest_src; dst=echo_selftest_dst
+    src=echo_selftest_src; dst=echo_selftest_dst; FAILED_DB=caller   # пробные базы удаляет cleanup
     tmp=$(mktemp -d)
     cleanup() { pg dropdb --if-exists "$src" >/dev/null 2>&1 || true; pg dropdb --if-exists "$dst" >/dev/null 2>&1 || true
                 rclone deletefile "$REMOTE/selftest/$ts.dump.age" >/dev/null 2>&1 || true; rclone deletefile "$REMOTE/selftest/$ts.dump.age.sha256" >/dev/null 2>&1 || true
@@ -323,6 +348,8 @@ CREATE TABLE canary_empty(id int);
 CREATE SCHEMA finance;
 CREATE TABLE finance.canary_fin(id int PRIMARY KEY, amount bigint, note text);
 INSERT INTO finance.canary_fin SELECT g, g * 100, 'платеж ' || g FROM generate_series(1, 50) g;
+-- оглавление копии больше буфера конвейера (64 КБ), как у боевой схемы: иначе selftest не ловит обрыв чтения хвоста (аудит A5-01)
+DO $$BEGIN EXECUTE format('COMMENT ON TABLE canary IS %L', repeat('оглавление копии ', 12000)); END$$;
 SQL
     table_digest "$src" > "$tmp/before"
     dump_db "$src" "$tmp/$ts.dump.age"
@@ -434,7 +461,7 @@ SQL
       log "проверка восстановления боевой копии не включена (drill-init, решение 75)"; exit 4
     fi
     drill_key_check
-    tmp=$(mktemp -d "$DIR/.drill.XXXXXX"); keep=0   # рядом с копиями, а не в /tmp: архив файлов скачивается целиком
+    tmp=$(mktemp -d "$DIR/.drill.XXXXXX"); keep=0; FAILED_DB=caller   # база echo_drill при сбое удаляется ловушкой ниже (решение 75); рядом с копиями, а не в /tmp: архив файлов скачивается целиком
     trap '[[ $keep == 1 ]] || pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
     pg dropdb --if-exists --force "$DRILL_DB"   # остаток прежней проверки
     rm -f -- "$DIR/drill-pending"
@@ -499,7 +526,11 @@ SQL
     fi ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
+    ok=0
+    trap '[[ $ok == 1 || -z "$RESTORE_DB" || -n "$KEPT_DB" ]] || keep_failed_db "$RESTORE_DB" "прервано"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     restore_into "$2" "$3" "$4"
+    ok=1
     table_digest "$4"
     log "восстановлено в базу $4" ;;
   restore-set)  # завершенный комплект по манифесту: файлы в НОВЫЙ каталог, база в НОВУЮ базу; ничего существующего не трогает
@@ -507,8 +538,20 @@ SQL
     key=$3; rdb=$4; fdir=$5; made=""
     [[ -f "$key" ]] || die "нет файла ключа"
     [[ "$fdir" == /* && ! -e "$fdir" && ! -L "$fdir" ]] || die "каталог для файлов должен быть новым и задан полным путем"
-    tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0; own_db=""
-    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"; [[ $ok == 1 || -z "$own_db" ]] || pg dropdb --if-exists --force "$own_db" >/dev/null 2>&1 || true' EXIT
+    tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0
+    # Сбой или сигнал ДО восстановления базы: созданный каталог файлов удаляется. После начала восстановления базы (RESTORE_DB)
+    # ничего не удаляется: база помечается «не завершено», каталог файлов (уже распакован и проверен) остается (аудит A5-01).
+    restore_set_exit() {
+      rm -rf -- "$tmp"
+      [[ $ok == 1 ]] && return 0
+      if [[ -n "$RESTORE_DB" ]]; then
+        [[ -n "$KEPT_DB" ]] || keep_failed_db "$RESTORE_DB" "прервано"
+        log "каталог файлов $made оставлен (распакован до восстановления базы); удалить вручную, если не нужен"
+      elif [[ -n "$made" ]]; then
+        rm -rf -- "$made"
+      fi
+    }
+    trap restore_set_exit EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT), а не продолжает ее после уборки
     fetch_set "$2" "$tmp" 0 0
     fits=0
@@ -528,8 +571,6 @@ SQL
     age -d -i "$key" "$tmp/files.age" | tar -x --no-same-owner --no-same-permissions --no-overwrite-dir -C "$fdir" || die "архив файлов комплекта ${MF[set]} не распакован"
     chmod 0700 -- "$fdir"
     [[ -d "$fdir/clients" ]] || die "в архиве файлов комплекта ${MF[set]} нет каталога clients"
-    # база, созданная этим запуском, при обрыве (сигнал, сбой) удаляется вместе с каталогом файлов: половинного состояния не остается
-    [[ "$rdb" =~ ^[a-z][a-z0-9_]{2,40}$ && -z "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] && own_db=$rdb
     restore_into "$tmp/db.age" "$key" "$rdb"
     ok=1
     table_digest "$rdb"

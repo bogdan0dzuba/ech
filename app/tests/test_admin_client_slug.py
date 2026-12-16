@@ -309,7 +309,7 @@ def _rename_in_other_tx(cid, new):
         s.commit()
 
 
-def test_rename_after_import_lookup_before_insert_gives_import_error_not_misplaced_article(db, tmp_path):
+def test_rename_after_import_lookup_before_insert_gives_import_error_not_misplaced_article(db, tmp_path, monkeypatch):
     """Импорт нашел клиента по slug, суперадмин переименовал до вставки статьи: статья не ложится клиенту с другим
     именем папки (раньше ложилась, следующий импорт каталога отвечал «клиента нет в базе»)."""
     from test_publisher import make_client
@@ -317,8 +317,11 @@ def test_rename_after_import_lookup_before_insert_gives_import_error_not_misplac
 
     from echo_api.database import session_factory
     from echo_api.models import Article
+    from echo_api.publishing import importer
     from echo_api.publishing.importer import import_tree
 
+    # выгрузка брифа блокирует переименование (slug_has_brief_export), а тест про гонку: сверку brief_sha обходим
+    monkeypatch.setattr(importer, "brief_sha_reason", lambda *a: "")
     cid = make_client(db, slug="kuhni")
     write(tmp_path)  # content/kuhni/2026-12/01-kak-vybrat.md
     real = session_factory()
@@ -352,6 +355,7 @@ def test_rename_started_between_client_lock_and_insert_waits_and_refuses(db, tmp
     from echo_api.publishing import importer
     from echo_api.publishing.importer import import_tree
 
+    monkeypatch.setattr(importer, "brief_sha_reason", lambda *a: "")  # см. выше: выгрузка блокирует переименование
     cid = make_client(db, slug="kuhni")
     write(tmp_path)
     out = {}

@@ -80,7 +80,7 @@ class PeriodError(ValueError):
 # Параметры запроса, которые меняют источник визита, а не страницу: метки кампаний и отметки переходов из поиска и
 # рекламы. Остальные параметры (например, ?p=123 у WordPress без ЧПУ) значимы и входят в ключ.
 TRACKING_PARAMS = frozenset({"yclid", "ysclid", "gclid", "fbclid", "msclkid", "dclid", "_openstat", "from", "etext",
-                             "ybaip", "_ga", "_gl", "openstat"})
+                             "ybaip", "_ga", "_gl", "openstat", "srsltid", "gad_source", "gbraid", "wbraid"})
 
 
 def _tracking(name: str) -> bool:

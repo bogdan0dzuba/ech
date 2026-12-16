@@ -129,6 +129,7 @@ def view(db, cid, period="28", hide=False):
     ("https://example.ru/?utm_source=google&p=123&yclid=5", "example.ru?p=123"),
     ("https://example.ru/?b=2&a=1", "example.ru?a=1&b=2"),
     ("https://example.ru/?utm_source=google", "example.ru"),
+    ("https://example.ru/blog/a/?srsltid=AfmB&gad_source=1&gbraid=x&wbraid=y", "example.ru/blog/a"),
     ("https://example.ru/BLOG/A/", "example.ru/BLOG/A"),
     ("", None), (None, None),
 ])

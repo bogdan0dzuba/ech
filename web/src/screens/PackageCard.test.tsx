@@ -91,9 +91,11 @@ describe("Тариф и статьи в «Настройках»", () => {
   });
 
   it("причины паузы и отсутствия площадки названы", async () => {
-    show({ getPackage: vi.fn().mockResolvedValue({ ...withPackage, reasons: ["publishing_paused", "no_publish_target"] }) });
-    expect(await screen.findByText(/Выпуск статей приостановлен/)).toBeTruthy();
-    expect(screen.getByText(/нет доступа к вашему сайту/)).toBeTruthy();
+    show({ getPackage: vi.fn().mockResolvedValue({ ...withPackage, reasons: ["publishing_paused", "publishing_paused_client", "revision_requested", "no_publish_target"] }) });
+    expect(await screen.findByText(/приостановлен командой Echo AI/)).toBeTruthy();
+    expect(screen.getByText(/по вашему решению/)).toBeTruthy();
+    expect(screen.getByText(/вернулась на доработку/)).toBeTruthy();
+    expect(screen.getByText(/доступ к сайту не подключен или с ним есть проблема/)).toBeTruthy();
   });
 
   it("сбой загрузки не рисует нули", async () => {

@@ -2036,6 +2036,8 @@ export type PackageReason =
   | "approved_in_queue"
   | "no_articles_prepared"
   | "publishing_paused"
+  | "publishing_paused_client"
+  | "revision_requested"
   | "no_publish_target";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
@@ -2045,7 +2047,7 @@ export interface PackageView {
   months: PackageMonth[];
   totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null } | null;
   after_term: { from: string; remaining_at_end: number; published_after: number; remaining: number } | null;
-  pipeline: { waiting_client: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
+  pipeline: { waiting_client: number; revision: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
   reasons: PackageReason[];
   /** Только в ответе админа: прежние назначения и справочник. */
   previous: PackageInfo[];

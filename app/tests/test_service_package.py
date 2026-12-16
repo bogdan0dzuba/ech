@@ -45,7 +45,7 @@ def make_pkg(db, client, started=date(2026, 10, 1), apm=3, term=3, opening=0):
     return pkg
 
 
-def publish(db, client, day: date, channel="site", status="published", withdrawn=False, created=None):
+def publish(db, client, day: date, status="published", withdrawn=False, created=None):
     """Статья, вышедшая (или в другом состоянии) на дату `day`."""
     art = make_article(db, client, title="Статья %s" % uuid.uuid4().hex[:6], status="approved", approved=True)
     art.created_at = created or at(day - timedelta(days=2))
@@ -129,7 +129,8 @@ def test_only_site_published_not_withdrawn_counts(db):
     publish(db, other, date(2026, 10, 9))  # чужая
     v = sp.view(db, pkg, date(2026, 11, 20))
     assert months(v)[1]["published"] == 1
-    assert v["pipeline"] == {"waiting_client": 0, "awaiting_site_merge": 1, "publish_problem": 1, "queued": 0}
+    assert v["pipeline"] == {"waiting_client": 0, "revision": 0, "awaiting_site_merge": 1, "publish_problem": 1,
+                             "queued": 0}
     assert v["reasons"] == ["waiting_site_merge", "publication_problem"]
 
 
@@ -413,9 +414,10 @@ def test_finance_section_closed_for_plain_admin(web, db, gw, monkeypatch):
     cid = client_of(db)
     closed = staff_user(gw, db, "4004", "anna", sections=("clients",))
     for method, path in [("get", "/api/admin/tariffs"), ("post", "/api/admin/tariffs"),
+                         ("patch", "/api/admin/tariffs/%s" % uuid.uuid4()),
                          ("get", "/api/admin/clients/%s/package" % cid), ("put", "/api/admin/clients/%s/package" % cid),
                          ("post", "/api/admin/clients/%s/package/end" % cid)]:
-        r = getattr(closed, method)(path, headers=H, **({"json": {}} if method in ("post", "put") else {}))
+        r = getattr(closed, method)(path, headers=H, **({"json": {}} if method in ("post", "put", "patch") else {}))
         assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), path
     granted = staff_user(gw, db, "5005", "oleg", sections=("finance",))
     assert granted.get("/api/admin/tariffs").status_code == 200
@@ -528,3 +530,70 @@ def test_duplicate_title_is_refused_with_409_code(db):
     with pytest.raises(sp.PackageError) as exc:
         sp.update_plan(db, other.id, title="Гонка")
     assert exc.value.code == "title_taken"
+
+
+def test_other_channel_publication_is_not_counted(db):
+    from notify_support import make_published
+
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    make_published(db, client, "В Telegram", at(date(2026, 10, 5)), channel="tg")
+    publish(db, client, date(2026, 10, 6))
+    assert months(sp.view(db, pkg, date(2026, 10, 20)))[1]["published"] == 1
+
+
+def test_replace_backdated_before_old_start_is_refused(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 3, 3)
+    sp.assign(db, client.id, None, plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
+    publish(db, client, date(2026, 10, 20))
+    with pytest.raises(sp.PackageError) as exc:
+        sp.assign(db, client.id, None, plan.id, date(2026, 9, 15), at=date(2026, 12, 16))
+    assert exc.value.code == "bad_start_replace"
+    # ровно дата начала прежнего пакета допустима: статья октября считается новым, остаток старого полный
+    new, carried = sp.assign(db, client.id, None, plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
+    assert carried == 9
+    assert sp.view(db, new, date(2026, 12, 16))["totals"]["remaining"] == 17
+
+
+def test_chain_of_replacements_never_counts_an_article_twice(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 3, 3)
+    sp.assign(db, client.id, None, plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
+    publish(db, client, date(2026, 10, 20))
+    sp.assign(db, client.id, None, plan.id, date(2026, 11, 1), at=date(2026, 12, 16))
+    last, _ = sp.assign(db, client.id, None, plan.id, date(2026, 11, 5), at=date(2026, 12, 16))
+    # обязательство 3 пакетов подряд минус единственная статья: 9 + 9 - 1 = 17 перешло к последнему, плюс его 9, минус 0
+    assert sp.view(db, last, date(2026, 12, 16))["totals"]["remaining"] == 26
+
+
+def test_paused_by_client_and_revision_have_own_reasons(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = make_article(db, client, status="revision_requested")
+    art.created_at = at(date(2026, 10, 5))
+    client.publishing_paused_at = at(date(2026, 10, 20))
+    client.publishing_paused_role = "client"
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["revision_requested", "publishing_paused_client"]
+    client.publishing_paused_role = "admin"
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["revision_requested", "publishing_paused"]
+
+
+def test_history_keeps_after_term_article_of_closed_package(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 3, 3)
+    sp.assign(db, client.id, None, plan.id, date(2026, 6, 1), at=date(2026, 12, 16))
+    publish(db, client, date(2026, 10, 5))  # после срока (июнь-август)
+    sp.assign(db, client.id, None, plan.id, date(2026, 12, 16), at=date(2026, 12, 16))
+    item = sp.history(db, client.id)["items"][0]
+    assert (item["package"], item["month"], item["after_term"]) == ("Старт", None, True)
+
+
+def test_month_cap_ignores_package_that_has_not_started(db):
+    client, _ = make_client(db)
+    client.strategy_month_articles = 7
+    db.commit()
+    make_pkg(db, client, started=sp.today() + timedelta(days=30), apm=30)
+    assert sp.month_cap(db, client.id) == (7, "manual")

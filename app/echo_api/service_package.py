@@ -145,10 +145,11 @@ def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage |
 
 
 def month_cap(db: Session, client_id) -> tuple[int | None, str]:
-    """Потолок статей в плане месяца: из открытого пакета, иначе прежний ручной (`client.strategy_month_articles`).
+    """Потолок статей в плане месяца: из открытого и уже начавшегося пакета, иначе прежний ручной
+    (`client.strategy_month_articles`).
     Второе значение: источник, `package`, `manual` или `none`. Перенос недостающих потолок не повышает."""
     pkg = open_package(db, client_id)
-    if pkg is not None:
+    if pkg is not None and pkg.started_on <= today():  # пакет с будущей датой начала планирование еще не ограничивает
         return pkg.articles_per_month, "package"
     manual = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
     return manual, "manual" if manual is not None else "none"
@@ -175,13 +176,15 @@ def _facts(db: Session, client_id, since: date) -> dict:
     by_article = {}
     for p in pubs:
         by_article.setdefault(p.article_id, []).append(p)
-    pipeline = {"waiting_client": 0, "awaiting_site_merge": 0, "publish_problem": 0, "queued": 0}
+    pipeline = {"waiting_client": 0, "revision": 0, "awaiting_site_merge": 0, "publish_problem": 0, "queued": 0}
     for a in arts:
         rows = by_article.get(a.id, [])
         if any(r.status == "published" for r in rows):
             continue
         if a.status == "in_review":
             pipeline["waiting_client"] += 1
+        elif a.status == "revision_requested":
+            pipeline["revision"] += 1
         elif a.status == "approved":
             if any(r.status == "awaiting" for r in rows):
                 pipeline["awaiting_site_merge"] += 1
@@ -199,15 +202,18 @@ def _count(days: list, low: date, high: date | None) -> int:
     return sum(1 for d in days if d >= low and (high is None or d < high))
 
 
-REASONS = (("waiting_client", "waiting_client_approval"), ("awaiting_site_merge", "waiting_site_merge"),
+REASONS = (("waiting_client", "waiting_client_approval"), ("revision", "revision_requested"),
+           ("awaiting_site_merge", "waiting_site_merge"),
            ("publish_problem", "publication_problem"), ("queued", "approved_in_queue"))
 
 
 def _stoppers(db: Session, client_id, queued: int) -> list[str]:
     """Факты, при которых согласованная статья из очереди не выйдет: пауза выпуска и нет площадки для канала site."""
     out = []
-    if db.scalar(select(Client.publishing_paused_at).where(Client.id == client_id)) is not None:
-        out.append("publishing_paused")
+    paused = db.execute(select(Client.publishing_paused_at, Client.publishing_paused_role)
+                        .where(Client.id == client_id)).one_or_none()
+    if paused is not None and paused.publishing_paused_at is not None:  # паузу ставит клиент или команда: слова разные
+        out.append("publishing_paused_client" if paused.publishing_paused_role == "client" else "publishing_paused")
     if queued and not site_target(db, client_id)["ready"]:
         out.append("no_publish_target")
     return out
@@ -315,8 +321,8 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
            at: date | None = None) -> tuple[ServicePackage, int]:
     """Назначить тариф клиенту (админ, раздел finance). Открытый пакет закрывается как replaced; его остаток переносится
     в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное); вышедшее с даты начала
-    нового пакета считает новый. Дата начала при замене не позже сегодняшнего дня. Возвращает пакет и перенесенное
-    число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
+    нового пакета считает новый. Дата начала при замене не раньше начала прежнего пакета и не позже сегодняшнего дня.
+    Возвращает пакет и перенесенное число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
     at = at or today()
     if db.scalar(select(Client.id).where(Client.id == client_id).with_for_update()) is None:
         raise PackageError("not_found", 404)
@@ -331,7 +337,9 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     carried = 0
     old = open_package(db, client_id, lock=True)
     if old is not None:
-        if started_on > at:  # статьи между заменой и датой начала не принадлежали бы ни одному пакету
+        # дата начала при замене: от начала прежнего пакета до сегодня. Позже: статьи между заменой и датой начала не
+        # принадлежали бы ни одному пакету; раньше: статьи до начала прежнего пакета уже вычтены из его остатка
+        if started_on > at or started_on < old.started_on:
             raise PackageError("bad_start_replace")
         if carry_over:
             carried = remaining_of(db, old, at, until=started_on)
@@ -372,16 +380,16 @@ def history(db: Session, client_id, limit: int = 50, offset: int = 0) -> dict:
                              Publication.status == "published", Publication.published_at.is_not(None),
                              Article.withdrawn_at.is_(None))) or 0
     packages = db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id)
-                          .order_by(ServicePackage.started_on)).all()
+                          .order_by(ServicePackage.started_on, ServicePackage.created_at)).all()
     items = []
     for title, url, at in rows:
         day = local_day(at)
         cover = None
         for p in packages:
-            # пакет покрывает дату, пока идет его срок и не позже закрытия (замененный не берет дни после замены)
-            last = add_months(p.started_on, p.term_months)
+            # пакет покрывает дату от начала и до закрытия (замененный не берет дни после замены); после его срока
+            # статья остается за ним как «после срока»: остаток выпускается без доплаты
             closed = local_day(p.closed_at)
-            if p.started_on <= day and (day < last or p.closed_at is None) and (closed is None or day <= closed):
+            if p.started_on <= day and (closed is None or day <= closed):
                 cover = p
         n = None
         if cover is not None:

@@ -70,7 +70,7 @@ function History() {
         {items.map((i, n) => (
           <li key={`${i.published_at}-${n}`} className="small">
             {fmtDate(i.published_at)}: {safeHttps(i.url) ? <a href={safeHttps(i.url) ?? undefined} rel="noopener noreferrer" target="_blank">{i.title}</a> : i.title}
-            {i.package && <span className="muted"> · {i.after_term ? "после срока пакета" : i.month ? `месяц ${i.month} пакета` : "вне срока пакета"}</span>}
+            {i.package && <span className="muted"> · {i.after_term ? "после срока пакета" : `месяц ${i.month} пакета`}</span>}
           </li>
         ))}
       </ul>

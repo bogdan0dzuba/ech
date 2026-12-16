@@ -7,6 +7,9 @@
 Защита:
 - работает только с зонами из ALLOWED_ZONES (по умолчанию echo-ai.tech);
 - меняет только записи типа A одного поддомена; корень зоны (MX, TXT, NS) не трогает.
+  Кроме одиночной метки допустимы только подстановочная запись `*.<метка>` (plan, apply, check; решение 129, Issue #497)
+  и проверочное имя `<метка>.<метка>` (только check, только чтение), и обе формы лишь под родителями из
+  WILDCARD_PARENTS (по умолчанию только `b`);
   Beget changeRecords заменяет набор записей, поэтому при любых других записях у поддомена скрипт останавливается;
 - при конфликте (другой A, CNAME и т.п.) останавливается, ничего не меняя;
 - plan и check ничего не меняют.
@@ -29,10 +32,12 @@ API = os.environ.get("BEGET_API_BASE", "https://cp.beget.com/api/").rstrip("/") 
 if not re.match(r"^https://[a-z0-9.-]+\.beget\.com/", API):
     raise SystemExit("BEGET_API_BASE должен быть https-адресом на beget.com")
 COOKIE_RE = re.compile(r"document\.cookie\s*=\s*['\"]([^'\";]+)")
-LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")  # только fullmatch: `$` пропускал бы перевод строки в конце
 ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
 AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
 PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
+# родители, под которыми допустимы `*.<родитель>` и (только check) `<проба>.<родитель>`; b.echo-ai.tech: цель CNAME блога клиента
+WILDCARD_PARENTS = {p.strip() for p in os.environ.get("ALLOWED_WILDCARD_PARENTS", "b").split(",") if p.strip()}
 
 
 class DnsError(Exception):
@@ -119,7 +124,31 @@ def call(method, data=None):
     return ans.get("result")
 
 
-def validate(zone, names, ip, allowed):
+def is_wildcard(name):
+    return name.startswith("*.")
+
+
+def parent_of(name):
+    """Одиночная метка -> сама; `*.b` и `проба.b` -> `b` (поддомен, который Beget должен знать)."""
+    return name.split(".", 1)[1] if "." in name else name
+
+
+def check_name(n, action):
+    """Допустимые формы имени (без зоны): метка; `*.p` для plan/apply/check; `проба.p` только для check."""
+    if LABEL_RE.fullmatch(n):
+        return
+    head, dot, parent = n.partition(".")
+    if dot and parent in WILDCARD_PARENTS and LABEL_RE.fullmatch(parent):
+        if head == "*":
+            return
+        if action == "check" and LABEL_RE.fullmatch(head):
+            return
+    raise DnsError(f"Недопустимое имя поддомена {n!r}: нужна одна метка a-z, 0-9, дефис; "
+                   f"допустимо также `*.<родитель>` ({', '.join(sorted(WILDCARD_PARENTS))}) и для check `<проба>.<родитель>`; "
+                   "корень зоны менять нельзя")
+
+
+def validate(zone, names, ip, allowed, action="plan"):
     if not ZONE_RE.match(zone) or zone not in allowed:
         raise DnsError(f"Зона {zone!r} не входит в разрешенные: {', '.join(sorted(allowed))}")
     try:
@@ -130,8 +159,10 @@ def validate(zone, names, ip, allowed):
     if not names:
         raise DnsError("Не указаны поддомены")
     for n in names:
-        if not LABEL_RE.match(n):
-            raise DnsError(f"Недопустимое имя поддомена {n!r}: нужна одна метка a-z, 0-9, дефис; корень зоны менять нельзя")
+        check_name(n, action)
+    for n in names:  # родитель и его `*` в одном запуске: план считается до записи, узел создавался бы дважды
+        if is_wildcard(n) and parent_of(n) in names:
+            raise DnsError(f"В одном запуске нельзя указывать {n!r} и его родителя {parent_of(n)!r}: запустите по отдельности")
     return [f"{n}.{zone}" for n in names]
 
 
@@ -223,6 +254,16 @@ def create_subdomain(zone, name):
 
 
 def plan_one(zone, name, ip):
+    plan = _plan_one(zone, name, ip)
+    if is_wildcard(name):  # только чтение: у `*.b` смотрим и узел-родитель, apply создаст его, если нет
+        pf = f"{parent_of(name)}.{zone}"
+        pst = get_state(pf)
+        plan["parent"] = f"{pf}: " + ("нет, apply создаст узел" if pst is None else
+                                      f"есть, {describe_state(pst)}" + ("; apply остановится (конфликт родителя)" if parent_conflict(pst) else ""))
+    return plan
+
+
+def _plan_one(zone, name, ip):
     fqdn = f"{name}.{zone}"
     st = get_state(fqdn)
     if st is None:
@@ -239,12 +280,22 @@ def plan_one(zone, name, ip):
     return {"fqdn": fqdn, "action": "conflict", "state": st}
 
 
+def describe_state(st):
+    cur = f"A={st['A'] or '-'} другие={st['other'] or '-'}"
+    if st.get("outside"):
+        cur += ", вне списка поддоменов Beget"
+    return cur
+
+
+def parent_conflict(st):
+    """Узел-родитель, который `*.b` не должна задеть: чужие записи кроме A или имя вне списка поддоменов Beget."""
+    return bool(st["other"]) or bool(st.get("outside"))
+
+
 def describe(p):
     st = p["state"]
-    cur = "нет записей/поддомена" if st is None else f"A={st['A'] or '-'} другие={st['other'] or '-'}"
-    if st is not None and st.get("outside"):
-        cur += ", вне списка поддоменов Beget"
-    return f"{p['fqdn']}: {p['action']} (сейчас: {cur})"
+    cur = "нет записей/поддомена" if st is None else describe_state(st)
+    return f"{p['fqdn']}: {p['action']} (сейчас: {cur})" + (f"; родитель {p['parent']}" if p.get("parent") else "")
 
 
 def apply_one(zone, name, ip, p):
@@ -253,17 +304,45 @@ def apply_one(zone, name, ip, p):
         return
     if p["action"] == "conflict":
         raise DnsError(f"Конфликт: {describe(p)}. Ничего не изменено, нужно решение человека")
-    if p["action"] == "create":
+    wild = is_wildcard(name)
+    before = None
+    if wild:
+        # узел-родитель (b) должен существовать у Beget; его записи не меняем. Beget может трактовать `*.b` как `b`
+        # (поддержка не доказана): поэтому родитель читается до записи, с чужими записями apply не идет, а после записи
+        # родитель сверяется со снимком и при изменении ошибка называет прежние значения для ручного восстановления
+        parent = f"{parent_of(name)}.{zone}"
+        before = get_state(parent)
+        if before is None:
+            create_subdomain(zone, parent_of(name))
+            before = get_state(parent) or {"A": [], "other": []}
+            print(f"{parent}: узел создан (записи по умолчанию Beget: {describe_state(before)})")
+        if parent_conflict(before):
+            raise DnsError(f"{parent}: у родителя {describe_state(before)}; запись {fqdn} могла бы их заменить. "
+                           "Ничего не изменено, нужно решение человека")
+    elif p["action"] == "create":
         create_subdomain(zone, name)
         st = get_state(fqdn) or {"A": [], "other": []}
         # у только что созданного поддомена допустима запись по умолчанию Beget
         if st["other"]:
             raise DnsError(f"{fqdn}: после создания найдены записи {st['other']}, остановка")
     call("dns/changeRecords", {"fqdn": fqdn, "records": {"A": [{"priority": 10, "value": ip}]}})
-    st = get_state(fqdn)
+    readerr = ""
+    try:
+        st = get_state(fqdn)
+    except DnsError as e:
+        if not wild:
+            raise  # настоящая причина (лимит, нет dig) не прячется за «запись не совпала»
+        st, readerr = None, scrub(str(e))
+    if wild:
+        after = get_state(f"{parent_of(name)}.{zone}")
+        if after is None or (after["A"], after["other"]) != (before["A"], before["other"]):
+            raise DnsError(f"{parent_of(name)}.{zone}: после записи {fqdn} родитель изменился: было {describe_state(before)}, "
+                           f"стало {'нет записей' if after is None else describe_state(after)}. Нужно восстановить вручную")
     if not st or st["A"] != [ip]:
+        if wild:  # Beget мог принять запись, но не отдать ее по имени с `*`: решает check по DNS, а не чтение API
+            raise DnsError(f"{fqdn}: запись отправлена, но чтение через API ее не подтвердило" + (f" ({readerr})" if readerr else "") +
+                           "; запустите check с проверочным именем")
         raise DnsError(f"{fqdn}: после изменения запись не совпала с ожидаемой")
-
 
 def dig(server, fqdn):
     try:
@@ -307,7 +386,7 @@ def main(argv=None):
     allowed = {z.strip() for z in os.environ.get("ALLOWED_ZONES", "echo-ai.tech").split(",") if z.strip()}
     try:
         names = list(dict.fromkeys(n.strip().lower() for n in a.names.split(",") if n.strip()))
-        fqdns = validate(a.zone, names, a.ip, allowed)
+        fqdns = validate(a.zone, names, a.ip, allowed, a.action)
         if a.action == "check":
             return 0 if check_dns(fqdns, a.ip, a.wait) else 1
         domains = call("domain/getList") or []  # предпроверка: секреты верны, зона есть

@@ -28,10 +28,14 @@ import urllib.request
 from dataclasses import dataclass, field
 
 CHECK_NAME = "Приемка"
+ACTIONS_APP_ID = 15368  # приложение GitHub Actions: так записан источник обязательных проверок в ruleset main
 # Кто может писать вердикты. До отдельной учетной записи агентов (docs/DEPLOY-SECURITY.md, раздел Б) это владелец
 # репозитория, под ним работают и агенты. Комментарий чужого пользователя публичного репозитория не засчитывается.
 TRUSTED_LOGINS = frozenset({"bogdan0dzuba"})
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# Комментарии агентов приходят от имени пользователя через приложение GitHub «Claude» (user-to-server); отметка
+# performed_via_github_app у них slug=claude (проверено на PR 685). Комментарий другого приложения не засчитывается.
+TRUSTED_APP_SLUGS = frozenset({"claude"})
 ROLES = ("сломай", "документы")
 CARRY_ROLE = "координатор"  # перенос вердиктов на head, где изменился только номер решения (У4, раздел 8.5)
 LEVELS = ("легкий", "средний", "полный")
@@ -44,7 +48,7 @@ MAX_PAGES = 30
 SHA = r"[0-9a-fA-F]{40}"
 HEADER = re.compile(
     r"^Проверка(?: (\d+) из (\d+))? \| head (" + SHA + r")(?: \| уровень: (легкий|средний|полный))?"
-    r" \| роль: «(сломай|документы|координатор)» \| вердикт: (APPROVED|CHANGES REQUESTED|INCOMPLETE)[ \t]*$"
+    r" \| роль: «(сломай|документы|документы и решения|координатор)» \| вердикт: (APPROVED|CHANGES REQUESTED|INCOMPLETE)[ \t]*$"
 )
 SESSION_LINE = re.compile(r"^session=(session_[0-9A-Za-z]{8,})(?![0-9A-Za-z])")
 CARRY_LINE = re.compile(r"^перенос=(" + SHA + r")[ \t]*$")
@@ -133,13 +137,21 @@ class Verdict:
         return (self.time, 1 if self.verdict == CHANGES else 0, self.cid)
 
 
+def is_trusted(comment: dict) -> bool:
+    """Автор комментария: доверенная учетная запись (логин и связь с репозиторием), пользователь, не чужое приложение."""
+    user = comment.get("user") or {}
+    app = comment.get("performed_via_github_app")
+    return (user.get("login") in TRUSTED_LOGINS and comment.get("author_association") in TRUSTED_ASSOCIATIONS
+            and user.get("type") in (None, "User") and (app is None or app.get("slug") in TRUSTED_APP_SLUGS))
+
+
+NEAR_MISS = re.compile(r"(?i)\bhead\b.*\b(APPROVED|CHANGES REQUESTED|INCOMPLETE|ПРИНЯТО)\b|\b(APPROVED|CHANGES REQUESTED|INCOMPLETE)\b.*\bhead\b")
+
+
 def parse_verdict(comment: dict) -> Verdict | None:
     """Вердикт из комментария или None. Только первая строка по строгому шаблону (цитата `> Проверка` не подходит),
     только доверенный автор."""
-    user = comment.get("user") or {}
-    if user.get("login") not in TRUSTED_LOGINS or comment.get("author_association") not in TRUSTED_ASSOCIATIONS:
-        return None
-    if user.get("type") not in (None, "User") or comment.get("performed_via_github_app"):
+    if not is_trusted(comment):
         return None
     body = comment.get("body") or ""
     lines = body.replace("\r", "").split("\n")
@@ -158,7 +170,7 @@ def parse_verdict(comment: dict) -> Verdict | None:
             number = (int(n.group(1)), int(n.group(2)))
     return Verdict(
         cid=int(comment["id"]), time=_t(str(comment.get("updated_at") or comment.get("created_at") or "")),
-        head=m.group(3).lower(), role=m.group(5), verdict=m.group(6), level=m.group(4), session=session,
+        head=m.group(3).lower(), role="документы" if m.group(5) == "документы и решения" else m.group(5), verdict=m.group(6), level=m.group(4), session=session,
         carry_from=carry, number=number,
     )
 
@@ -249,10 +261,17 @@ class Gate:
         self.api, self.pr = api, pr
         self.head = pr["head"]["sha"].lower()
         self.paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p})
+        # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
+        self.files_complete = len(files) == pr.get("changed_files", len(files))
         self.commit_shas = {c["sha"].lower() for c in commits}
         self.author = author_sessions(pr, commits)
         verdicts = [v for v in (parse_verdict(c) for c in comments) if v]
         self.notes: list[str] = []
+        near = [c["id"] for c in comments if is_trusted(c) and parse_verdict(c) is None
+                and NEAR_MISS.search((c.get("body") or "").split("\n", 1)[0][:400])]
+        if near:
+            self.notes.append("похожи на вердикт, но первая строка не по шаблону COORDINATION §3 (полный SHA, роль, вердикт), "
+                              "не засчитаны: комментарии %s" % ", ".join(str(i) for i in near[-5:]))
         self.verdicts = []
         for v in verdicts:
             if not v.session:
@@ -264,11 +283,13 @@ class Gate:
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:
-        floor, declared = floor_level(self.paths), body_level(self.pr.get("body"))
+        floor = floor_level(self.paths) if self.files_complete else "полный"
+        declared = body_level(self.pr.get("body"))
         raised = [v.level for v in self.verdicts if v.head == self.head and v.level]
         level = max([floor, declared] + raised, key=RANK.__getitem__)
-        info = ["уровень «%s» (по путям файлов не ниже «%s», в описании PR «%s»%s)" % (
-            level, floor, declared, ", приемщики: " + ", ".join(sorted(set(raised))) if raised else "")]
+        info = ["уровень «%s» (по путям файлов не ниже «%s»%s, в описании PR «%s»%s)" % (
+            level, floor, "" if self.files_complete else ": список файлов неполон", declared,
+            ", приемщики: " + ", ".join(sorted(set(raised))) if raised else "")]
         return level, info
 
     # --- роли на SHA
@@ -363,7 +384,14 @@ class Reporter:
         return {"name": CHECK_NAME, "head_sha": sha, "details_url": self.run_url, **kw}
 
     def begin(self, sha: str) -> int:
-        """Сначала новая проверка in_progress: любая позже сорвавшаяся запись не оставит старый зеленый результат."""
+        """Сначала проверка in_progress: любая позже сорвавшаяся запись не оставит старый зеленый результат. Завершенную
+        проверку обратно в in_progress API не переводит (патч молча игнорируется, проверено), поэтому после завершенной
+        создается новая (последней считается созданная позже: filter=latest); незавершенная переиспользуется."""
+        found = self.api.get("/repos/%s/commits/%s/check-runs" % (self.api.repo, sha), {
+            "check_name": CHECK_NAME, "filter": "latest", "app_id": ACTIONS_APP_ID}) or {}
+        for r in found.get("check_runs", []):
+            if r.get("name") == CHECK_NAME and r.get("status") == "in_progress" and (r.get("app") or {}).get("id") == ACTIONS_APP_ID:
+                return int(r["id"])
         run = self.api.post("/repos/%s/check-runs" % self.api.repo, self._body(
             sha, status="in_progress", output={"title": "пересчет", "summary": "Ворота приемки пересчитывают вердикты."}))
         return int(run["id"])
@@ -388,13 +416,12 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
     head = pr["head"]["sha"].lower()
     run_id = reporter.begin(head)
     try:
-        if pr.get("draft"):
-            res = Result("pending", "PR в черновике", ["черновик не сливается"])
-        else:
-            files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
-            commits = api.pages("/repos/%s/pulls/%d/commits" % (api.repo, number))
-            comments = api.pages("/repos/%s/issues/%d/comments" % (api.repo, number))
-            res = Gate(api, pr, files, commits, comments).evaluate()
+        files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
+        commits = api.pages("/repos/%s/pulls/%d/commits" % (api.repo, number))
+        comments = api.pages("/repos/%s/issues/%d/comments" % (api.repo, number))
+        res = Gate(api, pr, files, commits, comments).evaluate()
+        if pr.get("draft"):  # слияние черновика невозможно и без ворот; пометка снимается пересчетом после готовности
+            res.lines.append("PR в черновике: слияние невозможно, пока он не помечен готовым")
         again = api.get("/repos/%s/pulls/%d" % (api.repo, number))
         if again["head"]["sha"].lower() != head:
             return "PR %d: head сменился во время расчета, результат %s для %s не записан" % (number, res.state, head[:7])

@@ -51,6 +51,8 @@ class FakeApi:
 
     def get(self, path, params=None):
         self.calls.append(("GET", path))
+        if path.endswith("/check-runs") and path not in self.responses:
+            return {"check_runs": []}
         if path in self.responses:
             r = self.responses[path]
             if isinstance(r, Exception):
@@ -81,6 +83,21 @@ class ParseTest(unittest.TestCase):
             v = g.parse_verdict(verdict_comment(1, "сломай", header=first))
             self.assertEqual((v.role, v.verdict, v.head, v.session), ("сломай", "APPROVED", HEAD, S1))
 
+    def test_role_alias_documents_and_decisions(self):
+        c = verdict_comment(1, "документы и решения")
+        self.assertEqual(g.parse_verdict(c).role, "документы")
+
+    def test_near_miss_is_reported_not_counted(self):
+        for first in ("Проверка 1 из 2 | head abcdef1 | роль: «сломай» | вердикт: APPROVED",
+                      "## Приемка PR 7, роль «сломай» (head %s): APPROVED" % HEAD,
+                      "Проверка | head %s | роли: «документы», затем «сломай» | вердикт: APPROVED (обе роли)" % HEAD):
+            res = gate([verdict_comment(4, "сломай", header=first)], body="Уровень приемки: легкий").evaluate()
+            self.assertEqual(res.state, "pending", first)
+            self.assertTrue(any("не по шаблону" in x and "4" in x for x in res.lines), first)
+        # чужой комментарий и обычный текст замечаний не вызывают (не доверенный автор не обсуждается)
+        res = gate([verdict_comment(4, "сломай", login="stranger", assoc="NONE", header="Проверка head %s APPROVED" % HEAD)]).evaluate()
+        self.assertFalse(any("не по шаблону" in x for x in res.lines))
+
     def test_forgeries_are_not_verdicts(self):
         bad = [
             "> Проверка 1 из 2 | head %s | роль: «сломай» | вердикт: APPROVED" % HEAD,  # цитата
@@ -104,8 +121,12 @@ class ParseTest(unittest.TestCase):
         c["user"]["type"] = "Bot"
         self.assertIsNone(g.parse_verdict(c))
         c = verdict_comment(1, "сломай")
-        c["performed_via_github_app"] = {"id": 1}
+        c["performed_via_github_app"] = {"id": 1, "slug": "evil-app"}
         self.assertIsNone(g.parse_verdict(c))
+        c["performed_via_github_app"] = {"id": 1}  # приложение без slug
+        self.assertIsNone(g.parse_verdict(c))
+        c["performed_via_github_app"] = {"id": 1236702, "slug": "claude"}  # так приходят комментарии агентов (PR 685)
+        self.assertIsNotNone(g.parse_verdict(c))
 
     def test_session_only_in_header_block(self):
         c = verdict_comment(1, "сломай", session=None)
@@ -134,6 +155,9 @@ class LevelTest(unittest.TestCase):
         }
         for body, want in cases.items():
             self.assertEqual(g.body_level(body), want, body)
+        for body in ("Уровень приемки: легкий, средний", "Уровень приемки: средний или полный", "Уровень приемки: легкий/полный",
+                     "Уровень приемки: легкий (не средний)"):
+            self.assertEqual(g.body_level(body), "полный", body)
         self.assertEqual(g.body_level(None), "полный")
 
     def test_floor_by_paths(self):
@@ -195,6 +219,12 @@ class EvaluateTest(unittest.TestCase):
              verdict_comment(3, "документы", session=S2)]
         self.assertEqual(self.ev(c).state, "failure")
         c = [verdict_comment(5, "сломай", "CHANGES REQUESTED", session=S3, time=t), verdict_comment(1, "сломай", time=t),
+             verdict_comment(3, "документы", session=S2)]
+        self.assertEqual(self.ev(c).state, "failure")
+
+    def test_equal_time_negative_wins_regardless_of_comment_id(self):
+        t = "2026-12-16T12:00:00Z"
+        c = [verdict_comment(9, "сломай", time=t), verdict_comment(2, "сломай", "CHANGES REQUESTED", session=S3, time=t),
              verdict_comment(3, "документы", session=S2)]
         self.assertEqual(self.ev(c).state, "failure")
 
@@ -329,6 +359,13 @@ class CarryTest(unittest.TestCase):
     def test_api_failure_denies(self):
         self.assertEqual(self.state(self.comments(), FakeApi())[0], "pending")
 
+    def test_carry_error_direct_guards(self):
+        gt = self.gate(self.comments(), self.api())
+        self.assertIsNone(gt.carry_error(OLD, HEAD, (164, 165)))
+        for args in ((OLD, HEAD, (1640, 1650)), (OLD, HEAD, (99, 100)), (OLD, HEAD, (164, 164)), (OLD, OLD, (164, 165)),
+                     ("c" * 40, HEAD, (164, 165)), (OLD, "c" * 40, (164, 165))):
+            self.assertIsNotNone(gt.carry_error(*args), args)
+
     def test_negative_at_new_head_after_carry_blocks(self):
         c = self.comments() + [verdict_comment(6, "сломай", "CHANGES REQUESTED", session=S3, time="2026-12-16T16:00:00Z")]
         self.assertEqual(self.state(c, self.api())[0], "failure")
@@ -342,6 +379,27 @@ class CarryTest(unittest.TestCase):
         c = self.comments()
         c.append(verdict_comment(3, "сломай", "CHANGES REQUESTED", head=OLD, session=S3, time="2026-12-16T14:00:00Z"))
         self.assertEqual(self.state(c, self.api())[0], "pending")  # роль «сломай» без вердикта на новом head
+
+
+class ApiTest(unittest.TestCase):
+    def test_pages_are_all_read_and_too_many_is_an_error(self):
+        api = g.Api("t", repo="o/r")
+        calls = []
+
+        def fake_get(path, params=None):
+            calls.append(params["page"])
+            return [1] * 100 if params["page"] < 3 else [1] * 7
+        api.get = fake_get
+        self.assertEqual(len(api.pages("/x")), 207)
+        self.assertEqual(calls, [1, 2, 3])
+        api.get = lambda path, params=None: [1] * 100  # бесконечный список
+        with self.assertRaises(g.ApiError):
+            api.pages("/x")
+
+    def test_key_pages_for_compare(self):
+        api = g.Api("t", repo="o/r")
+        api.get = lambda path, params=None: {"files": [1, 2]}
+        self.assertEqual(api.pages("/x", key="files"), [1, 2])
 
 
 class RunTest(unittest.TestCase):
@@ -398,11 +456,37 @@ class RunTest(unittest.TestCase):
         patch = [c for c in api.calls if c[0] == "PATCH"][0]
         self.assertEqual(patch[2]["conclusion"], "failure")
 
-    def test_draft_and_foreign_base_and_closed(self):
-        api = self.setup_api([], pr=pr_data(draft=True))
+    def test_draft_is_evaluated_normally_with_a_note(self):
+        api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)], pr=pr_data(draft=True))
         self.run_pr(api)
         patch = [c for c in api.calls if c[0] == "PATCH"][0]
-        self.assertEqual(patch[2]["status"], "in_progress")
+        self.assertEqual(patch[2]["conclusion"], "success")  # слияние черновика невозможно и без ворот
+        self.assertIn("черновике", patch[2]["output"]["summary"])
+
+    def test_reuses_unfinished_check_run_and_creates_new_after_finished(self):
+        key = "/repos/o/r/commits/%s/check-runs" % HEAD
+        api = self.setup_api([])
+        api.responses[key] = {"check_runs": [{"id": 55, "name": "Приемка", "status": "in_progress", "app": {"id": 15368}}]}
+        self.run_pr(api)
+        self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
+        self.assertIn("/check-runs/55", [c for c in api.calls if c[0] == "PATCH"][0][1])
+        for run in ({"id": 55, "name": "Приемка", "status": "completed", "app": {"id": 15368}},  # завершенную не трогаем
+                    {"id": 55, "name": "Приемка", "status": "in_progress", "app": {"id": 1}},      # чужое приложение
+                    {"id": 55, "name": "Другая", "status": "in_progress", "app": {"id": 15368}}):
+            api = self.setup_api([])
+            api.responses[key] = {"check_runs": [run]}
+            self.run_pr(api)
+            self.assertEqual(len([c for c in api.calls if c[0] == "POST"]), 1, run)
+
+    def test_truncated_file_list_means_full_level(self):
+        pr = pr_data(body="Уровень приемки: легкий")
+        pr["changed_files"] = 3001
+        gt = gate([verdict_comment(1, "документы")], paths=("docs/A.md",), pr=pr)
+        self.assertEqual(gt.level()[0], "полный")
+        pr["changed_files"] = 1
+        self.assertEqual(gate([verdict_comment(1, "документы")], paths=("docs/A.md",), pr=pr).level()[0], "легкий")
+
+    def test_foreign_base_and_closed(self):
         for pr in (pr_data(base="other"), pr_data(state="closed")):
             api = self.setup_api([], pr=pr)
             self.assertIn("пропуск", self.run_pr(api))
@@ -462,6 +546,19 @@ class WorkflowTest(unittest.TestCase):
         step = self.doc["jobs"]["gate"]["steps"][-1]
         self.assertEqual(step["run"], "python3 -I scripts/review_gate.py")
         self.assertEqual(set(step["env"]), {"GITHUB_TOKEN", "INPUT_PR"})
+
+    def test_no_other_workflow_can_write_the_check(self):
+        """Любое задание приложения GitHub Actions с именем «Приемка» или запись check-runs из чужого workflow подменили
+        бы проверку: такого в других workflow нет (ограниченная защита: меняется только PR с полным уровнем)."""
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            if path.name == "review-gate.yml":
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("check-runs", text, path.name)
+            self.assertNotIn("review_gate", text.replace("test_review_gate", ""), path.name)
+            for job_id, job in yaml.safe_load(text).get("jobs", {}).items():
+                for name in (job_id, str(job.get("name", ""))):
+                    self.assertNotEqual(name.strip().casefold(), g.CHECK_NAME.casefold(), "%s: %s" % (path.name, job_id))
 
     def test_job_name_is_not_the_check_name(self):
         # проверка «Приемка» создается скриптом; задание с таким же именем подменило бы ее

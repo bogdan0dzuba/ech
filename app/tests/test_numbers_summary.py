@@ -78,7 +78,7 @@ def full_lida(db, goals_at=None, **site_over):
     add_site(db, client, wm_state="VERIFIED", wm_checked_at=now(), **site_over)
     yandex_conn(db, client)
     google_conn(db, client)
-    record(db, client, "goals", {"visits": VISITS, "goal_reaches": 4}, fetched_at=goals_at)
+    record(db, client, "goals", {"visits": VISITS, "visits_no_robots": VISITS - 3}, fetched_at=goals_at)
     record(db, client, "indexing", {"articles_published": 3, "articles_in_search": 2, "articles_not_in_search_14d": 0,
                                     "pages_in_search": 12})
     record(db, client, "search", {"impressions": 99_000_000, "clicks": CLICKS, "avg_position": 11.5})
@@ -119,7 +119,7 @@ def test_full_client_shows_every_source_with_dates_and_counts(db):
     out = summary(db)
     assert "client 1 internal=lida" in out  # внутренний клиент опознан по сайту, имя и адрес наружу не идут
     today = datetime.now(UTC).strftime("%Y-%m-%d")
-    for group, key, values in (("metrika", "goals", "2/2"), ("webmaster", "indexing", "4/4"),
+    for group, key, values in (("metrika", "goals", "2/3"), ("webmaster", "indexing", "4/4"),
                                ("webmaster", "search", "3/3"), ("webmaster", "diagnostics", "4/4")):
         line = lines_of(out, "%s/%s:" % (group, key))[0]
         assert "status=ok" in line, line
@@ -130,6 +130,7 @@ def test_full_client_shows_every_source_with_dates_and_counts(db):
         line = lines_of(out, "%s/%s:" % (group, key))[0]
         assert "status=no_data reason=support_hidden values=- data=- period=- attempt=%sT" % today in line, line
         assert "result=done" in line, line
+    assert "robots=differ leads=not_chosen" in lines_of(out, "metrika/goals:")[0]  # только признаки, без значений
     assert "period=" in lines_of(out, "metrika/goals:")[0] and ".." in lines_of(out, "metrika/goals:")[0]
     assert "connection yandex: status=active reason=- check=ok checked=%s" % today in out
     assert "connection google: status=active reason=- check=ok" in out and "scope_gsc=yes scope_ga4=yes" in out

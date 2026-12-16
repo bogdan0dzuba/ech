@@ -37,6 +37,23 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
+  lead_goal_ids?: string[];
+}
+
+/** Цель счетчика Метрики (POST /api/site/lead-goals/list); chosen: отмечена заявкой. */
+export interface LeadGoal {
+  id: string;
+  name: string;
+  type: string;
+  chosen: boolean;
+}
+/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. max: предел выбора. */
+export interface LeadGoalsList {
+  counter_id: string;
+  goals: LeadGoal[];
+  missing: string[];
+  max: number;
 }
 
 /**
@@ -1682,6 +1699,10 @@ export interface Api {
   /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
   revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
+  /** POST /api/site/lead-goals/list (только владелец): цели выбранного счетчика Метрики с отметкой «заявка». */
+  listLeadGoals(): Promise<LeadGoalsList>;
+  /** PUT /api/site/lead-goals (только владелец): цели-заявки счетчика counterId; пустой список снимает выбор. */
+  chooseLeadGoals(counterId: string, ids: string[]): Promise<Site>;
   /** POST /api/site/probe (только владелец): проверить сайт без его участия. Не чаще раза в 30 секунд (429 rate_limited). */
   probeSite(url: string): Promise<SiteProbe>;
   /** GET /api/site/probe: последняя проба или null, если сайт еще не проверяли. */

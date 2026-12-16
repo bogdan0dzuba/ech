@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
 from echo_api import google_oauth as go
-from echo_api import site_check
+from echo_api import lead_goals, site_check
 from echo_api import webmaster as wm
 from echo_api.models import Site, SiteMetric, WmSync, now
 
@@ -75,8 +75,14 @@ SOURCES = {
         "needs": "metrika",
         "period": True,
         "metrics": [
-            ("visits", "Визиты на сайт (все источники)", "шт.", True, 0, 10**12),
-            ("goal_reaches", "Достижения целей", "шт.", True, 0, 10**12),
+            # визиты без роботов и с ними: фильтр роботов Метрики (Issue #606, B5.26) по справочнику, живая проверка на
+            # счетчике Лиды решает, нужна ли вторая строка; None = Метрика не приняла фильтр или не дала число
+            ("visits_no_robots", "Визиты на сайт без роботов (все источники трафика)", "шт.", True, 0, 10**12),
+            ("visits", "Визиты на сайт с роботами (все источники трафика)", "шт.", True, 0, 10**12),
+            # заявки: достижения целей, которые клиент отметил заявками (Issue #603, B14.7, решение 134 предв.)
+            ("leads", "Заявки (достижения целей, отмеченных заявками)", "шт.", True, 0, 10**12),
+            # служебный отпечаток набора целей, по которому посчитаны заявки (lead_goals.fingerprint): в ответ не идет
+            ("leads_set", "Набор целей-заявок (служебный)", "", True, 0, 2**32),
         ],
     },
     # Google (Issue #335): Search Console и GA4 выбранного клиентом сайта и ресурса. Отдельные источники и отдельные
@@ -118,6 +124,11 @@ SOURCES = {
         ],
     },
 }
+# показатели, которые в ответ кабинета не идут (служебные), и прежние ключи, которые читаются, но не показываются
+INTERNAL_METRICS = {"goals": frozenset({"leads_set"})}
+LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма достижений ВСЕХ целей до решения 134: это не заявки
+LEADS_NOT_CHOSEN = "Цели заявок не выбраны"
+LEADS_NO_DATA = "Нет данных по выбранным целям. Если вы недавно меняли цели, число появится после ближайшего сбора"
 MAX_ERROR = 32
 # Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
 # кусок токена, кода подтверждения, секрета приложения) превращается в «error».
@@ -559,6 +570,23 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
                    note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
 
 
+def _lead_numbers(site: Site, data: dict) -> tuple[dict, dict]:
+    """Заявки источника goals для показа (Issue #603). Число заявок показывается, только если выбраны цели и число
+    посчитано по тому же набору (отпечаток leads_set совпал с текущим выбором): после смены выбора число прежнего набора
+    не показывается до следующего сбора. Возвращает (числа, тексты вместо чисел): без выбора «цели заявок не выбраны»,
+    не сумма всех целей и не ноль."""
+    ids = lead_goals.chosen(site)
+    fp = lead_goals.fingerprint(ids)
+    out = dict(data)
+    if fp is None:
+        out["leads"] = None
+        return out, {"leads": LEADS_NOT_CHOSEN}
+    if data.get("leads") is None or data.get("leads_set") != fp:
+        out["leads"] = None
+        return out, {"leads": LEADS_NO_DATA}
+    return out, {}
+
+
 def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
@@ -583,16 +611,21 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     if row.subject != subject_of(key, site):
         return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
     try:
-        data = _clean(key, row.data or {})
+        stored = {k: v for k, v in (row.data or {}).items() if k not in LEGACY_METRICS.get(key, ())}
+        data = _clean(key, stored)
         _check_row(spec, row)
     except MetricError:
         # испорченные числа не показываем: лучше «нет данных», чем неверное число; статус не «свежо»
         return _source(key, title, origin, "error", reason="data_unreadable")
-    if row.status == "ok" and all(v is None for v in data.values()):
+    texts = {}
+    if key == "goals":
+        data, texts = _lead_numbers(site, data)
+    shown = [m for m in spec["metrics"] if m[0] not in INTERNAL_METRICS.get(key, ())]
+    if row.status == "ok" and all(data.get(m[0]) is None for m in shown):
         return _source(key, title, origin, "no_data", reason="no_numbers")
     items = [
-        {"key": k, "label": label, "value": data.get(k), "text": None, "unit": unit}
-        for k, label, unit, _i, _lo, _hi in spec["metrics"]
+        {"key": k, "label": label, "value": data.get(k), "text": texts.get(k), "unit": unit}
+        for k, label, unit, _i, _lo, _hi in shown
     ]
     period = None
     if row.period_from and row.period_to:

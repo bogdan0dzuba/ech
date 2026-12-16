@@ -16,12 +16,12 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select
 
 from echo_api import connections as conn_svc
-from echo_api import crypto, metrika_collect
+from echo_api import crypto, lead_goals, metrika_collect
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.models import Client, Connection, Site, SiteMetric, now
-from echo_api.yandex_api import ApiError, YandexApi, _http_call, _retry_after
+from echo_api.yandex_api import METRIKA_MAX_METRICS, METRIKA_NO_ROBOTS, ApiError, YandexApi, _http_call, _retry_after
 
 H = {"Origin": ORIGIN}
 FAR = 9999999999
@@ -37,8 +37,10 @@ class World:
         self.fail = {}
         self.gate = None  # (event входа, event выхода): остановить запрос на время теста гонки
 
-    def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False):
+    def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None):
+        """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
+                                  "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals}}
 
     def request(self, method, url, headers, body=None):
@@ -51,11 +53,12 @@ class World:
             self.gate[0].set()
             self.gate[1].wait(10)
         if parts.path.startswith("/stat/v1/data"):
-            kind, cid = "stat", int(params["ids"])
+            kind, cid = ("statf" if "filters" in params else "stat"), int(params["ids"])
         else:
             tail = parts.path.split("/counter/")[1].split("/")
             kind, cid = ("goals" if tail[1:] == ["goals"] else "counter"), int(tail[0])
-        bad = self.fail.get((cid, kind)) or self.fail.get((cid, "*"))
+        bad = (self.fail.get((cid, kind)) or (self.fail.get((cid, "stat")) if kind == "statf" else None)
+               or self.fail.get((cid, "*")))
         if isinstance(bad, Exception):
             raise bad
         if bad:
@@ -71,7 +74,11 @@ class World:
             return 200, {"goals": [{"id": g, "name": "g%d" % g, "type": "action"} for g in c["goals"]]}
         values = []
         for m in params["metrics"].split(","):
-            values.append(c["visits"] if m == "ym:s:visits" else c["reaches"][int(m[len("ym:s:goal"):-len("reaches")])])
+            if m == "ym:s:visits":
+                assert params.get("filters", "ym:s:isRobot=='No'") == "ym:s:isRobot=='No'"  # другого фильтра нет
+                values.append(c["human"] if "filters" in params else c["visits"])
+            else:
+                values.append(c["reaches"][int(m[len("ym:s:goal"):-len("reaches")])])
         return 200, {"query": {}, "data": [{"dimensions": [], "metrics": values}], "totals": values,
                      "sampled": c["sampled"]}
 
@@ -87,13 +94,15 @@ def world():
     return World()
 
 
-def make_client(db, n=1, token="TOKEN-A", counter=111, expires=FAR, url=None, **site):
+def make_client(db, n=1, token="TOKEN-A", counter=111, expires=FAR, url=None, picked=None, **site):
+    """picked: цели-заявки клиента (Issue #603); без них число заявок не считается."""
     c = Client(name="Клиент %d" % n, slug="m%d-%s" % (n, uuid.uuid4().hex[:6]))
     db.add(c)
     db.flush()
     if counter is not False:
         db.add(Site(client_id=c.id, url=url or "https://site%d.example.ru" % n, engine="wordpress",
-                    metrika_counter_id=counter, **site))
+                    metrika_counter_id=counter, lead_goal_ids=picked, lead_goals_counter=counter if picked else None,
+                    **site))
     conn_svc.save_tokens(db, c.id, None, "uid-%d" % n, y.Tokens(token, "REFRESH-" + token, expires, None))
     db.commit()
     return c.id
@@ -115,6 +124,17 @@ def view(db, cid):
 
 def items(src):
     return {i["key"]: i["value"] for i in src["items"]}
+
+
+def nums(visits, leads=None, picked=(), robots=None):
+    """Ожидаемые данные строки goals: визиты без роботов по умолчанию те же, заявки с отпечатком набора целей."""
+    return {"visits": visits, "visits_no_robots": visits if robots is None else robots, "leads": leads,
+            "leads_set": lead_goals.fingerprint(list(picked)) if leads is not None else None}
+
+
+def shown(visits, leads, robots=None):
+    """Ожидаемые значения показателей кабинета (без служебного отпечатка)."""
+    return {"visits_no_robots": visits if robots is None else robots, "visits": visits, "leads": leads}
 
 
 # ---- клиент Яндекса: счетчик, цели, отчет ------------------------------------------------------------------------
@@ -273,77 +293,156 @@ def test_retry_after_header_beats_body_and_body_is_fallback():
 # ---- сбор: числа, период, здоровье сайта -------------------------------------------------------------------------
 
 
-def test_collect_writes_visits_and_goal_reaches_with_both_period_edges(db, gw, world):
-    cid = make_client(db)
-    world.add(111, "TOKEN-A", goals=[5, 6, 7], visits=480, reaches={5: 4, 6: 3, 7: 2})
+def test_collect_writes_visits_and_leads_with_both_period_edges(db, gw, world):
+    cid = make_client(db, picked=[5, 6])
+    world.add(111, "TOKEN-A", goals=[5, 6, 7], visits=480, reaches={5: 4, 6: 3, 7: 2}, human=450)
     before = now()
     assert collect(gw, world, cid) == "ok"
     r = row(db, cid)
-    assert r.status == "ok" and r.data == {"visits": 480, "goal_reaches": 9} and r.subject == "111"
+    # заявки только по отмеченным целям (5 и 6): цель 7 в сумму не входит
+    assert r.status == "ok" and r.data == nums(480, 7, [5, 6], robots=450) and r.subject == "111"
     first, last = metrika_collect.period(before)
     assert r.period_from == first and r.period_to == last and r.period_from < r.period_to
     assert (last - first).days == metrika_collect.PERIOD_DAYS - 1 and last < before  # день окончен, сегодня не берем
     assert before <= r.attempted_at <= r.fetched_at  # attempted_at: начало прогона, не конец
     stat = [c for c in world.calls if c[1].startswith("/stat")]
-    assert len(stat) == 1
-    assert (stat[0][2]["date1"], stat[0][2]["date2"]) == (first.date().isoformat(), last.date().isoformat())
+    assert len(stat) == 2  # все визиты и заявки одним запросом, визиты без роботов вторым
+    for call in stat:
+        assert (call[2]["date1"], call[2]["date2"]) == (first.date().isoformat(), last.date().isoformat())
+    assert stat[0][2]["metrics"] == "ym:s:visits,ym:s:goal5reaches,ym:s:goal6reaches" and "filters" not in stat[0][2]
+    assert stat[1][2]["metrics"] == "ym:s:visits" and stat[1][2]["filters"] == "ym:s:isRobot=='No'"
     src = view(db, cid)
-    assert src["status"] == "ok" and items(src) == {"visits": 480, "goal_reaches": 9}
+    assert src["status"] == "ok" and items(src) == shown(480, 7, robots=450)
     assert src["period"]["from"] and src["period"]["to"] and src["observed_at"]
 
 
 def test_cabinet_shows_collected_numbers_over_http(web, db, gw, world):
     sign_in(web)
     cid = db.scalar(select(Connection.client_id))
-    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", metrika_counter_id=555))
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", metrika_counter_id=555,
+                lead_goal_ids=[1], lead_goals_counter=555))
     db.commit()
     world.add(555, "SECRET-ACCESS-TOKEN-123", goals=[1], visits=320, reaches={1: 12})  # токен из входа (helpers.TOKEN)
     assert collect(gw, world, cid) == "ok"
     body = web.get("/api/site/health").json()
     goals = next(s for s in body["sources"] if s["key"] == "goals")
     assert goals["status"] == "ok" and goals["origin"] == "Яндекс Метрика"
-    assert {i["key"]: i["value"] for i in goals["items"]} == {"visits": 320, "goal_reaches": 12}
+    assert {i["key"]: i["value"] for i in goals["items"]} == shown(320, 12)
+    assert not any("leads_set" in i["key"] or "goal_reaches" in i["key"] for i in goals["items"])  # служебное не идет
     assert goals["period"]["from"] < goals["period"]["to"]
 
 
-def test_no_goals_means_no_data_not_zero(db, gw, world):
-    cid = make_client(db)
+def test_no_chosen_goals_means_leads_not_chosen_not_sum_and_not_zero(db, gw, world):
+    cid = make_client(db)  # цели-заявки не выбраны, хотя в счетчике есть цели с достижениями
+    world.add(111, "TOKEN-A", goals=[1, 2], visits=50, reaches={1: 8, 2: 9})
+    assert collect(gw, world, cid) == "ok"
+    assert row(db, cid).data == nums(50, None)
+    src = view(db, cid)
+    assert items(src) == shown(50, None)  # не сумма всех целей (17) и не ноль
+    lead = next(i for i in src["items"] if i["key"] == "leads")
+    assert lead["value"] is None and lead["text"] == sh.LEADS_NOT_CHOSEN
+    assert not [c for c in world.calls if c[1].endswith("/goals")]  # список целей не читаем, пока ничего не выбрано
+    assert not any("reaches" in c[2].get("metrics", "") for c in world.calls)  # и достижения целей не запрашиваем
+
+
+def test_chosen_goals_of_empty_counter_have_no_data(db, gw, world):
+    cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[], visits=50)
     assert collect(gw, world, cid) == "ok"
-    assert row(db, cid).data == {"visits": 50, "goal_reaches": None}
-    assert items(view(db, cid)) == {"visits": 50, "goal_reaches": None}  # кабинет пишет «нет данных»
-    assert len([c for c in world.calls if c[1].startswith("/stat")]) == 1
+    assert row(db, cid).data == nums(50, None)
+    lead = next(i for i in view(db, cid)["items"] if i["key"] == "leads")
+    assert lead["value"] is None and lead["text"] == sh.LEADS_NO_DATA
+
+
+def test_chosen_goal_removed_from_counter_gives_no_partial_sum(db, gw, world):
+    cid = make_client(db, picked=[1, 2])
+    world.add(111, "TOKEN-A", goals=[1], visits=60, reaches={1: 5})  # цель 2 удалили в Метрике
+    assert collect(gw, world, cid) == "ok"
+    assert row(db, cid).data == nums(60, None)  # заявки по одной цели из двух не выдаем за итог
+    assert items(view(db, cid)) == shown(60, None)
+    assert not any("reaches" in c[2].get("metrics", "") for c in world.calls)
 
 
 def test_repeated_goal_id_is_not_counted_twice(db, gw, world):
-    cid = make_client(db)
+    cid = make_client(db, picked=[5, 6])
     world.add(111, "TOKEN-A", goals=[5, 5, 6], visits=10, reaches={5: 4, 6: 3})
     assert collect(gw, world, cid) == "ok"
-    assert row(db, cid).data == {"visits": 10, "goal_reaches": 7}
-    assert world.calls[-1][2]["metrics"] == "ym:s:visits,ym:s:goal5reaches,ym:s:goal6reaches"
+    assert row(db, cid).data == nums(10, 7, [5, 6])
+    first = next(c for c in world.calls if c[1].startswith("/stat"))
+    assert first[2]["metrics"] == "ym:s:visits,ym:s:goal5reaches,ym:s:goal6reaches"
+    assert lead_goals.normalize([5, "5", 6, 5]) == [5, 6]
 
 
-def test_too_many_goals_are_not_summed_partially(db, gw, world):
-    cid = make_client(db)
-    world.add(111, "TOKEN-A", goals=list(range(1, metrika_collect.MAX_GOALS + 2)), visits=50)
+def test_max_chosen_goals_fit_one_report_request(db, gw, world):
+    goals = list(range(1, lead_goals.MAX_CHOSEN + 1))
+    cid = make_client(db, picked=goals)
+    world.add(111, "TOKEN-A", goals=goals + [99], visits=1000, reaches={g: g for g in goals + [99]})
     assert collect(gw, world, cid) == "ok"
-    assert row(db, cid).data == {"visits": 50, "goal_reaches": None}
+    stat = [c for c in world.calls if c[1].startswith("/stat") and "filters" not in c[2]]
+    assert [len(c[2]["metrics"].split(",")) for c in stat] == [20]  # visits плюс 19 целей: один запрос
+    assert row(db, cid).data == nums(1000, sum(goals), goals)
+    assert lead_goals.MAX_CHOSEN + 1 == METRIKA_MAX_METRICS
+    assert lead_goals.normalize(list(range(1, lead_goals.MAX_CHOSEN + 2))) is None  # больше предела не принимается
 
 
-def test_many_goals_go_in_batches_of_twenty_and_sum_all(db, gw, world):
-    cid = make_client(db)
-    goals = list(range(1, 46))  # 45 целей + визиты = 46 показателей: три запроса (20 + 20 + 6)
-    world.add(111, "TOKEN-A", goals=goals, visits=1000, reaches={g: g for g in goals})
+def test_robot_filter_rejected_by_metrika_keeps_the_other_numbers(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], visits=70, reaches={1: 3})
+    world.fail[(111, "statf")] = (400, {})  # Метрика не знает измерения isRobot: числа без роботов нет
     assert collect(gw, world, cid) == "ok"
-    stat = [c for c in world.calls if c[1].startswith("/stat")]
-    assert [len(c[2]["metrics"].split(",")) for c in stat] == [20, 20, 6]
-    assert row(db, cid).data == {"visits": 1000, "goal_reaches": sum(goals)}
+    r = row(db, cid)
+    assert r.status == "ok" and r.data == {"visits": 70, "visits_no_robots": None, "leads": 3,
+                                           "leads_set": lead_goals.fingerprint([1])}
+    assert items(view(db, cid)) == {"visits_no_robots": None, "visits": 70, "leads": 3}  # «нет данных», не ноль и не 70
+
+
+@pytest.mark.parametrize("failure,outcome", [
+    ((401, {}), "token_rejected"), ((404, {}), "not_found"), (ApiError("unavailable"), "unavailable"),
+    (ApiError("rate_limited", 30), "rate_limited"),
+])
+def test_robot_filter_failures_other_than_rejection_fail_the_run(db, gw, world, failure, outcome):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], visits=70, reaches={1: 3})
+    world.fail[(111, "statf")] = failure
+    assert collect(gw, world, cid) == outcome  # недоступность не прячем за «нет данных без роботов»
+    assert row(db, cid).status == "error"
+
+
+def test_sampled_robot_free_answer_is_not_presented_as_exact(db, gw, world):
+    cid = make_client(db)
+    world.add(111, "TOKEN-A", visits=70)
+    real = world.request
+
+    def request(method, url, headers, body=None):
+        status, data = real(method, url, headers, body)
+        if "filters" in url and status == 200:
+            data = dict(data, sampled=True)
+        return status, data
+
+    world.request = request
+    assert collect(gw, world, cid) == "ok"
+    assert row(db, cid).data == nums(70, None, robots=None) | {"visits_no_robots": None}
+
+
+def test_api_accepts_only_known_report_filter():
+    api, seen = api_with((200, {"totals": [5], "sampled": False}))
+    assert api.metrika_totals("T", 7, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 2),
+                              filters=METRIKA_NO_ROBOTS)["values"] == [5]
+    assert parse_qs(urlsplit(seen[0][1]).query)["filters"] == ["ym:s:isRobot=='No'"]
+    api.metrika_totals("T", 7, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 2))
+    assert "filters" not in parse_qs(urlsplit(seen[1][1]).query)  # без фильтра запрос прежний
+    for bad in ("ym:s:isRobot=='Yes'", "", "ym:s:visits>0"):
+        with pytest.raises(ApiError) as e:
+            api.metrika_totals("T", 7, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 2), filters=bad)
+        assert e.value.code == "bad_filter"
+    assert len(seen) == 2  # чужой фильтр до сети не доходит
 
 
 def test_zero_visits_from_metrika_is_a_real_zero_but_missing_numbers_are_not(db, gw, world):
-    cid = make_client(db)
+    cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0})
-    assert collect(gw, world, cid) == "ok" and row(db, cid).data == {"visits": 0, "goal_reaches": 0}
+    assert collect(gw, world, cid) == "ok" and row(db, cid).data == {
+        "visits": 0, "visits_no_robots": 0, "leads": 0, "leads_set": lead_goals.fingerprint([1])}
     other = make_client(db, 2, "TOKEN-B", 222)
     world.add(222, "TOKEN-B", goals=[1])
     world.fail[(222, "stat")] = (200, {"data": []})  # Метрика строк не дала: чисел нет совсем
@@ -374,17 +473,17 @@ def test_sampled_numbers_are_not_presented_as_exact(db, gw, world):
 ])
 @pytest.mark.parametrize("kind", ["counter", "goals", "stat"])
 def test_failure_keeps_previous_numbers_and_date(db, gw, world, failure, outcome, code, kind):
-    cid = make_client(db)
+    cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], visits=77, reaches={1: 5})
     assert collect(gw, world, cid) == "ok"
     fetched = row(db, cid).fetched_at
     world.fail[(111, kind)] = failure
     assert collect(gw, world, cid) == outcome
     r = row(db, cid)
-    assert r.status == "error" and r.error == code and r.data == {"visits": 77, "goal_reaches": 5}
+    assert r.status == "error" and r.error == code and r.data == nums(77, 5, [1])
     assert r.fetched_at == fetched and r.attempted_at > fetched  # дата данных прежняя, попытка новая
     src = view(db, cid)
-    assert src["status"] == "error" and src["reason"] == code and items(src) == {"visits": 77, "goal_reaches": 5}
+    assert src["status"] == "error" and src["reason"] == code and items(src) == shown(77, 5)
 
 
 def test_failure_without_previous_numbers_shows_no_data_and_no_zero(db, gw, world):
@@ -398,14 +497,14 @@ def test_failure_without_previous_numbers_shows_no_data_and_no_zero(db, gw, worl
 
 def test_rate_limit_skips_client_without_retry_and_does_not_block_others(db, gw, world):
     a = make_client(db, 1, "TOKEN-A", 111)
-    b = make_client(db, 2, "TOKEN-B", 222)
+    b = make_client(db, 2, "TOKEN-B", 222, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])
     world.add(222, "TOKEN-B", goals=[1], visits=9, reaches={1: 2})
     world.fail[(111, "*")] = ApiError("rate_limited", 120)
     counts = metrika_collect.run(session_factory(), gw, world.api())
     assert counts == Counter(rate_limited=1, ok=1)
     assert len([c for c in world.calls if c[0] == "TOKEN-A"]) == 1  # после 429 повторов и ожидания нет
-    assert row(db, a).error == "rate_limited" and row(db, b).data == {"visits": 9, "goal_reaches": 2}
+    assert row(db, a).error == "rate_limited" and row(db, b).data == nums(9, 2, [1])
     assert conn_svc.get(db, a).status == "active"  # статус подключения сбором не меняется
 
 
@@ -413,8 +512,8 @@ def test_rate_limit_skips_client_without_retry_and_does_not_block_others(db, gw,
 
 
 def test_clients_are_isolated_each_uses_own_token_counter_and_row(db, gw, world):
-    a = make_client(db, 1, "TOKEN-A", 111)
-    b = make_client(db, 2, "TOKEN-B", 222)
+    a = make_client(db, 1, "TOKEN-A", 111, picked=[1])
+    b = make_client(db, 2, "TOKEN-B", 222, picked=[2, 3])
     world.add(111, "TOKEN-A", goals=[1], visits=10, reaches={1: 1})
     world.add(222, "TOKEN-B", goals=[2, 3], visits=20, reaches={2: 4, 3: 5})
     counts = metrika_collect.run(session_factory(), gw, world.api())
@@ -422,10 +521,10 @@ def test_clients_are_isolated_each_uses_own_token_counter_and_row(db, gw, world)
     owner = {"TOKEN-A": "111", "TOKEN-B": "222"}
     for token, path, params in world.calls:  # каждый токен ходил только к счетчику своего клиента
         assert (params.get("ids") or path.split("/counter/")[1].split("/")[0]) == owner[token]
-    assert row(db, a).data == {"visits": 10, "goal_reaches": 1} and row(db, b).data == {"visits": 20, "goal_reaches": 9}
+    assert row(db, a).data == nums(10, 1, [1]) and row(db, b).data == nums(20, 9, [2, 3])
     assert {r.client_id: r.subject for r in db.scalars(select(SiteMetric))} == {a: "111", b: "222"}
     assert world.tokens_used() == {"TOKEN-A", "TOKEN-B"}  # ни одного чужого или общего токена (World дал бы 403)
-    assert items(view(db, a)) == {"visits": 10, "goal_reaches": 1}
+    assert items(view(db, a)) == shown(10, 1)
 
 
 def test_token_comes_only_from_the_clients_connection_and_is_refreshed_there(db, gw, world):
@@ -486,14 +585,14 @@ def test_unreadable_token_is_recorded_and_missing_key_stops_the_run(db, gw, worl
 
 def test_unexpected_error_of_one_client_does_not_stop_the_others(db, gw, world):
     a = make_client(db, 1, "TOKEN-A", 111)
-    b = make_client(db, 2, "TOKEN-B", 222)
+    b = make_client(db, 2, "TOKEN-B", 222, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])
     world.add(222, "TOKEN-B", goals=[1], visits=3, reaches={1: 1})
     world.fail[(111, "*")] = RuntimeError("наша ошибка")
     counts = metrika_collect.run(session_factory(), gw, world.api())
     assert counts == Counter(error=1, ok=1)
     assert row(db, a).status == "error" and row(db, a).error == "error"
-    assert row(db, b).data == {"visits": 3, "goal_reaches": 1}
+    assert row(db, b).data == nums(3, 1, [1])
 
 
 def test_failure_of_goals_source_does_not_touch_other_sources(db, gw, world):
@@ -572,11 +671,11 @@ def test_older_run_does_not_overwrite_a_newer_row(db, gw, world, monkeypatch):
     cid = make_client(db)
     world.add(111, "TOKEN-A", goals=[1], visits=1, reaches={1: 1})
     future = now() + timedelta(seconds=60)
-    sh.record(db, cid, "goals", "111", {"visits": 999, "goal_reaches": 9}, now() - timedelta(days=7),
+    sh.record(db, cid, "goals", "111", {"visits": 999}, now() - timedelta(days=7),
               now() - timedelta(days=1), fetched_at=future - timedelta(seconds=1), attempted_at=future - timedelta(
                   seconds=2))
     assert collect(gw, world, cid) == "superseded"
-    assert row(db, cid).data == {"visits": 999, "goal_reaches": 9}
+    assert row(db, cid).data == {"visits": 999}
     world.fail[(111, "*")] = (403, {})
     assert collect(gw, world, cid) == "token_rejected"  # запись сбоя тоже старее: отброшена, строка не затерта
     assert row(db, cid).status == "ok"
@@ -646,11 +745,11 @@ def slow_world(world, clock, seconds):
     world.request = request
 
 
-def test_client_with_many_goals_stops_between_reports_at_the_limit_and_keeps_old_numbers(db, gw, world):
+def test_slow_client_stops_between_requests_at_the_limit_and_keeps_old_numbers(db, gw, world):
     from echo_api import collect_budget as cb
 
-    cid = make_client(db)
-    world.add(111, "TOKEN-A", goals=range(1, 46), visits=100)  # 46 показателей: три отчета по 20
+    cid = make_client(db, picked=[1, 2, 3])
+    world.add(111, "TOKEN-A", goals=range(1, 46), visits=100)
     assert collect(gw, world, cid) == "ok"
     good = row(db, cid)
     keep = (dict(good.data), good.fetched_at)
@@ -661,14 +760,14 @@ def test_client_with_many_goals_stops_between_reports_at_the_limit_and_keeps_old
     assert out == "client_timeout"
     after = row(db, cid)
     assert (after.status, after.error) == ("error", "timeout") and (dict(after.data), after.fetched_at) == keep
-    assert len(world.calls) == 3  # счетчик, цели и один отчет; второй и третий отчеты не начаты
+    assert len(world.calls) == 3  # счетчик, цели и отчет; запрос визитов без роботов не начат
     assert view(db, cid)["status"] == "error" and view(db, cid)["reason"] == "timeout"
 
 
 def test_run_gives_every_client_its_own_limit_and_keeps_going(db, gw, world, monkeypatch):
     from echo_api import collect_budget as cb
 
-    a, b = make_client(db, 1, "TOKEN-A", 111), make_client(db, 2, "TOKEN-B", 222)
+    a, b = make_client(db, 1, "TOKEN-A", 111, picked=[1, 2, 3]), make_client(db, 2, "TOKEN-B", 222)
     world.add(111, "TOKEN-A", goals=range(1, 46))
     world.add(222, "TOKEN-B", goals=[1])
     clock = SlowClock()

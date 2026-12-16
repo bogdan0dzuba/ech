@@ -181,6 +181,18 @@ export function errorText(e: unknown): string {
   return "Не получилось. Повторите чуть позже.";
 }
 
+/** Ошибки выбора целей-заявок Метрики (Issue #603): свои коды, остальное как в errorText. */
+const LEAD_GOALS_ERRORS: Record<string, string> = {
+  counter_not_selected: "Сначала выберите счетчик Метрики в «Подключениях».",
+  bad_goals: "Отмечено слишком много целей или список целей испорчен. Обновите страницу.",
+  site_changed: "Счетчик или сайт изменились, пока вы выбирали. Обновите список целей и отметьте заново.",
+  rate_limited: "Список целей запрашивали несколько секунд назад. Подождите 15 секунд и повторите.",
+};
+export function leadGoalsErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(LEAD_GOALS_ERRORS, e.code)) return LEAD_GOALS_ERRORS[e.code];
+  return errorText(e);
+}
+
 /** Ошибки запросов к Google: свои коды, остальное как в errorText (его тексты про Яндекс сюда не подходят). */
 const GOOGLE_ERRORS: Record<string, string> = {
   not_configured: "Подключение Google сейчас недоступно. Попробуйте позже.",

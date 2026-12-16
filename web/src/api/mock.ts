@@ -78,6 +78,7 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Site,
+  type LeadGoalsList,
   type SiteHealth,
   type OptimizationPlan,
   type SiteEditItem,
@@ -522,7 +523,11 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             reason: "yandex_unavailable",
             observed_at: "2026-12-02T03:00:00Z",
             period,
-            items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
+            items: [
+              item("visits_no_robots", "Визиты на сайт без роботов (все источники трафика)", 462, "шт."),
+              item("visits", "Визиты на сайт с роботами (все источники трафика)", 480, "шт."),
+              (site.lead_goal_ids ?? []).length > 0 ? item("leads", "Заявки (достижения целей, отмеченных заявками)", 9, "шт.") : { ...item("leads", "Заявки (достижения целей, отмеченных заявками)", null, "шт."), text: "Цели заявок не выбраны" },
+            ],
           }),
       googleSrc("google_search", "Показы и клики в Google", "Google Search Console", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
         item("impressions", "Показы", 2300, "шт."), item("clicks", "Клики", 61, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.65, "%"), item("avg_position", "Средняя позиция по данным Search Console", 14.2),
@@ -1488,7 +1493,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
       // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
       const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
-      state.site = { ...input, gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null, ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null };
+      // Как на сервере (Issue #603): выбор целей-заявок относится к счетчику; другой или снятый счетчик его сбрасывает.
+      const sameCounter = state.site?.metrika_counter_id === input.metrika_counter_id;
+      state.site = {
+        ...input,
+        gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
+        ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
+        lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
+      };
+      save();
+      return state.site;
+    },
+    async listLeadGoals(): Promise<LeadGoalsList> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      if (!state.site?.metrika_counter_id) throw new ApiRequestError("counter_not_selected", 409);
+      const chosen = state.site.lead_goal_ids ?? [];
+      const goals = [
+        { id: "101", name: "Отправка формы заявки", type: "action" },
+        { id: "102", name: "Клик по номеру телефона", type: "action" },
+        { id: "103", name: "Просмотр трех страниц", type: "number" },
+      ];
+      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), max: 19 };
+    },
+    async chooseLeadGoals(counterId: string, ids: string[]): Promise<Site> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      if (!state.site?.metrika_counter_id) throw new ApiRequestError("counter_not_selected", 409);
+      if (state.site.metrika_counter_id !== counterId) throw new ApiRequestError("site_changed", 409);
+      state.site = { ...state.site, lead_goal_ids: [...ids] };
       save();
       return state.site;
     },

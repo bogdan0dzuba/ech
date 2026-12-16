@@ -13,7 +13,17 @@
   Статья при этом получает признак `withdrawn_at`: согласовать и опубликовать ее нельзя, даже если хеш прежний; признак
   снимает только следующий импорт ее файла без `status: draft` (в том числе с теми же байтами, итог `readmitted`),
   согласование после него нужно новое (решение 84).
-  Удаление файла из main импорт не видит: снять статью можно статусом draft, отказом в кабинете или паузой клиента.
+- Удаленный или переименованный файл (Issue #619, аудит A12-01). Импорт всего каталога клиента (`import_tree` с путем
+  `content/<клиент>`, его же зовет `import_release`) сверяет статьи клиента в базе (`source = import`) с файлами снимка:
+  статья, slug которой нет ни в одном файле статьи клиента, снимается так же, как `status: draft` (`withdraw_article`,
+  итог `withdrawn file_removed`, событие `article_withdrawn` с причиной `file_removed_from_main`); с начатой публикацией
+  отказ `refused file_removed_article_<статус>` (код выхода 3, решает человек). Переименование (новый slug) поэтому дает
+  новую статью на согласование, а прежняя снимается: второй публикации нет. Уже снятая статья без согласования отчет не
+  засоряет. Сверка только при импорте всего каталога клиента: месяц или один файл не полный снимок. Если slug хотя бы
+  одного файла клиента не прочитан (файл и так ошибка), сверка пропускается целиком (`skipped file_removed_check`):
+  статью нечитаемого файла снимать нельзя. Каталог клиента, которого в снимке нет совсем, не сверяется (клиента нет в
+  этом источнике: публичные клиенты приходят релизом, внешние из ech-content). Тему снимать статусом draft, а не
+  удалением файла (docs/CONTENT-QUALITY.md, раздел 6).
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
@@ -34,7 +44,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from echo_api import service_hold
-from echo_api.models import BriefExport, Client
+from echo_api.models import Article, BriefExport, Client
 
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
@@ -266,14 +276,55 @@ def _slug_of(path: Path, client_root: Path) -> str | None:
     return meta.get("slug") or re.sub(r"^\d+-", "", path.stem)
 
 
-def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
-    """slug -> относительные пути файлов клиента (все месяцы), которых больше одного."""
+def _client_slugs(client_root: Path) -> tuple[dict[str, list[str]], bool]:
+    """(slug -> относительные пути файлов клиента во всех месяцах, все ли slug прочитаны)."""
     seen: dict[str, list[str]] = {}
+    complete = True
     for path in article_files(client_root):
         slug = _slug_of(path, client_root)
         if slug:
             seen.setdefault(slug, []).append(path.relative_to(client_root).as_posix())
+        else:
+            complete = False
+    return seen, complete
+
+
+def _duplicate_slugs(seen: dict[str, list[str]]) -> dict[str, list[str]]:
+    """slug, которые есть больше чем в одном файле клиента."""
     return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+REMOVED = "file_removed"  # причина снятия статьи без файла (Issue #619); счетчик в «итого:» CLI
+NO_FILE = "-"             # путь строки отчета о статье, файла которой в снимке нет
+
+
+def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], *, dry_run: bool,
+                      now: datetime) -> list[FileReport]:
+    """Статьи клиента из импорта (`source = import`), slug которых нет ни в одном файле полного снимка каталога клиента:
+    снятие как у `status: draft` (Issue #619, аудит A12-01). Каждая статья в своей транзакции, как файлы импорта."""
+    with sessions() as db:
+        gone = sorted(set(db.scalars(select(Article.slug).where(Article.client_id == client_id,
+                                                                Article.source == "import"))) - present)
+    reports = []
+    for slug in gone:
+        try:
+            with sessions() as db:
+                _lock_client_slug(db, client_id, client_slug)
+                if service_hold.service_hold(db, client_id) is not None:  # остановка наступила во время импорта
+                    db.rollback()
+                    reports.append(FileReport(NO_FILE, "skipped", HOLD_REASON, slug))
+                    continue
+                result = withdraw_article(db, client_id, slug, now=now, reason=REMOVED)
+                if dry_run:
+                    db.rollback()
+                else:
+                    db.commit()
+            if result.status == "skipped":  # уже снята и не согласована: каждый импорт не повторяет строку
+                continue
+            reports.append(FileReport(NO_FILE, result.status, result.reason, slug))
+        except Exception as e:  # как у файлов: один сбой не останавливает остальные, в отчет только тип
+            reports.append(FileReport(NO_FILE, "error", type(e).__name__, slug))
+    return reports
 
 
 BRIEF_SHA_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -327,7 +378,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     if held:  # остановка по заявке на удаление и статусу клиента (#627): файлы не разбираются, текста в отчете нет
         return [FileReport(path.relative_to(client_root).as_posix() if client_root in path.parents else path.name,
                            "skipped", HOLD_REASON) for path in article_files(root)]
-    dups = _duplicate_slugs(client_root)
+    seen, complete = _client_slugs(client_root)
+    dups = _duplicate_slugs(seen)
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
@@ -367,6 +419,11 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
             reports.append(FileReport(rel, result.status, reason.strip(), parsed.slug))
         except Exception as e:  # один сбой не останавливает остальные файлы; текст ошибки может нести данные: только тип
             reports.append(FileReport(rel, "error", type(e).__name__, parsed.slug))
+    if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
+        if complete:
+            reports += _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now)
+        else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
+            reports.append(FileReport(NO_FILE, "skipped", REMOVED + "_check"))
     return reports
 
 

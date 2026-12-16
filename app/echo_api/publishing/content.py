@@ -165,24 +165,30 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     return ImportResult("unchanged", art.id)
 
 
-def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
-    """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
+WITHDRAW_REASONS = {"draft": "draft_in_main", "file_removed": "file_removed_from_main"}  # итог отчета -> причина в журнале
+
+
+def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason: str = "draft") -> ImportResult:
+    """В main у статьи `status: draft` (reason `draft`) или файла статьи в полном снимке каталога клиента больше нет
+    (reason `file_removed`, Issue #619, аудит A12-01): прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
     (`approve_article`, `approve_variant`) и взять в публикацию (захват), даже если хеш содержимого прежний: право
     возвращает только новый подтвержденный импорт (`import_article`), в том числе тех же байтов (решение 84).
     Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
+    if reason not in WITHDRAW_REASONS:
+        raise ContentError("причина снятия")
     lock_client(db, client_id)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == slug))
     if art is None:
-        return ImportResult("skipped", None, "draft")
+        return ImportResult("skipped", None, reason)
     site = _pub(db, art.id, "site")
     if _started(site):
-        return ImportResult("refused", art.id, "draft_article_%s" % site.status)
+        return ImportResult("refused", art.id, "%s_article_%s" % (reason, site.status))
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
     if art.withdrawn_at is not None and art.approved_sha256 is None and art.status != "approved" and not variants:
-        return ImportResult("skipped", art.id, "draft")
+        return ImportResult("skipped", art.id, reason)
     was_approved = art.approved_sha256 is not None or art.status == "approved"
     art.withdrawn_at = art.withdrawn_at or now
     art.approved_sha256, art.approved_at, art.approved_by = None, None, None
@@ -191,9 +197,9 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
     art.updated_at = now
     for v in variants:
         v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
-    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main",
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason=WITHDRAW_REASONS[reason],
           was_approved=was_approved)
-    return ImportResult("withdrawn", art.id, "draft")
+    return ImportResult("withdrawn", art.id, reason)
 
 
 def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:

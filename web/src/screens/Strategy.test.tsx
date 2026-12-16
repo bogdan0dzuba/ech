@@ -254,8 +254,28 @@ describe("список страниц и решения Echo AI (Issue #624)", (
 
 describe("похожая страница без находки (E2E #558)", () => {
   it("«не нашли» только при полном списке страниц, иначе нет данных", () => {
-    expect(nearestMissingText("ok")).toBe("не нашли");
-    expect(nearestMissingText("partial")).toBe("не нашли среди прочитанных");
-    expect(nearestMissingText("none")).toBe("нет данных: список страниц не получен");
+    expect(nearestMissingText({ status: "ok", checked: 12 })).toBe("не нашли");
+    expect(nearestMissingText({ status: "partial", checked: 5 })).toBe("не нашли среди прочитанных");
+    expect(nearestMissingText({ status: "partial", checked: 0 })).toBe("нет данных: страницы сайта еще не прочитаны");
+    expect(nearestMissingText({ status: "none", checked: 0 })).toBe("нет данных: список страниц не получен");
+    expect(nearestMissingText(undefined)).toBe("нет данных: список страниц не получен");
+  });
+
+  const cell = async (pages: { status: string; checked: number; index: null }) => {
+    const s = state();
+    s.strategy!.result.pages = pages;
+    show({ getStrategy: vi.fn().mockResolvedValue(s) });
+    await screen.findByRole("table", { name: "План месяца" });
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
+    return row.querySelectorAll("td")[2].textContent;
+  };
+
+  it.each([
+    [{ status: "ok", checked: 12, index: null }, "не нашли"],
+    [{ status: "partial", checked: 3, index: null }, "не нашли среди прочитанных"],
+    [{ status: "partial", checked: 0, index: null }, "нет данных: страницы сайта еще не прочитаны"],
+    [{ status: "none", checked: 0, index: null }, "нет данных: список страниц не получен"],
+  ])("экран передает состояние списка страниц в ячейку темы: %o", async (pages, text) => {
+    expect(await cell(pages)).toBe(text);
   });
 });

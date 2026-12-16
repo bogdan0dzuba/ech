@@ -25,9 +25,12 @@ function Demand({ t }: { t: StrategyTopic }) {
   );
 }
 
-/** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам». */
-/** pages: состояние списка страниц сайта (r.pages.status). Без полного списка «не нашли» было бы догадкой: «нет данных» (E2E #558). */
-function TopicRow({ t, owner, act, compact = false, pages = "ok" }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean; pages?: string }) {
+type PagesState = { status: string; checked: number };
+
+/** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам».
+ * pages: состояние списка страниц сайта (r.pages). Без полного списка «не нашли» было бы догадкой: «нет данных» (E2E #558).
+ * Не передано: «нет данных» (отказ в безопасную сторону). */
+function TopicRow({ t, owner, act, compact = false, pages }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean; pages?: PagesState }) {
   const api = useApi();
   const p = PRIORITY[t.priority];
   const d = DECISION[t.decision];
@@ -112,7 +115,7 @@ function TopicRow({ t, owner, act, compact = false, pages = "ok" }: { t: Strateg
   );
 }
 
-function TopicTable({ topics, owner, act, label, compact = false, pages }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: string }) {
+function TopicTable({ topics, owner, act, label, compact = false, pages }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: PagesState }) {
   return (
     <div className="table-wrap">
       <table className="t" aria-label={label}>
@@ -246,7 +249,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
                 <strong>{c.name}</strong> {c.priority ? <Badge tone={PRIORITY[c.priority].tone}>{PRIORITY[c.priority].label}</Badge> : null}{" "}
                 <span className="muted">{c.reason}</span>
               </p>
-              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages.status} />
+              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages} />
             </div>
           ))}
         </div>

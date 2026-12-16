@@ -58,4 +58,11 @@ describe("форма брифа: пометка раздела (E2E #558)", () =
     const channels = screen.getByRole("region", { name: "Каналы публикации" });
     expect(within(channels).getByText("Сохранено")).toBeTruthy();
   });
+
+  it("пустые каналы это выбор «только сайт», а не пропуск", async () => {
+    open("");
+    const channels = await screen.findByRole("region", { name: "Каналы публикации" });
+    expect(within(channels).getByText("Только сайт")).toBeTruthy();
+    expect(within(channels).queryByText("Не заполнено")).toBeNull();
+  });
 });

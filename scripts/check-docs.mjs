@@ -79,7 +79,7 @@ export function checkAgentsSize(root) {
 export const LEGACY_MAX = 163;
 // Номера старой нумерации, которые на момент правила (16.12.2026) заняты открытыми PR: их можно добавить в DECISIONS.md.
 // Номер, влитый в main, из списка не убирают (дубль ловит проверка уникальности); не влитый и закрытый убрать.
-export const LEGACY_PENDING = new Set([152, 155, 156, 158, 160, 161, 162, 163]);
+export const LEGACY_PENDING = new Set([155, 156, 158, 160, 161, 162, 163]);
 const DECISION_DIR = join('docs', 'decisions');
 
 function legacyNumbers(root) {
@@ -184,7 +184,17 @@ export function checkAll(root) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
+  // Неизвестный аргумент и корень без AGENTS.md и docs/ это ошибка запуска (код 2): пустой набор файлов не должен давать «нарушений нет».
+  const args = process.argv.slice(2);
+  if (args.length > 1 || args.some((a) => a.startsWith('-'))) {
+    console.error(`Неизвестные аргументы: ${args.join(' ')}. Запуск: node scripts/check-docs.mjs [корень репозитория]`);
+    process.exit(2);
+  }
+  const root = resolve(args[0] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
+  if (!existsSync(join(root, 'AGENTS.md')) || !existsSync(join(root, 'docs'))) {
+    console.error(`${root}: не корень репозитория (нет AGENTS.md или docs/): проверять нечего`);
+    process.exit(2);
+  }
   const errors = checkAll(root);
   // В CI на pull_request заданы ECHO_PR_NUMBER и ECHO_DOCS_BASE (первый родитель слияния): проверяется номер решения PR.
   const pr = process.env.ECHO_PR_NUMBER;

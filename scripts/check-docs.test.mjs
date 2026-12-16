@@ -2,9 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkAll, checkPrChanges, decisionGaps, AGENTS_MAX_BYTES, LEGACY_MAX } from './check-docs.mjs';
 
 const DECISIONS = '# Принятые решения\n\n1. a\n2. b\n3. c\n';
@@ -75,9 +76,9 @@ test('пропуск номера старой нумерации и поряд�
   assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n3. c\n2. b\n' })), []);
   const ok = Array.from({ length: 42 }, (_, i) => i + 1).filter((n) => n !== 40).map((n) => `${n}. x`).join('\n');
   assert.deepEqual(decisionGaps(repo({ 'docs/DECISIONS.md': ok + '\n' })), []);
-  const w = decisionGaps(repo({ 'docs/DECISIONS.md': '1. a\n151. b\n153. c\n154. d\n157. e\n' })).join('\n');
-  assert.doesNotMatch(w, /решения (40|152|155|156)$/m);
-  assert.match(w, /решения 150$/m);
+  const w = decisionGaps(repo({ 'docs/DECISIONS.md': '1. a\n152. b\n153. c\n154. d\n157. e\n' })).join('\n');
+  assert.doesNotMatch(w, /решения (40|155|156|158|160)$/m);
+  assert.match(w, /решения 151$/m);
   assert.match(w, /решения 41$/m);
 });
 
@@ -162,4 +163,31 @@ test('PR: DECISIONS.md, новый номер только из ожидающи
 test('PR: нет базы в git это ошибка, а не тихий пропуск', () => {
   const r = gitRepo({}, {});
   assert.match(checkPrChanges(r.root, { base: 'HEAD^^^', pr: 745 })[0], /не удалось сравнить с базой/);
+});
+
+// Запуск как команда: неизвестные аргументы и не корень репозитория это код 2, а не «нарушений нет».
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-docs.mjs');
+const run = (...args) => spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8' });
+
+test('запуск: чистый корень код 0, неизвестный аргумент и не корень код 2', () => {
+  const root = repo({});
+  assert.equal(run(root).status, 0);
+  const flag = run('--base-decisions', join(root, 'docs', 'DECISIONS.md'));
+  assert.equal(flag.status, 2);
+  assert.match(flag.stderr, /Неизвестные аргументы/);
+  assert.equal(run(root, root).status, 2);
+  const nothing = mkdtempSync(join(tmpdir(), 'docs-empty-'));
+  const r = run(nothing);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /не корень репозитория/);
+});
+
+test('запуск с ECHO_PR_NUMBER и ECHO_DOCS_BASE: чужой номер PR падает, свой проходит', () => {
+  const g = gitRepo({}, file(745));
+  const env = { ...process.env, ECHO_PR_NUMBER: '746', ECHO_DOCS_BASE: g.base };
+  const r = spawnSync('node', [SCRIPT, g.root], { encoding: 'utf8', env });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /номер решения 745, а номер этого PR 746/);
+  const ok = spawnSync('node', [SCRIPT, g.root], { encoding: 'utf8', env: { ...env, ECHO_PR_NUMBER: '745' } });
+  assert.equal(ok.status, 0);
 });

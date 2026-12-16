@@ -258,7 +258,10 @@ describe("шаг мастера «Google»", () => {
   it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {
     const api = await show(step(), base);
     expect(screen.getByText("По желанию")).toBeTruthy();
-    expect(screen.getByText(/работа начинается и без Google/)).toBeTruthy();
+    expect(screen.getByText("Доступ только на чтение, это не вход в кабинет.")).toBeTruthy();
+    // Подробности о данных Google под раскрытием, ссылка на политику видна сразу.
+    expect(screen.getByText("Подробнее").closest("details")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Политика конфиденциальности" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(api.discoverGoogle).not.toHaveBeenCalled();
@@ -370,7 +373,6 @@ describe("шаг мастера «Google»", () => {
   it("единственный подходящий предвыбран, но не сохранен до «Все верно»", async () => {
     const api = await show(step(), withConn());
     const btn = await screen.findByRole("button", { name: "Все верно" });
-    expect(screen.getAllByText(/Нашли подходящий для вашего сайта/).length).toBeGreaterThan(0);
     expect(api.saveGoogleSite).not.toHaveBeenCalled();
     await userEvent.click(btn);
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledTimes(1));

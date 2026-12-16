@@ -18,6 +18,16 @@ import { GoogleSetup } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
+/** Подробности о данных Google для тех, кто хочет знать больше: под раскрытием, чтобы шаг читался одной строкой. */
+function GoogleMore() {
+  return (
+    <details className="small muted">
+      <summary>Подробнее</summary>
+      <p>Это отдельный доступ к данным, а не вход в кабинет через Google. {GOOGLE_NOW}</p>
+    </details>
+  );
+}
+
 /** Ссылка на политику конфиденциальности рядом с подключением Google: открывается в новой вкладке. */
 function GooglePolicyLink() {
   return (
@@ -118,7 +128,8 @@ export function GoogleCard() {
         <h2 id="g-h">Google: Search Console и GA4</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
-      <p className="small muted">Доступ только на чтение, по желанию: работа начинается и без него. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <p className="small muted">По желанию. Доступ только на чтение, это не вход в кабинет.</p>
+      <GoogleMore />
       <GooglePolicyLink />
       {active && (
         <>
@@ -282,7 +293,6 @@ function PickBlock<T extends ResourceFlags>({
   value,
   onPick,
   canPick,
-  auto,
   staleWhat,
   staleNone,
   replaceLabel,
@@ -306,8 +316,6 @@ function PickBlock<T extends ResourceFlags>({
   onPick: (v: string | null) => void;
   /** Дополнительное условие выбора (сайт подтвержден в Search Console). */
   canPick?: (x: T) => boolean;
-  /** Единственный подходящий выбран заранее: подсказка «нажмите «Все верно»». */
-  auto: boolean;
   staleWhat: (x: T) => React.ReactNode;
   staleNone: React.ReactNode;
   replaceLabel: (x: T) => React.ReactNode;
@@ -381,7 +389,6 @@ function PickBlock<T extends ResourceFlags>({
           <legend className="label" style={{ marginBottom: 8 }}>
             {legend}
           </legend>
-          {auto && <p className="hint">Нашли подходящий для вашего сайта. Если это он, нажмите «Все верно».</p>}
           {split.list.map((x) => {
             const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
             return (
@@ -534,7 +541,8 @@ export function GoogleStep({
         </h2>
         <Badge plain>По желанию</Badge>
       </div>
-      <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <p className="muted">Доступ только на чтение, это не вход в кабинет.</p>
+      <GoogleMore />
       <GooglePolicyLink />
 
       {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
@@ -568,7 +576,7 @@ export function GoogleStep({
             result={data.search_console}
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
-            none={<>В Search Console на этом аккаунте Google сайтов нет. Search Console по желанию: можно подключить позже.</>}
+            none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
@@ -577,7 +585,6 @@ export function GoogleStep({
             value={gscValue}
             onPick={setGscPick}
             canPick={(x) => x.verified}
-            auto={gscAuto}
             staleWhat={(x) => <>Выбранный сайт Search Console {gscLabel(x.site_url).title}</>}
             staleNone={<>Подходящего сайта на этом аккаунте Google нет: добавьте и подтвердите нужный сайт в Search Console или подключите позже.</>}
             replaceLabel={(x) => <>{gscLabel(x.site_url).title}</>}
@@ -591,7 +598,7 @@ export function GoogleStep({
             result={data.analytics}
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
-            none={<>В GA4 на этом аккаунте Google ресурсов нет. GA4 по желанию: можно подключить позже.</>}
+            none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
             noFit={<>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
@@ -599,7 +606,6 @@ export function GoogleStep({
             id={(x) => x.property_id}
             value={gaValue}
             onPick={setGaPick}
-            auto={gaAuto}
             staleWhat={(x) => <>Выбранный ресурс GA4 «{x.name || "Без названия"}» № {x.property_id}</>}
             staleNone={<>Подходящего ресурса на этом аккаунте Google нет: добавьте ресурс GA4 для вашего сайта или подключите позже.</>}
             replaceLabel={(x) => <>«{x.name || "Без названия"}» № {x.property_id}</>}
@@ -618,7 +624,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
-          <p className="hint">Сайт Search Console и ресурс GA4 выбираются отдельно: можно выбрать один из двух или ничего. Выбор можно снять здесь в любой момент.</p>
+          <p className="hint">Search Console и GA4 выбираются отдельно: одно, оба или ничего.</p>
         </>
       )}
 

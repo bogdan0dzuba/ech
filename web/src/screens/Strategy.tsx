@@ -194,7 +194,8 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         ) : (
           <>
             <p className="small">
-              Тем в плане: {planTopics.length}.
+              Тем в плане: {planTopics.length}
+              {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
               {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
             </p>
             <p className="small muted">

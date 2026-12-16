@@ -623,7 +623,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
-          <p className="hint">Можно выбрать одно из двух.</p>
+          <p className="hint">Search Console и GA4 выбираются отдельно: одно, оба или ничего.</p>
         </>
       )}
 

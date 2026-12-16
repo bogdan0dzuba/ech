@@ -50,6 +50,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getProbe: vi.fn().mockResolvedValue(null),
     discover: vi.fn().mockResolvedValue(discover),
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+    getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
     startConnect: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?c=1"),
     ...over,

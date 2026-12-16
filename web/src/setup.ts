@@ -1,4 +1,4 @@
-import type { Connection, Me } from "./api/types";
+import type { BlogView, Connection, Me } from "./api/types";
 import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 
@@ -45,6 +45,24 @@ export function reconnectNotice(me: Me): { text: string; canReconnect: boolean }
   return { text: owner ? text : `${text} Подключить заново может владелец проекта.`, canReconnect: owner };
 }
 
+/** Ответ сервера о блоге на поддомене: loading и failed дают «нет данных», не «не подключено». */
+export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: BlogView };
+
+/**
+ * Шаг «Доступ» у сайта не на WordPress: доступа в сайт нет, статьи выходят в блоге на поддомене, и состояние шага это состояние блога.
+ * Нет ответа сервера (не запрашивали, грузится, сбой) = unknown: «нет данных», а не «не сделано».
+ */
+function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+  if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
+  if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
+  const v = blog.data;
+  if (v.state === "ready") return { state: "done", note: v.host ? `Блог ${v.host}, домен подтвержден` : "Блог подключен, домен подтвержден" };
+  if (v.state === "unverified") return { state: "todo", note: "Блог ждет подтверждения домена: добавьте запись и нажмите «Проверить запись»" };
+  if (v.state === "blocked") return { state: "attention", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
+  if (skipped?.has("blog") || skipped?.has("access")) return { state: "skipped", note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
+  return { state: "todo", note: "Подключите блог: так будут выходить статьи (доступ в сайт не нужен)" };
+}
+
 /** Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен. */
 function googleSteps(me: Me): SetupStep[] {
   if (!googleVisible(me)) return [];
@@ -70,7 +88,7 @@ function googleSteps(me: Me): SetupStep[] {
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
-export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string> }): SetupStep[] {
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad }): SetupStep[] {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
@@ -89,7 +107,9 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран")) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
-    { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Инструкция под ваш движок сайта. Кабинет не видит, выдан ли доступ" },
+    site && site.engine !== "wordpress"
+      ? { id: "access", title: "Блог для публикации статей", ...blogStep(me, opts.blog, opts.skipped) }
+      : { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },
     {
       id: "brief",
       title: "Бриф о компании",

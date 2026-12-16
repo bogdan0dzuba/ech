@@ -191,22 +191,25 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
 
-  out.push({
-    id: "access",
-    title: "Доступ к сайту для публикации",
-    about: "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
-    ...withSkip("access", accessState(me, extras.wordpress), skipped),
-    needsSite: !site,
-    skippable: true,
-    canDisconnect: false,
-  });
+  // У WordPress шаг «Доступ» это пароль приложения. У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
+  if (!site || site.engine === "wordpress") {
+    out.push({
+      id: "access",
+      title: "Доступ к сайту для публикации",
+      about: "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
+      ...withSkip("access", accessState(me, extras.wordpress), skipped),
+      needsSite: !site,
+      skippable: true,
+      canDisconnect: false,
+    });
+  }
 
-  // Блог на поддомене: для сайтов, куда мы не публикуем по API. У WordPress этого сервиса нет, как и в «Настройках».
+  // Блог на поддомене: для сайтов, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»). У WordPress этого сервиса нет, как и в «Настройках».
   if (!site || site.engine !== "wordpress") {
     out.push({
       id: "blog",
-      title: "Блог на поддомене",
-      about: "Для сайтов на Тильде, Битриксе и других: блог на имени вашего домена.",
+      title: "Блог на поддомене: так выходят статьи",
+      about: "Для сайтов не на WordPress (Тильда, Битрикс и другие): статьи выходят в блоге на вашем домене, доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
       skippable: true,
@@ -276,9 +279,8 @@ function googleState(me: Me): { state: ConnState; note: string } {
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
-  if (site.engine !== "wordpress") {
-    return { state: "no_data", note: "Кабинет не видит, выдан ли доступ: инструкция под ваш движок на шаге «Доступ»" };
-  }
+  // Не WordPress: доступа в сайт нет, способ публикации это блог на поддомене (строка «blog»).
+  if (site.engine !== "wordpress") return { state: "not_connected", note: "Доступ в сайт не нужен: статьи выходят в блоге на поддомене" };
   if (!wp || wp.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
@@ -291,7 +293,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state
   }
 }
 
-function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
+export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
@@ -326,4 +328,41 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
     if (v && v.state !== "connected" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;
   }
   return null;
+}
+
+/**
+ * Строка итога мастера «Как будут выходить статьи»: способ публикации и его состояние по ответам сервера (Issue #567).
+ * Нет ответа (грузится, сбой) = «нет данных»; не WordPress: только блог на поддомене, доступ в сайт не нужен.
+ */
+export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<ServiceId>): string {
+  const site = me.site;
+  if (!site) return "Статьи: сначала нужен адрес сайта";
+  if (site.engine === "wordpress") {
+    const wp = accessState(me, extras.wordpress);
+    const tail: Record<ConnState, string> = {
+      connected: "доступ выдан",
+      action_required: "доступ перестал работать, выдайте заново",
+      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "доступ пока не выдан, без него статьи на сайт не выйдут",
+      loading: "состояние доступа: нет данных",
+      no_data: "состояние доступа: нет данных",
+      in_progress: "доступ не закончен",
+      skipped: "доступ пропущен",
+      error: "ошибка доступа",
+    };
+    return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
+  }
+  const b = blogState(me, extras.blog);
+  const host = extras.blog?.status === "ready" && extras.blog.data.host ? ` ${extras.blog.data.host}` : "";
+  switch (b.state) {
+    case "connected":
+      return `Статьи: выходят в блоге${host}, домен подтвержден`;
+    case "in_progress":
+      return "Статьи: выйдут в блоге на вашем домене, ждем подтверждения домена";
+    case "error":
+      return "Статьи: блог не запускается, нужно исправить записи домена или адрес сайта";
+    case "not_connected":
+      return skipped.has("blog") || skipped.has("access") ? "Статьи: блог не подключен (пропущено), пока статьи не выйдут; подключить можно позже" : "Статьи: блог на вашем домене не подключен, пока статьи не выйдут";
+    default:
+      return "Статьи: состояние блога: нет данных";
+  }
 }

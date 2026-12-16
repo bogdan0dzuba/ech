@@ -94,10 +94,13 @@ describe("состояния сервисов на экране «Подключ
     expect(by(m, none, { wordpress: wp("revoked") }).access.state).toBe("not_connected");
   });
 
-  it("доступ на другом движке: кабинет не видит, «нет данных», не «не подключено»; пропустить можно", () => {
-    const m = me({ site: site({ engine: "tilda" }) });
-    expect(by(m).access.state).toBe("no_data");
-    expect(by(m, new Set<ServiceId>(["access"])).access.state).toBe("skipped");
+  it("у Тильды, Битрикса, «другого» и «не знаю» строки «Доступ» нет: способ публикации это блог (Issue #567)", () => {
+    for (const engine of ["tilda", "bitrix", "other", "unknown"] as const) {
+      const m = me({ site: site({ engine }) });
+      expect(by(m).access).toBeUndefined();
+      expect(by(m).blog).toBeTruthy();
+    }
+    expect(by(me({ site: site() })).access).toBeTruthy();
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {

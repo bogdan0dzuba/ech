@@ -1,4 +1,4 @@
-"""Тесты ворот приемки scripts/review_gate.py (Issue #729, решение 164): разбор вердиктов, уровни, подделки, гонки,
+"""Тесты ворот приемки scripts/review_gate.py (Issue #729, решение 165): разбор вердиктов, уровни, подделки, гонки,
 перенос вердиктов при смене номера решения, запись проверки и устройство workflow."""
 import re
 import unittest
@@ -81,7 +81,7 @@ class ParseTest(unittest.TestCase):
             "Проверка | head %s | уровень: полный | роль: «сломай» | вердикт: APPROVED" % HEAD,
         ):
             v = g.parse_verdict(verdict_comment(1, "сломай", header=first))
-            self.assertEqual((v.role, v.verdict, v.head, v.session), ("сломай", "APPROVED", HEAD, S1))
+            self.assertEqual((v.role, v.verdict, v.head, v.session), ("сломай", "APPROVED", HEAD, S1.lower()))
 
     def test_role_alias_documents_and_decisions(self):
         c = verdict_comment(1, "документы и решения")
@@ -283,7 +283,7 @@ class EvaluateTest(unittest.TestCase):
 class CarryTest(unittest.TestCase):
     """Перенос вердиктов на head, где изменился только номер решения (У4): один коммит поверх прежнего head."""
 
-    def api(self, patch="@@ -1 +1 @@\n-решение 164, дата\n+решение 165, дата", name="docs/DECISIONS.md", parents=(OLD,),
+    def api(self, patch="@@ -1 +1 @@\n-164. решение, дата\n+165. решение, дата", name="docs/DECISIONS.md", parents=(OLD,),
             status="modified", extra=None):
         f = {"filename": name, "status": status}
         if patch is not None:
@@ -317,11 +317,13 @@ class CarryTest(unittest.TestCase):
 
     def test_other_change_denies(self):
         for patch in (
-            "@@ -1 +1 @@\n-решение 164, дата\n+решение 165, другая дата",   # кроме числа изменен текст
-            "@@ -1 +1 @@\n-решение 164, дата\n+решение 166, дата",           # другое число
-            "@@ -1 +1 @@\n-решение 164, дата\n+решение 164, дата",           # число не изменилось
-            "@@ -1 +1,2 @@\n-решение 164\n+решение 165\n+новая строка",     # добавлена строка
-            "@@ -1,2 +1 @@\n-решение 164\n-старая строка\n+решение 165",     # удалена строка
+            "@@ -1 +1 @@\n-164. решение, дата\n+165. решение, другая дата",   # кроме числа изменен текст
+            "@@ -1 +1 @@\n-164. решение, дата\n+166. решение, дата",           # другое число
+            "@@ -1 +1 @@\n-164. решение, дата\n+164. решение, дата",           # число не изменилось
+            "@@ -1 +1,2 @@\n-164. решение\n+165. решение\n+новая строка",     # добавлена строка
+            "@@ -1,2 +1 @@\n-164. решение\n-старая строка\n+165. решение",     # удалена строка
+            "@@ -1 +1 @@\n-лимит расхода 164 руб.\n+лимит расхода 165 руб.",    # число не в начале записи решения
+            "@@ -0,0 +0,0 @@",                                                   # нет измененных строк (смена режима)
             "@@ -1 +1 @@\n-текст без номера\n+текст без номера иначе",
         ):
             st, _ = self.state(self.comments(), self.api(patch=patch))
@@ -330,9 +332,9 @@ class CarryTest(unittest.TestCase):
     def test_number_outside_decision_line_denies(self):
         st, res = self.state(self.comments(), self.api(patch="@@ -1 +1 @@\n-лимит 164 секунды\n+лимит 165 секунды", name="docs/CABINET.md"))
         self.assertEqual(st, "pending")
-        self.assertTrue(any("вне строки о решении" in x or "число вне" in x for x in res.lines))
-        st, _ = self.state(self.comments(), self.api(patch="@@ -1 +1 @@\n-лимит 164 секунды\n+лимит 165 секунды"))
-        self.assertEqual(st, "success")  # в docs/DECISIONS.md любая строка списка решений
+        self.assertTrue(any("вне строки о решении" in x for x in res.lines))
+        st, _ = self.state(self.comments(), self.api(patch="@@ -1 +1 @@\n-см. решение 164\n+см. решение 165", name="docs/CABINET.md"))
+        self.assertEqual(st, "success")  # вне DECISIONS строка о решении
 
     def test_code_and_non_docs_deny(self):
         for name in ("scripts/a.py", "app/echo_api/x.md.py", "web/src/a.tsx", "docs/a.txt", "x/y.md"):
@@ -402,6 +404,147 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(api.pages("/x", key="files"), [1, 2])
 
 
+class ReviewRoundTest(unittest.TestCase):
+    """Находки приемки PR 735 (С1-С4, Ж1-Ж5, Д2-Д4): составная роль, регистр сессий, отзыв INCOMPLETE, перенос и уровень."""
+
+    def comp(self, cid, verdict="APPROVED", session=S1, level=None, head=HEAD, role="«документы»+«сломай»"):
+        lvl = " | уровень: %s" % level if level else ""
+        first = "Проверка | head %s%s | роль: %s | вердикт: %s" % (head, lvl, role, verdict)
+        return verdict_comment(cid, "x", session=session, header=first)
+
+    def test_composite_role_for_light_and_medium_templates(self):
+        # шаблоны REVIEW-TIERS §1 и §1а: «уровень: облегченный» и «роль: «документы»+«сломай»»
+        c = [self.comp(1, level="облегченный")]
+        self.assertEqual(gate(c, body="Уровень приемки: легкий").evaluate().state, "success")
+        c = [self.comp(1, level="средний")]
+        self.assertEqual(gate(c, paths=("app/echo_api/x.py",), body="Уровень приемки: средний").evaluate().state, "success")
+        # полный уровень: одна сессия на обе роли не засчитывается (решение 58)
+        self.assertEqual(gate([self.comp(1)], body="Уровень приемки: полный").evaluate().state, "pending")
+        # обратный порядок ролей допустим, две одинаковые роли и «координатор» с плюсом нет
+        self.assertIsNotNone(g.parse_verdict(self.comp(1, role="«сломай»+«документы»")))
+        for role in ("«сломай»+«сломай»", "«документы»+«координатор»", "«координатор»+«сломай»"):
+            self.assertIsNone(g.parse_verdict(self.comp(1, role=role)), role)
+        # составной CHANGES REQUESTED блокирует обе роли
+        res = gate([self.comp(1, "CHANGES REQUESTED")], body="Уровень приемки: легкий").evaluate()
+        self.assertEqual(res.state, "failure")
+
+    def test_author_session_case_insensitive_and_double_session_lines(self):
+        c = [verdict_comment(1, "документы", session=AUTHOR.upper()), verdict_comment(2, "сломай", session=S2)]
+        self.assertEqual(gate(c).evaluate().state, "pending")
+        c = [verdict_comment(1, "документы", session=AUTHOR.lower()), verdict_comment(2, "сломай", session=S2)]
+        self.assertEqual(gate(c).evaluate().state, "pending")
+        # две разные session=: вердикт не засчитывается (нельзя выбрать удобную)
+        two = verdict_comment(1, "документы", extra="\nsession=%s" % AUTHOR)
+        self.assertIsNone(g.parse_verdict(two).session)
+        res = gate([two, verdict_comment(2, "сломай", session=S2)]).evaluate()
+        self.assertEqual(res.state, "pending")
+        # одна и та же session= дважды допустима
+        same = verdict_comment(1, "документы", extra="\nsession=%s" % S1)
+        self.assertEqual(g.parse_verdict(same).session, S1.lower())
+
+    def test_incomplete_after_own_approval_revokes_it(self):
+        c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2),
+             verdict_comment(3, "сломай", "INCOMPLETE", session=S2, time="2026-12-16T12:00:00Z")]
+        self.assertEqual(gate(c).evaluate().state, "pending")  # свой APPROVED отозван
+        c[2] = verdict_comment(3, "сломай", "INCOMPLETE", session=S3, time="2026-12-16T12:00:00Z")
+        self.assertEqual(gate(c).evaluate().state, "success")  # чужой INCOMPLETE не отзывает
+        c[2] = verdict_comment(3, "сломай", "INCOMPLETE", session=S2, time="2026-12-16T08:00:00Z")
+        self.assertEqual(gate(c).evaluate().state, "success")  # INCOMPLETE раньше APPROVED не отзывает
+
+    def test_floors_follow_review_tiers(self):
+        light = ("docs/X.md", "README.md", "web/src/styles.css", "web/src/screens/Hello.tsx", "web/src/auditKey.ts")
+        medium = ("app/echo_api/site_plan.py", "app/tests/test_site_plan.py")
+        full = ("content/echo-ai/a.md", "site/a.html", "web/scripts/check-bundle.mjs", "web/public/a.svg", "web/index.html",
+                "web/vite.config.ts", "web/e2e/run.mjs", "web/src/test-setup.ts", "web/src/api/client.ts",
+                "web/src/auth/session.ts", "web/src/admin/Payments.tsx", "web/src/screens/Settings.tsx",
+                "web/src/screens/ConnectGoogle.tsx", "web/src/screens/BriefForm.tsx", "web/src/App.tsx", "web/src/errors.ts",
+                "web/src/connections.test.ts", "app/echo_api/models.py", "app/echo_api/auth.py", "app/echo_api/finance.py",
+                "app/echo_api/google_oauth.py", "app/pytest.ini", "app/tests/conftest.py", "app/migrations/versions/1.py",
+                "docs/decisions/735.md", "docs/security/a.md", "api/x", "pilot/x", "ops/x", ".github/workflows/a.yml")
+        for p in light:
+            self.assertEqual(g.path_floor(p), "легкий", p)
+        for p in medium:
+            self.assertEqual(g.path_floor(p), "средний", p)
+        for p in full:
+            self.assertEqual(g.path_floor(p), "полный", p)
+
+    def test_no_workflow_grants_check_or_status_write_but_gate(self):
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            if path.name == "review-gate.yml":
+                continue
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            stack = [doc]
+            while stack:
+                node = stack.pop()
+                if isinstance(node, dict):
+                    for k, v in node.items():
+                        if k == "permissions":
+                            self.assertNotEqual(v, "write-all", path.name)
+                            if isinstance(v, dict):
+                                self.assertNotEqual(v.get("checks"), "write", path.name)
+                                self.assertNotEqual(v.get("statuses"), "write", path.name)
+                        stack.append(v)
+                elif isinstance(node, list):
+                    stack.extend(node)
+
+    # --- перенос: уровень, отрицательный вердикт
+    def carry_gate(self, comments):
+        api = FakeApi({
+            "/repos/o/r/commits/%s" % HEAD: {"parents": [{"sha": OLD}]},
+            "/repos/o/r/compare/%s...%s" % (OLD, HEAD): {"files": [{
+                "filename": "docs/DECISIONS.md", "status": "modified", "patch": "@@ -1 +1 @@\n-165. решение\n+166. решение"}]},
+        })
+        commits = [{"sha": OLD, "commit": {"message": "a"}}, {"sha": HEAD, "commit": {"message": "b\nhttps://claude.ai/code/%s" % AUTHOR}}]
+        return gate(comments, api=api, commits=commits, body="Уровень приемки: средний", paths=("app/echo_api/x.py",))
+
+    def carry_comment(self, cid=9):
+        return verdict_comment(cid, "координатор", head=HEAD, session=S3, time="2026-12-16T15:00:00Z",
+                               extra="\nперенос=%s\nномер=165->166" % OLD)
+
+    def test_carry_keeps_level_raised_on_old_head(self):
+        # на старом head приемщик поднял уровень до полного, обе роли дала одна сессия: pending; перенос не делает ее двумя
+        old = [verdict_comment(1, "документы", head=OLD, session=S1, level="полный"), verdict_comment(2, "сломай", head=OLD, session=S1)]
+        res = self.carry_gate(old + [self.carry_comment()]).evaluate()
+        self.assertEqual(res.state, "pending", res.lines)
+        self.assertIn("«полный»", res.lines[0])
+        # без повышения уровня и с одной сессией перенос засчитывается по среднему уровню
+        old = [verdict_comment(1, "документы", head=OLD, session=S1), verdict_comment(2, "сломай", head=OLD, session=S1)]
+        self.assertEqual(self.carry_gate(old + [self.carry_comment()]).evaluate().state, "success")
+
+    def test_carry_does_not_override_direct_negative_on_new_head(self):
+        old = [verdict_comment(1, "документы", head=OLD, session=S1), verdict_comment(2, "сломай", head=OLD, session=S2)]
+        cr = verdict_comment(5, "сломай", "CHANGES REQUESTED", head=HEAD, session=S3, time="2026-12-16T14:00:00Z")
+        res = self.carry_gate(old + [cr, self.carry_comment()]).evaluate()
+        self.assertEqual(res.state, "failure", res.lines)
+        # снять отрицательный вердикт может только прямой APPROVED этой роли на новом head
+        ok = verdict_comment(6, "сломай", head=HEAD, session=S3, time="2026-12-16T16:00:00Z")
+        self.assertEqual(self.carry_gate(old + [cr, self.carry_comment(), ok]).evaluate().state, "success")
+
+    # --- миграции: main изменил app/migrations после ответвления
+    def migration_gate(self, main_files):
+        api = FakeApi({"/repos/o/r/compare/%s...main" % HEAD: {"files": [{"filename": f} for f in main_files]}})
+        c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        return gate(c, paths=("app/migrations/versions/0068_x.py",), api=api)
+
+    def test_pr_with_migration_waits_when_main_changed_migrations(self):
+        res = self.migration_gate(["app/migrations/versions/0068_y.py", "docs/A.md"]).evaluate()
+        self.assertEqual(res.state, "pending")
+        self.assertIn("влейте main", res.title)
+        self.assertEqual(self.migration_gate(["docs/A.md"]).evaluate().state, "success")
+        self.assertEqual(self.migration_gate([]).evaluate().state, "success")
+
+    def test_pr_without_migration_does_not_query_main(self):
+        api = FakeApi()  # любой запрос compare дал бы ошибку
+        c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        self.assertEqual(gate(c, paths=("app/echo_api/x.py",), api=api).evaluate().state, "success")
+
+    def test_migration_check_failure_is_an_error(self):
+        api = FakeApi()
+        c = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        with self.assertRaises(g.ApiError):
+            gate(c, paths=("app/migrations/versions/0068_x.py",), api=api).evaluate()
+
+
 class RunTest(unittest.TestCase):
     def setup_api(self, comments, head=HEAD, pr=None, files_=("docs/X.md",), later_head=None):
         pr = pr or pr_data(head=head)
@@ -463,20 +606,32 @@ class RunTest(unittest.TestCase):
         self.assertEqual(patch[2]["conclusion"], "success")  # слияние черновика невозможно и без ворот
         self.assertIn("черновике", patch[2]["output"]["summary"])
 
-    def test_reuses_unfinished_check_run_and_creates_new_after_finished(self):
+    def test_each_calculation_makes_its_own_check_run(self):
+        """Расчеты не делят проверку: чужую незавершенную не берут (иначе один завершит ее зеленой поверх красного итога другого)."""
         key = "/repos/o/r/commits/%s/check-runs" % HEAD
         api = self.setup_api([])
         api.responses[key] = {"check_runs": [{"id": 55, "name": "Приемка", "status": "in_progress", "app": {"id": 15368}}]}
         self.run_pr(api)
-        self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
-        self.assertIn("/check-runs/55", [c for c in api.calls if c[0] == "PATCH"][0][1])
-        for run in ({"id": 55, "name": "Приемка", "status": "completed", "app": {"id": 15368}},  # завершенную не трогаем
-                    {"id": 55, "name": "Приемка", "status": "in_progress", "app": {"id": 1}},      # чужое приложение
-                    {"id": 55, "name": "Другая", "status": "in_progress", "app": {"id": 15368}}):
-            api = self.setup_api([])
-            api.responses[key] = {"check_runs": [run]}
-            self.run_pr(api)
-            self.assertEqual(len([c for c in api.calls if c[0] == "POST"]), 1, run)
+        self.assertEqual(len([c for c in api.calls if c[0] == "POST"]), 1)
+        self.assertNotIn("/check-runs/55", "".join(c[1] for c in api.calls if c[0] == "PATCH"))
+
+    def test_two_overlapping_calculations_latest_wins(self):
+        """Расчет X прочитал два APPROVED, потом пришел CHANGES REQUESTED, расчет Y видит его: у каждого своя проверка,
+        итог Y создан позже, завершение X после Y его не перекрывает (последней считается созданная позже)."""
+        good = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        bad = good + [verdict_comment(3, "сломай", "CHANGES REQUESTED", session=S3, time="2026-12-16T12:00:00Z")]
+        api = self.setup_api(good)
+        rep = g.Reporter(api, "u")
+        x = rep.begin(HEAD)
+        gate_x = g.Gate(api, pr_data(), files("docs/X.md"), [{"sha": HEAD, "commit": {"message": "x"}}], good)
+        y = rep.begin(HEAD)
+        gate_y = g.Gate(api, pr_data(), files("docs/X.md"), [{"sha": HEAD, "commit": {"message": "x"}}], bad)
+        rep.finish(y, gate_y.evaluate())
+        rep.finish(x, gate_x.evaluate())
+        self.assertNotEqual(x, y)
+        created = [c for c in api.calls if c[0] == "POST"]
+        self.assertEqual(len(created), 2)  # создана позже именно проверка Y, ее результат failure
+        self.assertEqual([c[2]["conclusion"] for c in api.calls if c[0] == "PATCH"], ["failure", "success"])
 
     def test_truncated_file_list_means_full_level(self):
         pr = pr_data(body="Уровень приемки: легкий")

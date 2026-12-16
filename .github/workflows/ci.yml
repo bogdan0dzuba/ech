@@ -230,14 +230,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # HEAD^1: у PR вершина main (проверяется слияние refs/pull/N/merge), у push в main прежний коммит main
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
       - name: Тесты и проверка документов
-        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218)
+        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218). Пропуск номера только
+        # предупреждение (У2), а решение, которое есть в базе и пропало здесь, ошибка (потеря при слиянии, PR 727)
         run: |
           node --test scripts/check-docs.test.mjs
-          node scripts/check-docs.mjs
+          git show HEAD^1:docs/DECISIONS.md > "$RUNNER_TEMP/base-decisions.md"
+          node scripts/check-docs.mjs --base-decisions "$RUNNER_TEMP/base-decisions.md"
   # Доставка блога клиента на поддомене (Issue #323): scripts/blog-deliver.sh с настоящим генератором и заглушками ssh, curl, DNS.
   # Проверка DNS запускается обычным python3 без зависимостей (так ее запускает workflow blog-deliver.yml).
   blog-delivery:

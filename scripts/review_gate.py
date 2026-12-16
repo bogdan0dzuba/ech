@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Ворота приемки (Issue #729, решение 164, docs/REVIEW-TIERS.md раздел 8).
+"""Ворота приемки (Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8).
 
 Читает комментарии PR в строгом формате вердикта (docs/COORDINATION.md §3) и ставит на head SHA PR проверку
 «Приемка» (check run): зеленая, когда на этом SHA набраны вердикты по уровню приемки. Ничего не сливает и не
 читает код PR: только API GitHub (комментарии, список файлов, коммиты). Запускается из .github/workflows/review-gate.yml
 по событиям workflow_run (CI PR завершен) и issue_comment, определение workflow берется из main, не из PR.
 
-Что это и чем не является. Ворота проверяют форму: на текущем head есть вердикты нужных ролей от разных сессий,
-сессии не из сессий автора, нет более нового отрицательного вердикта, уровень не ниже, чем следует из путей файлов.
-Ворота не доказывают независимость: все комментарии пишет одна учетная запись, как и раньше. Они убирают ручную
-сверку правил У1-У7 и случайные ошибки (вердикт на старом SHA, одна роль из двух), а не злонамеренного участника.
+Что это и чем не является. Ворота проверяют форму вердиктов (правило У6 и форму переноса по У4): на текущем head есть
+вердикты нужных ролей от разных сессий, сессии не из сессий автора, нет более нового отрицательного вердикта, уровень
+не ниже границы по путям файлов, у PR с миграцией main не изменил app/migrations после ответвления. Готовность к
+приемке (У1), номера (У2) и свежесть ветки (У7) остаются за людьми. Ворота не доказывают независимость: все
+комментарии пишет одна учетная запись, как и раньше; они убирают случайные ошибки (вердикт на старом SHA, одна роль из
+двух), а не злонамеренного участника.
 
 Запуск: python3 -I scripts/review_gate.py (окружение Actions: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_NAME,
 GITHUB_EVENT_PATH, GITHUB_RUN_ID, GITHUB_SERVER_URL; для ручного запуска вход pr в INPUT_PR).
@@ -37,7 +39,8 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # performed_via_github_app у них slug=claude (проверено на PR 685). Комментарий другого приложения не засчитывается.
 TRUSTED_APP_SLUGS = frozenset({"claude"})
 ROLES = ("сломай", "документы")
-CARRY_ROLE = "координатор"  # перенос вердиктов на head, где изменился только номер решения (У4, раздел 8.5)
+CARRY_ROLE = "координатор"  # перенос вердиктов на head, где изменился только номер решения (У4, раздел 8)
+BOTH = "обе"  # составная роль «документы»+«сломай» легкого и среднего уровней (REVIEW-TIERS §1, §1а)
 LEVELS = ("легкий", "средний", "полный")
 RANK = {name: i for i, name in enumerate(LEVELS)}
 APPROVED, CHANGES, INCOMPLETE = "APPROVED", "CHANGES REQUESTED", "INCOMPLETE"
@@ -47,28 +50,40 @@ MAX_PAGES = 30
 
 SHA = r"[0-9a-fA-F]{40}"
 HEADER = re.compile(
-    r"^Проверка(?: (\d+) из (\d+))? \| head (" + SHA + r")(?: \| уровень: (легкий|средний|полный))?"
-    r" \| роль: «(сломай|документы|документы и решения|координатор)» \| вердикт: (APPROVED|CHANGES REQUESTED|INCOMPLETE)[ \t]*$"
+    r"^Проверка(?: (\d+) из (\d+))? \| head (" + SHA + r")(?: \| уровень: (легкий|облегченный|средний|полный))?"
+    r" \| роль: «(сломай|документы|документы и решения|координатор)»(?:\+«(сломай|документы)»)?"
+    r" \| вердикт: (APPROVED|CHANGES REQUESTED|INCOMPLETE)[ \t]*$"
 )
-SESSION_LINE = re.compile(r"^session=(session_[0-9A-Za-z]{8,})(?![0-9A-Za-z])")
+SESSION_LINE = re.compile(r"^session=(session_[0-9A-Za-z]{8,})(?![0-9A-Za-z])", re.IGNORECASE)
 CARRY_LINE = re.compile(r"^перенос=(" + SHA + r")[ \t]*$")
 NUMBER_LINE = re.compile(r"^номер=(\d{3})->(\d{3})[ \t]*$")
-SESSION_URL = re.compile(r"claude\.ai/code/(session_[0-9A-Za-z]{8,})")
+SESSION_URL = re.compile(r"claude\.ai/code/(session_[0-9A-Za-z]{8,})", re.IGNORECASE)
 
-# Путь -> нижняя граница уровня (REVIEW-TIERS раздел 2). Граница только повышает уровень: легкий и средний уровень
-# по существу изменения назначает автор и подтверждает приемщик, пути этого не знают. Любой путь вне перечней: полный.
+# Путь -> нижняя граница уровня (REVIEW-TIERS разделы 1, 1а, 2 и У3). Граница только повышает уровень и в одну сторону
+# строже правил: легкий уровень только у документов и `web/src` вне чувствительных мест, средний только у `app/echo_api`
+# (без моделей) и тестов `app/tests`, все остальное и любой неизвестный путь полный. Пути не знают содержания:
+# чувствительный экран по имени, функцию, чей результат уходит наружу, и ослабление теста уровень по пути не определит,
+# это по-прежнему проверяют приемщик и поле «Уровень приемки».
 FULL_FILES = frozenset({
     "AGENTS.md", "CLAUDE.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
     "docs/DEPLOY-SECURITY.md", "app/pyproject.toml", "app/requirements.in", "app/requirements.lock",
+    "web/src/test-setup.ts",
 })
-FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/security/", "deploy-gate/")
+FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/security/", "docs/decisions/", "deploy-gate/",
+                 "web/src/admin/", "web/src/api/", "web/src/auth/")
 FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", "requirements.txt"})
-MEDIUM_PREFIXES = ("app/", "web/", "content/", "site/")
-LIGHT_PREFIXES = ("docs/", "web/src/")
-
-
-def _t(value: str) -> str:
-    return value.replace("Z", "+00:00")
+# чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
+ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
+SCREEN_SENSITIVE = frozenset({
+    "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
+    "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
+    "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
+})
+SCREEN_PREFIXES = ("connect", "deletion", "brief")
+# в app/echo_api: имя файла про доступы, деньги, ключи, публикацию, удаление и схему данных (результат наружу и проверки доступа)
+APP_SENSITIVE = re.compile(r"auth|login|session|totp|oauth|password|csrf|secret|token|crypt|finance|payment|ledger|"
+                           r"delet|publish|model|admin|support|google|yandex|wordpress|tilda|backup", re.IGNORECASE)
+LIGHT_ROOT_MD = re.compile(r"^[^/]+\.md$")
 
 
 def path_floor(path: str) -> str:
@@ -78,9 +93,19 @@ def path_floor(path: str) -> str:
     base = path.rsplit("/", 1)[-1]
     if path in FULL_FILES or base in FULL_BASENAMES or path.startswith(FULL_PREFIXES):
         return "полный"
-    if path.startswith(LIGHT_PREFIXES) or ("/" not in path and path.endswith(".md")):
+    if path.startswith("docs/") or LIGHT_ROOT_MD.match(path):
         return "легкий"
-    if path.startswith(MEDIUM_PREFIXES):
+    if path.startswith("web/src/"):
+        rel = path[len("web/src/"):]
+        stem = base.split(".", 1)[0].lower()
+        if "/" not in rel and stem in ROOT_SENSITIVE:
+            return "полный"
+        if rel.startswith("screens/") and (stem in SCREEN_SENSITIVE or stem.startswith(SCREEN_PREFIXES)):
+            return "полный"
+        return "легкий"
+    if path.startswith("app/echo_api/") and not APP_SENSITIVE.search(base):
+        return "средний"
+    if path.startswith("app/tests/"):
         return "средний"
     return "полный"
 
@@ -90,6 +115,10 @@ def floor_level(paths: list[str]) -> str:
     if not paths:
         return "полный"
     return max((path_floor(p) for p in paths), key=RANK.__getitem__)
+
+
+def _t(value: str) -> str:
+    return value.replace("Z", "+00:00")
 
 
 _LEVEL_WORDS = {
@@ -158,20 +187,29 @@ def parse_verdict(comment: dict) -> Verdict | None:
     m = HEADER.match(lines[0])
     if not m:
         return None
-    session = carry = number = None
+    sessions, carries, numbers = set(), set(), set()
     for line in lines[1:12]:
         if not line.strip():
             break
-        if (s := SESSION_LINE.match(line)) and session is None:
-            session = s.group(1)
-        elif (c := CARRY_LINE.match(line)) and carry is None:
-            carry = c.group(1).lower()
-        elif (n := NUMBER_LINE.match(line)) and number is None:
-            number = (int(n.group(1)), int(n.group(2)))
+        if s := SESSION_LINE.match(line):
+            sessions.add(s.group(1).lower())
+        elif c := CARRY_LINE.match(line):
+            carries.add(c.group(1).lower())
+        elif n := NUMBER_LINE.match(line):
+            numbers.add((int(n.group(1)), int(n.group(2))))
+    role = "документы" if m.group(5) == "документы и решения" else m.group(5)
+    if m.group(6):
+        if {role, m.group(6)} != set(ROLES):
+            return None  # составная роль только «документы»+«сломай» в любом порядке
+        role = BOTH
+    level = {"облегченный": "легкий"}.get(m.group(4), m.group(4))
+    # две разные строки session=, перенос= или номер= в одном вердикте не засчитываются: нельзя выбрать удобную
     return Verdict(
         cid=int(comment["id"]), time=_t(str(comment.get("updated_at") or comment.get("created_at") or "")),
-        head=m.group(3).lower(), role="документы" if m.group(5) == "документы и решения" else m.group(5), verdict=m.group(6), level=m.group(4), session=session,
-        carry_from=carry, number=number,
+        head=m.group(3).lower(), role=role, verdict=m.group(7), level=level,
+        session=next(iter(sessions)) if len(sessions) == 1 else None,
+        carry_from=next(iter(carries)) if len(carries) == 1 else None,
+        number=next(iter(numbers)) if len(numbers) == 1 else None,
     )
 
 
@@ -179,7 +217,7 @@ def author_sessions(pr: dict, commits: list[dict]) -> set[str]:
     """Сессии автора: ссылки claude.ai/code/session_... в описании PR и в сообщениях его коммитов (трейлер Claude-Session).
     Упоминание чужой сессии в тексте без такой ссылки автором ее не делает."""
     texts = [pr.get("body") or ""] + [((c.get("commit") or {}).get("message") or "") for c in commits]
-    return {s for t in texts for s in SESSION_URL.findall(t)}
+    return {s.lower() for t in texts for s in SESSION_URL.findall(t)}
 
 
 # ---------------------------------------------------------------- API
@@ -272,11 +310,12 @@ class Gate:
         if near:
             self.notes.append("похожи на вердикт, но первая строка не по шаблону COORDINATION §3 (полный SHA, роль, вердикт), "
                               "не засчитаны: комментарии %s" % ", ".join(str(i) for i in near[-5:]))
+        self._carries: dict[str, list] = {}
         self.verdicts = []
         for v in verdicts:
             if not v.session:
-                self.notes.append("вердикт %d без session=: не засчитан" % v.cid)
-            elif v.session in self.author:
+                self.notes.append("вердикт %d без единственной строки session=: не засчитан" % v.cid)
+            elif v.session in self.author:  # session уже в нижнем регистре, как и author
                 self.notes.append("вердикт %d от сессии автора PR: не засчитан (самоприемка запрещена)" % v.cid)
             else:
                 self.verdicts.append(v)
@@ -285,30 +324,58 @@ class Gate:
     def level(self) -> tuple[str, list[str]]:
         floor = floor_level(self.paths) if self.files_complete else "полный"
         declared = body_level(self.pr.get("body"))
-        raised = [v.level for v in self.verdicts if v.head == self.head and v.level]
+        heads = set(self.lineage(self.head))
+        raised = [v.level for v in self.verdicts if v.head in heads and v.level]
         level = max([floor, declared] + raised, key=RANK.__getitem__)
         info = ["уровень «%s» (по путям файлов не ниже «%s»%s, в описании PR «%s»%s)" % (
             level, floor, "" if self.files_complete else ": список файлов неполон", declared,
             ", приемщики: " + ", ".join(sorted(set(raised))) if raised else "")]
         return level, info
 
-    # --- роли на SHA
-    def roles_at(self, sha: str, depth: int = 0) -> dict[str, Role]:
-        events: dict[str, list[Role]] = {r: [] for r in ROLES}
-        for v in self.verdicts:
-            if v.head == sha and v.role in ROLES and v.verdict in (APPROVED, CHANGES):
-                events[v.role].append(Role(v.verdict, v.session, v.order, "прямой"))
-        if depth < MAX_CARRY_DEPTH:
+    # --- принятые переносы и роли на SHA
+    def carries_at(self, sha: str) -> list[tuple[Verdict, str]]:
+        """Вердикты переноса на sha, прошедшие машинную проверку У4: (вердикт, прежний head). Результат кешируется."""
+        if sha not in self._carries:
+            ok = []
             for v in self.verdicts:
                 if v.head == sha and v.role == CARRY_ROLE and v.verdict == APPROVED and v.carry_from and v.number:
                     why = self.carry_error(v.carry_from, sha, v.number)
                     if why:
                         self.notes.append("перенос %d не принят: %s" % (v.cid, why))
-                        continue
-                    for role, base in self.roles_at(v.carry_from, depth + 1).items():
-                        if base.verdict == APPROVED:
-                            events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid),
-                                                     "перенос с %s" % v.carry_from[:7]))
+                    else:
+                        ok.append((v, v.carry_from))
+            self._carries[sha] = ok
+        return self._carries[sha]
+
+    def lineage(self, sha: str, depth: int = 0) -> list[str]:
+        """sha и все прежние head, с которых вердикты перенесены на него (уровень, повышенный приемщиком, переносится тоже)."""
+        heads = [sha]
+        if depth < MAX_CARRY_DEPTH:
+            for _, old in self.carries_at(sha):
+                heads += self.lineage(old, depth + 1)
+        return heads
+
+    def roles_at(self, sha: str, depth: int = 0) -> dict[str, Role]:
+        events: dict[str, list[Role]] = {r: [] for r in ROLES}
+        incomplete: dict[str, list[Verdict]] = {r: [] for r in ROLES}
+        for v in self.verdicts:
+            if v.head != sha or v.role not in ROLES + (BOTH,):
+                continue
+            for r in (ROLES if v.role == BOTH else (v.role,)):
+                if v.verdict == INCOMPLETE:
+                    incomplete[r].append(v)
+                else:
+                    events[r].append(Role(v.verdict, v.session, v.order, "прямой"))
+        for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED отзывает его
+            events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
+                i.session == e.session and i.order > e.order for i in incomplete[r]))]
+        direct_negative = {r for r in ROLES if any(e.verdict == CHANGES for e in events[r])}
+        if depth < MAX_CARRY_DEPTH:
+            for v, old in self.carries_at(sha):
+                for role, base in self.roles_at(old, depth + 1).items():
+                    # перенос не перекрывает отрицательный вердикт роли на новом head: его снимает только прямой APPROVED
+                    if base.verdict == APPROVED and role not in direct_negative:
+                        events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7]))
         return {r: max(e, key=lambda x: x.order) for r, e in events.items() if e}
 
     # --- перенос вердиктов (У4, REVIEW-TIERS раздел 6): новый head это один коммит поверх прежнего, только номер решения
@@ -344,8 +411,24 @@ class Gate:
             for was, now in zip(gone, came):
                 if not pat.search(was) or pat.sub(str(b), was) != now:
                     return "%s: изменилось не только число %d -> %d" % (name, a, b)
-                if not (name == "docs/DECISIONS.md" or "решени" in was.lower()):
+                if name == "docs/DECISIONS.md":
+                    if not was.startswith("%d." % a):
+                        return "%s: число не в начале записи решения" % name
+                elif "решени" not in was.lower():
                     return "%s: число вне строки о решении" % name
+        return None
+
+    # --- миграции: две головы alembic от параллельных PR (У2, У7 ворота целиком не проверяют, это единственное, что они держат)
+    def stale_migrations(self) -> str | None:
+        """У PR с миграцией: если main после ответвления изменил app/migrations, PR ждет слияния main (новый head, новые
+        вердикты): номер и родитель миграции нужно сверить заново. Сбой API здесь это ошибка расчета (красная проверка)."""
+        if not any(p.startswith("app/migrations/") for p in self.paths):
+            return None
+        base = urllib.parse.quote(self.pr["base"]["ref"], safe="")
+        files = self.api.pages("/repos/%s/compare/%s...%s" % (self.api.repo, self.head, base), key="files")
+        moved = sorted(f["filename"] for f in files if f.get("filename", "").startswith("app/migrations/"))
+        if moved:
+            return "main изменил app/migrations после ответвления (%s): влейте main и сверьте номер и родителя миграции" % moved[0]
         return None
 
     # --- итог
@@ -370,6 +453,10 @@ class Gate:
             ok = len(approved) == 2 and len({x.session for x in approved.values()}) == 2
             need = "нужны APPROVED ролей «сломай» и «документы» от двух разных сессий на head %s" % self.head[:7]
         if ok:
+            stale = self.stale_migrations()
+            if stale:
+                lines.append(stale)
+                return Result("pending", "приемка набрана, но " + stale, lines)
             return Result("success", "приемка набрана: уровень «%s»" % level, lines)
         return Result("pending", "ждет приемки: " + need, lines)
 
@@ -384,14 +471,11 @@ class Reporter:
         return {"name": CHECK_NAME, "head_sha": sha, "details_url": self.run_url, **kw}
 
     def begin(self, sha: str) -> int:
-        """Сначала проверка in_progress: любая позже сорвавшаяся запись не оставит старый зеленый результат. Завершенную
-        проверку обратно в in_progress API не переводит (патч молча игнорируется, проверено), поэтому после завершенной
-        создается новая (последней считается созданная позже: filter=latest); незавершенная переиспользуется."""
-        found = self.api.get("/repos/%s/commits/%s/check-runs" % (self.api.repo, sha), {
-            "check_name": CHECK_NAME, "filter": "latest", "app_id": ACTIONS_APP_ID}) or {}
-        for r in found.get("check_runs", []):
-            if r.get("name") == CHECK_NAME and r.get("status") == "in_progress" and (r.get("app") or {}).get("id") == ACTIONS_APP_ID:
-                return int(r["id"])
+        """Каждый расчет создает свою проверку in_progress и дальше пишет только в нее. Последней считается созданная
+        позже (filter=latest, проверено пробой), а данные расчет читает после ее создания: параллельные расчеты
+        (комментарий и ручной пересчет в разных группах concurrency) не перезаписывают друг друга, итог за самым поздним.
+        Чужую незавершенную проверку не переиспользуют: ее завершит другой расчет, а завершенную обратно в ожидание API
+        не переводит (патч молча игнорируется). Время создания идет с точностью до секунды."""
         run = self.api.post("/repos/%s/check-runs" % self.api.repo, self._body(
             sha, status="in_progress", output={"title": "пересчет", "summary": "Ворота приемки пересчитывают вердикты."}))
         return int(run["id"])

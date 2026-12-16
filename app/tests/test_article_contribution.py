@@ -125,6 +125,11 @@ def view(db, cid, period="28", hide=False):
     ("http://example.ru/blog/a", "example.ru/blog/a"),
     ("https://example.ru/", "example.ru"),
     ("https://окна.рф/ст%D0%B0/", "xn--80atjc.xn--p1ai/ста"),
+    ("https://example.ru/?p=123", "example.ru?p=123"),
+    ("https://example.ru/?utm_source=google&p=123&yclid=5", "example.ru?p=123"),
+    ("https://example.ru/?b=2&a=1", "example.ru?a=1&b=2"),
+    ("https://example.ru/?utm_source=google", "example.ru"),
+    ("https://example.ru/BLOG/A/", "example.ru/BLOG/A"),
     ("", None), (None, None),
 ])
 def test_url_key(url, key):
@@ -243,6 +248,24 @@ def test_article_published_after_period_end_is_not_counted(web, db, gw, genv, gg
     body = view(db, cid)
     assert body["metrika"]["values"]["visits"] == 0 and body["metrika"]["articles"] == 2
     assert str(late) not in [t["publication_id"] for t in body["top"]]
+
+
+def test_article_without_pretty_url_does_not_take_home_page_visits(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                   started_on):
+    """WordPress без ЧПУ: адрес статьи /?p=123. Визиты главной, /?utm_... и другой статьи /?p=456 ей не достаются;
+    метки рядом с ?p=123 не мешают совпадению."""
+    cid = gworld(web, db, ggw)
+    p123 = published(db, cid, "p123", TODAY - timedelta(days=60), url="https://example.ru/?p=123")
+    p456 = published(db, cid, "p456", TODAY - timedelta(days=60), url="https://example.ru/?p=456")
+    fm.rows = [("https://example.ru/", 900, {}), ("https://example.ru/?utm_source=google", 50, {}),
+               ("https://example.ru/?p=456", 7, {}), ("https://example.ru/blog/a/", 3, {}),
+               ("https://www.example.ru/?utm_source=yandex&p=123", 2, {}), ("https://example.ru/?p=123", 1, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    body = view(db, cid)
+    m = body["metrika"]
+    assert m["values"]["visits"] == 10 and m["site"]["visits"] == 963 and m["articles"] == 2
+    visits = {t["publication_id"]: t["visits"] for t in body["top"]}
+    assert visits == {str(p456): 7, str(p123): 3}
 
 
 def test_new_article_or_next_day_rebuilds_snapshot(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811

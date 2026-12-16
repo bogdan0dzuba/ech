@@ -86,7 +86,8 @@ describe("обзор: возврат из Google и шаги запуска", ()
   it("шаги по желанию помечены и не входят в «осталось до запуска»", async () => {
     await show({ ...base, google_available: true });
     expect(screen.getAllByText("По желанию").length).toBe(4);
-    expect(screen.getByText(/Подключений по желанию осталось: 4, для начала работы они не нужны/)).toBeTruthy();
+    // Шапка называет только обязательные шаги: по желанию в «осталось» не входят.
+    expect(await screen.findByText("Осталось шагов до запуска: 1.")).toBeTruthy();
     expect(screen.getByText("Google Search Console")).toBeTruthy();
     expect(screen.getByText("Google Analytics 4 (GA4)")).toBeTruthy();
   });
@@ -97,10 +98,10 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.getAllByText("По желанию").length).toBe(2);
   });
 
-  it("пропуск Google один: в шапке «Пропущено: 1», как и в блоке «Подключения»", async () => {
+  it("пропуск Google один: в блоке «Подключения» «пропущено: 1», в шапке про пропуск ни слова", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c", '["google"]');
     await show({ ...base, google_available: true });
-    expect(screen.getByText(/Пропущено: 1, подключить можно позже/)).toBeTruthy();
+    expect(screen.queryByText(/Пропущено: 1, подключить можно позже/)).toBeNull();
     expect(screen.getByText(/пропущено: 1\./)).toBeTruthy();
     window.localStorage.clear();
   });
@@ -131,8 +132,6 @@ describe("обзор: возврат из Google и шаги запуска", ()
     const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!;
     expect(within(steps).getAllByText("Нужно действие").length).toBe(1);
     expect(within(steps).getByText("Пока недоступно")).toBeTruthy();
-    // Метрика, Вебмастер и Search Console; GA4 не считается
-    expect(screen.getByText(/Подключений по желанию осталось: 3,/)).toBeTruthy();
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
     expect(ga4.querySelector("a")).toBeNull();
   });

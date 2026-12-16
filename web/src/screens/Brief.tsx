@@ -73,7 +73,8 @@ function Section({ def, saved, onSaved, readOnly }: { def: SectionDef; saved: Br
                   {f.label}
                   {f.required && <span className="faint"> · обязательно для запуска</span>}
                 </label>
-                <WhereTag where={f.where} />
+                {/* Облачные поля названы один раз в подзаголовке экрана; метка остается только у полей, которые не уходят ИИ-автору. */}
+                {f.where !== "cloud" && <WhereTag where={f.where} />}
               </div>
               {f.channels ? (
                 <fieldset className="channels" aria-labelledby={`${id}-l`}>
@@ -135,7 +136,7 @@ export default function Brief() {
   const filled = briefFilled(brief.data);
   return (
     <>
-      <PageHead title="Бриф о компании" sub="Из него берутся все факты для статей. Заполнять можно по частям и возвращаться позже: каждый раздел сохраняется отдельно." />
+      <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все поля, кроме контактов, читает ИИ-автор. Каждый раздел сохраняется отдельно." />
       <Banner kind={filled ? "info" : "warn"}>
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>

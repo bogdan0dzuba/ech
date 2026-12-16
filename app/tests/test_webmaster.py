@@ -475,6 +475,105 @@ def test_check_needs_a_host_and_reads_state(web, db, gw, fake):
     assert fake.host_seen == HOST
 
 
+# ---- «Проверить права» читает сайт тем же вызовом, что сборщик (Issue #758) -----------------------------------------
+
+
+def verified_site(web, db, fake):
+    """Клиент с добавленным сайтом, Яндекс на проверку подтверждения отвечает «подтвержден»."""
+    ready(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    reset_limit(db)
+    fake.calls.clear()
+    fake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+
+
+def rights_of(web):
+    return web.get("/api/me").json()["site"]["webmaster_rights"]
+
+
+def refusals(db):
+    from echo_api.models import SiteMetric
+
+    return sorted((m.source, m.status, m.error, m.subject) for m in db.scalars(select(SiteMetric)))
+
+
+def test_check_reads_the_site_and_confirms(web, db, gw, fake):
+    verified_site(web, db, fake)
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["state"] == "verified" and body["read"] == "ok"
+    assert fake.calls == ["get", "read"]  # подтверждение, затем то же чтение, что у сборщика
+    assert rights_of(web) == "ok" and refusals(db) == []
+
+
+@pytest.mark.parametrize("failure, code", [(ApiError("forbidden", detail="access_forbidden"), "forbidden"), (ApiError("host_not_found"), "not_found")])
+def test_check_read_refusal_is_remembered_like_the_collector_does(web, db, gw, fake, failure, code):
+    verified_site(web, db, fake)
+    fake.error["read"] = failure
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["state"] == "verified" and body["read"] == "refused"
+    # отказ записан в три источника Вебмастера (как сборщик) и главнее подтверждения, пока его не снимет новая проверка
+    assert refusals(db) == [(source, "error", code, HOST) for source in ("diagnostics", "indexing", "search")]
+    assert rights_of(web) == ("needs_confirm" if code == "forbidden" else "host_missing")
+
+
+def test_check_verified_flag_false_is_a_refusal(web, db, gw, fake):
+    verified_site(web, db, fake)
+    fake.read_result = False  # Яндекс по чтению сайта говорит «не подтвержден», хотя подтверждение вернуло VERIFIED
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["read"] == "refused" and rights_of(web) == "needs_confirm"
+
+
+@pytest.mark.parametrize("failure", [ApiError("unavailable"), ApiError("rate_limited", 30), ApiError("token_rejected"), ApiError("bad_response")])
+def test_check_read_failure_other_than_refusal_writes_nothing(web, db, gw, fake, failure):
+    verified_site(web, db, fake)
+    fake.error["read"] = failure
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["state"] == "verified" and body["read"] == "unknown"
+    assert refusals(db) == [] and rights_of(web) == "ok"  # «нет данных», не «нет прав»
+
+
+def test_check_read_without_the_flag_is_unknown(web, db, gw, fake):
+    verified_site(web, db, fake)
+    fake.read_result = None
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "unknown"
+    assert refusals(db) == []
+
+
+def test_check_not_verified_does_not_read_and_has_no_read_verdict(web, db, gw, fake):
+    verified_site(web, db, fake)
+    fake.state = {**fake.state, "state": "NONE", "uin": UIN}
+    body = web.post("/api/site/webmaster/check", headers=H).json()
+    assert body["state"] == "not_started" and body["read"] is None
+    assert fake.calls == ["get"] and refusals(db) == []
+
+
+def test_new_check_after_a_refusal_clears_it_when_the_read_works(web, db, gw, fake):
+    verified_site(web, db, fake)
+    fake.error["read"] = ApiError("forbidden")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "refused"
+    assert rights_of(web) == "needs_confirm"
+    reset_limit(db)
+    del fake.error["read"]
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+    assert rights_of(web) == "ok"  # проверка свежее прежнего отказа
+
+
+def test_check_refusal_is_per_client(web, db, gw, fake):
+    """Отказ записан клиенту, нажавшему кнопку: строки второго клиента с тем же сайтом Вебмастера не появляются."""
+    from echo_api.models import SiteMetric
+
+    verified_site(web, db, fake)
+    fake.error["read"] = ApiError("forbidden")
+    web.post("/api/site/webmaster/check", headers=H)
+    owner = db.scalar(select(Site.client_id))
+    assert {m.client_id for m in db.scalars(select(SiteMetric))} == {owner}
+
+
+def test_get_state_has_no_read_verdict_and_makes_no_yandex_call(web, db, gw, fake):
+    verified_site(web, db, fake)
+    assert "read" not in web.get("/api/site/webmaster").json() and fake.calls == []
+
+
 def test_verify_starts_check_with_chosen_method(web, db, gw, fake):
     ready(web)
     web.post("/api/site/webmaster/add", headers=H)

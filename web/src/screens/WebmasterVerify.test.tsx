@@ -80,6 +80,11 @@ describe("Подтверждение прав в Вебмастере", () => {
 });
 
 describe("разбор ответа Вебмастера", () => {
+  it("чтение сайта после проверки (Issue #758): известные значения проходят, прочее = null", () => {
+    for (const v of ["ok", "refused", "unknown"]) expect(normalizeWebmaster({ ...base, read: v }).read).toBe(v);
+    for (const v of ["weird", 1, true, null, undefined]) expect(normalizeWebmaster({ ...base, read: v }).read).toBeNull();
+  });
+
   it("неизвестное состояние = null, лишние поля отброшены", () => {
     const s = normalizeWebmaster({ ...base, state: "weird", extra: 1, instructions: { META_TAG: { where: "w", code: "c", token: "x" } } });
     expect(s.state).toBeNull();

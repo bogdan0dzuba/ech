@@ -958,6 +958,12 @@ export interface WebmasterStatus {
   fail_text: string | null;
   checked_at: string | null;
   instructions: WebmasterInstructions | null;
+  /**
+   * Только у ответа «Проверить права» (Issue #758): чтение сайта тем же вызовом, что у ежедневного сбора. ok: Яндекс отдал сайт;
+   * refused: отказ читать (403, сайта нет, «не подтвержден»), он запомнен; unknown: Яндекс не ответил, нет данных. null или нет
+   * поля: чтения не было (сайт не подтвержден или другой ответ).
+   */
+  read?: "ok" | "refused" | "unknown" | null;
 }
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */

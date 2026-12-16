@@ -6,11 +6,13 @@ import { setActiveProject } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
-import { clearReturn, takeReturn } from "./returnTo";
+import { clearDiscoverCache } from "../discoverCache";
+import { clearReturn, rememberReturn, takeReturn } from "./returnTo";
 
 type SessionState =
   | { status: "loading" }
-  | { status: "anon" }
+  /** reason: expired, сервер ответил 401, пока человек работал (Issue #575); logout, человек вышел сам. Нет причины: пришел без входа. */
+  | { status: "anon"; reason?: "expired" | "logout" }
   | { status: "error"; message: string }
   | { status: "ready"; me: Me };
 
@@ -43,7 +45,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       const me = await api.me();
       remember(me);
-      setState(me ? { status: "ready", me } : { status: "anon" });
+      // Причину прежнего «не вошли» (сеанс закончился) обновление не стирает
+      setState((s) => (me ? { status: "ready", me } : s.status === "anon" ? s : { status: "anon" }));
     } catch (e) {
       setState({ status: "error", message: errorText(e) });
     }
@@ -69,8 +72,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     await api.logout();
     clearReturn();
+    clearDiscoverCache();
     setActiveProject(null);
-    setState({ status: "anon" });
+    setState({ status: "anon", reason: "logout" });
   }, [api]);
 
   const switchProject = useCallback(
@@ -102,7 +106,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () =>
       onUnauthorized(() => {
         setActiveProject(null);
-        setState({ status: "anon" });
+        clearDiscoverCache();
+        // Был вход, и сервер перестал его признавать: сеанс закончился. На экране входа скажем об этом (Issue #575).
+        setState((s) => (s.status === "ready" ? { status: "anon", reason: "expired" } : s.status === "anon" ? s : { status: "anon" }));
       }),
     [],
   );
@@ -144,12 +150,19 @@ export function RequireAuth() {
   const location = useLocation();
   const navigate = useNavigate();
   const ready = state.status === "ready";
+  const lostLogin = state.status === "anon" && state.reason !== "logout";
   // Повторный вход из админки (решение 112): после возврата на «/» открываем ту страницу, откуда человек ушел.
   useEffect(() => {
     if (!ready || location.pathname !== "/") return;
     const back = takeReturn();
     if (back) navigate(back, { replace: true });
   }, [ready, location.pathname, navigate]);
+  // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).
+  // Сам выход человека ничего не запоминает.
+  const here = location.pathname;
+  useEffect(() => {
+    if (lostLogin) rememberReturn(here);
+  }, [lostLogin, here]);
   if (state.status === "loading") {
     return (
       <div className="login">
@@ -164,7 +177,12 @@ export function RequireAuth() {
       </div>
     );
   }
-  if (state.status === "anon") return <Navigate to="/login" replace />;
+  if (state.status === "anon") {
+    // Сервер возвращает с Яндекса на «/?auth_error=<код>» (denied, signup_closed...): причину переносим на экран входа (Issue #573).
+    const code = new URLSearchParams(location.search).get("auth_error");
+    const to = code ? `/login?${new URLSearchParams({ auth_error: code.slice(0, 64) }).toString()}` : "/login";
+    return <Navigate to={to} replace />;
+  }
   return <Outlet />;
 }
 

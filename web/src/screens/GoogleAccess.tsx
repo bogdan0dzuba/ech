@@ -11,6 +11,7 @@ import type { GoogleOffers } from "../google";
 import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
+import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
 import { guideUrl } from "../guides";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
@@ -188,13 +189,13 @@ type DiscoverState =
 export type GoogleDiscover = { state: DiscoverState; retry: () => void };
 
 /**
- * Последний удачный ответ поиска на сессию страницы: сервер пускает один поиск в 15 секунд (429), и при повторном заходе
- * в шаг сразу после сохранения мы показываем прежний список с подсказкой, а не пустой сбой. Ключ: клиент, подключение (updated_at), сайт.
+ * Последний удачный ответ поиска помнится во вкладке (src/discoverCache.ts): сервер пускает один поиск в 15 секунд (429), и при повторном
+ * заходе в шаг (обновление страницы, «Назад», возврат от Google) мы показываем прежний список, а не пустой сбой (Issue #576).
+ * Ключ: клиент, подключение (updated_at), сайт.
  */
-const lastDiscover = new Map<string, GoogleDiscoverResponse>();
 /** Для тестов: забыть прежние ответы. */
 export function resetGoogleDiscoverCache() {
-  lastDiscover.clear();
+  clearDiscoverCache();
 }
 
 /**
@@ -207,17 +208,25 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   const cacheKey = `${me.client.id}|${google(me)?.updated_at ?? ""}|${siteKey ?? ""}`;
   const cacheRef = useRef(cacheKey);
   cacheRef.current = cacheKey;
+  const siteRef = useRef(me.site);
+  siteRef.current = me.site;
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
   const keyRef = useRef(siteKey);
   const seq = useRef(0);
-  const run = useCallback(() => {
+  const run = useCallback((force: boolean) => {
     const mine = ++seq.current;
+    // Свежий ответ (моложе интервала сервера) показываем без запроса; явное «Повторить» всегда идет на сервер.
+    const hit = force ? null : getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover);
+    if (hit?.fresh) {
+      setState({ status: "ready", data: withSelectedGoogle(hit.data, siteRef.current), staleNote: null });
+      return;
+    }
     setState((s) => (s.status === "ready" ? s : { status: "loading" }));
     api.discoverGoogle().then(
       (data) => {
         if (mine !== seq.current) return;
-        lastDiscover.set(cacheRef.current, data);
+        putDiscover("google", cacheRef.current, data);
         setState({ status: "ready", data, staleNote: null });
       },
       (e) => {
@@ -226,8 +235,8 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
         const code = e instanceof ApiRequestError ? e.code : "";
         // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
         const dead = code === "reconnect_needed" || code === "not_connected";
-        const cached = code === "rate_limited" ? lastDiscover.get(cacheRef.current) : undefined;
-        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : cached ? { status: "ready", data: cached, staleNote: message } : { status: "failed", message, code }));
+        const cached = code === "rate_limited" ? getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover)?.data : undefined;
+        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : cached ? { status: "ready", data: withSelectedGoogle(cached, siteRef.current), staleNote: message } : { status: "failed", message, code }));
       },
     );
   }, [api]);
@@ -243,10 +252,11 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
-      run();
+      run(false);
     }
   }, [enabled, siteKey, run]);
-  return { state, retry: run };
+  const retry = useCallback(() => run(true), [run]);
+  return { state, retry };
 }
 
 /**

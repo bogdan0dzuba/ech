@@ -536,3 +536,141 @@ def test_google_part_failure_is_not_counted_in_general_code(db, both, monkeypatc
     rows = parts_of(db, both)
     assert rows["header"].body["failed_parts"] == [] and rows["header_google"].body["failed_parts"] == ["start_google"]
     assert rows["header_google"].body["code"] == 1 and rows["header"].body["code"] != 1
+
+
+# ---- приемка «сломай» 744: гонка со стиранием Google, источники визитов, границы --------------------------------------
+
+def test_google_disconnect_during_build_waits_and_erases_the_new_parts(db, both, monkeypatch):
+    """С1: отключение Google посреди сборки ждет ее конца и стирает части, которые сборка успела записать."""
+    import threading
+
+    original, done = wr.build_parts, []
+
+    def slow(ctx):
+        parts = original(ctx)  # Google прочитан в снимке сборки
+
+        def other():
+            with session_factory()() as s:
+                conns.revoke(s, both, provider=conns.GOOGLE)
+                s.commit()
+            done.append(1)
+
+        worker = threading.Thread(target=other)
+        worker.start()
+        worker.join(1.5)
+        assert worker.is_alive() and not done  # отключение ждет блокировку сборки
+        slow.worker = worker
+        return parts
+
+    monkeypatch.setattr(wr, "build_parts", slow)
+    assert build(both) == "built"
+    slow.worker.join(10)
+    assert done == [1]
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart).where(
+        WeeklyReportPart.client_id == both, WeeklyReportPart.google)) == 0
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart).where(
+        WeeklyReportPart.client_id == both, ~WeeklyReportPart.google)) > 0
+
+
+def test_build_during_google_disconnect_is_busy_and_retried(db, both):
+    """Обратный порядок: отключение держит блокировку, сборка не ждет и не пишет (busy), потом собирается без Google."""
+    other = session_factory()()
+    try:
+        other.execute(select(func.pg_advisory_xact_lock(wr.LOCK_NS, wr._lock_key(both))))
+        assert build(both) == "busy"
+    finally:
+        other.rollback()
+        other.close()
+    assert build(both) == "built"
+
+
+def test_traffic_sources_without_sunday_make_the_week_wait_until_friday(db, full):
+    put_traffic(db, full, date(2026, 12, 14), date(2026, 12, 26))  # у источников визитов нет воскресенья 27.12
+    got = {a["week"]: a for a in plan_of(db, full, date(2026, 12, 30))["actions"]}[W0]
+    assert (got["action"], got["reason"]) == ("wait", "sources_incomplete")
+    friday = {a["week"]: a for a in plan_of(db, full, date(2027, 1, 1))["actions"]}[W0]
+    assert (friday["action"], friday["reason"]) == ("build", "partial")
+    put_traffic(db, full, date(2026, 12, 27), date(2026, 12, 27))  # четверговый сбор дописал воскресенье
+    assert {a["week"]: a for a in plan_of(db, full, date(2026, 12, 31))["actions"]}[W0]["reason"] == "ok"
+
+
+def test_clients_without_any_traffic_rows_are_not_held_back(db, full):
+    got = {a["week"]: a for a in plan_of(db, full, date(2026, 12, 30))["actions"]}[W0]
+    assert (got["action"], got["reason"]) == ("build", "ok")
+
+
+def plan_of(db, cid, today):
+    db.expire_all()
+    return wr.plan_client(db, cid, today)
+
+
+def test_google_connection_read_failure_keeps_the_build_lock(db, both, monkeypatch):
+    """Ж1: сбой чтения подключения Google откатывает точку сохранения, а не транзакцию сборки с ее блокировкой."""
+    held = []
+    real_get, real_ai = conns.get, wr.part_ai
+
+    def broken(db_, client_id, lock=False, provider=conns.PROVIDER):
+        if provider == conns.GOOGLE:
+            raise RuntimeError("не читается")
+        return real_get(db_, client_id, lock=lock, provider=provider)
+
+    def probe(ctx):
+        with session_factory()() as s:
+            held.append(not s.scalar(select(func.pg_try_advisory_xact_lock(wr.LOCK_NS, wr._lock_key(both)))))
+        return real_ai(ctx)
+
+    monkeypatch.setattr(conns, "get", broken)
+    monkeypatch.setattr(wr, "part_ai", probe)
+    assert build(both) == "built" and held == [True]
+
+
+def test_start_part_stops_at_the_sunday_of_the_week(db, cid):
+    """Ж2: «с начала» для недели считается по ее воскресенье, а не по день сборки."""
+    from echo_api import metric_days as md
+
+    seed(db, cid, "search", date(2026, 11, 1), date(2027, 1, 5), lambda i: SEARCH)
+    body = md.periods(db, cid, "search", "start", start=date(2026, 11, 1), upto=date(2026, 12, 27))
+    assert body["current"]["to"] == "2026-12-27"
+    later = md.periods(db, cid, "search", "start", start=date(2026, 11, 1), upto=date(2027, 1, 3))
+    assert later["current"]["to"] == "2027-01-03"
+
+
+def test_ready_after_boundary_status_and_retention(db, full):
+    assert [a["action"] for a in plan_of(db, full, date(2026, 12, 29))["actions"] if a["week"] == W0] == ["wait"]  # вторник
+    assert [a["action"] for a in plan_of(db, full, date(2026, 12, 30))["actions"] if a["week"] == W0] == ["build"]
+    db.execute(text("DELETE FROM site_metric_history WHERE source = 'goals' AND day = '2026-12-27'"))
+    db.commit()
+    assert wr.status_of(db, full, date(2027, 1, 1) - timedelta(days=1))["report"] == "waiting"  # четверг
+    assert wr.status_of(db, full, date(2027, 1, 1))["report"] == "error"  # пятница, отчета нет
+    # срок хранения: старая неделя уходит при следующей сборке
+    old = date(2023, 12, 18)
+    db.add(WeeklyReportPart(client_id=full, week_start=old, part="header", google=False, status="ok", body={},
+                            rules_version=1, built_at=NOW))
+    db.commit()
+    build(full)
+    db.expire_all()
+    assert db.get(WeeklyReportPart, (full, old, "header")) is None
+
+
+def test_first_week_uses_moscow_day_not_utc_and_ignores_google_and_backfill(db, cid):
+    seed(db, cid, "goals", date(2026, 12, 10), date(2026, 12, 29), lambda i: goals(5),
+         fetched=datetime(2026, 12, 27, 21, 30, tzinfo=UTC))  # воскресенье 21:30 UTC уже понедельник 28.12 по Москве
+    assert wr.first_week(db, cid) == date(2026, 12, 28)
+    connect_google(db, cid)
+    seed(db, cid, "google_search", date(2026, 12, 10), date(2026, 12, 29), lambda i: SEARCH, subject=GSC,
+         fetched=datetime(2026, 12, 14, 8, 0, tzinfo=UTC))  # Google раньше наблюдений Яндекса: граница не двигается
+    seed(db, cid, "search", date(2026, 7, 1), date(2026, 12, 9), lambda i: SEARCH, origin="backfilled",
+         fetched=datetime(2026, 12, 30, 8, 0, tzinfo=UTC))  # повторная догрузка позже
+    assert wr.first_week(db, cid) == date(2026, 12, 28)
+    conns.revoke(db, cid, provider=conns.GOOGLE)
+    db.commit()
+    assert wr.first_week(db, cid) == date(2026, 12, 28)  # стирание Google границу не меняет
+
+
+def test_general_code_ignores_google_statuses():
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(health={"google_search": {"status": "action_required"}, "goals": {"status": "ok"}},
+                          errors=[], no_numbers=[], incomplete=[], g_errors=[], g_no_numbers=[], g_incomplete=[])
+    assert wr._code_of(ctx) == 0 and wr._code_of(ctx, True) == 3

@@ -13,6 +13,7 @@
 Сами сборщики (Issue #35, #36, #38) в этом модуле не живут и платных
 запросов не делают.
 """
+import contextlib
 import logging
 import math
 import sys
@@ -862,15 +863,19 @@ def hide_google_numbers(source: dict) -> dict:
     return out
 
 
-def build(db: Session, client_id) -> dict:
-    """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные."""
+def build(db: Session, client_id, nested: bool = False) -> dict:
+    """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные.
+    nested=True (недельный отчет, Issue #719): сбой источника откатывает только свою точку сохранения, а не всю
+    транзакцию вызывающего (иначе откат снимал бы его блокировку и снимок REPEATABLE READ)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn = conns.get(db, client_id)
     try:
-        gconn, gerr = conns.get(db, client_id, provider=conns.GOOGLE), False
+        with db.begin_nested() if nested else contextlib.nullcontext():
+            gconn, gerr = conns.get(db, client_id, provider=conns.GOOGLE), False
     except Exception:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
         log.warning("здоровье сайта: подключение Google не прочитано (%s)", type(sys.exc_info()[1]).__name__)
-        db.rollback()
+        if not nested:
+            db.rollback()
         gconn, gerr = None, True
 
     def stored(k):
@@ -889,10 +894,12 @@ def build(db: Session, client_id) -> dict:
     sources = []
     for key, make in makers:
         try:
-            sources.append(make())
+            with db.begin_nested() if nested else contextlib.nullcontext():
+                sources.append(make())
         except Exception:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
             log.warning("здоровье сайта: источник %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
-            db.rollback()
+            if not nested:
+                db.rollback()
             title = SOURCES[key]["title"] if key in SOURCES else FIXED_TITLES[key]
             sources.append(_source(key, title, "", "error", reason="internal"))
     return {"generated_at": _iso(now()), "site": site_url, "sources": sources}

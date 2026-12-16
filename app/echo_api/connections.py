@@ -3,6 +3,7 @@
 Одна строка connection на пару (клиент, сервис): provider = "yandex" (Метрика и Вебмастер) или "google" (Search
 Console и GA4, Issue #332). Токены шифруются с привязкой к сервису (crypto: client_id|provider|поле), поэтому токен
 одного сервиса нельзя подставить в строку другого."""
+import hashlib
 import time
 
 from sqlalchemy import delete, func, select, text, update
@@ -271,12 +272,22 @@ def allow_discover(db: Session, client_id, provider: str = PROVIDER) -> bool:
 GOOGLE_METRIC_SOURCES = ("google_search", "google_genai", "google_traffic")
 
 
+REPORT_LOCK_NS = 719_001  # блокировка сборки недельного отчета клиента (echo_api.weekly_report, Issue #719)
+
+
+def report_lock_key(client_id) -> int:
+    return int.from_bytes(hashlib.sha256(str(client_id).encode()).digest()[:4], "big", signed=True)
+
+
 def erase_google_data(db: Session, client_id) -> None:
     """Стереть данные Google проекта, не фиксируя транзакцию: строки site_metric источников Google (числа и отметки
     проверки no_rows) и их история по дням (site_metric_history, Issue #602), выбранный сайт Search Console и ресурс
     GA4 (Issue #502, решение владельца 15.12.2026).
     Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
-    пишется) не затрагиваются."""
+    пишется) не затрагиваются.
+    Сначала блокировка сборки недельного отчета этого клиента (ждет, пока идущая сборка допишет части): сборка читает
+    Google в своем снимке и без этого вставила бы части Google уже после стирания (решение 110, приемка PR 744, С1)."""
+    db.execute(select(func.pg_advisory_xact_lock(REPORT_LOCK_NS, report_lock_key(client_id))))
     db.execute(
         delete(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source.in_(GOOGLE_METRIC_SOURCES))
     )

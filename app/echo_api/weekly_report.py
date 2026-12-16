@@ -26,7 +26,6 @@
 живет (Issue #722). Ручной запуск: `python -m echo_api.weekly_report run | rebuild`.
 """
 import argparse
-import hashlib
 import logging
 import sys
 import time
@@ -79,7 +78,7 @@ GOOGLE_SOURCES = md.GOOGLE_DAY  # google_search, google_genai, google_traffic
 CLIENT_BUILDS = 8  # собранных недель за запуск на клиента
 RUN_BUILDS = 40  # собранных недель за запуск всего
 RUN_DEADLINE = 50  # секунд на запуск из notify run (таймер раз в 5 минут)
-LOCK_NS = 719_001  # advisory-блокировка сборки на клиента (свое пространство)
+LOCK_NS = conns.REPORT_LOCK_NS  # advisory-блокировка сборки на клиента; ту же берет стирание Google (приемка 744, С1)
 COHORTS = ("0-6", "7-13", "14-27", "28+", "unknown")
 YOUNG_DAYS = 28  # статья младше этого возраста оценивается только когортой возраста
 
@@ -124,16 +123,23 @@ def _msk(value: datetime) -> date:
     return sh._aware(value).astimezone(sh.MSK).date()
 
 
-def _lock_key(client_id) -> int:
-    return int.from_bytes(hashlib.sha256(str(client_id).encode()).digest()[:4], "big", signed=True)
+_lock_key = conns.report_lock_key
 
 
 # ---------- границы и состояние недель ----------
 
 def first_week(db: Session, client_id) -> date | None:
     """Первая неделя, которую можно собирать у проекта: не раньше SINCE и начинающаяся не раньше дня первого сбора
-    (самое раннее fetched_at строк site_metric_history по Москве). Нет ни одной строки: None, проект «без источников»."""
-    first = db.scalar(select(func.min(SiteMetricHistory.fetched_at)).where(SiteMetricHistory.client_id == client_id))
+    (самое раннее fetched_at строк site_metric_history по Москве). Нет ни одной строки: None, проект «без источников».
+    Строки Google не берутся (отключение Google стирает их и сдвинуло бы границу вперед), строки догрузки тоже
+    (повторная догрузка заменяет их fetched_at, приемка 744, Ж5); если наблюдений нет, то по всем строкам."""
+    mine = SiteMetricHistory.client_id == client_id
+    first = None
+    for extra in ((SiteMetricHistory.source.notin_(GOOGLE_SOURCES), SiteMetricHistory.origin == "observed"),
+                  (SiteMetricHistory.source.notin_(GOOGLE_SOURCES),), ()):
+        first = db.scalar(select(func.min(SiteMetricHistory.fetched_at)).where(mine, *extra))
+        if first is not None:
+            break
     if first is None:
         return None
     day = _msk(first)
@@ -156,10 +162,10 @@ def stored_weeks(db: Session, client_id, first: date, last: date) -> dict:
 def _connections(db: Session, client_id):
     conn = conns.get(db, client_id)
     try:
-        gconn = conns.get(db, client_id, provider=conns.GOOGLE)
+        with db.begin_nested():  # откат точки сохранения, а не транзакции: сборка держит блокировку и снимок
+            gconn = conns.get(db, client_id, provider=conns.GOOGLE)
     except Exception:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс; значения не пишем
         log.warning("недельный отчет: подключение Google не прочитано (%s)", sys.exc_info()[0].__name__)
-        db.rollback()
         gconn = None
     return conn, gconn
 
@@ -187,6 +193,15 @@ def sources_complete(db: Session, client_id, end: date) -> tuple[bool, list]:
             SiteMetricHistory.subject == subject, SiteMetricHistory.grain == md.GRAIN, SiteMetricHistory.day == end))
         if not have:
             missing.append(key)
+    if "goals" in _open_sources(db, client_id, site, conn, gconn):
+        # источники визитов пишет отдельный шаг сборщика Метрики (traffic_sources.refresh), он может не удаться при
+        # целых днях goals; если сбор источников у проекта работал (есть строки), без воскресенья неделя ждет до пятницы
+        subject = sh.subject_of("goals", site)
+        mine = (SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject)
+        if db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine, SiteTrafficDay.bucket == "total",
+                                                                            SiteTrafficDay.day == end)) == 0 and \
+                db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
+            missing.append("traffic")
     return not missing, missing
 
 
@@ -278,7 +293,7 @@ class Ctx:
         self.prev_start, self.prev_end = week - timedelta(days=7), week - timedelta(days=1)
         self.site = db.scalar(select(Site).where(Site.client_id == client_id))
         self.conn, self.gconn = _connections(db, client_id)
-        self.health = {s["key"]: s for s in sh.build(db, client_id)["sources"]}
+        self.health = {s["key"]: s for s in sh.build(db, client_id, nested=True)["sources"]}
         self._traffic = None
         # Неполнота, сбои и коды Google копятся отдельно: общие части их не читают (решение 110, правило частей Google)
         self.incomplete = []  # источники Яндекса и общие, у которых в неделе не хватает дней или числа
@@ -602,7 +617,7 @@ def part_start(ctx: Ctx, keys) -> dict:
     (решения 85, 148). Считается периодом `start` из чисел одного дня."""
     items = []
     for key in keys:
-        body = md.periods(ctx.db, ctx.client_id, key, "start", start=None)
+        body = md.periods(ctx.db, ctx.client_id, key, "start", start=None, upto=ctx.end)
         items.append({k: body.get(k) for k in ("source", "title", "origin", "status", "reason", "current", "previous",
                                                "changes", "compare_reason", "no_control")})
     status = "ok" if any(i["status"] == "ok" for i in items) else "no_data"
@@ -874,8 +889,8 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
             skipped.append((_slug(factory, client_id), one["stubs"]))
     if skipped:
         try:
-            notify("Echo AI, недельный отчет: пропущено недель %d у клиентов %s (запуски отчета не сработали, смотрите "
-                   "журнал). Клиентам отчет за эти недели не придет."
+            notify("Echo AI, недельный отчет: пропущено недель %d у клиентов %s (запуски отчета не сработали или обслуживание клиента было "
+                   "остановлено, смотрите журнал). Клиентам отчет за эти недели не придет."
                    % (sum(n for _, n in skipped), ", ".join(s for s, _ in skipped[:20])))
         except Exception as e:  # noqa: BLE001 - оповещение не должно ронять запуск
             log.warning("недельный отчет: оповещение не ушло (%s)", type(e).__name__)

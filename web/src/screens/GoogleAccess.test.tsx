@@ -322,8 +322,12 @@ describe("шаг мастера «Google»", () => {
   it("подходящих нет: понятное сообщение, подключение не блокируется, остальное за ссылкой", async () => {
     const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "", streams: null, fits: null, in_other_project: null, selected: false }] } });
     const api = await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
-    await screen.findByText(/В аккаунте нет ресурса GA4 для этого сайта/);
-    expect(screen.getByText(/В Search Console на этом аккаунте нет сайта этого домена/)).toBeTruthy();
+    // ресурс GA4 есть, но адрес сайта в нем не прочитан: это «нет данных», создавать новый не предлагаем (приемка PR 687, О1)
+    await screen.findByText(/Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте/);
+    expect(screen.getByText(/Подходящего сайта нет: добавьте его по шагам ниже/)).toBeTruthy();
+    expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).toEqual(["gsc-add", "gsc-verify", "ga4-unchecked", "check"]);
+    expect(document.querySelector("[data-check-account]")).not.toBeNull();
+    expect(document.querySelectorAll("[data-ai-task]")).toHaveLength(1);
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.getAllByRole("button", { name: /Показать другие ресурсы этого аккаунта \(1\)/ })).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -41,6 +41,10 @@ async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>) {
   await screen.findByRole("heading", { name: /Здравствуйте/ });
   return api;
 }
+// Список шагов: тот же шаг может стоять и в блоке «Нужно от вас» (Issue #568).
+function steps() {
+  return within(screen.getByRole("heading", { name: "Запуск" }).closest("section")!);
+}
 
 describe("«Обзор»: шаг публикации у сайта не на WordPress", () => {
   beforeEach(() => window.localStorage.clear());
@@ -54,18 +58,18 @@ describe("«Обзор»: шаг публикации у сайта не на Wo
 
   it("блог не подключен: шаг «осталось», а не «нет данных»", async () => {
     await show(meWith("bitrix"));
-    await waitFor(() => expect(screen.getByText("Подключите блог: так будут выходить статьи (доступ в сайт не нужен)")).toBeTruthy());
+    await waitFor(() => expect(steps().getByText("Подключите блог: так будут выходить статьи (доступ в сайт не нужен)")).toBeTruthy());
   });
 
   it("сбой ответа о блоге: «нет данных о состоянии блога», а не «проверяем» и не «не подключен»", async () => {
     await show(meWith("unknown"), vi.fn().mockRejectedValue(new Error("500")));
-    await waitFor(() => expect(screen.getByText("Нет данных о состоянии блога")).toBeTruthy());
+    await waitFor(() => expect(steps().getByText("Нет данных о состоянии блога")).toBeTruthy());
     expect(screen.queryByText("Проверяем состояние блога")).toBeNull();
   });
 
   it("WordPress: блог не запрашивается", async () => {
     const api = await show(meWith("wordpress"));
     expect(api.getBlog).not.toHaveBeenCalled();
-    expect(screen.getByText("Доступ к сайту для публикации")).toBeTruthy();
+    expect(steps().getByText("Доступ к сайту для публикации")).toBeTruthy();
   });
 });

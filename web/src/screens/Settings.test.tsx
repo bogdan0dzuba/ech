@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import Settings from "./Settings";
+import Settings, { scopesText } from "./Settings";
 
 const emailUser: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false },
@@ -72,10 +72,16 @@ describe("настройки: способы входа", () => {
     expect(screen.getByText(/войдите в Яндекс ID на следующем шаге/)).toBeTruthy();
   });
 
-  it("аккаунт: идентификатор папки статей (slug клиента) показан (Issue #457)", async () => {
+  it("аккаунт: код проекта (slug клиента) показан (Issue #457, #569)", async () => {
     await show(emailUser);
-    expect(screen.getByText("Идентификатор для папки статей")).toBeTruthy();
+    expect(screen.getByText("Код проекта для поддержки")).toBeTruthy();
     expect(screen.getByText(emailUser.client.slug, { selector: "code" })).toBeTruthy();
+  });
+
+  it("права Яндекса словами, без кодов; незнакомый код как есть (Issue #569)", () => {
+    expect(scopesText(["login:info", "metrika:read", "webmaster:hostinfo"])).toBe("имя и логин, чтение Метрики, чтение Вебмастера");
+    expect(scopesText(["metrika:write"])).toBe("metrika:write");
+    expect(scopesText([])).toBe("нет данных");
   });
 
   it("привязка Яндекс ID: просит адрес у сервера и переходит по нему", async () => {

@@ -116,7 +116,7 @@ def _admin_routes():
 def _call(c, route, headers=H):
     path, method = route
     for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}",
-                 "{request_id}"):
+                 "{request_id}", "{publication_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -162,7 +162,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
               # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
               ("/api/admin/clients/{client_id}/index-gate", "GET"),
-              ("/api/admin/clients/{client_id}/index-gate", "PUT")}
+              ("/api/admin/clients/{client_id}/index-gate", "PUT"),
+              # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
+              ("/api/admin/publications/attention", "GET"),
+              ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
+              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -197,6 +201,8 @@ SUPER_ONLY = {
     # запрет публикатора после восстановления базы (Issue #373, решение 86): состояние, включение, снятие
     ("/api/admin/publisher/guard", "GET"), ("/api/admin/publisher/guard/hold", "POST"),
     ("/api/admin/publisher/guard/release", "POST"),
+    # выгрузка комментариев клиента автору статей (модель вне России): как выгрузка брифа, только super_admin (#621)
+    ("/api/admin/publications/{client_id}/revisions.md", "POST"),
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),

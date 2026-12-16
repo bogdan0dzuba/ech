@@ -326,6 +326,46 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   }
 }
 
+/** Состояние строки «Доступ к Яндексу» по ответу сервера: те же слова, что у Метрики и Вебмастера. */
+export function yandexState(status: string | undefined): { state: ConnState; note: string } {
+  if (status === "connected") return { state: "connected", note: "Яндекс ID подключен" };
+  if (status === "action_required") return { state: "action_required", note: "Доступ к Яндексу перестал работать: подключите Яндекс заново" };
+  if (status === "revoked") return { state: "action_required", note: "Доступ к Яндексу отозван: подключите Яндекс заново" };
+  if (status === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
+  return { state: "not_connected", note: "Яндекс ID не подключен" };
+}
+
+/**
+ * Строка «Доступ к Яндексу» экрана «Подключения». Яндекс нужен только Метрике и Вебмастеру: если клиент отложил обе,
+ * отложен и доступ (skippedWithServices), иначе он навсегда остался бы текущим шагом.
+ */
+export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; note: string; skippedWithServices: boolean } {
+  const base = yandexState(yandex(me)?.status);
+  const skippedWithServices = base.state === "not_connected" && ["metrika", "webmaster"].every((id) => views.find((v) => v.id === id)?.state === "skipped");
+  return skippedWithServices ? { state: "skipped", note: "Пропущено вместе с Метрикой и Вебмастером", skippedWithServices } : { ...base, skippedWithServices };
+}
+
+/**
+ * Сводка экрана «Подключения» (строки сервисов и строка «Доступ к Яндексу»). Ее же показывает «Обзор» (Issue #568):
+ * один источник, одни числа на обоих экранах. Метрика и Вебмастер с проблемой из-за доступа к Яндексу чинятся одним
+ * переподключением, в «Нужно действие» это одно действие. «Нет данных» не подключено и не долг клиента: называется отдельно.
+ */
+export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number } {
+  const ya = yandexRow(me, views);
+  const rows: { id: ServiceId | "yandex"; state: ConnState }[] = views.map((v) => ({ id: v.id, state: v.state }));
+  rows.splice(1, 0, { id: "yandex", state: ya.state });
+  const isBad = (st: ConnState) => st === "action_required" || st === "error";
+  const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
+  const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
+  const connected = rows.filter((r) => r.state === "connected").length;
+  const skipped = rows.filter((r) => r.state === "skipped").length;
+  const noData = rows.filter((r) => r.state === "no_data").length;
+  const tail = `${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
+  const allDone = connected + skipped + noData === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData ? "Шаги пройдены" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
+  return { title, connected, total: rows.length, skipped, noData, bad };
+}
+
 /** Сводка для заголовка: сколько подключено и сколько пропущено. Загружающиеся и «нет данных» не считаются ни тем, ни другим. */
 export function summary(views: ServiceView[]): { connected: number; skipped: number; total: number } {
   return { connected: views.filter((v) => v.state === "connected").length, skipped: views.filter((v) => v.state === "skipped").length, total: views.length };

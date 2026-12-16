@@ -5,7 +5,7 @@ import { normalizeAdminClients } from "../api/client";
 import { ApiRequestError, type Api } from "../api/types";
 import Clients from "./Clients";
 
-const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-0000000${id}`, slug_locked: null, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, ...over });
+const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-0000000${id}`, slug_locked: null, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, baseline: { state: "sealed", waiting: 0 }, ...over });
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
   listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),

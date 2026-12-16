@@ -269,6 +269,52 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it("GA4 в шаге объяснен простыми словами; Search Console выбран, ресурса GA4 нет: сказано, что GA4 по желанию и что делать", async () => {
+    const d = discover({ analytics: { status: "none", items: [] } });
+    await show(step(), withConn({}, { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } }), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/GA4 пока не подключен/);
+    expect(document.querySelector("[data-ga4-what]")!.textContent).toMatch(/GA4 это счетчик посещаемости Google, как Яндекс Метрика: нужен не всем, его можно пропустить/);
+    expect(document.querySelector("[data-google-now]")!.textContent).toBe("Сейчас: Search Console подключен, GA4 не подключен.");
+    expect(document.querySelector("[data-ga4-skip]")!.textContent).toMatch(/ничего делать не надо.*создайте ресурс по шагам ниже и поставьте тег/);
+  });
+
+  it("совет про GA4 только когда шаг создания показан: сбой ответа, «не выдано» и ресурс другого проекта его не получают", async () => {
+    const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
+    // сбой поиска GA4: шагов создания нет, ресурс может существовать
+    await show(step(), withConn({}, own), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "error", error: "app_unavailable", items: [] } })) });
+    await screen.findByText(/на нашей стороне/);
+    expect(document.querySelector("[data-ga4-skip]")).toBeNull();
+    expect(screen.queryByText(/создайте ресурс/)).toBeNull();
+  });
+
+  it("GA4 «не выдано» в ответе поиска: совета «ничего делать не надо» рядом с «подключите заново» нет", async () => {
+    const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
+    await show(step(), withConn({}, own), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_granted", items: [] } })) });
+    await screen.findByText(/Доступ к GA4 вы не выдали/);
+    expect(document.querySelector("[data-ga4-skip]")).toBeNull();
+  });
+
+  it("ресурс GA4 занят другим проектом: «ничего делать не надо» и «создайте» не показываются", async () => {
+    const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
+    const d = discover({ analytics: { status: "ok", items: [{ property_id: "111", name: "ВентПром, сайт", account: "А", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: { name: "Лида" }, selected: false }] } });
+    await show(step(), withConn({}, own), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/уже подключен в проекте «Лида»/);
+    expect(document.querySelector("[data-ga4-skip]")).toBeNull();
+  });
+
+  it("ресурсы GA4 не проверены: «ничего делать не надо» есть, совета создавать новый нет", async () => {
+    const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
+    const d = discover({ analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "", streams: null, fits: null, in_other_project: null, selected: false }] } });
+    await show(step(), withConn({}, own), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/GA4 пока не подключен/);
+    expect(document.querySelector("[data-ga4-skip]")!.textContent).not.toMatch(/создайте/);
+  });
+
+  it("ничего не выбрано и Google еще не подключен: объяснение есть, строки «Сейчас» нет", async () => {
+    await show(step(), base);
+    expect(document.querySelector("[data-ga4-what]")).not.toBeNull();
+    expect(document.querySelector("[data-google-now]")).toBeNull();
+  });
   it("подходящие сайт и ресурс выбраны заранее; чужие скрыты за ссылкой, непроверенный GA4 выбирается отдельной группой без предвыбора", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });

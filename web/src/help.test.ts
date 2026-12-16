@@ -181,6 +181,13 @@ describe("Готовое сообщение нам", () => {
     expect(m).toContain("- Яндекс Метрика: Не подключено");
   });
 
+  it("частично подключенный Google в сообщении назван «Подключено частично», как на карточке", () => {
+    const g = { provider: "google" as const, status: "connected" as const, scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"], updated_at: null };
+    const m = buildHelpMessage({ me: me({ google_available: true, connections: [g], site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: null } }), skipped: new Set(), topic, from });
+    expect(m).toContain("- Google: Search Console и GA4: Подключено частично (Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию))");
+    expect(m).not.toContain("GA4: Подключено (");
+  });
+
   it("без сайта и без пояснения: нет данных, а не пустые значения", () => {
     const m = buildHelpMessage({ me: me({ site: null }), skipped: new Set(), topic, from: null });
     expect(m).toContain("Сайт: адрес не указан");

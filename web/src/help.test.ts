@@ -93,6 +93,7 @@ describe("Тема по адресу страницы", () => {
     ["/articles/abc", "", "articles"],
     ["/published", "", "results"],
     ["/health", "", "results"],
+    ["/ai", "", "results"],
     ["/notifications", "", "notify"],
     ["/settings", "", "account"],
     ["/plan", "", "sitework"],

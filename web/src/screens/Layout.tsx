@@ -61,6 +61,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/connect", label: "Подключения", icon: ICONS.plug },
   { to: "/published", label: "Вышедшие", icon: ICONS.log },
   { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
+  { to: "/ai", label: "Нейросети", icon: ICONS.ai },
   { to: "/plan", label: "План оптимизации", icon: ICONS.log },
   { to: "/strategy", label: "Стратегия", icon: ICONS.chart },
   { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
@@ -72,7 +73,6 @@ export const CLIENT_NAV: NavItem[] = [
 /** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
 const SOON_NAV: { label: string; icon: ReactElement }[] = [
   { label: "Аналитика", icon: ICONS.chart },
-  { label: "Нейросети", icon: ICONS.ai },
 ];
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */

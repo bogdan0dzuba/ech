@@ -263,7 +263,8 @@ def allow_discover(db: Session, client_id, provider: str = PROVIDER) -> bool:
     return result.rowcount == 1
 
 
-GOOGLE_METRIC_SOURCES = ("google_search", "google_traffic")  # site_health.GOOGLE_KEYS (импорт оттуда был бы циклом)
+# site_health.GOOGLE_KEYS (импорт оттуда был бы циклом)
+GOOGLE_METRIC_SOURCES = ("google_search", "google_genai", "google_traffic")
 
 
 def erase_google_data(db: Session, client_id) -> None:

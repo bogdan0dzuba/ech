@@ -41,6 +41,7 @@ GA_ACCOUNTS = "https://analyticsadmin.googleapis.com/v1beta/accountSummaries"
 GA_PING = GA_ACCOUNTS + "?pageSize=1"  # проверка живости токена (token_health): одна запись списка
 GA_STREAMS = "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams"
 GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport"
+GENERATIVE_SCOPE = "generativeAi"  # searchAnalytics.query, поле scope: генеративный поиск (AI Overviews, AI Mode)
 MAX_ITEMS = 100
 MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): дальше не идем, список обрезан
 MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
@@ -347,6 +348,33 @@ class GoogleApi:
                     "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
         except (KeyError, TypeError, ValueError, IndexError):
             raise ApiError("unavailable") from None
+
+    def gsc_generative_totals(self, token, site_url, start, end):
+        """Показы, клики и CTR генеративного поиска Google (AI Overviews, AI Mode) за даты start..end: тот же метод
+        searchAnalytics.query с параметром scope=generativeAi (Google добавил его 9.12.2026, права те же
+        webmasters.readonly). Без разрезов: одна строка итога. Средней позиции и разреза по запросам в этом режиме нет.
+        Это отдельный замер, с общими показателями поиска (gsc_totals) он не складывается. Формат ответа взят из
+        сообщений об обновлении и НЕ проверен на живом аккаунте: если в строке есть позиция, значит параметр не
+        подействовал и пришли общие числа: они под видом генеративных не принимаются (ApiError unavailable).
+        Нет строк = None («нет данных»), в ноль не превращается."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        body = {"startDate": start, "endDate": end, "dataState": "final", "scope": GENERATIVE_SCOPE}
+        data = self.request("POST", url, self._auth(token), body)
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            r = rows[0]
+            if r.get("position") is not None:
+                raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный
+            out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+            raise ApiError("unavailable") from None
+        if (out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0):
+            raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+        return out
 
     def gsc_page_totals(self, token, site_url, page_url, start, end):
         """Показы, клики, CTR и средняя позиция одной страницы за даты start..end (YYYY-MM-DD): тот же метод чтения

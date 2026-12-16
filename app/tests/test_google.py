@@ -368,6 +368,61 @@ def test_api_totals_and_no_data():
         api.gsc_totals("T", "ftp://x/", "a", "b")
 
 
+def test_generative_totals_request_and_parsing():
+    """gsc_generative_totals (Issue #605): тот же метод чтения, параметр scope=generativeAi, без разрезов и фильтров;
+    позиции в ответе нет; строк нет = None; ответ с позицией (параметр не подействовал) не принимается."""
+    replies = {}
+
+    def request(method, url, headers, body=None):
+        assert method == "POST"
+        replies["url"], replies["body"] = url, body
+        return replies.get("reply", {})
+
+    api = GoogleApi(request=request)
+    assert api.gsc_generative_totals("T", "sc-domain:example.ru", "2026-11-01", "2026-11-28") is None
+    assert replies["url"].endswith("/sites/sc-domain%3Aexample.ru/searchAnalytics/query")
+    assert replies["body"] == {"startDate": "2026-11-01", "endDate": "2026-11-28", "dataState": "final",
+                               "scope": "generativeAi"}  # ни dimensions, ни фильтров по запросу или странице
+    replies["reply"] = {"rows": [{"clicks": 4, "impressions": 90, "ctr": 0.0444}]}
+    assert api.gsc_generative_totals("T", "https://example.ru/", "a", "b") == {
+        "impressions": 90, "clicks": 4, "ctr": 0.0444}
+    replies["reply"] = {"rows": [{"clicks": 0, "impressions": 0, "ctr": 0, "position": None}]}
+    assert api.gsc_generative_totals("T", "https://example.ru/", "a", "b") == {
+        "impressions": 0, "clicks": 0, "ctr": 0.0}  # нулевые числа Google это ноль, а не «нет данных»
+
+
+@pytest.mark.parametrize("row", [
+    {"clicks": 4, "impressions": 90, "ctr": 0.04, "position": 8.4},  # общий ответ без действия scope
+    {"clicks": 4, "impressions": 90, "ctr": 0.04, "position": 0},
+    {"clicks": 4, "impressions": 90},  # нет CTR
+    {"impressions": 90, "ctr": 0.04},  # нет кликов
+    {"clicks": -1, "impressions": 90, "ctr": 0.04},
+    {"clicks": 4, "impressions": -5, "ctr": 0.04},
+    {"clicks": 4, "impressions": 90, "ctr": float("nan")},
+    {"clicks": 4, "impressions": 90, "ctr": float("inf")},
+    {"clicks": 4, "impressions": 90, "ctr": -0.1},
+    {"clicks": "много", "impressions": 90, "ctr": 0.04},
+    {"clicks": None, "impressions": 90, "ctr": 0.04},
+    "строка вместо объекта", 7, None,
+])
+def test_generative_totals_rejects_wrong_rows(row):
+    api = GoogleApi(request=lambda *a, **k: {"rows": [row]})
+    with pytest.raises(ApiError) as e:
+        api.gsc_generative_totals("T", "sc-domain:example.ru", "a", "b")
+    assert e.value.code == "unavailable"
+
+
+def test_generative_totals_rejects_bad_site_before_any_request():
+    def request(*a, **k):
+        raise AssertionError("запрос не должен уйти")
+
+    api = GoogleApi(request=request)
+    for bad in ("ftp://x/", "", None, "sc-domain:", "javascript:1"):
+        with pytest.raises(ApiError) as e:
+            api.gsc_generative_totals("T", bad, "a", "b")
+        assert e.value.code == "bad_id"
+
+
 @pytest.mark.parametrize("status,body,code", [
     (401, {}, "token_rejected"),
     (403, {"error": {"details": [{"reason": "SERVICE_DISABLED"}]}}, "app_unavailable"),

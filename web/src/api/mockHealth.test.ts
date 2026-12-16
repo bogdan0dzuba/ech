@@ -70,5 +70,21 @@ describe("демо «Здоровье сайта»: Google отдельным б
     const h = await healthWith("?mock=connected&mock_login=1");
     expect(source(h, "google_search")?.origin).toBe("Google Search Console");
     expect(source(h, "google_traffic")?.origin).toBe("Google Analytics 4");
+    expect(source(h, "google_genai")?.origin).toBe("Google Search Console, генеративный поиск");
+  });
+
+  it("генеративный поиск Google без подключения «нет данных», а при подключении отдельный источник без позиции", async () => {
+    const off = await healthWith("?mock=connected&mock_login=1");
+    expect(source(off, "google_genai")).toMatchObject({ status: "no_data", reason: "google_not_connected", items: [] });
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1&mock_google=connected");
+    await api.me();
+    await api.saveGoogleSite({ gsc_site_url: "sc-domain:ventprom.example" });
+    const on = await api.getSiteHealth();
+    const gen = source(on, "google_genai");
+    const search = source(on, "google_search");
+    expect(gen?.status).toBe("ok");
+    expect(gen?.items.map((i) => i.key)).toEqual(["impressions", "clicks", "ctr"]);
+    expect(gen?.note).toMatch(/не складывается/);
+    expect(search?.items.map((i) => i.key)).toContain("avg_position");
   });
 });

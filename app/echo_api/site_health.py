@@ -100,6 +100,21 @@ SOURCES = {
             ("avg_position", "Средняя позиция по данным Search Console", "", False, 1, 10_000),
         ],
     },
+    # Генеративный поиск Google (Issue #605, #318): Search Console, searchAnalytics.query с scope=generativeAi (AI
+    # Overviews, AI Mode). Отдельный источник и отдельные числа: с «Показы и клики в Google» не складываются. Средней
+    # позиции и разреза по запросам в этом режиме у Google нет, поэтому позиции в списке чисел нет.
+    "google_genai": {
+        "title": "Показы и клики в генеративном поиске Google",
+        "origin": "Google Search Console, генеративный поиск",
+        "fresh_days": 3,
+        "needs": "google_gsc",
+        "period": True,
+        "metrics": [
+            ("impressions", "Показы в генеративном поиске", "шт.", True, 0, 10**12),
+            ("clicks", "Клики из генеративного поиска", "шт.", True, 0, 10**12),
+            ("ctr", "CTR (доля кликов от показов)", "%", False, 0, 100),
+        ],
+    },
     "google_traffic": {
         "title": "Визиты по данным Google Analytics 4",
         "origin": "Google Analytics 4",
@@ -139,7 +154,9 @@ ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_
                          "unavailable", "scope_missing", "app_unavailable",
                          # Google ответил, но строк нет (новый сайт, ресурс без сеансов): проверка была, числа нет
                          "no_rows"})
-GOOGLE_KEYS = ("google_search", "google_traffic")
+GOOGLE_KEYS = ("google_search", "google_genai", "google_traffic")
+GENAI_NOTE = ("Отдельный замер генеративного поиска Google: с показами и кликами поиска выше он не складывается. "
+              "Средней позиции и разреза по запросам Google в этом режиме не дает.")
 GOOGLE_NEEDS = {"google_gsc": go.GSC_SCOPE, "google_ga4": go.GA4_SCOPE}  # какое право нужно источнику
 PROBE_FRESH_DAYS = 14
 PERIOD_SLACK = timedelta(days=1)  # конец периода не позже времени получения чисел плюс запас на часовые пояса
@@ -241,7 +258,7 @@ def _check_consistency(source: str, c: dict) -> None:
         humans, visits = num("visits_no_robots"), num("visits")
         if humans is not None and visits is not None and humans > visits:
             raise MetricError("inconsistent")  # без роботов визитов не больше, чем всех
-    if source in ("search", "google_search"):
+    if source in ("search", "google_search", "google_genai"):
         shows, clicks, pos = num("impressions"), num("clicks"), num("avg_position")
         if shows is not None and clicks is not None and clicks > shows:
             raise MetricError("inconsistent")
@@ -671,8 +688,12 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
         return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
     old = _old(row.fetched_at, spec["fresh_days"]) or (
         row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
-    return _source(key, title, origin, "stale" if old else "ok", **common,
-                   note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
+    # note общий у источника (примечание отдельного замера) и свой у пустого ответа: передаются одним словарем, иначе
+    # TypeError «два значения note» превращал источник в error/internal; оба примечания сохраняются
+    over = dict(common)
+    own = "Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked
+    over["note"] = own if not common.get("note") else "%s %s" % (own, common["note"])
+    return _source(key, title, origin, "stale" if old else "ok", **over)
 
 
 def goals_for_capture(site: Site, data: dict) -> dict:
@@ -790,6 +811,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         # сигнал (Issue #36): статьи, опубликованные больше 14 дней назад, Яндекс в поиске не показывает
         common["note"] = ("Есть статьи, которых нет в поиске Яндекса дольше %d дней. Это повод проверить страницу и "
                           "карту сайта, а не доказанная ошибка: показывать ли страницу, решает Яндекс." % LATE_DAYS)
+    if key == "google_genai" and has_data:
+        common["note"] = GENAI_NOTE
     if yandex and conn is not None and conn.status == "needs_action":
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
     if row.status == "error" and row.error == "no_rows" and google:

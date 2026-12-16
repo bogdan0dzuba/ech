@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     admin_ai_panel_routes,
+    admin_ai_probe_routes,
     admin_audit_routes,
     admin_baseline_routes,
     admin_leads_routes,
@@ -157,6 +158,7 @@ app.include_router(admin_strategy_routes.router)  # набор тем страт
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
+app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
 

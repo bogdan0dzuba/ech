@@ -6,6 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
+import { safeHttps } from "./ManualPublishing";
 import { DECISION, fmtNumber, generationText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -67,12 +68,12 @@ function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner:
         {/* В коротком плане колонки своей страницы нет: какую страницу обновим, называем здесь, чтобы план не согласовывали вслепую. */}
         {compact && t.decision === "update" && t.nearest && (
           <div className="small" data-nearest="1">
-            {t.nearest.url ? (
-              <a href={t.nearest.url} target="_blank" rel="noopener noreferrer">
+            {safeHttps(t.nearest.url) ? (
+              <a href={safeHttps(t.nearest.url) ?? undefined} target="_blank" rel="noopener noreferrer">
                 {t.nearest.title ?? t.nearest.url}
               </a>
             ) : (
-              <>{t.nearest.title ?? (t.nearest.slug ? `статья ${t.nearest.slug}` : "без заголовка")}</>
+              <>{t.nearest.title ?? t.nearest.url ?? (t.nearest.slug ? `статья ${t.nearest.slug}` : "без заголовка")}</>
             )}
           </div>
         )}

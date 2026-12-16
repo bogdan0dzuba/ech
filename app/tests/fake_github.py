@@ -40,9 +40,13 @@ class FakeGitHub:
         # автослияние (Issue #755): mergeable в ответе PR (None: GitHub еще считает), способы слияния репозитория,
         # код отказа PUT .../merge (405 правила ветки, 403 нет права), принятые слияния (номер, способ, тело)
         self.mergeable = True
+        self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
+        self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
+        self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
         self.repo_flags = {}
         self.merge_refuse = None
         self.merges = []
+        self.on_request = None
 
     # ---------- служебное ----------
     def _sha(self):
@@ -56,7 +60,8 @@ class FakeGitHub:
         return {"number": pr["number"], "state": pr["state"], "merged_at": pr["merged_at"],
                 "head": {"ref": pr["head"], "repo": {"full_name": self.full_name},
                          "sha": br["head"] if br else None},
-                "base": {"ref": pr["base"]}, "mergeable": self.mergeable if pr["state"] == "open" else None}
+                "base": {"ref": pr["base"]}, "mergeable": self.mergeable if pr["state"] == "open" else None,
+                "mergeable_state": self.mergeable_state if pr["state"] == "open" else "unknown"}
 
     def commit_payload(self, c):
         return {"sha": c["sha"], "commit": {"message": c["message"]}}
@@ -120,6 +125,8 @@ class FakeGitHub:
         method = request.method
         path = request.url.raw_path.decode().split("?")[0]
         self.calls.append((method, path))
+        if self.on_request is not None:  # тест вмешивается между запросами адаптера (гонка с кабинетом или импортом)
+            self.on_request(method, unquote(path))
         for m, rx, code in self.fail:
             if m == method and re.search(rx, unquote(path)):
                 return httpx.Response(code, json={"message": "fail"})
@@ -135,6 +142,16 @@ class FakeGitHub:
         if rest == "" and method == "GET":
             return httpx.Response(200, json={"full_name": self.full_name, "default_branch": self.default,
                                              "archived": self.archived, **self.repo_flags}, headers=headers)
+        m = re.fullmatch(r"/branches/(.+)", rest)
+        if m and method == "GET":
+            name = unquote(m.group(1))
+            if name not in self.branches:
+                return httpx.Response(404, json={})
+            protected = self.protected if name == self.default else False
+            return httpx.Response(200, json={"name": name, "protected": protected})
+        m = re.fullmatch(r"/rules/branches/(.+)", rest)
+        if m and method == "GET":
+            return httpx.Response(200, json=self.rules if unquote(m.group(1)) == self.default else [])
         m = re.fullmatch(r"/git/ref/heads/(.+)", rest)
         if m and method == "GET":
             name = unquote(m.group(1))

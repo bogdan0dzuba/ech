@@ -812,4 +812,5 @@ def test_auto_merge_text_is_pinned_to_its_version():
 
 AUTO_MERGE_TEXT_SHA = {
     "2026-12-16.1": "962cf59b3e919de71bd52b613ce36726ace3a1bcdc3395a58e93a1a6dd949522",
+    "2026-12-16.2": "5612e9b7b8f32ee4d61e6c6909e975a101635ed86e82d265291b3eaf33ed8fea",
 }

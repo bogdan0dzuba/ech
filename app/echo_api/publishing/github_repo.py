@@ -147,8 +147,10 @@ class MergeResult:
     """Итог автослияния (Issue #755). merged: GitHub слил PR. Иначе code: not_open (PR уже не открыт, решает follow),
     edited (в PR не только наши коммиты с меткой или не только наш файл, сменили базу: сливать не нам), pending
     (GitHub еще считает, можно ли слить), conflict, sha_changed (вершина сменилась между чтением и слиянием), refused
-    (отказ GitHub: правила ветки, обязательные проверки, одобрение), forbidden (у ключа нет права слить), no_method
-    (в репозитории выключены все способы слияния)."""
+    (отказ GitHub или PR не готов к слиянию: mergeable_state не clean), forbidden (у ключа нет права слить), no_method
+    (в репозитории выключены все способы слияния), protected (у ветки по умолчанию есть защита или правила: ключ
+    администратора слил бы в обход обязательных проверок и одобрения, поэтому не сливаем вовсе), not_allowed (согласие
+    выключили или строку остановили, пока шли проверки PR)."""
     merged: bool
     code: str = ""
 
@@ -310,12 +312,15 @@ class RepoChannel:
         return repo_target(self._repo, self._fmt.dir)
 
     # ---------- автослияние по согласию клиента (Issue #755) ----------
-    def merge(self, item: Outgoing, external_id: str, expected_blob: str) -> MergeResult:
+    def merge(self, item: Outgoing, external_id: str, expected_blob: str, allowed=None) -> MergeResult:
         """Слить свой открытый PR статьи: только если в нем одни наши коммиты с меткой раунда, ровно наш файл и база это
         ветка по умолчанию; слияние с `sha` прочитанной вершины (правка владельца между чтением и слиянием дает
         sha_changed, а не слияние чужого) и только если файл статьи в вершине PR тот, что записали мы (expected_blob,
         blob SHA из строки публикации): метку коммита владелец видит и может повторить, содержимое файла нет. Решать,
-        можно ли сливать (согласие, пауза, срок), должен вызывающий.
+        можно ли сливать (согласие, пауза, срок), должен вызывающий; allowed() он может передать для последней проверки
+        перед самим слиянием. Ветку по умолчанию с защитой или правилами (rulesets) не сливаем: GitHub дает
+        администратору репозитория слить через API в обход обязательных проверок и одобрения. И сливаем только PR в
+        состоянии mergeable_state clean (blocked, behind, unstable, draft: отказ; unknown: GitHub еще считает).
         Сбой сети или доступа: ReconcileError (как у follow)."""
         if not re.fullmatch(r"[1-9][0-9]{0,9}", external_id or ""):
             raise ReconcileError("repo: номер PR в строке не годится")
@@ -351,11 +356,15 @@ class RepoChannel:
             current = self._contents(path, head_sha)
             if not SHA_RE.match(expected_blob or "") or not current or current.get("sha") != expected_blob:
                 return MergeResult(False, "edited")  # в вершине не наш текст статьи
-            mergeable = pr.get("mergeable")
-            if mergeable is None:
+            if self._base_protected(base_branch):
+                return MergeResult(False, "protected")
+            mergeable, state = pr.get("mergeable"), pr.get("mergeable_state")
+            if mergeable is None or state in (None, "unknown"):
                 return MergeResult(False, "pending")
-            if mergeable is not True:
+            if mergeable is not True or state == "dirty":
                 return MergeResult(False, "conflict")
+            if state != "clean" or pr.get("draft") is True:
+                return MergeResult(False, "refused")  # blocked (проверки, одобрение), behind, unstable, draft
             method = next((m for m, key in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge"),
                                             ("rebase", "allow_rebase_merge")) if repo.get(key) is not False), None)
             if method is None:
@@ -364,6 +373,8 @@ class RepoChannel:
             if method == "squash":  # одним коммитом: метка раунда остается в истории ветки по умолчанию (сверка)
                 body["commit_title"] = _one_line(item.title)[:200] or item.slug
                 body["commit_message"] = mark_line(mark)
+            if allowed is not None and not allowed():
+                return MergeResult(False, "not_allowed")
             m = self._gh.call("PUT", self._gh.repo_path("/pulls/%d/merge" % number), body=body)
             if m.status == 200 and isinstance(m.data, dict) and m.data.get("merged") is True:
                 return MergeResult(True)
@@ -463,6 +474,25 @@ class RepoChannel:
         if not isinstance(sha, str) or not SHA_RE.match(sha):
             raise Rejected("repo: ветка по умолчанию не читается")
         return branch, sha
+
+    # правила наборов (rulesets), которые слиянию PR не мешают и обойти их нечего: остальные (в том числе новые типы)
+    # считаем защитой
+    _HARMLESS_RULES = frozenset({"deletion", "non_fast_forward", "creation"})
+
+    def _base_protected(self, branch: str) -> bool:
+        """Есть ли у ветки защита (branch protection) или правила наборов. Отказ в чтении: считаем, что есть (сбой GitHub
+        5xx: попытка позже, не остановка)."""
+        r = self._gh.call("GET", self._gh.repo_path("/branches/" + _segments(branch)))
+        if r.status >= 500:
+            raise _Transport(sent=True)
+        if r.status != 200 or not isinstance(r.data, dict) or r.data.get("protected") is not False:
+            return True
+        rules = self._gh.call("GET", self._gh.repo_path("/rules/branches/" + _segments(branch)))
+        if rules.status >= 500:
+            raise _Transport(sent=True)
+        if rules.status != 200 or not isinstance(rules.data, list):
+            return True
+        return any(not isinstance(x, dict) or x.get("type") not in self._HARMLESS_RULES for x in rules.data)
 
     def _contents(self, path: str, ref: str) -> dict | None:
         r = self._gh.call("GET", self._gh.repo_path("/contents/" + quote(path)), params={"ref": ref})

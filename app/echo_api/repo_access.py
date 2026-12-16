@@ -33,7 +33,7 @@ PROVIDER = "github"
 CONSENT_VERSION = "2026-12-16.5"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
 # согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
-AUTO_MERGE_VERSION = "2026-12-16.1"
+AUTO_MERGE_VERSION = "2026-12-16.2"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)

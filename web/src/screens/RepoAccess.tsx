@@ -246,7 +246,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             <div className="stack" data-auto-merge>
               <b className="small">Автоматическое слияние</b>
               {data.auto_merge ? (
-                <p className="small" style={{ margin: 0 }}>Включено: мы сами сливаем свои запросы со статьями не раньше чем через час после открытия, если в них нет ваших правок.</p>
+                <p className="small" style={{ margin: 0 }}>Включено: мы сами сливаем свои запросы со статьями не раньше чем через час после открытия, если в них нет ваших правок, а у основной ветки нет защиты и правил.</p>
               ) : (
                 <p className="small muted" style={{ margin: 0 }}>Выключено: запросы со статьями сливаете вы.</p>
               )}

@@ -7,17 +7,22 @@ from datetime import timedelta
 
 from fake_github import FakeGitHub
 from sqlalchemy import select, text
-from test_publisher import new_article
+from test_publisher import T0, imp, new_article
 from test_site_repo_publisher import PATH, Env, row, setup_client
 
-from echo_api import repo_access
+from echo_api import articles_routes, repo_access
+from echo_api.database import session_factory
 from echo_api.models import AuditLog, PublisherGuard, RepoAccess
+from echo_api.publishing import content as c
 from echo_api.publishing import publisher as P
 from echo_api.publishing.github_repo import blob_sha
 
 
-def consent(db, cid, version=None):
+def consent(db, cid, version=None, at=T0 - timedelta(days=1)):
+    """Согласие на автослияние; время включения по часам теста (по умолчанию задолго до PR: окно уже прошло)."""
     repo_access.set_auto_merge(db, cid, None, True, version or repo_access.AUTO_MERGE_VERSION)
+    db.execute(text("UPDATE repo_access SET auto_merge_at = :at WHERE client_id = :c"), {"at": at, "c": cid})
+    db.commit()
 
 
 def opened(db, gh=None, on=True):
@@ -190,3 +195,186 @@ def test_sha_changed_between_read_and_merge_is_refusal(db):
 
 def test_waiting_rows_count_toward_open_pr_limit(db):
     assert set(P.AUTO_MERGE_REASONS) <= set(P.OPEN_REASONS)
+
+
+# ---------- приемка «сломай» PR 784: С1-С3, Н1-Н4 ----------
+
+def puts(gh):
+    return sum(1 for c in gh.calls if c[0] == "PUT" and c[1].endswith("/merge"))
+
+
+def test_protected_default_branch_is_never_merged(db):
+    """С1: ключ администратора сливает через API в обход защиты ветки: при защите или правилах не сливаем вовсе."""
+    gh = FakeGitHub()
+    gh.protected = True
+    cid, aid, gh, env = opened(db, gh)
+    env.run(hours=1, minutes=6)
+    p = row(db, aid)
+    assert p.last_reason == "auto_merge_protected" and p.merge_tries == P.MERGE_TRIES and not p.needs_human
+    env.run(hours=2)
+    assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_protected"
+    db.expire_all()
+    assert articles_routes._pr_merged("auto_merge_protected") is False  # кабинет: PR открыт, ждет владельца
+
+
+def test_ruleset_requiring_review_blocks_but_harmless_rules_do_not(db):
+    gh = FakeGitHub()
+    gh.rules = [{"type": "deletion"}, {"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+    cid, aid, gh, env = opened(db, gh)
+    env.run(hours=1, minutes=6)
+    assert row(db, aid).last_reason == "auto_merge_protected" and puts(gh) == 0
+    gh2 = FakeGitHub()
+    gh2.rules = [{"type": "deletion"}, {"type": "non_fast_forward"}]
+    db.execute(text("TRUNCATE client CASCADE"))
+    db.commit()
+    cid, aid, gh2, env = opened(db, gh2)
+    env.run(hours=1, minutes=6)
+    assert len(gh2.merges) == 1
+
+
+def test_unreadable_protection_counts_as_protected(db):
+    cid, aid, gh, env = opened(db)
+    gh.fail.append(("GET", r"/rules/branches/", 403))
+    env.run(hours=1, minutes=6)
+    assert row(db, aid).last_reason == "auto_merge_protected" and gh.merges == []
+    assert db.scalar(select(RepoAccess.status)) == "active"  # доступ к остальному не ломаем
+
+
+def test_github_outage_on_protection_read_is_retried(db):
+    cid, aid, gh, env = opened(db)
+    gh.fail.append(("GET", r"/branches/main$", 502))
+    env.run(hours=1, minutes=6)
+    p = row(db, aid)
+    assert p.merge_tries == 0 and gh.merges == []
+    gh.fail.clear()
+    env.run(minutes=31)
+    assert len(gh.merges) == 1
+
+
+def test_only_clean_mergeable_state_is_merged(db):
+    """С1: blocked (обязательные проверки, одобрение), behind, unstable: отказ со счетом; unknown: ждем без счета."""
+    cid, aid, gh, env = opened(db)
+    gh.mergeable_state = "unknown"
+    env.run(hours=1, minutes=6)
+    assert row(db, aid).merge_tries == 0 and puts(gh) == 0
+    for n, state in enumerate(("blocked", "behind"), 1):
+        gh.mergeable_state = state
+        env.run(minutes=31)
+        p = row(db, aid)
+        assert p.merge_tries == n and p.last_reason == "auto_merge_refused" and puts(gh) == 0
+    gh.mergeable_state = "unstable"
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert p.last_reason == "auto_merge_failed" and p.needs_human and puts(gh) == 0
+
+
+def test_dirty_state_is_conflict(db):
+    cid, aid, gh, env = opened(db)
+    gh.mergeable_state = "dirty"
+    env.run(hours=1, minutes=6)
+    assert row(db, aid).merge_tries == 1 and puts(gh) == 0
+
+
+def test_withdrawn_article_is_not_merged(db):
+    """С2: статью сняли в main (status: draft), пока PR открыт: снятие отказывает, но автослияние останавливается."""
+    cid, aid, gh, env = opened(db)
+    r = c.withdraw_article(db, cid, "kak-vybrat", now=env.clock())
+    db.commit()
+    assert r.status == "refused" and r.reason == "draft_article_awaiting"
+    p = row(db, aid)
+    assert p.merge_tries == P.MERGE_TRIES and p.last_reason == "auto_merge_stopped"
+    assert db.scalar(select(AuditLog).where(AuditLog.action == "auto_merge_stopped")) is not None
+    env.run(hours=2)
+    assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
+    assert articles_routes._pr_merged("auto_merge_stopped") is False
+
+
+def test_changed_article_in_main_stops_merging(db):
+    cid, aid, gh, env = opened(db)
+    r = imp(db, cid, body="v2", now=env.clock())
+    assert r.status == "refused"
+    env.run(hours=2)
+    assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
+
+
+def test_stop_between_check_and_merge_is_honoured(db, monkeypatch):
+    """С2 и Н1: строку перечитываем перед самим PUT: снятие во время проверок PR тоже останавливает слияние."""
+    cid, aid, gh, env = opened(db)
+
+    def hook(method, path):
+        if method == "GET" and path.endswith("/pulls/1/files"):
+            with session_factory()() as s:
+                c.withdraw_article(s, cid, "kak-vybrat", now=env.clock())
+                s.commit()
+
+    gh.on_request = hook
+    env.run(hours=1, minutes=6)
+    assert puts(gh) == 0 and row(db, aid).merge_tries == P.MERGE_TRIES
+
+
+def test_consent_switched_off_during_checks_is_honoured(db):
+    cid, aid, gh, env = opened(db)
+
+    def hook(method, path):
+        if method == "GET" and path.endswith("/pulls/1/files"):
+            with session_factory()() as s:
+                repo_access.set_auto_merge(s, cid, None, False)
+                s.commit()
+
+    gh.on_request = hook
+    env.run(hours=1, minutes=6)
+    assert puts(gh) == 0 and row(db, aid).merge_tries == 0
+
+
+def test_new_round_resets_merge_tries(db):
+    """С3: правка владельца остановила раунд, владелец закрыл PR, повтор человеком: новый PR снова сливается."""
+    cid, aid, gh, env = opened(db)
+    gh.owner_edit(1, PATH, b"---\ntitle: \"Svoe\"\n---\n\nText\n")
+    env.run(hours=1, minutes=6)
+    assert row(db, aid).merge_tries == P.MERGE_TRIES
+    gh.close(1)
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert p.status == "failed" and p.last_reason == "pr_closed_unmerged"
+    assert c.retry_failed(db, cid, p.id, user_id=None, role="client", now=env.clock())
+    db.commit()
+    assert row(db, aid).merge_tries == 0
+    env.run(minutes=1)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.external_id == "2" and p.merge_tries == 0
+    env.run(hours=1, minutes=6)
+    assert [n for n, _, _ in gh.merges] == [2] and row(db, aid).last_reason == "auto_merged"
+
+
+def test_window_also_counts_from_enabling_consent(db):
+    """Н2: PR открыт давно, согласие включили сейчас: сливаем через час после включения, а не на ближайшей проверке."""
+    cid, aid, gh, env = opened(db, on=False)
+    env.run(hours=3)
+    consent(db, cid, at=env.clock())
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert puts(gh) == 0 and p.last_reason == "auto_merge_wait"
+    assert p.reconcile_after - env.clock() <= timedelta(minutes=34)  # к концу окна от включения
+    env.run(minutes=35)
+    assert len(gh.merges) == 1
+
+
+def test_row_waiting_for_human_is_not_merged(db):
+    """Н3: строка ждет решения человека (после восстановления базы, 7 суток): автослияние ее не трогает."""
+    cid, aid, gh, env = opened(db)
+    db.execute(text("UPDATE publication SET needs_human = true, last_reason = 'restore_awaiting' "
+                    "WHERE article_id = :a"), {"a": aid})
+    db.commit()
+    env.run(hours=2)
+    assert puts(gh) == 0
+
+
+def test_pr_older_than_14_days_is_stopped_not_merged(db):
+    """Н4: PR старше 14 суток останавливается (failed), а не сливается."""
+    cid, aid, gh, env = opened(db)
+    db.execute(text("UPDATE publication SET attempt_started_at = attempt_started_at - interval '15 days' "
+                    "WHERE article_id = :a"), {"a": aid})
+    db.commit()
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert p.status == "failed" and p.last_reason == "pr_open_14d" and puts(gh) == 0

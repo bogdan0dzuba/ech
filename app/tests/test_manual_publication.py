@@ -466,8 +466,9 @@ def test_restore_hold_stops_take_text_and_mark_for_site_and_channels(db):
         assert e.value.code == "restore_hold"
         db.rollback()
     assert pub(db, aid2).mode == "auto" and pub(db, aid, "dzen").status == "pending"
+    _imported_after_hold(db)
     restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
-                          confirmed=True)
+                          confirmed=True, without_ext=True)  # импорт статей релиза после запрета уже был (Issue #622)
     db.commit()
     assert c.manual_text(db, cid, dz, secret=SECRET)
 
@@ -559,8 +560,9 @@ def test_site_row_taken_before_hold_gets_no_text_and_no_mark_during_hold(db):
         assert e.value.code == "restore_hold"
         db.rollback()
     assert pub(db, aid).status == "pending" and "manual_text_shown" not in actions(db, cid)
+    _imported_after_hold(db)
     restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
-                          confirmed=True)
+                          confirmed=True, without_ext=True)  # импорт статей релиза после запрета уже был (Issue #622)
     db.commit()
     assert c.manual_text(db, cid, rid)
 
@@ -598,3 +600,10 @@ def test_published_list_marks_blog_rows(owner, db):
     items = web.get("/api/published").json()["items"]
     assert len(items) == 1 and items[0]["blog"] is True and items[0]["manual"] is False
     assert items[0]["url"] == "https://blog.kuhni.ru/kak-vybrat/" and items[0]["host"] == "blog.kuhni.ru"
+
+
+def _imported_after_hold(db):
+    """Снятие запрета только после полного импорта, начатого после включения (Issue #622, решение 146 предв.)."""
+    st = restore_guard.state(db)
+    restore_guard.record_import(db, "release", sha="a" * 40, commit_time=None, missing=0, rc=0,
+                                started_at=st.hold_since, finished_at=st.hold_since)

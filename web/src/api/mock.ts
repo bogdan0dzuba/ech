@@ -1903,6 +1903,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if ("ga4_property_id" in input) {
         const v = input.ga4_property_id || null;
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
+        // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
+        if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
         site.ga4_property_id = v;
       }
       state.site = site;

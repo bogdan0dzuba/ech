@@ -975,7 +975,7 @@ export interface AdminClient {
   name: string;
   /** Имя папки статей content/<slug>/ (Issue #457). */
   slug: string;
-  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, наш сайт). */
+  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, публичный репозиторий). */
   slug_locked: string | null;
   site_url: string | null;
   created_at: string;
@@ -1799,7 +1799,7 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
-  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_locked_own. */
+  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_public_repo. */
   renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;

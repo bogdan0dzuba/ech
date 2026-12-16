@@ -31,7 +31,7 @@ class Settings:
     allowlist: frozenset
     consent_version: str
     session_days: int
-    owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
+    owner_login: str = ""  # Яндекс-логин владельца: роль super_admin (решения 48, 53); особого клиента нет (решение 99)
     owner_login_sha256: str = ""  # хэш логина владельца из кода, если переменной нет (решение 53)
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает

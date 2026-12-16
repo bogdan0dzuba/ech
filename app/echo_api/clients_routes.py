@@ -69,7 +69,7 @@ def clients_list(
                 "name": name,
                 "slug": slug,  # имя папки статей content/<slug>/ (Issue #457)
                 # null: переименовать можно; иначе код причины (статьи, блог, выгрузка брифа, наш сайт)
-                "slug_locked": "slug_locked_own" if slug == client_slug.OWN_SLUG else blocked.get(cid),
+                "slug_locked": "slug_public_repo" if slug in client_slug.PUBLIC_REPO_CLIENTS else blocked.get(cid),
                 "site_url": url,
                 "created_at": created.isoformat(),
                 "last_login_at": login.isoformat() if login else None,  # нет входов: null, не «давно»

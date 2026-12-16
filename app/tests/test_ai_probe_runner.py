@@ -1,4 +1,4 @@
-"""Замеры нейросетей: провайдеры, лимиты, атомарный резерв, повторы, планировщик (Issue #661, решение 145 предв.).
+"""Замеры нейросетей: провайдеры, лимиты, атомарный резерв, повторы, планировщик (Issue #661, решение 146 предв.).
 Сети и платных адаптеров нет: только поддельный адаптер `FakeProvider` и режимы off и fake."""
 import logging
 import threading
@@ -214,10 +214,20 @@ def test_only_super_admin_sets_limits_and_every_change_is_journaled(db):
     db.commit()
     rows = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "ai_probe.limit")
                       .order_by(PlatformAuditLog.id)).all()
-    assert [(r.object_id, r.detail["old_kop"], r.detail["new_kop"], r.detail["system"], r.detail["decision"])
-            for r in rows] == [("day_total", 0, 700, None, "B14.16"), ("day_total", 700, 900, None, "B14.16"),
-                               ("system_month", 0, 5000, "alice", "B14.16")]
-    assert lim.load(db).day_total == 900 and lim.load(db).system_month == {"alice": 5000}
+    assert [(r.object_id, r.detail["direction"], r.detail["system"], r.detail["decision"])
+            for r in rows] == [("day_total", "up", None, "B14.16"), ("day_total", "up", None, "B14.16"),
+                               ("system_month", "up", "alice", "B14.16")]
+    lim.set_limit(db, boss, "day_total", 100)
+    lim.set_limit(db, boss, "day_total", 100)
+    db.commit()
+    last = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "ai_probe.limit")
+                      .order_by(PlatformAuditLog.id.desc()).limit(2)).all()
+    assert [d["direction"] for d in last] == ["same", "down"]
+    # суммы в журнал не попадают: его видит admin без раздела finance (docs/ADMIN.md), приемка PR 675
+    everything = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action.like("ai_probe.%"))).all()
+    assert all(not any(k.endswith("_kop") or k in ("kop", "amount") for k in d) for d in everything)
+    assert not any(isinstance(v, int) and not isinstance(v, bool) for d in everything for v in d.values())
+    assert lim.load(db).day_total == 100 and lim.load(db).system_month == {"alice": 5000}
 
 
 def test_limit_inputs_and_owner_cap(db):
@@ -574,6 +584,31 @@ def test_alert_at_80_percent_once_per_month_and_on_every_refusal(db):
     assert len([n for n in notes.items if "достигли" in n]) == 1  # повторно в этом месяце не шлем
     assert len([n for n in notes.items if "не выполнен" in n]) == 1
     assert "общий в месяц" in notes.items[-1]
+
+
+def test_alert_marker_is_per_mode_so_fake_does_not_silence_live(db):
+    boss = make_user(db)
+    a, _ = approved_panel(db, "alpha", "https://alpha.ru")
+    lim.set_limit(db, boss, "total_month", 1000)
+    db.commit()
+
+    def spend(mode_, day_):
+        run = st.create_run(db, a, system="s_" + mode_, kind="search", route="x", planned_for=day_, mode=mode_)
+        st.reserve(db, run, "g01", 1, 900)
+        db.commit()
+
+    day = st.moscow_day()
+    notes = Notes()
+    spend("fake", day)
+    rn._alert_share(db, notes, "fake")
+    assert len(notes.items) == 1 and "тестовый" in notes.items[0]
+    rn._alert_share(db, notes, "fake")
+    assert len(notes.items) == 1  # тот же режим в том же месяце второй раз не шлем
+    spend("live", day + timedelta(days=1))
+    rn._alert_share(db, notes, "live")
+    assert len(notes.items) == 2 and "тестовый" not in notes.items[1]  # настоящие деньги оповещены отдельно
+    keys = set(db.scalars(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.ALERT_PREFIX + "%"))))
+    assert keys == {lim.alert_key("fake", day), lim.alert_key("live", day)}
 
 
 def test_alert_marker_is_released_if_telegram_did_not_accept_it(db):

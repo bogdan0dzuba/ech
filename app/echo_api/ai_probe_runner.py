@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from datetime import date, timedelta
 
-from sqlalchemy import distinct, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -80,14 +80,14 @@ def _alert_share(db: Session, notify, run_mode: str) -> None:
     if total <= 0 or spent < lim.ALERT_SHARE * total:
         db.rollback()
         return
-    if not lim.claim_alert(db, day):
+    if not lim.claim_alert(db, run_mode, day):
         db.rollback()
         return
     db.commit()
     mark = " (тестовый режим)" if run_mode == "fake" else ""
     if not _send(notify, "Echo AI: расходы на замеры нейросетей%s достигли %d%% общего лимита месяца: %s из %s руб."
                          % (mark, round(lim.ALERT_SHARE * 100), rub(spent), rub(total))):
-        lim.release_alert(db, day)
+        lim.release_alert(db, run_mode, day)
         db.commit()
 
 
@@ -198,7 +198,7 @@ def slot_dates(day: date, client_id) -> list[date]:
 def plan(db: Session, day: date, providers: list[Provider], run_mode: str = "fake") -> int:
     """Создать замеры на наступившие плановые даты месяца: клиент с утвержденной панелью, адаптер, дата. Повтор
     безопасен (один замер на клиента, панель, систему, вид и дату). Возвращает число созданных."""
-    clients = db.scalars(select(distinct(AiPanel.client_id)).where(AiPanel.status == "approved")).all()
+    clients = db.scalars(select(AiPanel.client_id).where(AiPanel.status == "approved").distinct()).all()
     made = 0
     for client_id in sorted(clients, key=str):
         for provider in providers:

@@ -15,7 +15,8 @@ docs/AI-PROBE-PROVIDERS.md).
 Лимиты, заданные выше предела, не действуют: проверка берет меньшее из заданного и предела.
 
 Лимиты и флаг `live` меняет только суперадмин (не admin и не клиент), каждое изменение пишется в журнал платформы
-(`ai_probe.limit`, `ai_probe.live`: имя лимита, система, прежнее и новое значение в копейках, ссылка B14.16).
+(`ai_probe.limit`, `ai_probe.live`: имя лимита, система, направление изменения `up`, `down` или `same`, ссылка
+B14.16; сумм нет, журнал видит и admin без раздела finance).
 
 Атомарность. `reserve_attempt` берет блокировку `pg_advisory_xact_lock` на всю проверку и запись строки расхода: две
 одновременные попытки не пройдут обе, если остатка хватает только на одну. Блокировка держится до COMMIT, поэтому
@@ -165,10 +166,14 @@ def set_limit(db: Session, actor, name: str, kop, system: str | None = None) -> 
         raise LimitError("over_owner_cap")
     key = PREFIX + (name if name != "system_month" else "system_month." + system)
     old = db.get(PlatformSetting, key)
+    before = _int(old.value) if old else 0
     _put(db, actor, key, str(kop))
+    # суммы в журнал не пишутся: его видит admin с разделом «Журнал действий» без раздела finance (docs/ADMIN.md);
+    # только имя лимита, система и направление изменения
     db.add(PlatformAuditLog(actor_user_id=actor.id, actor_role=actor.platform_role, action="ai_probe.limit",
-                            object_id=name, detail={"system": system, "old_kop": _int(old.value) if old else 0,
-                                                    "new_kop": kop, "decision": DECISION}))
+                            object_id=name, detail={"system": system, "direction": (
+                                "up" if kop > before else "down" if kop < before else "same"),
+                                "decision": DECISION}))
     db.flush()
     return {"name": name, "system": system, "kop": kop}
 
@@ -239,16 +244,23 @@ def month_usage(db: Session, run_mode: str, day: date) -> tuple[int, int]:
     return st.spent_kop(db, since=first, until=last, mode=run_mode), effective(db).total_month
 
 
-def claim_alert(db: Session, day: date) -> bool:
-    """Отметка «оповещение о 80% за месяц отправлено»: True один раз за месяц (INSERT ... ON CONFLICT DO NOTHING)."""
-    key = ALERT_PREFIX + day.strftime("%Y-%m")
+def alert_key(run_mode: str, day: date) -> str:
+    """Отметка своя у каждого режима: расходы fake и live считаются отдельно, оповещение о настоящих деньгах не должно
+    гаситься тестовым (приемка PR 675, О1)."""
+    return "%s%s.%s" % (ALERT_PREFIX, run_mode, day.strftime("%Y-%m"))
+
+
+def claim_alert(db: Session, run_mode: str, day: date) -> bool:
+    """Отметка «оповещение о 80% за месяц отправлено»: True один раз за месяц и режим (INSERT ... ON CONFLICT DO
+    NOTHING)."""
+    key = alert_key(run_mode, day)
     stmt = insert(PlatformSetting).values(key=key, value="sent", updated_by=None, updated_at=now()) \
         .on_conflict_do_nothing(index_elements=["key"]).returning(PlatformSetting.key)
     return db.execute(stmt).scalar() is not None
 
 
-def release_alert(db: Session, day: date) -> None:
-    row = db.get(PlatformSetting, ALERT_PREFIX + day.strftime("%Y-%m"))
+def release_alert(db: Session, run_mode: str, day: date) -> None:
+    row = db.get(PlatformSetting, alert_key(run_mode, day))
     if row is not None:
         db.delete(row)
 

@@ -14,6 +14,7 @@ from pydantic import BaseModel, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import repo_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, Publication, now
@@ -182,13 +183,47 @@ def _status(art: Article, site: Publication | None) -> str:
         return "published"
     if site.status in ("failed", "unknown"):
         return "failed"
-    # awaiting (PR в репозитории сайта ждет слияния, решение 131): еще не вышла; показ PR этапом 3
-    if site.status in ("publishing", "awaiting") or art.publish_after is not None:
+    if site.status == "awaiting":  # PR в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+        return "awaiting_merge"
+    if site.status == "publishing" or art.publish_after is not None:
         return "scheduled"
     return "approved"
 
 
-def _summary(art: Article, site: Publication | None, target: dict | None = None) -> dict:
+# Причины строки awaiting, по которым состояние PR известно точно. Остальные (pr_open_7d: после слияния публикатор
+# при needs_human оставляет прежнюю причину; restore_awaiting, awaiting_no_access, follow_failing: …) состояния PR
+# не говорят: merged null, «неизвестно».
+_PR_MERGED = frozenset({"merged_waiting_live", "merged_not_live_48h", "pr_files_foreign"})
+_PR_OPEN = frozenset({"awaiting_merge"})
+
+
+def _pr_merged(reason: str | None) -> bool | None:
+    if reason in _PR_MERGED:
+        return True
+    return False if reason in _PR_OPEN else None
+
+
+def _site_state(site: Publication | None, repo: str | None) -> dict | None:
+    """Что клиенту сказать о строке сайта канала «репозиторий сайта» (решение 131, SITE-REPO.md, раздел 5).
+
+    awaiting: PR открыт (`merged` false) или слит и ждем выкладку сайта (`merged` true); `pr_url` только пока у нас
+    есть доступ к тому же репозиторию, где открыт PR (после отключения или смены репозитория: null).
+    published_note: статья вышла не согласованной версией (`owner_edited`: правка владельца сайта в PR,
+    `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
+    if site is None:
+        return None
+    if site.status == "awaiting":
+        number = site.external_id if (site.external_id or "").isdigit() else None
+        # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет
+        same = bool(repo) and (site.target or "").startswith("repo:github:%s/" % repo.lower())
+        url = "https://github.com/%s/pull/%s" % (repo, number) if same and number else None
+        return {"kind": "awaiting", "merged": _pr_merged(site.last_reason), "pr_url": url}
+    if site.status == "published" and site.last_reason in ("owner_edited", "version_unchecked"):
+        return {"kind": "published_note", "note": site.last_reason}
+    return None
+
+
+def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -203,13 +238,14 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None)
         # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
         "publish_target": None if manual or status not in ("approved", "scheduled") else target,
+        "site_state": _site_state(site, repo),
     }
 
 
-def _detail(art: Article, site: Publication | None, target: dict | None = None) -> dict:
+def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
     status = _status(art, site)
     return {
-        **_summary(art, site, target),
+        **_summary(art, site, target, repo),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks_of(art.html),
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
@@ -219,6 +255,12 @@ def _detail(art: Article, site: Publication | None, target: dict | None = None) 
 
 def _site_pub(db: Session, article_id) -> Publication | None:
     return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
+
+
+def _repo_name(db: Session, client_id) -> str | None:
+    """Репозиторий сайта клиента для ссылки на PR: только пока доступ не отключен."""
+    row = repo_access.get(db, client_id)
+    return row.repo if row is not None and row.status != "revoked" else None
 
 
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
@@ -239,7 +281,8 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     ).all()
     # один раз на клиента, и только если есть утвержденная статья
     target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
-    return [_summary(a, p, target) for a, p in rows]
+    repo = _repo_name(db, cur.client.id) if any(p is not None and p.status == "awaiting" for _, p in rows) else None
+    return [_summary(a, p, target, repo) for a, p in rows]
 
 
 @router.get("/{article_id}")
@@ -247,7 +290,8 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))
+    pub = _site_pub(db, art.id)
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id))
 
 
 class Decision(BaseModel):
@@ -302,4 +346,5 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
-    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))
+    pub = _site_pub(db, art.id)
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id))

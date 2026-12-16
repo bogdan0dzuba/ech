@@ -315,7 +315,7 @@ export const scenarios = {
     await page.locator("#site-url").fill("closed.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось\. Сайт не отвечает или закрыт/).waitFor();
-    check((await page.getByRole("radio").count()) === 5, "движок не определен: вопрос про него остается");
+    check((await page.getByRole("radio").count()) === 6, "движок не определен: вопрос про него остается");
     await shot("18-connect-no-data");
     await page.getByRole("radio", { name: "WordPress" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
@@ -328,7 +328,7 @@ export const scenarios = {
     await page.locator("#site-url").fill("ratelimited.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/раз в полминуты/).waitFor();
-    check((await page.getByRole("radio").count()) === 5, "проверка недоступна: движок выбирается вручную");
+    check((await page.getByRole("radio").count()) === 6, "проверка недоступна: движок выбирается вручную");
     await page.locator("#site-url").fill("broken.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Проверка сайта сейчас недоступна/).waitFor();

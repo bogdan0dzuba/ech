@@ -382,7 +382,7 @@ def put_site(
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
     Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет."""
-    if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
+    if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
         url = normalize_site_url(body.url)

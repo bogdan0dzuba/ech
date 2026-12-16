@@ -253,7 +253,9 @@ class Workflow(unittest.TestCase):
         self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
 
     def test_old_dirs_removed_also_without_files(self):
-        self.assertIn("if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.upload.outcome == 'success') }}", self.code)
+        self.assertIn("if: ${{ !cancelled() && ((steps.pack.outcome == 'success' && steps.pack.outputs.files == '0') || steps.upload.outcome == 'success') }}", self.code)
+        # files == '0' без outcome пропущенного или упавшего pack истинно (пустое == '0'): очистка шла без ssh-алиаса и стирала каталог вершины
+        self.assertNotIn("(steps.pack.outputs.files == '0' ||", self.code)
         self.assertNotIn("success() &&", self.code)  # при коде 3 запуск красный, а очистка нужна (иначе каталоги копятся)
 
     def test_purge_input(self):

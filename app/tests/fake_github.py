@@ -1,0 +1,210 @@
+"""Поддельный GitHub REST для тестов канала «репозиторий сайта» (решение 131): httpx.MockTransport, состояние в памяти.
+
+Моделирует то, чем пользуется адаптер: репозиторий, ветки (файлы и коммиты сверх ветки по умолчанию), contents,
+compare, PR (создание, список по head, номер, коммиты, файлы), историю пути в ветке по умолчанию, коммиты и их PR.
+Настоящих репозиториев и имен клиентов здесь нет (решение 83).
+"""
+import base64
+import hashlib
+import itertools
+import json
+import re
+from urllib.parse import unquote
+
+import httpx
+
+from echo_api.publishing.github_repo import blob_sha
+
+REPO = "acme-web/site"
+TOKEN = "github_pat_" + "A1" * 20
+
+
+class FakeGitHub:
+    def __init__(self, repo=REPO, default="main"):
+        self.repo = repo
+        self.full_name = repo
+        self.default = default
+        self.archived = False
+        self._n = itertools.count(1)
+        main_sha = self._sha()
+        self.branches = {default: {"head": main_sha, "files": {}, "commits": []}}
+        self.history = {}  # путь -> коммиты ветки по умолчанию, новые первыми
+        self.commit_files = {}  # sha коммита -> {путь: blob}
+        self.commit_pulls = {}  # sha коммита -> [номера PR]
+        self.prs = {}  # номер -> PR
+        self.fail = []  # (метод, регулярное выражение пути, код): ответ без обращения к состоянию
+        self.fail_after = []  # то же, но запрос исполняется, а ответ заменяется (GitHub принял, ответ потерян)
+        self.calls = []
+        self.expiration = None
+
+    # ---------- служебное ----------
+    def _sha(self):
+        return hashlib.sha1(b"commit-%d" % next(self._n)).hexdigest()
+
+    def transport(self):
+        return httpx.MockTransport(self.handle)
+
+    def pr_payload(self, pr):
+        return {"number": pr["number"], "state": pr["state"], "merged_at": pr["merged_at"],
+                "head": {"ref": pr["head"], "repo": {"full_name": self.full_name}}, "base": {"ref": pr["base"]}}
+
+    def commit_payload(self, c):
+        return {"sha": c["sha"], "commit": {"message": c["message"]}}
+
+    def writes(self):
+        return [c for c in self.calls if c[0] in ("POST", "PUT", "PATCH", "DELETE")]
+
+    # ---------- действия владельца сайта ----------
+    def foreign_file(self, path, data: bytes, branch=None, message="правка владельца"):
+        self._commit(branch or self.default, path, data, message)
+
+    def commit(self, branch, path, data: bytes, message):
+        """Коммит в ветку (создается от ветки по умолчанию, если ее нет): соавтор с копией метки и т.п."""
+        if branch not in self.branches:
+            main = self.branches[self.default]
+            self.branches[branch] = {"head": main["head"], "files": dict(main["files"]), "commits": []}
+        return self._commit(branch, path, data, message)
+
+    def owner_edit(self, number, path, data: bytes):
+        """Владелец поправил файл в PR своим коммитом (без метки)."""
+        self._commit(self.prs[number]["head"], path, data, "правка владельца сайта")
+
+    def merge(self, number, at="2026-12-10T12:00:00Z"):
+        pr = self.prs[number]
+        br = self.branches[pr["head"]]
+        main = self.branches[self.default]
+        for c in pr["commits"]:
+            for path in c["files"]:
+                main["files"][path] = br["files"][path]
+                self.history.setdefault(path, []).insert(0, c)
+            self.commit_pulls.setdefault(c["sha"], []).append(number)
+        main["head"] = self._sha()
+        pr["state"], pr["merged_at"] = "closed", at
+
+    def close(self, number):
+        self.prs[number]["state"] = "closed"
+
+    def _commit(self, branch, path, data, message):
+        br = self.branches[branch]
+        br["files"][path] = data
+        sha = self._sha()
+        c = {"sha": sha, "message": message, "files": [path]}
+        self.commit_files[sha] = {path: blob_sha(data)}
+        if branch == self.default:
+            self.history.setdefault(path, []).insert(0, c)
+        else:
+            br["commits"].append(c)
+        br["head"] = sha
+        return c
+
+    # ---------- обработчик ----------
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        response = self._handle(request)
+        path = unquote(request.url.raw_path.decode().split("?")[0])
+        for m, rx, code in self.fail_after:
+            if m == request.method and re.search(rx, path):
+                return httpx.Response(code, json={"message": "lost"})
+        return response
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        method = request.method
+        path = request.url.raw_path.decode().split("?")[0]
+        self.calls.append((method, path))
+        for m, rx, code in self.fail:
+            if m == method and re.search(rx, unquote(path)):
+                return httpx.Response(code, json={"message": "fail"})
+        prefix = "/repos/" + self.repo
+        if not path.lower().startswith(prefix.lower()):
+            return httpx.Response(404, json={"message": "Not Found"})
+        rest = path[len(prefix):]
+        params = dict(request.url.params)
+        body = json.loads(request.content) if request.content else None
+        headers = {}
+        if self.expiration:
+            headers["github-authentication-token-expiration"] = self.expiration
+        if rest == "" and method == "GET":
+            return httpx.Response(200, json={"full_name": self.full_name, "default_branch": self.default,
+                                             "archived": self.archived}, headers=headers)
+        m = re.fullmatch(r"/git/ref/heads/(.+)", rest)
+        if m and method == "GET":
+            name = unquote(m.group(1))
+            if name not in self.branches:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"object": {"sha": self.branches[name]["head"]}})
+        if rest == "/git/refs" and method == "POST":
+            name = body["ref"][len("refs/heads/"):]
+            if name in self.branches:
+                return httpx.Response(422, json={"message": "Reference already exists"})
+            main = self.branches[self.default]
+            self.branches[name] = {"head": body["sha"], "files": dict(main["files"]), "commits": []}
+            return httpx.Response(201, json={"ref": body["ref"]})
+        m = re.fullmatch(r"/contents/(.*)", rest)
+        if m:
+            target = unquote(m.group(1))
+            if method == "GET":
+                br = self.branches.get(params.get("ref", self.default))
+                if br is None:
+                    return httpx.Response(404, json={})
+                if target in br["files"]:
+                    data = br["files"][target]
+                    return httpx.Response(200, json={"type": "file", "path": target, "sha": blob_sha(data),
+                                                     "encoding": "base64",
+                                                     "content": base64.b64encode(data).decode()})
+                listing = [{"type": "file", "path": p} for p in br["files"] if p.startswith(target.rstrip("/") + "/")]
+                if listing or target in ("", "src/content/blog"):
+                    return httpx.Response(200, json=listing)
+                return httpx.Response(404, json={})
+            if method == "PUT":
+                br = self.branches[body["branch"]]
+                if target in br["files"] and body.get("sha") != blob_sha(br["files"][target]):
+                    return httpx.Response(409, json={"message": "sha mismatch"})
+                data = base64.b64decode(body["content"])
+                self._commit(body["branch"], target, data, body["message"])
+                return httpx.Response(201, json={"content": {"sha": blob_sha(data)}})
+        m = re.fullmatch(r"/compare/(.+)\.\.\.(.+)", rest)
+        if m and method == "GET":
+            br = self.branches.get(unquote(m.group(2)))
+            if br is None:
+                return httpx.Response(404, json={})
+            commits = br["commits"]
+            files = sorted({p for c in commits for p in c["files"]})
+            return httpx.Response(200, json={"ahead_by": len(commits),
+                                             "commits": [self.commit_payload(c) for c in commits],
+                                             "files": [{"filename": p} for p in files]})
+        if rest == "/pulls" and method == "POST":
+            head = body["head"]
+            if any(p["head"] == head and p["state"] == "open" for p in self.prs.values()):
+                return httpx.Response(422, json={"message": "A pull request already exists"})
+            number = len(self.prs) + 1
+            self.prs[number] = {"number": number, "head": head, "base": body["base"], "state": "open",
+                                "merged_at": None, "title": body["title"], "body": body["body"],
+                                "commits": self.branches[head]["commits"]}  # тот же список: ветку могут удалить
+            return httpx.Response(201, json={"number": number})
+        if rest == "/pulls" and method == "GET":
+            out = list(self.prs.values())
+            if "head" in params:
+                ref = params["head"].split(":", 1)[1]
+                out = [p for p in out if p["head"] == ref]
+            return httpx.Response(200, json=[self.pr_payload(p) for p in out])
+        m = re.fullmatch(r"/pulls/(\d+)(/commits|/files)?", rest)
+        if m and method == "GET":
+            pr = self.prs.get(int(m.group(1)))
+            if pr is None:
+                return httpx.Response(404, json={})
+            commits = pr["commits"]
+            if m.group(2) == "/commits":
+                return httpx.Response(200, json=[self.commit_payload(c) for c in commits])
+            if m.group(2) == "/files":
+                files = sorted({p for c in commits for p in c["files"]})
+                return httpx.Response(200, json=[{"filename": p} for p in files])
+            return httpx.Response(200, json=self.pr_payload(pr))
+        if rest == "/commits" and method == "GET":
+            return httpx.Response(200, json=[self.commit_payload(c) for c in self.history.get(params.get("path"), [])])
+        m = re.fullmatch(r"/commits/([0-9a-f]{40})(/pulls)?", rest)
+        if m and method == "GET":
+            if m.group(2):
+                return httpx.Response(200, json=[self.pr_payload(self.prs[n])
+                                                 for n in self.commit_pulls.get(m.group(1), [])])
+            files = self.commit_files.get(m.group(1), {})
+            return httpx.Response(200, json={"files": [{"filename": p, "sha": s} for p, s in files.items()]})
+        return httpx.Response(404, json={"message": "Not Found (fake)"})

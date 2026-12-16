@@ -182,7 +182,8 @@ def _status(art: Article, site: Publication | None) -> str:
         return "published"
     if site.status in ("failed", "unknown"):
         return "failed"
-    if site.status == "publishing" or art.publish_after is not None:
+    # awaiting (PR в репозитории сайта ждет слияния, решение 131): еще не вышла; показ PR этапом 3
+    if site.status in ("publishing", "awaiting") or art.publish_after is not None:
         return "scheduled"
     return "approved"
 

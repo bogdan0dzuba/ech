@@ -532,10 +532,13 @@ class SiteIndex(Base):
     heartbeat_at: Mapped[datetime | None] = _ts(nullable=True)  # дочитывание идет: отметка после каждой пачки
     finished_at: Mapped[datetime | None] = _ts(nullable=True)  # конец последнего прохода дочитывания
     stop: Mapped[str | None] = mapped_column(String(16), nullable=True)  # почему проход остановился раньше конца
+    pass_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # чей проход идет: чужой проход не пишет
 
 
 class SiteIndexPage(Base):
-    """Ответ сайта по одному адресу индекса (Issue #624): вид ответа, title и h1 страницы, noindex. Без текста."""
+    """Ответ сайта по одному адресу индекса (Issue #624): вид ответа, title и h1 страницы, noindex, свои ссылки
+    страницы без запроса (links, ими пополняется список) и число своих ссылок, которых не видно (links_lost).
+    Без текста страниц."""
 
     __tablename__ = "site_index_page"
     __table_args__ = (
@@ -553,6 +556,8 @@ class SiteIndexPage(Base):
     title: Mapped[str | None] = mapped_column(String(300), nullable=True)
     h1: Mapped[str | None] = mapped_column(String(120), nullable=True)
     noindex: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    links: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    links_lost: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     fetched_at: Mapped[datetime] = _ts(default=now)
 
 
@@ -631,6 +636,8 @@ class StrategyTopicVeto(Base):
     reason: Mapped[str] = mapped_column(String(500), default="")
     rejected_at: Mapped[datetime] = _ts(default=now)
     rejected_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
 class StrategyTopicReview(Base):
     """Решение человека Echo AI по теме стратегии (Issue #624, решение 137 предв.): «новая» по теме, на которую правило
     ответило «нужна проверка», или «отказ» с причиной. По ключу темы, как отклонение клиента: переживает пересборку и

@@ -70,7 +70,12 @@ export const pagesText = (p: { status: string; checked: number; index: StrategyP
   if (p.status === "ok") return "";
   if (!p.index) return p.status === "partial" ? "список страниц сайта неполный" : "список страниц сайта не получен";
   const i = p.index;
-  return `список страниц сайта неполный: прочитано ${i.read} из ${i.total}` + (i.pending ? (i.running ? ", чтение идет" : ", остальное прочитает следующий запуск плана оптимизации") : "");
+  return (
+    `список страниц сайта неполный: прочитано ${i.read} из ${i.total}` +
+    (i.pending ? (i.running ? ", чтение идет" : ", остальное прочитает следующий запуск плана оптимизации") : "") +
+    (i.lost ? ", на прочитанных страницах видны не все ссылки" : "") +
+    (i.cut ? ", страниц больше, чем помещается в список" : "")
+  );
 };
 
 export const fmtNumber = (n: number): string => n.toLocaleString("ru-RU");

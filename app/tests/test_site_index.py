@@ -327,6 +327,215 @@ def test_review_rules(web, db, gw, monkeypatch, tools):
     assert c2["decision"] == "refuse" and "услуги больше нет" in c2["decision_reason"] and c2["rule_decision"] == "new"
 
 
+def test_human_new_does_not_override_rule_that_found_own_page():
+    """«Новая» ставилась поверх «нужна проверка»; следующая сборка нашла свою страницу (индекс дочитан) или правило
+    отказало: старое решение человека итог не меняет."""
+    for rule in ("update", "refuse", "new"):
+        card = {"decision": rule, "decision_reason": "правило"}
+        st._apply_review(card, {"decision": "new", "reason": "", "at": "2026-12-16T10:00:00Z"})
+        assert card["decision"] == rule and card["rule_decision"] == rule
+        assert card["review"]["applied"] is False and card["decision_reason"] == "правило"
+    card = {"decision": "check", "decision_reason": "правило"}
+    st._apply_review(card, {"decision": "new", "reason": "", "at": None})
+    assert card["decision"] == "new" and card["review"]["applied"] is True and card["rule_decision"] == "check"
+    card = {"decision": "update", "decision_reason": "правило"}
+    st._apply_review(card, {"decision": "refuse", "reason": "нет услуги", "at": None})
+    assert card["decision"] == "refuse" and card["review"]["applied"] is True
+
+
+# ---------------------------------------------------------------- своя страница вне карты сайта, замок, поддержка
+
+def test_own_pages_outside_sitemap_are_found_through_links(web, db, gw, monkeypatch, tools):
+    """Карта сайта прочитана целиком, но перечисляет только 10 разделов; лента блога идет цепочкой ссылок, страница
+    про дымоход на глубине 300, за пределом обхода. Ссылки прочитанных страниц пополняют список: страница найдена."""
+    pages = {ROBOTS: (200, "User-agent: *\nAllow: /\n", "text/plain")}
+    sec = ["https://shop.ru/s%d" % i for i in range(1, 11)]
+    pages[HOME] = (200, html(title="Магазин печей", links=["/s%d" % i for i in range(1, 11)] + ["/blog/1"], h1="Печи"))
+    pages[MAP] = (200, sitemap(HOME, *sec), "application/xml")
+    for u in sec:
+        pages[u] = (200, html(title="Раздел " + u[-2:], links=["/"]))
+    for i in range(1, 400):
+        pages["https://shop.ru/blog/%d" % i] = (200, html(title="Лента %d" % i, h1="Лента %d" % i,
+                                                          links=["/blog/%d" % (i + 1)]))
+    pages["https://shop.ru/blog/300"] = (200, html(title="Чистка дымохода печи", h1="Чистка дымохода",
+                                                    links=["/blog/301"]))
+    tools(Site(pages), entries=11)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    assert web.get("/api/site/plan").json()["plan"]["crawl"]["stop"] == "cap"
+    b = sign_boss(gw, monkeypatch)
+    import_topics(b, db, cid, t("чистка дымохода"), t("ремонт газового котла"))
+    body = build(web)
+    idx = body["strategy"]["result"]["pages"]["index"]
+    assert idx["complete"] is True and idx["sitemap"] == 11 and idx["total"] == 411 and idx["lost"] == 0
+    c = cards(body)
+    assert c["чистка дымохода"]["decision"] == "update"
+    assert c["чистка дымохода"]["nearest"]["url"] == "https://shop.ru/blog/300"
+    assert c["ремонт газового котла"]["decision"] == "new"
+
+
+def test_links_beyond_the_list_keep_index_incomplete(web, db, gw, monkeypatch, tools):
+    """Ссылок больше предела списка: индекс неполный, тема без совпадения остается «нужна проверка»."""
+    monkeypatch.setattr(site_index, "MAX_TARGETS", 150)
+    pages = {ROBOTS: (200, "User-agent: *\nAllow: /\n", "text/plain")}
+    pages[HOME] = (200, html(title="Магазин печей", links=["/blog/1"], h1="Печи"))
+    pages[MAP] = (200, sitemap(HOME), "application/xml")
+    for i in range(1, 300):
+        pages["https://shop.ru/blog/%d" % i] = (200, html(title="Лента %d" % i, links=["/blog/%d" % (i + 1)]))
+    tools(Site(pages), entries=1)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    b = sign_boss(gw, monkeypatch)
+    import_topics(b, db, cid, t("ремонт газового котла"))
+    body = build(web)
+    idx = body["strategy"]["result"]["pages"]["index"]
+    assert idx["complete"] is False and idx["cut"] is True and idx["total"] == 150
+    c = cards(body)["ремонт газового котла"]
+    assert c["decision"] == "check" and "больше предела списка" in c["decision_reason"]
+
+
+def test_batch_releases_domain_lock_before_plan_and_audit_give_up(web, db, gw, monkeypatch, tools):
+    """Медленный сайт (ответ 5 с): пачка отпускает замок домена раньше, чем обход плана и аудит перестают его ждать."""
+    site = big_site(n=200)
+    tl = tools(site)
+    monkeypatch.setattr(site_index_service, "PASS_BUDGET", 0.0)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    monkeypatch.setattr(site_index_service, "PASS_BUDGET", 600.0)
+    now = [0.0]
+
+    class Slow(site_index.Reader):
+        def read(self, url):
+            now[0] += 5.4
+            return super().read(url)
+
+    tl.reader = lambda host, scheme: Slow(site, scheme, host, sleep=lambda s: None)
+    holds, real = [], audit_service._domain_lock
+
+    class Lock:
+        def __init__(self, lk):
+            self.lk = lk
+
+        def acquire(self, timeout=-1):
+            ok = self.lk.acquire(timeout=timeout)
+            self.at = now[0]
+            return ok
+
+        def release(self):
+            holds.append(now[0] - self.at)
+            self.lk.release()
+
+    monkeypatch.setattr(audit_service, "_domain_lock", lambda h: Lock(real(h)))
+    assert site_index_service._slots.acquire(blocking=False)
+    site_index_service.run_pass(cid, "https://shop.ru", "shop.ru", "https", tl, clock=lambda: now[0])
+    assert len(holds) > 1 and max(holds) < audit_service.CRAWL_LOCK_WAIT
+    db.expire_all()
+    assert svc.page_index(db, cid, svc.site_of(db, cid))["complete"] is True  # проход дочитал все, пачками короче
+
+
+def test_pass_without_reading_does_not_make_strategy_stale(web, db, gw, monkeypatch, tools):
+    tl = tools(big_site(n=150))
+    monkeypatch.setattr(site_index_service, "PASS_BUDGET", 0.0)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    b = sign_boss(gw, monkeypatch)
+    import_topics(b, db, cid, t("ремонт газового котла"))
+    build(web)
+    assert web.get("/api/strategy").json()["stale"] == []
+    monkeypatch.setattr(site_index_service, "LOCK_WAIT", 0.01)
+    monkeypatch.setattr(site_index_service, "PASS_BUDGET", 600.0)
+    lk = audit_service._domain_lock("shop.ru")
+    lk.acquire()
+    try:
+        assert site_index_service._slots.acquire(blocking=False)
+        site_index_service.run_pass(cid, "https://shop.ru", "shop.ru", "https", tl)
+    finally:
+        lk.release()
+    db.expire_all()
+    state = db.get(SiteIndex, cid)
+    assert state.stop == "busy" and state.running is False and state.pass_id is None
+    assert web.get("/api/strategy").json()["stale"] == []
+
+
+def test_support_mode_does_not_see_google_numbers_in_strategy(web, db, gw, monkeypatch):
+    """Решение 110, п. 4: числа Search Console и GA4 видит только клиент, поддержка получает статус и причину."""
+    import json
+
+    from fastapi.testclient import TestClient
+    from test_site_health import SEARCH, rec
+
+    from echo_api import yandex_oauth as y
+    from echo_api.models import Connection
+    from echo_api.models import Site as SiteRow
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    pid = petr.get("/api/me").json()["client"]["id"]
+    db.add(SiteRow(client_id=pid, url="https://petr.example", engine="other", metrika_counter_id=1,
+                   webmaster_host_id="https:petr.example:443", gsc_site_url="sc-domain:petr.example"))
+    db.add(Connection(client_id=pid, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+    db.commit()
+    rec(db, pid, "search", SEARCH)
+    rec(db, pid, "google_search", {"impressions": 98765, "clicks": 40, "ctr": 4.44, "avg_position": 7.5})
+    assert petr.post("/api/strategy", headers=H).status_code == 201
+    own = [s for s in petr.get("/api/strategy").json()["strategy"]["result"]["state"] if s["key"] == "gsc"][0]
+    assert own["status"] == "ok" and "98765" in json.dumps(own)  # клиент свои числа видит
+    assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка"}, headers=H).status_code == 200
+    seen = web.get("/api/strategy")
+    assert seen.status_code == 200
+    gsc = [s for s in seen.json()["strategy"]["result"]["state"] if s["key"] == "gsc"][0]
+    assert gsc["status"] == "no_data" and gsc["reason"] == "support_hidden" and gsc["items"] == []
+    assert gsc["period"] is None and gsc["observed_at"] is None
+    assert "98765" not in json.dumps(seen.json())
+
+
+# ---------------------------------------------------------------- проход: метка, смена адреса, старые ответы
+
+def test_old_pass_does_not_touch_new_pass_and_site_change_frees_claim(web, db, gw, monkeypatch, tools):
+    tools(big_site(n=150))
+    monkeypatch.setattr(site_index_service, "PASS_BUDGET", 0.0)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    first = site_index_service.claim(db, cid, "https://shop.ru")
+    assert first is not None and site_index_service.claim(db, cid, "https://shop.ru") is None  # проход уже идет
+    db.execute(text("UPDATE site_index SET heartbeat_at = now() - interval '1 hour'"))
+    db.commit()
+    second = site_index_service.claim(db, cid, "https://shop.ru")  # первый оборван: отметка устарела
+    assert second is not None and second[1] != first[1]
+    # оборванный проход проснулся: ни писать, ни снимать отметку нового он не может
+    assert site_index_service.save(db, cid, "https://shop.ru", [("https://shop.ru/p1", {"kind": "gone"})],
+                                   first[1]) is None
+    site_index_service.finish(db, cid, "https://shop.ru", None, first[1], True)
+    db.expire_all()
+    state = db.get(SiteIndex, cid)
+    assert state.running is True and state.pass_id == second[1]
+    # адрес «не из списка» проход не пишет
+    assert site_index_service.save(db, cid, "https://shop.ru", [("https://shop.ru/zzz", {"kind": "gone"})],
+                                   second[1]) == []
+    assert db.get(SiteIndexPage, (cid, "https://shop.ru/zzz")) is None
+    # смена адреса сайта: проход старого адреса больше не держит индекс, новый занимается сразу
+    assert web.put("/api/site", json={"url": "other.ru", "engine": "wordpress"}, headers=H).status_code == 200
+    crawl = {"status": "ok", "sitemap_state": "complete", "sitemap_urls": ["https://other.ru/", "https://other.ru/a"],
+             "pages": [{"url": "https://other.ru/", "status": 200, "title": "Другой", "links_lost": 0}]}
+    assert site_index_service.record(db, cid, "https://other.ru", crawl) is True
+    assert site_index_service.claim(db, cid, "https://other.ru") is not None
+
+
+def test_old_answers_are_read_again(web, db, gw, tools):
+    tools(big_site(n=120))
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    urls = db.get(SiteIndex, cid).targets
+    assert site_index_service.pending(db, cid, urls) == []
+    db.execute(text("UPDATE site_index_page SET fetched_at = now() - interval '31 days' WHERE url = :u"),
+               {"u": "https://shop.ru/p110"})
+    db.commit()
+    assert site_index_service.pending(db, cid, urls) == ["https://shop.ru/p110"]
+
+
 # ---------------------------------------------------------------- чистые правила
 
 def _crawl(**over):
@@ -366,6 +575,47 @@ def test_summary_completeness(state, kinds, complete):
     rows = {u: {"kind": k} for u, k in zip(urls, kinds, strict=True) if k}
     assert site_index.summary({"urls": urls, "sitemap_count": 2, "sitemap_state": state, "cut": False},
                               rows)["complete"] is complete
+
+
+def test_summary_requires_sitemap_and_every_own_link():
+    urls = ["https://shop.ru/", "https://shop.ru/a"]
+    state = {"urls": urls, "sitemap_count": 2, "sitemap_state": "complete", "cut": False}
+    page = {"kind": "page", "links": ["https://shop.ru/a"], "lost": 0}
+    assert site_index.summary(state, {urls[0]: page, urls[1]: {"kind": "gone"}})["complete"] is True
+    # пустая карта сайта с состоянием complete: полноты по карте нет
+    assert site_index.summary({**state, "sitemap_count": 0}, {urls[0]: page, urls[1]: {"kind": "gone"}})[
+        "complete"] is False
+    # своей ссылки не видно (страница прочитана не вся или адрес глубже предела)
+    got = site_index.summary(state, {urls[0]: {**page, "lost": 2}, urls[1]: {"kind": "gone"}})
+    assert got["complete"] is False and got["lost"] == 2
+    # ссылка на адрес вне списка (список не пополнен): индекс неполный
+    got = site_index.summary(state, {urls[0]: {**page, "links": ["https://shop.ru/b"]}, urls[1]: {"kind": "gone"}})
+    assert got["complete"] is False and got["cut"] is True
+    why = st._index_why({**got, "cut": False, "lost": 2, "running": False}, {}, 2)
+    assert "2 своих ссылок не видно" in why
+
+
+def test_crawl_counts_lost_links_and_rows_keep_them():
+    crawl = {"status": "ok", "sitemap_state": "complete", "sitemap_urls": ["https://shop.ru/"], "pages": [
+        {"url": "https://shop.ru/", "status": 200, "title": "Главная", "links": ["https://shop.ru/a", "https://shop.ru/a?x=1"],
+         "links_lost": 3},
+        {"url": "https://shop.ru/a", "status": 200, "title": "А", "links": []}]}  # обход до правки: поля нет
+    rows = site_index.crawl_rows(crawl)
+    assert rows["https://shop.ru/"]["links"] == ["https://shop.ru/a"] and rows["https://shop.ru/"]["lost"] == 3
+    assert rows["https://shop.ru/a"]["lost"] == 1
+    deep = "/" + "/".join("d%d" % i for i in range(9))
+    r, _ = _reader({"https://shop.ru/x": (200, html(title="Икс", links=["/y", "/y?sort=1", deep, "https://other.ru/z"]))})
+    r.open()
+    got = r.read("https://shop.ru/x")
+    assert got["links"] == ["https://shop.ru/y"] and got["lost"] == 1  # глубже предела пути: не проверить
+
+
+def test_reader_stops_on_series_of_401():
+    r, _ = _reader({"https://shop.ru/%d" % i: (401, "auth") for i in range(5)})
+    assert r.open()
+    for i in range(5):
+        assert r.read("https://shop.ru/%d" % i)["kind"] == "unreadable"
+    assert r.stop == "errors"
 
 
 def _reader(pages, robots="User-agent: *\nDisallow: /closed\n"):

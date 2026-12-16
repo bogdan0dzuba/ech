@@ -1489,6 +1489,10 @@ export interface StrategyPageIndex {
   pending: number;
   sitemap_state: string | null;
   running: boolean;
+  /** Своих ссылок на прочитанных страницах не видно (страница прочитана не вся или адрес глубже предела). */
+  lost?: number;
+  /** Адресов больше предела списка. */
+  cut?: boolean;
 }
 export interface StrategyStateItem {
   key: string;

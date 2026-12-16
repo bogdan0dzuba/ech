@@ -109,9 +109,11 @@ def page_index(db: Session, client_id, site: Site) -> dict | None:
     state = db.get(SiteIndex, client_id)
     if state is None or state.site_url != site.url or state.site_id != site.id:
         return None
-    rows = {r.url: {"kind": r.kind, "final_url": r.final_url, "title": r.title, "h1": r.h1, "noindex": r.noindex}
+    rows = {r.url: {"kind": r.kind, "final_url": r.final_url, "title": r.title, "h1": r.h1, "noindex": r.noindex,
+                    "links": r.links, "lost": r.links_lost}
             for r in db.execute(select(SiteIndexPage.url, SiteIndexPage.kind, SiteIndexPage.final_url,
-                                       SiteIndexPage.title, SiteIndexPage.h1, SiteIndexPage.noindex)
+                                       SiteIndexPage.title, SiteIndexPage.h1, SiteIndexPage.noindex,
+                                       SiteIndexPage.links, SiteIndexPage.links_lost)
                                 .where(SiteIndexPage.client_id == client_id)).all()}
     out = site_index.summary({"urls": state.targets, "sitemap_count": state.sitemap_count,
                               "sitemap_state": state.sitemap_state, "cut": state.targets_cut}, rows)
@@ -334,7 +336,19 @@ def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
     return {"state": "waiting", "handed_at": None}
 
 
-def view(db: Session, client_id) -> dict:
+_GOOGLE_HEALTH_KEYS = {key: health_key for key, health_key, _title in st.GOOGLE_SOURCES}
+
+
+def _hide_google(source):
+    """Режим «поддержка» (решение 110, п. 4): у строк Google в «Текущем состоянии» те же правила, что в «Здоровье
+    сайта»: статус и причина, без чисел, периода и даты."""
+    if not isinstance(source, dict) or source.get("key") not in _GOOGLE_HEALTH_KEYS:
+        return source
+    hidden = site_health.hide_google_numbers({**source, "key": _GOOGLE_HEALTH_KEYS[source["key"]]})
+    return {**hidden, "key": source["key"]}
+
+
+def view(db: Session, client_id, hide_google: bool = False) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
            "stale": [], "builds_left": 0}
@@ -356,6 +370,8 @@ def view(db: Session, client_id) -> dict:
         for card in result.get("topics") or []:
             v = vetoes.get(card.get("key"))
             card["vetoed_now"] = None if v is None else {"reason": v["reason"], "at": v["rejected_at"]}
+        if hide_google:
+            result["state"] = [_hide_google(s) for s in result.get("state") or []]
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
                            "result": result, "plan_sha": row.plan_sha, "approved_at": _iso(row.approved_at),
                            "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}

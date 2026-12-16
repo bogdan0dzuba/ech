@@ -1030,7 +1030,8 @@ function pageIndex(raw: unknown): StrategyPageIndex | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   return { complete: o.complete === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
-    pending: count(o.pending), sitemap_state: strOrNull(o.sitemap_state), running: o.running === true };
+    pending: count(o.pending), sitemap_state: strOrNull(o.sitemap_state), running: o.running === true,
+    lost: count(o.lost), cut: o.cut === true };
 }
 
 export function normalizeStrategy(raw: unknown): StrategyState {

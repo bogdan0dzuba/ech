@@ -2,14 +2,16 @@
 
 Только расширяющая: три новые таблицы, существующие не меняются.
 - site_index: состояние индекса страниц сайта клиента (адреса карты сайта целиком и страницы обхода, ход дочитывания);
-- site_index_page: ответ сайта по каждому адресу индекса (вид ответа, title, h1, noindex), без текста страниц;
+- site_index_page: ответ сайта по каждому адресу индекса (вид ответа, title, h1, noindex, свои ссылки страницы),
+  без текста страниц;
 - strategy_topic_review: решение человека Echo AI по теме стратегии («новая» вместо «нужна проверка» или «отказ»).
-Номер 0049 предварительный: перед слиянием `down_revision` ставится на голову main (docs/COORDINATION.md, раздел 6).
+Номер 0050 предварительный (0050 заявлена и PR #645: кто вливается вторым, берет следующий номер); перед слиянием
+`down_revision` сверяется с головой main (docs/COORDINATION.md, раздел 6).
 Откат: таблицы удаляются; индекс страниц заново наполнит следующий запуск плана оптимизации, решения по темам придется
 принять заново (стратегия вернется к «нужна проверка»).
 
-Revision ID: 0049
-Revises: 0048
+Revision ID: 0050
+Revises: 0049
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -18,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0049'
-down_revision: Union[str, Sequence[str], None] = '0048'
+revision: str = '0050'
+down_revision: Union[str, Sequence[str], None] = '0049'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -38,6 +40,7 @@ def upgrade() -> None:
     sa.Column('heartbeat_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('finished_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('stop', sa.String(length=16), nullable=True),
+    sa.Column('pass_id', sa.String(length=32), nullable=True),
     sa.CheckConstraint("sitemap_state IN ('complete', 'partial', 'none')", name='ck_site_index_sitemap'),
     sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['site_id', 'client_id'], ['site.id', 'site.client_id'], name='fk_site_index_site',
@@ -54,6 +57,8 @@ def upgrade() -> None:
     sa.Column('title', sa.String(length=300), nullable=True),
     sa.Column('h1', sa.String(length=120), nullable=True),
     sa.Column('noindex', sa.Boolean(), server_default='false', nullable=False),
+    sa.Column('links', sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql'), nullable=True),
+    sa.Column('links_lost', sa.SmallInteger(), server_default='0', nullable=False),
     sa.Column('fetched_at', sa.DateTime(timezone=True), nullable=False),
     sa.CheckConstraint("kind IN ('page', 'gone', 'file', 'offsite', 'robots', 'unreadable')",
                        name='ck_site_index_page_kind'),

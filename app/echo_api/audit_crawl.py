@@ -608,12 +608,12 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             link_base = urllib.parse.urljoin(response.url, link_base) if link_base else response.url
         except ValueError:
             link_base = response.url
-        if page.pop("links_cut") or response.truncated:
-            if response.status < 400:
-                dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
-        targets = []
+        partial = bool(page.pop("links_cut") or response.truncated)
+        if partial and response.status < 400:
+            dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
+        targets, cut = [], set()
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
-            seen_targets, cut = set(), set()
+            seen_targets = set()
             for href in links:
                 n = normalize(link_base, href, hosts, home_host, cut=cut)
                 if n and n not in seen_targets:
@@ -622,6 +622,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
+            # своих ссылок не видно (индекс страниц, Issue #624): глубже предела пути и часть страницы или ссылок за
+            # пределом чтения; ссылки с запросом это варианты страниц, индекс их не берет
+            page["links_lost"] = (sum(1 for c in cut if "?" not in c) + (1 if partial and response.status < 400 else 0)
+                                  + max(0, len(targets) - MAX_DETAIL_LINKS))
             page["redirects"] = len(response.chain)
             if response.url != url:
                 page["requested"] = url

@@ -270,6 +270,9 @@ def _index_why(index: dict | None, crawl: dict, checked: int) -> str:
         parts.append("карты сайта нет, поэтому полнота по ней не проверяется")
     elif index["sitemap_state"] != "complete" or not index["sitemap"]:
         parts.append("карта сайта прочитана не вся")
+    if index.get("lost"):
+        parts.append("на прочитанных страницах %d своих ссылок не видно (страница прочитана не вся или адрес глубже "
+                     "предела)" % index["lost"])
     if index["cut"]:
         parts.append("адресов больше предела списка")
     return "список страниц сайта неполный (%s)" % ", ".join(parts)
@@ -483,7 +486,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             "state": _state(health, google or {}), "site_actions": _site_actions(plan_row),
             "pages": {"status": page_status, "checked": pages_checked, "index": None if not page_index else {
                 k: page_index.get(k) for k in ("complete", "total", "sitemap", "sitemap_state", "cut", "read",
-                                               "unreadable", "pending", "running", "finished_at")}},
+                                               "unreadable", "lost", "pending", "running", "finished_at")}},
             "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,

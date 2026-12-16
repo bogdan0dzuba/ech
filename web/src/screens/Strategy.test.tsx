@@ -225,6 +225,9 @@ describe("список страниц и решения Echo AI (Issue #624)", (
     expect(pagesText({ status: "partial", checked: 100, index: { complete: false, total: 431, read: 100, unreadable: 0, pending: 331, sitemap_state: "complete", running: false } })).toMatch(
       /прочитано 100 из 431, остальное прочитает следующий запуск плана/,
     );
+    expect(pagesText({ status: "partial", checked: 100, index: { complete: false, total: 1300, read: 1300, unreadable: 0, pending: 0, sitemap_state: "complete", running: false, lost: 2, cut: true } })).toBe(
+      "список страниц сайта неполный: прочитано 1300 из 1300, на прочитанных страницах видны не все ссылки, страниц больше, чем помещается в список",
+    );
     expect(pagesText({ status: "none", checked: 0, index: null })).toBe("список страниц сайта не получен");
     expect(staleText(["reviews_changed", "index_changed"])).toBe("Echo AI принял решение по теме, дочитан список страниц сайта");
     expect(noDataText("google_not_connected")).toBe("Google не подключен");

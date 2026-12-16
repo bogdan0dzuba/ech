@@ -16,14 +16,16 @@
 - Удаленный или переименованный файл (Issue #619, аудит A12-01). Импорт всего каталога клиента (`import_tree` с путем
   `content/<клиент>`, его же зовет `import_release`) сверяет статьи клиента в базе (`source = import`) с файлами снимка:
   статья, slug которой нет ни в одном файле статьи клиента, снимается так же, как `status: draft` (`withdraw_article`,
-  итог `withdrawn file_removed`, событие `article_withdrawn` с причиной `file_removed_from_main`); с начатой публикацией
-  отказ `refused file_removed_article_<статус>` (код выхода 3, решает человек). Переименование (новый slug) поэтому дает
+  итог `withdrawn file_removed`, событие `article_withdrawn` с причиной `file_removed_from_main`); с начатой и не
+  завершенной публикацией отказ `refused file_removed_article_<статус>` (код выхода 3, решает человек); вышедшая
+  остается вышедшей (`skipped file_removed_article_published`, без отказа). Переименование (новый slug) поэтому дает
   новую статью на согласование, а прежняя снимается: второй публикации нет. Уже снятая статья без согласования отчет не
   засоряет. Сверка только при импорте всего каталога клиента: месяц или один файл не полный снимок. Если slug хотя бы
   одного файла клиента не прочитан (файл и так ошибка), сверка пропускается целиком (`skipped file_removed_check`):
-  статью нечитаемого файла снимать нельзя. Каталог клиента, которого в снимке нет совсем, не сверяется (клиента нет в
-  этом источнике: публичные клиенты приходят релизом, внешние из ech-content). Тему снимать статусом draft, а не
-  удалением файла (docs/CONTENT-QUALITY.md, раздел 6).
+  статью нечитаемого файла снимать нельзя. Клиент без каталога в снимке (удалили последний файл: пустых каталогов в
+  снимке нет) сверяется с пустым набором, если `import_release` знает источник снимка (`source`, у CLI переменная
+  ECHO_IMPORT_SOURCE от echo-ctl): `release` проверяет только публичных клиентов, `ext` только остальных (решение 83).
+  Тему снимать статусом draft, а не удалением файла (docs/CONTENT-QUALITY.md, раздел 6).
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
@@ -319,12 +321,34 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
                     db.rollback()
                 else:
                     db.commit()
-            if result.status == "skipped":  # уже снята и не согласована: каждый импорт не повторяет строку
+            if result.status == "skipped" and result.reason == REMOVED:  # уже снята: каждый импорт строку не повторяет
                 continue
             reports.append(FileReport(NO_FILE, result.status, result.reason, slug))
         except Exception as e:  # как у файлов: один сбой не останавливает остальные, в отчет только тип
             reports.append(FileReport(NO_FILE, "error", type(e).__name__, slug))
     return reports
+
+
+def _without_dir(sessions, present_dirs: set[str], source: str, *, dry_run: bool,
+                 now: datetime) -> dict[str, list[FileReport]]:
+    """Клиенты источника `source` со статьями из импорта, каталога которых нет в полном снимке: все их статьи без
+    файла (Issue #619). Остановленный клиент (`service_hold`) не сверяется, как и в `import_tree`."""
+    with sessions() as db:
+        rows = db.execute(select(Client.id, Client.slug).where(
+            select(Article.id).where(Article.client_id == Client.id, Article.source == "import").exists())).all()
+    out: dict[str, list[FileReport]] = {}
+    for client_id, slug in sorted(rows, key=lambda r: r[1]):
+        if slug in present_dirs or source_of(slug) != source:
+            continue
+        with sessions() as db:
+            held = service_hold.service_hold(db, client_id) is not None
+        if held:
+            out[slug] = [FileReport(NO_FILE, "skipped", HOLD_REASON)]
+            continue
+        reports = _withdraw_removed(sessions, client_id, slug, set(), dry_run=dry_run, now=now)
+        if reports:
+            out[slug] = reports
+    return out
 
 
 BRIEF_SHA_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -427,18 +451,38 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     return reports
 
 
-def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False,
+SOURCES = ("release", "ext")  # откуда снимок: релиз кода (публичные клиенты) или ech-content (остальные), решение 83
+
+
+def source_of(client_slug: str) -> str:
+    """Источник статей клиента: публичный клиент приходит релизом кода, остальные из ech-content (решение 83)."""
+    from echo_api.brief import PUBLIC_REPO_CLIENTS
+
+    return "release" if client_slug in PUBLIC_REPO_CLIENTS else "ext"
+
+
+def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False, source: str | None = None,
                    now: datetime | None = None) -> dict[str, list[FileReport]]:
     """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный
     из коммита main, и вызов только для текущего релиза сервера, см. echo-ctl content-import). Каталог клиента, которого
-    нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо."""
+    нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо.
+
+    `source` (`release` или `ext`, его знает echo-ctl): снимок полный для всех клиентов этого источника, поэтому клиент
+    источника со статьями из импорта, каталога которого в снимке нет (удалили последний файл: пустых каталогов в снимке
+    не бывает), сверяется с пустым набором файлов: его статьи снимаются, как при удалении файла (Issue #619). Без
+    `source` (прежний вызов) такие клиенты не сверяются."""
+    if source is not None and source not in SOURCES:
+        raise ContentError("источник снимка: release или ext")
     content_dir = Path(os.path.abspath(content_dir))
     if content_dir.name != "content" or content_dir.is_symlink() or not content_dir.is_dir():
         raise ContentError("нужен каталог content/ релиза")
     with sessions() as db:
         known = set(db.scalars(select(Client.slug)))
     result: dict[str, list[FileReport]] = {}
-    for d in sorted(p for p in content_dir.iterdir() if p.is_dir() and not p.is_symlink()):
+    dirs = sorted(p for p in content_dir.iterdir() if p.is_dir() and not p.is_symlink())
+    if source is not None:
+        result.update(_without_dir(sessions, {d.name for d in dirs}, source, dry_run=dry_run, now=now or datetime.now(UTC)))
+    for d in dirs:
         if d.name not in known:
             result[d.name] = [FileReport(d.name, "skipped", "client_missing")]
             continue

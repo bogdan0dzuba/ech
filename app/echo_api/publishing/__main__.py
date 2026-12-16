@@ -194,12 +194,18 @@ def import_release_cmd(argv) -> int:
     ap.add_argument("content", type=Path, help="каталог content/ релиза")
     ap.add_argument("--merge-sha", required=True, help="коммит main, из которого собран релиз (40 hex)")
     ap.add_argument("--dry-run", action="store_true")
+    # источник снимка (Issue #619): echo-ctl передает его переменной окружения, а не ключом, чтобы новый echo-ctl
+    # (применяется при слиянии) не ломал импорт прежним релизом, который ключа не знает; пусто: клиенты без каталога
+    # не сверяются (прежнее поведение)
+    ap.add_argument("--source", choices=("release", "ext"), default=os.environ.get("ECHO_IMPORT_SOURCE") or None,
+                    help="откуда снимок: release (релиз кода) или ext (ech-content); по умолчанию ECHO_IMPORT_SOURCE")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
     try:
-        reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run)
+        reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run,
+                                 source=args.source)
     except (ContentError, ImportFileError) as e:
         print("import-release: %s" % e, file=sys.stderr)
         return 1

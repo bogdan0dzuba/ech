@@ -171,7 +171,8 @@ def _status(art: Article, site: Publication | None) -> str:
 
     draft в базе не бывает (статья появляется уже на согласовании). unknown (результат публикации не подтвержден)
     показываем как failed: клиенту нужно внимание команды, а не обещание «вышло». Снятая статья (`withdrawn_at`:
-    в main у нее `status: draft`) показывается как withdrawn: решить по ней нельзя, пока ее не вернет новый импорт."""
+    в main у нее `status: draft` или ее файла больше нет, Issue #619) показывается как withdrawn: решить по ней нельзя,
+    пока ее не вернет новый импорт."""
     if art.withdrawn_at is not None:
         return "withdrawn"
     if art.status != "approved":

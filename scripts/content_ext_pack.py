@@ -13,7 +13,8 @@ PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клие�
 Архив детерминированный: порядок имен, время, владелец и права фиксированы, gzip без времени.
 
 Запуск: python3 -I scripts/content_ext_pack.py КОРЕНЬ_ECH_CONTENT АРХИВ.tgz ВРЕМЯ_КОММИТА
-Код 0: архив записан (или файлов нет: архив не пишется, печатается «файлов: 0»); 1: превышен предел; 2: неверный вызов;
+Код 0: архив записан (и без файлов: тогда в нем только пустой каталог content/, а импорт снимает статьи внешних клиентов,
+у которых файлов не осталось, Issue #619; печатается «файлов: 0»); 1: превышен предел; 2: неверный вызов;
 3: неожиданная ошибка (печатается только ее тип, без пути и трассировки).
 """
 from __future__ import annotations
@@ -68,7 +69,7 @@ def entries(files: list[str]) -> list[str]:
 
 
 def build(root: Path, files: list[str], mtime: int) -> bytes:
-    dirs = sorted({"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)})
+    dirs = sorted({"content"} | {"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)})
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in sorted(dirs + files):
@@ -101,8 +102,8 @@ def main(argv: list[str]) -> int:
               f"(не больше 1 МБ каждый), байт {total} (не больше {MAX_TOTAL})", file=sys.stderr)
         return 1
     print(f"файлов: {len(files)}, байт: {sum(sizes)}, пропущено .md не по шаблону: {skipped}")
-    if files:
-        out.write_bytes(build(root, files, mtime))
+    # и без файлов: пустой снимок тоже полный, по нему импорт снимает статьи клиентов, у которых файлов не осталось (#619)
+    out.write_bytes(build(root, files, mtime))
     return 0
 
 

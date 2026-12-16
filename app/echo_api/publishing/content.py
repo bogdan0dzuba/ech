@@ -183,6 +183,9 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
     if art is None:
         return ImportResult("skipped", None, reason)
     site = _pub(db, art.id, "site")
+    if reason == "file_removed" and site is not None and site.status == "published":
+        # вышла и сверена: снимать нечего, человеку решать тоже нечего (отказ делал бы красным каждый импорт, #619)
+        return ImportResult("skipped", art.id, "file_removed_article_published")
     if _started(site):
         return ImportResult("refused", art.id, "%s_article_%s" % (reason, site.status))
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))

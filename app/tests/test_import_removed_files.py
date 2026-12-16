@@ -4,6 +4,7 @@
 
 Тесты на настоящем PostgreSQL; файлы синтетические (клиент kuhni), площадка поддельная (test_publisher).
 """
+import shutil
 import uuid
 from datetime import timedelta
 
@@ -124,15 +125,103 @@ def test_removed_file_with_started_publication_is_refused_and_untouched(db, cid,
     assert "итого: refused 1, unchanged 1, file_removed 1" in out
 
 
-def test_published_article_whose_file_was_removed_is_refused(db, cid, tmp_path):
+def test_published_article_whose_file_was_removed_is_reported_but_not_refused(db, cid, tmp_path, capsys):
+    """Вышла и сверена: снимать нечего и человеку решать нечего, поэтому не отказ (код 0), а строка skipped; иначе
+    каждый следующий импорт был бы красным (приемка PR 686, Ж1)."""
     p = write(tmp_path, date="2026-12-01")
+    write(tmp_path, name="02-drugaya-tema.md", date="2026-12-01", title="Другая тема про кухни: расчет и таблица")
     run_import(tmp_path)
     approve(db, cid, art(db).id)
     assert publish(db).calls == 1
     p.unlink()
-    got = run_import(tmp_path)
-    assert statuses(got) == [("-", "refused", "file_removed_article_published", "kak-vybrat")]
+    assert ("-", "skipped", "file_removed_article_published", "kak-vybrat") in statuses(run_import(tmp_path))
     assert art(db).withdrawn_at is None
+    for _ in range(2):
+        assert cli.main(["import-release", str(tmp_path / "content"), "--merge-sha", MERGE]) == 0
+    out = capsys.readouterr().out
+    assert "skipped\tkuhni\t-\tkak-vybrat\tfile_removed_article_published" in out
+    assert "итого: skipped 1, unchanged 1\n" in out  # счетчик file_removed только у снятых и отказов
+
+
+# ---------- клиент, у которого в снимке не осталось каталога (приемка PR 686, С1) ----------
+
+def release(tmp_path, **kw):
+    (tmp_path / "content").mkdir(exist_ok=True)
+    kw.setdefault("source", "ext")
+    return import_release(session_factory(), tmp_path / "content", merge_sha=MERGE, now=NOW, **kw)
+
+
+def test_last_file_removed_whole_client_dir_gone_is_withdrawn(db, cid, tmp_path):
+    """В снимке сервера нет пустых каталогов: удалили последний файл клиента, исчез и его каталог."""
+    write(tmp_path, date="2026-12-01")
+    write(tmp_path, name="02-drugaya-tema.md", date="2026-12-01", title="Другая тема про кухни: расчет и таблица")
+    release(tmp_path)
+    approve(db, cid, art(db).id)
+    approve(db, cid, art(db, "drugaya-tema").id)
+    shutil.rmtree(kuhni(tmp_path))
+    got = release(tmp_path)
+    assert statuses(got["kuhni"]) == [("-", "withdrawn", "file_removed", "drugaya-tema"),
+                                      ("-", "withdrawn", "file_removed", "kak-vybrat")]
+    assert publish(db).calls == 0
+    assert statuses(release(tmp_path).get("kuhni", [])) == []  # повтор строки не повторяет
+
+
+def test_empty_snapshot_of_source_withdraws_and_cli_reads_source_from_env(db, cid, tmp_path, capsys, monkeypatch):
+    write(tmp_path, date="2026-12-01")
+    release(tmp_path)
+    approve(db, cid, art(db).id)
+    shutil.rmtree(tmp_path / "content")
+    (tmp_path / "content").mkdir()  # архив без статей: только пустой content/
+    d = str(tmp_path / "content")
+    # без источника (прежний вызов, прежний echo-ctl): клиент без каталога не сверяется
+    assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 0
+    assert "итого: нет файлов" in capsys.readouterr().out
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "ext")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    out = capsys.readouterr().out
+    assert "withdrawn\tkuhni\t-\tkak-vybrat\tfile_removed" in out and "итого: withdrawn 1, file_removed 1" in out
+    assert art(db).withdrawn_at is not None and publish(db).calls == 0
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "nonsense")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 1
+
+
+def test_other_source_and_client_without_import_articles_are_not_checked(db, cid, tmp_path):
+    from echo_api.brief import PUBLIC_REPO_CLIENTS
+
+    pub_slug = sorted(PUBLIC_REPO_CLIENTS)[0]
+    public = make_client(db, slug=pub_slug, site="https://p.example")
+    db.add(Article(id=uuid.uuid4(), client_id=public, slug="publichnaya", title="t", html="<p>x</p>",
+                   html_sha256="0" * 64, content_sha256="1" * 64, status="approved", approved_sha256="1" * 64,
+                   source="import", merge_sha=MERGE, created_at=NOW, updated_at=NOW))
+    make_client(db, slug="pustoy", site="https://pustoy.example")  # статей нет: сверять нечего
+    db.commit()
+    write(tmp_path, date="2026-12-01")
+    release(tmp_path)
+    shutil.rmtree(kuhni(tmp_path))
+    got = release(tmp_path, source="ext")
+    assert set(got) == {"kuhni"}  # публичный клиент не из ech-content
+    assert db.scalar(select(Article.withdrawn_at).where(Article.slug == "publichnaya")) is None
+    got = release(tmp_path, source="release")
+    assert statuses(got[pub_slug]) == [("-", "withdrawn", "file_removed", "publichnaya")]
+    assert "kuhni" not in got  # внешний клиент не из релиза
+
+
+def test_held_client_without_dir_is_not_checked(db, cid, tmp_path, monkeypatch):
+    from echo_api import service_hold
+
+    write(tmp_path, date="2026-12-01")
+    release(tmp_path)
+    approve(db, cid, art(db).id)
+    shutil.rmtree(kuhni(tmp_path))
+    monkeypatch.setattr(service_hold, "service_hold", lambda _db, _cid: "closed")
+    got = release(tmp_path)
+    assert [(r.status, r.reason) for r in got["kuhni"]] == [("skipped", "service_hold")]
+    assert art(db).withdrawn_at is None
+
+
+def test_bad_source_is_refused(db, tmp_path):
+    with pytest.raises(c.ContentError, match="источник"):
+        release(tmp_path, source="ech")
 
 
 def test_month_dir_or_single_file_does_not_withdraw(db, cid, tmp_path):

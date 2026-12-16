@@ -188,14 +188,15 @@ jobs:
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then
             echo "files=0" >> "$GITHUB_OUTPUT"
-            echo "### В коммите ech-content $TIP нет статей внешних клиентов: импортировать нечего" >> "$GITHUB_STEP_SUMMARY"
+            # пустой снимок тоже доставляется и импортируется: у клиентов ech-content, файлов которых не осталось, импорт снимает статьи (Issue #619)
+            echo "### В коммите ech-content $TIP нет статей внешних клиентов: импорт снимет статьи клиентов, у которых файлов не осталось" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "files=1" >> "$GITHUB_OUTPUT"
           fi
           rm -rf "$RUNNER_TEMP/ext"
       - name: Загрузить на сервер (новый каталог, готовый каталог не меняется)
         id: upload
-        if: ${{ steps.pack.outputs.files == '1' }}
+        if: ${{ steps.pack.outcome == 'success' }}
         env:
           TIP: ${{ steps.tip.outputs.sha }}
         run: |
@@ -213,7 +214,7 @@ jobs:
           fi
       - name: Импорт (только если коммит все еще вершина main ech-content)
         id: import
-        if: ${{ steps.pack.outputs.files == '1' }}
+        if: ${{ steps.upload.outcome == 'success' }}
         env:
           TIP: ${{ steps.tip.outputs.sha }}
           CT: ${{ steps.pack.outputs.ct }}
@@ -236,18 +237,18 @@ jobs:
             0) echo "done=1" >> "$GITHUB_OUTPUT" ;;
             3) echo "done=1" >> "$GITHUB_OUTPUT"
                if [ "$SEEN3" = 1 ]; then echo "::notice::код 3 этого коммита уже был показан: статья в публикации, нужен человек"; exit 0; fi
-               echo "::error::Статья уже в публикации, новая версия не принята (код 3): нужен человек. Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
+               echo "::error::Код 3, нужен человек: статья уже в публикации, и новая версия не принята, или файл статьи, публикация которой начата и не завершена, удален из main (file_removed в итоге, Issue #619). Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
             *) echo "::error::Импорт не прошел (код $rc); подробности только в журнале сервера (/var/log/echo/ctl.log). Следующий запуск повторит"; exit 1 ;;
           esac
       - name: Оставить только каталог вершины (текст удаленного клиента не хранится в старых каталогах)
-        # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
+        # после загрузки (и пустого снимка без внешних статей: его тоже импортируем, Issue #619), кроме каталога вершины
         # !cancelled(), а не success(): при коде 3 и 1 запуск красный, а каталоги все равно чистятся (оба кода держатся, пока файл не исправлен);
         # нужен только каталог вершины: импорт читает только его, коммит старше отметки отвергается
-        # files == '0' проверяется только вместе с outcome шага pack: у пропущенного или упавшего шага output пуст, а пустое == '0' в выражениях Actions истинно
+        # только по outcome шага upload: у пропущенного или упавшего шага outputs пусты, а пустое == '0' в выражениях Actions истинно
         # (без ключа CONTENT_REPO_KEY очистка шла без ssh-алиаса echo и краснела каждый час; при «без изменений» KEEP=none стирал каталог уже импортированной вершины)
-        if: ${{ !cancelled() && ((steps.pack.outcome == 'success' && steps.pack.outputs.files == '0') || steps.upload.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
         env:
-          KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
+          KEEP: ${{ steps.upload.outcome == 'success' && steps.tip.outputs.sha || 'none' }}
         run: |
           ssh $SSH_OPTS echo "bash -s $KEEP" <<'REMOTE'
           set -e

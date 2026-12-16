@@ -18,7 +18,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   revision_requested: { label: "Отправлена на правки", tone: "accent" },
   rejected: { label: "Отклонена" },
   failed: { label: "Не удалось опубликовать", tone: "crit" },
-  withdrawn: { label: "Снята, ждет нового импорта", tone: "warn" },
+  withdrawn: { label: "Снята с выпуска", tone: "warn" },
 };
 
 /** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */

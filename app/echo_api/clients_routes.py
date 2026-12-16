@@ -1,7 +1,8 @@
 """Список клиентов для админов, только чтение (docs/ADMIN.md, раздел 4а; Issue #192). Раздел «clients».
 
 Оплат, статусов аккаунта и режима поддержки здесь нет: их таблиц нет (Issues #93, #90), такие поля не выдумываем.
-Токены, почты и логины людей не отдаются: название клиента, адрес сайта, даты и состояние подключения Яндекса.
+Токены, почты и логины людей не отдаются: название клиента, адрес сайта, даты и состояние подключения Яндекса,
+состояние исходного среза (Issue #625, без чисел).
 """
 import re
 import uuid
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, client_slug, index_gate
 from echo_api import brief as brief_svc
+from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
@@ -49,6 +51,7 @@ def clients_list(
         .offset(offset)
     ).all()
     blocked = client_slug.blocked_ids(db, [r[0] for r in rows])
+    baselines = sb.list_states(db, [r[0] for r in rows])  # исходный срез: кто ждет его перед первой статьей (#625)
     gate_closed = index_gate.closed_ids(db, [r[0] for r in rows])  # калитка индексации закрыта (Issue #609)
     summary = db.execute(
         select(
@@ -77,6 +80,7 @@ def clients_list(
                 "yandex": YANDEX.get(status) if status else None,  # null: подключения нет
                 "publishing_paused": None if paused_at is None else {
                     "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
+                "baseline": baselines[cid],
                 # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
                 "index_gate_closed": cid in gate_closed,
             }

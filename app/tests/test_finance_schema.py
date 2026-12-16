@@ -154,7 +154,11 @@ def test_only_finance_package_touches_finance_tables():
     root = Path(__file__).resolve().parents[1] / "echo_api"
     allowed = {"finance_routes.py", "main.py"}  # маршрут (через finance_db) и регистрация схемы
     # исключение (docs/ADMIN.md, раздел 3): слияние аккаунтов знает только факт «есть запись в finance» (#93, #370)
-    exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_finance_records"}}
+    exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_finance_records"},
+                  # исполнение удаления данных клиента (Issue #627): правила таблиц finance, число строк, удаление
+                  # правил сопоставления плательщика; только через finance_db, без сумм и содержимого
+                  "deletion_rules.py": {"echo_api.finance.finance_db", "DELETION_RULES_FINANCE"},
+                  "client_delete.py": {"echo_api.finance", "finance_db"}}
     import re
     raw_sql = re.compile(r"\bfinance\.(fin_|client_payment)")  # прямой SQL в схему finance мимо импортов
     for path in root.rglob("*.py"):

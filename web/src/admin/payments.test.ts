@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ClientPayment, PaymentState } from "../api/types";
-import { fmtDay, fmtMoney, overlapping, parseRubles, plusMonthsMinusDay, stateText } from "./payments";
+import { ApiRequestError, type ClientPayment, type PaymentState } from "../api/types";
+import { fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
 
@@ -40,5 +40,13 @@ describe("оплаты: разбор и форматы", () => {
     const list = [p("2026-12-01", "2026-12-31"), p("2027-01-01", "2027-01-31", "2026-12-05T00:00:00Z")];
     expect(overlapping(list, "2026-12-31", "2027-01-15")).toHaveLength(1);
     expect(overlapping(list, "2027-01-01", "2027-01-15")).toHaveLength(0);
+  });
+});
+
+describe("заглушка удаленного клиента (Issue #627)", () => {
+  it("deleted подписан, но не предлагается в выборе статуса", () => {
+    expect(STATUS_LABEL.deleted).toBe("Данные удалены");
+    expect(STATUSES).not.toContain("deleted");
+    expect(paymentErrorText(new ApiRequestError("client_deleted", 409))).toContain("удалены");
   });
 });

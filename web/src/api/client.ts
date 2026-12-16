@@ -765,7 +765,7 @@ const minor = (v: unknown): number => {
   return v;
 };
 const intOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
-const CLIENT_STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed"];
+const CLIENT_STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed", "deleted"];
 const PAY_STATES: PaymentStateKind[] = ["paid", "expiring", "upcoming", "expired", "no_data"];
 const LINKS: ClientPayment["link"][] = ["none", "ok", "mismatch", "deleted"];
 

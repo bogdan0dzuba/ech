@@ -208,7 +208,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   if (!site || site.engine !== "wordpress") {
     out.push({
       id: "blog",
-      title: "Блог на поддомене: так выходят статьи",
+      title: "Блог на поддомене",
       about: "Для сайтов не на WordPress (Тильда, Битрикс и другие): статьи выходят в блоге на вашем домене, доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,

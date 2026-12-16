@@ -138,11 +138,11 @@ describe("Поле пояснения", () => {
     const note = (await screen.findByLabelText("Что не получается")) as HTMLTextAreaElement;
     expect(note.maxLength).toBe(1000);
   });
-  it("тема блога ведет в настройки, где карточка блога", async () => {
+  it("тема блога ведет на шаг «Как будут выходить статьи», где карточка блога (Issue #567)", async () => {
     show(base, "/help?topic=blog");
     await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
-    expect(screen.getByRole("link", { name: /Открыть «Настройки»/ }).getAttribute("href")).toBe("/settings");
-    expect(screen.getByText(/нажмите «Открыть настройки блога»/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Открыть шаг «Как будут выходить статьи»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+    expect(screen.queryByText(/Открыть настройки блога/)).toBeNull();
   });
 });
 

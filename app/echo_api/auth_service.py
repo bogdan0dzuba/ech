@@ -21,7 +21,6 @@ from echo_api.models import (
     Membership,
     OAuthNonce,
     PlatformAuditLog,
-    Site,
     UserSession,
     now,
 )
@@ -91,9 +90,6 @@ def email_signup_allowed(db: Session, settings: Settings, email: str) -> bool:
     return access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None})
 
 
-OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
-
-
 log = logging.getLogger("echo_api.auth")
 
 
@@ -122,32 +118,6 @@ def _ensure_super_admin(db: Session, user: AppUser, source: str):
                             object_id=str(user.id),
                             detail={"reason": "owner_login", "source": source, "previous": previous}))
     log.info("Владелец получил роль super_admin")
-
-
-def _slug_free(db: Session, slug: str) -> bool:
-    return db.scalar(select(Client.id).where(Client.slug == slug)) is None
-
-
-def _adopt_owner_client(db: Session, user: AppUser):
-    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз).
-
-    Только у человека с единственным проектом: при нескольких (решение 107) пустой проект это осознанно созданный
-    «Новый проект», и переименовывать его в Echo AI нельзя."""
-    if len(db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()) != 1:
-        return
-    found = db.execute(
-        select(Client)
-        .join(Membership, Membership.client_id == Client.id)
-        .where(Membership.user_id == user.id, Membership.role == "owner")
-        .order_by(Client.created_at)
-    ).first()
-    if found is None or db.scalar(select(Client.id).where(Client.slug == OWN_SLUG)) is not None:
-        return
-    client = found[0]
-    if db.scalar(select(Site.id).where(Site.client_id == client.id)) is not None:
-        return  # у клиента уже есть сайт: не трогаем
-    client.name, client.slug = OWN_NAME, OWN_SLUG
-    db.add(Site(client_id=client.id, url=OWN_SITE, engine="other"))
 
 
 def _new_slug(db: Session) -> str:
@@ -179,22 +149,14 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
-            own = _is_owner(settings, info.login)
-            if own and _slug_free(db, OWN_SLUG):
-                client = Client(name=OWN_NAME, slug=OWN_SLUG)  # наш сайт подключается как обычный клиент (ADMIN.md)
-            else:
-                if own:
-                    log.warning("Клиент Echo AI не создан: slug %s занят", OWN_SLUG)
-                client = Client(name=info.display_name, slug=_new_slug(db))
+            # владелец платформы получает такой же клиент, как любой человек: Echo AI и Лида это его обычные проекты
+            # (решение 99, Issue #440), особого клиента и сайта при входе нет
+            client = Client(name=info.display_name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
-            if client.slug == OWN_SLUG:
-                db.add(Site(client_id=client.id, url=OWN_SITE, engine="other"))
         elif user.disabled_at is not None:
             raise AuthError("disabled")
-        elif _is_owner(settings, info.login):
-            _adopt_owner_client(db, user)
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
@@ -220,7 +182,7 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     """Вход по подтвержденному кодом адресу (решение 50). Человек ищется только по почте: совпадение с Яндекс-аккаунтом
     не угадывается (Яндекс почту нам не отдает), объединить аккаунты можно привязкой в настройках.
 
-    Роль super_admin и клиент «Echo AI» по почте не выдаются: владелец определяется Яндекс-логином (решение 29).
+    Роль super_admin по почте не выдается: владелец определяется Яндекс-логином (решение 29).
     В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: свежая сессия открывает окно
     10 минут для ключей ИИ и «Команды» (решения 48, 52), а код из письма слабее входа в Яндекс ID.
     """

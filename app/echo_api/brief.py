@@ -384,7 +384,9 @@ RECIPIENTS = {
     "ech-content": "закрытый репозиторий содержимого клиентов ech-content (GitHub)",
     "ech": "публичный репозиторий ech (GitHub), только собственный клиент Echo AI",
 }
-PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})  # auth_service.OWN_SLUG и PUBLIC_CLIENTS границы CI (тесты сверяют)
+# совпадает с PUBLIC_CLIENTS границы CI (scripts/check_public_content.py, тест сверяет); пустеет после переноса
+# содержимого Echo AI в ech-content (решение 99, Issue #440)
+PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})
 
 
 def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str | None = None) -> dict:

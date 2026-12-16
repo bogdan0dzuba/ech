@@ -161,9 +161,9 @@ describe("Клиенты (админка)", () => {
 
   it("привязанный клиент: вместо кнопки причина словами, запрос не уходит", async () => {
     const rename = vi.fn();
-    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug_locked: "slug_has_articles" }), item("2", { slug: "echo-ai", slug_locked: "slug_locked_own" })])), rename);
+    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug_locked: "slug_has_articles" }), item("2", { slug: "echo-ai", slug_locked: "slug_public_repo" })])), rename);
     expect(await screen.findByText(/уже есть статьи/)).toBeTruthy();
-    expect(screen.getByText(/Это наш сайт Echo AI/)).toBeTruthy();
+    expect(screen.getByText(/лежит в публичном репозитории/)).toBeTruthy();
     expect(screen.queryByText("Переименовать")).toBeNull();
     expect(rename).not.toHaveBeenCalled();
   });

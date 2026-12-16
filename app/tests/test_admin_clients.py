@@ -42,8 +42,10 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     r = b.get("/api/admin/clients")
     assert r.status_code == 200, r.text
     data = r.json()
-    assert data["total"] == 2 and data["with_site"] == 2 and data["yandex_connected"] == 2
+    # у клиента владельца сайта нет: особого клиента «Echo AI» с сайтом при входе не создается (решение 99, #440)
+    assert data["total"] == 2 and data["with_site"] == 1 and data["yandex_connected"] == 2
     by_site = {i["site_url"]: i for i in data["items"]}
+    assert set(by_site) == {"https://petr.example", None}
     assert by_site["https://petr.example"]["yandex"] == "connected"
     assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
     for item in data["items"]:  # только перечисленные поля: ни токенов, ни почт, ни логинов людей

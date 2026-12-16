@@ -11,7 +11,6 @@ import re
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api.auth_service import OWN_SLUG
 from echo_api.brief import PUBLIC_REPO_CLIENTS
 from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog
 
@@ -31,7 +30,7 @@ def check_format(slug: str) -> None:
     if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
         raise SlugError("invalid_slug")
     # публичные клиенты (их папка лежит в открытом репозитории ech): имя другого клиента увело бы туда его бриф и статьи
-    if slug == OWN_SLUG or slug in RESERVED or slug in PUBLIC_REPO_CLIENTS:
+    if slug in RESERVED or slug in PUBLIC_REPO_CLIENTS:
         raise SlugError("slug_reserved", 409)
     if RANDOM_RE.fullmatch(slug):
         raise SlugError("slug_reserved", 409)
@@ -39,8 +38,10 @@ def check_format(slug: str) -> None:
 
 def blocker(db: Session, client: Client) -> str | None:
     """Код причины, по которой slug клиента менять нельзя, или None. Порядок проверок задает код ответа."""
-    if client.slug == OWN_SLUG:
-        return "slug_locked_own"  # echo-ai это общий каталог content/echo-ai/ публичного репозитория (решение 83)
+    if client.slug in PUBLIC_REPO_CLIENTS:
+        # папка клиента лежит в публичном репозитории ech (решение 83): правило любого такого клиента, а не «нашего»;
+        # уходит вместе с переносом его содержимого в ech-content (решение 99, Issue #440)
+        return "slug_public_repo"
     if db.scalar(select(Article.id).where(Article.client_id == client.id).limit(1)) is not None:
         return "slug_has_articles"
     if db.scalar(select(ClientBlog.id).where(ClientBlog.client_id == client.id).limit(1)) is not None:

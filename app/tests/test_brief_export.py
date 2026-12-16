@@ -88,9 +88,10 @@ def own_slug(db, cid):
     db.execute(text("UPDATE client SET slug = 'echo-ai' WHERE id = :i"), {"i": cid})
 
 
-def test_public_repo_clients_is_own_slug():
+def test_no_own_client_constants_left():
+    """Особого клиента Echo AI в коде входа нет (решение 99, #440): публичность задает только PUBLIC_REPO_CLIENTS."""
     from echo_api import auth_service
-    assert brief_svc.PUBLIC_REPO_CLIENTS == {auth_service.OWN_SLUG}
+    assert not any(hasattr(auth_service, n) for n in ("OWN_NAME", "OWN_SLUG", "OWN_SITE", "_adopt_owner_client"))
 
 
 def ready(admin, petr, cid, extra=None):

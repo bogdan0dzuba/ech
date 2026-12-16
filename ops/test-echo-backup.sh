@@ -39,7 +39,9 @@ age-keygen -o "$T/other" 2>/dev/null
 # 3. копия базы echo: создаем базу echo (пустую и с данными) только если ее нет
 if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   runuser -u postgres -- createdb echo
-  trap 'runuser -u postgres -- dropdb --if-exists echo; for d in echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8 echo_rs9 echo_rs10 echo_rs11 echo_rs12; do runuser -u postgres -- dropdb --if-exists "$d" >/dev/null 2>&1 || true; done; cleanup_role; rm -rf "$T"' EXIT
+  test_dbs="echo echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8 echo_rs9 echo_rs10 echo_rs11 echo_rs12"
+  drop_test_dbs() { local d; for d in $test_dbs; do runuser -u postgres -- dropdb --if-exists --force "$d" >/dev/null 2>&1 || true; done; }
+  trap 'drop_test_dbs; cleanup_role; rm -rf "$T"' EXIT
   "$T/eb" run 2>/dev/null || fail "run на пустой базе"
   runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200),(3,300);"
   "$T/eb" run 2>/dev/null || fail "run"
@@ -294,4 +296,57 @@ fi
 # 4. без настроек не работает
 sed "s#^CONF=.*#CONF=$T/nope.env#" "$T/eb" > "$T/eb2"; chmod +x "$T/eb2"
 "$T/eb2" run 2>/dev/null && fail "run без настроек" || true
+# 5. Аудит A5-01: оглавление копии больше буфера конвейера (64 КБ), как у боевой схемы; хвост после данных у копий, снятых до
+# исправления (pg_dump с перенаправлением в файл дописывал второе оглавление); сбой восстановления базу не удаляет, а помечает
+L=echo_a501_live
+test_dbs="$test_dbs $L echo_a501_r0 echo_a501_r1 echo_a501_r2 echo_a501_r3 echo_a501_r4"
+mkdir -p "$T/dir5" "$T/rs5"
+sed -e "s#^LIVE_DB=.*#LIVE_DB=\"$L\"#" -e "s#^DIR=.*#DIR=$T/dir5#" "$T/eb" > "$T/eb5"; chmod +x "$T/eb5"
+eb5() { "$T/eb5" "$@" 2>"$T/err5"; }
+psq() { runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
+runuser -u postgres -- createdb "$L"
+psq "$L" "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200),(3,300);"
+psq "$L" "DO \$\$BEGIN EXECUTE format('COMMENT ON TABLE t IS %L', repeat('оглавление копии ', 12000)); END\$\$"
+toc=$(runuser -u postgres -- pg_dump -Fc --schema-only -d "$L" | wc -c); (( toc > 131072 )) || fail "A5-01: оглавление пробной базы меньше 128 КБ ($toc), проверка ничего не докажет"
+# 5а. новая копия без хвоста: штатный конвейер без дочитывания проходит (код age 0, а не SIGPIPE 141)
+eb5 run || { cat "$T/err5" >&2; fail "A5-01: run"; }
+set5=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir5/last-ok"); dbf="$T/remote/db/db-$set5.dump.age"
+[[ -s "$dbf" ]] || fail "A5-01: нет копии базы комплекта $set5"
+runuser -u postgres -- createdb echo_a501_r0
+set +e; age -d -i "$T/key" "$dbf" | runuser -u postgres -- pg_restore --no-owner --exit-on-error -d echo_a501_r0; ps5="${PIPESTATUS[*]}"; set -e
+[[ "$ps5" == "0 0" ]] || fail "A5-01: копия базы с хвостом после данных (age|pg_restore без дочитывания: $ps5)"
+# 5б. restore-set новой копии
+rest=$(eb5 restore-set latest "$T/key" echo_a501_r1 "$T/rs5/1") || { cat "$T/err5" >&2; fail "A5-01: restore-set копии с большим оглавлением"; }
+grep -q '^public.t 100 ' <<< "$rest" && grep -q '^finance.fin_x 3 ' <<< "$rest" || fail "A5-01: restore-set: таблицы не совпали"
+[[ -z "$(psq postgres "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='echo_a501_r1'")" ]] || fail "A5-01: успешное восстановление помечено как незавершенное"
+# 5в. копия старого вида: прямое перенаправление pg_dump в файл (как dump_db до исправления); если эта версия PostgreSQL не дописывает
+# второе оглавление, хвост 256 КБ добавляется явно: pg_restore из конвейера его не читает так же
+runuser -u postgres -- pg_dump --format=custom --no-owner -d "$L" > "$T/legacy.dump"
+runuser -u postgres -- pg_dump --format=custom --no-owner -d "$L" | cat > "$T/piped.dump"
+if (( $(stat -c %s "$T/legacy.dump") < $(stat -c %s "$T/piped.dump") + 65536 )); then head -c 262144 /dev/zero >> "$T/legacy.dump"; fi
+age -r "$rec" -o "$T/legacy.age" < "$T/legacy.dump"; rm -f "$T/legacy.dump" "$T/piped.dump"
+rest=$(eb5 restore "$T/legacy.age" "$T/key" echo_a501_r2) || { cat "$T/err5" >&2; fail "A5-01: restore копии старого вида (хвост после данных)"; }
+grep -q '^public.t 100 ' <<< "$rest" && grep -q '^finance.fin_x 3 ' <<< "$rest" || fail "A5-01: restore копии старого вида: таблицы не совпали"
+# 5г. сбой в самом конце восстановления (событийный триггер создает только суперпользователь, восстановление идет от echo_app):
+# данные уже в базе; база и каталог файлов остаются, база помечена, код ошибки ненулевой
+psq "$L" "CREATE FUNCTION a501_evt() RETURNS event_trigger LANGUAGE plpgsql AS \$\$BEGIN END\$\$; CREATE EVENT TRIGGER a501_et ON ddl_command_start EXECUTE FUNCTION a501_evt();"
+eb5 run || { cat "$T/err5" >&2; fail "A5-01: run с событийным триггером"; }
+set6=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir5/last-ok"); dbf6="$T/remote/db/db-$set6.dump.age"
+check_kept() {  # база осталась, в ней данные, помечена «не завершено», в журнале сказано, что не удалена
+  [[ "$(psq postgres "SELECT 1 FROM pg_database WHERE datname='$1'")" == 1 ]] || fail "A5-01: $2: база $1 удалена после сбоя"
+  [[ "$(psq "$1" "SELECT count(*) FROM public.t")" == 100 ]] || fail "A5-01: $2: в оставленной базе нет данных"
+  psq postgres "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='$1'" | grep -q '^echo-backup: восстановление НЕ завершено' || fail "A5-01: $2: база не помечена"
+  grep -q "база $1 НЕ удалена" "$T/err5" || fail "A5-01: $2: в журнале нет строки об оставленной базе"
+}
+eb5 restore-set latest "$T/key" echo_a501_r3 "$T/rs5/3" >/dev/null && fail "A5-01: restore-set прошел при сбое pg_restore" || true
+grep -q "ОШИБКА: восстановление не удалось" "$T/err5" || { cat "$T/err5" >&2; fail "A5-01: restore-set: нет сообщения о сбое"; }
+check_kept echo_a501_r3 restore-set
+[[ -d "$T/rs5/3/clients" ]] || fail "A5-01: restore-set удалил каталог файлов после начала восстановления базы"
+eb5 restore "$dbf6" "$T/key" echo_a501_r4 >/dev/null && fail "A5-01: restore прошел при сбое pg_restore" || true
+check_kept echo_a501_r4 restore
+# сбой до восстановления базы (база уже есть) по-прежнему убирает каталог файлов и чужую базу не трогает и не помечает
+eb5 restore-set latest "$T/key" echo_a501_r1 "$T/rs5/5" >/dev/null && fail "A5-01: restore-set поверх существующей базы" || true
+[[ ! -e "$T/rs5/5" ]] || fail "A5-01: каталог файлов остался после отказа до восстановления базы"
+[[ -z "$(psq postgres "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='echo_a501_r1'")" ]] || fail "A5-01: отказ пометил чужую базу"
+drop_test_dbs
 echo "echo-backup: все проверки прошли"

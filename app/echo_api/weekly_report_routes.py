@@ -25,7 +25,7 @@ LIMIT_MAX = 60
 def get_weekly_list(limit: int = 26, cur: Current = Depends(current), db: Session = Depends(get_db)):
     if not 1 <= limit <= LIMIT_MAX:
         raise HTTPException(422, "bad_limit")
-    body = weekly_report.list_weeks(db, cur.client.id, limit)
+    body = weekly_report.list_weeks(db, cur.client.id, limit, hide_google=cur.support is not None)
     body["project_id"] = str(cur.client.id)
     return body
 
@@ -38,7 +38,8 @@ def get_weekly(week_start: str, cur: Current = Depends(current), db: Session = D
         raise HTTPException(422, "bad_week") from None
     if week != weekly_report.monday(week):
         raise HTTPException(422, "bad_week")
-    body = weekly_report.week_view(db, cur.client.id, week, hide_google=cur.support is not None)
+    support = cur.support is not None  # админ в режиме «поддержка»: находки команды видны, числа Google нет (решение 110)
+    body = weekly_report.week_view(db, cur.client.id, week, hide_google=support, team=support)
     if body is None:
         raise HTTPException(404, "report_not_found")
     body["project_id"] = str(cur.client.id)

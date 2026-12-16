@@ -140,6 +140,13 @@ describe("Откуда пришли: только свой адрес", () => {
     expect(resolveTopic(new URLSearchParams("topic=нет&from=/brief")).topic.id).toBe("brief");
     expect(resolveTopic(new URLSearchParams("from=//evil.example")).topic.id).toBe("start");
     expect(resolveTopic(new URLSearchParams("")).topic.id).toBe("start");
+    // сайт не на WordPress: тема доступа заменяется темой блога (Issue #567); у WordPress и без сайта остается доступ
+    const access = new URLSearchParams("from=/connect?step=access");
+    expect(resolveTopic(access, "wordpress").topic.id).toBe("access");
+    expect(resolveTopic(access, null).topic.id).toBe("access");
+    for (const e of ["tilda", "bitrix", "other", "unknown"] as const) expect(resolveTopic(access, e).topic.id).toBe("blog");
+    expect(resolveTopic(new URLSearchParams("topic=access"), "tilda").topic.id).toBe("blog");
+    expect(resolveTopic(new URLSearchParams("topic=google"), "tilda").topic.id).toBe("google");
   });
 });
 

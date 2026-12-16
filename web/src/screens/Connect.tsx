@@ -35,7 +35,8 @@ const ALL_STEPS = [
 ] as const;
 type StepId = (typeof ALL_STEPS)[number]["id"];
 /** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». */
-const stepsFor = (showGoogle: boolean) => ALL_STEPS.filter((s) => s.id !== "google" || showGoogle);
+const stepsFor = (showGoogle: boolean, otherEngine = false) =>
+  ALL_STEPS.filter((s) => s.id !== "google" || showGoogle).map((s) => (s.id === "access" && otherEngine ? { ...s, title: "Статьи" } : s));
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "other", "unknown"];
 
@@ -115,17 +116,18 @@ function useStoredProbe(site: Me["site"]) {
 }
 
 /** Полоса шагов помощника: любой шаг открывается по клику, порядок не обязателен (Issue #437). */
-function Stepper({ current, done, skipped, steps, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; onGo: (s: StepId) => void }) {
+function Stepper({ current, done, skipped, steps, accessKey, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; accessKey: ServiceId; onGo: (s: StepId) => void }) {
+  const isSkipped = (id: StepId) => skipped.has((id === "access" ? accessKey : id) as ServiceId);
   return (
     <ol className="wiz-steps" aria-label="Шаги подключения">
       {steps.map((s) => (
-        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : skipped.has(s.id as ServiceId) ? "skip" : ""}>
+        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : isSkipped(s.id) ? "skip" : ""}>
           <button
             type="button"
             className="wiz-step-btn"
             onClick={() => onGo(s.id)}
             aria-current={s.id === current ? "step" : undefined}
-            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : skipped.has(s.id as ServiceId) ? ", пропущено" : ""}`}
+            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : isSkipped(s.id) ? ", пропущено" : ""}`}
           >
             <span>{s.title}</span>
           </button>
@@ -281,7 +283,9 @@ function ConnectWizard() {
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
-  const steps = stepsFor(showGoogle);
+  // Сайт не на WordPress: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
+  const otherEngine = Boolean(me.site) && me.site?.engine !== "wordpress";
+  const steps = stepsFor(showGoogle, otherEngine);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
   // «Пройти по шагам» (guided=1): помощник ведет дальше. Без него шаг открыт напрямую и после сохранения возвращает на экран «Подключения».
@@ -451,7 +455,7 @@ function ConnectWizard() {
         </Link>
       </PageHead>
       <div className="wizard">
-        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} onGo={go} />}
+        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} accessKey={otherEngine ? "blog" : "access"} onGo={go} />}
 
         {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
@@ -865,6 +869,7 @@ function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine |
   // Для «не знаю» отдельной инструкции нет, но блог подходит любому сайту: ведем в общую инструкцию про поддомен.
   const guide = (engine ? accessGuideFor(engine) : null) ?? GUIDE.blogSubdomain;
   const name = engine ? FOR_ENGINE[engine] : undefined;
+  const owner = isOwner(useMe());
   return (
     <>
       <section className="card stack" aria-labelledby="s4">
@@ -875,8 +880,8 @@ function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine |
           {name ? `Для сайта на ${name.prep}` : "Для вашего сайта"} мы не заходим в сайт, и пароли у вас не просим. Статьи выходят в блоге на отдельном адресе вашего домена, например <b>blog.ваш-сайт.ru</b>: страницы блога раздаем мы.
         </p>
         <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-          <li>Вы выбираете название адреса блога (одно слово, например blog) и нажимаете «Подключить блог» ниже.</li>
-          <li>Добавляете одну запись (иногда две), которую покажет кабинет, там, где вы управляете своим доменом. Кабинет проверит ее сам.</li>
+          <li>{owner ? "Вы выбираете название адреса блога (одно слово, например blog) и нажимаете «Подключить блог» ниже." : "Владелец проекта выбирает название адреса блога (одно слово, например blog) и подключает блог ниже."}</li>
+          <li>Добавляете одну или две записи, которые покажет кабинет, там, где вы управляете своим доменом. Кабинет проверит их сам.</li>
           <li>Статья выходит в блоге только после вашего согласования. Ссылку «Блог» на основном сайте добавляете вы.</li>
         </ol>
         {engine === "unknown" && (

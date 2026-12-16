@@ -398,6 +398,12 @@ describe("экран «Подключения»", () => {
     expect(primaries()).toHaveLength(0);
   });
 
+  it("Тильда: синяя кнопка раскрытой строки блога ведет в помощник на шаге «Доступ», а не на step=blog", async () => {
+    await show({ ...baseMe, site: { ...site, engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
+    await waitFor(() => expect(card("blog").classList.contains("is-open")).toBe(true));
+    expect(within(card("blog")).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+  });
+
   it("Тильда: кнопка строки блога ведет на шаг «Доступ» (там блог), а не в настройки", async () => {
     await show({ ...baseMe, site: { ...site, engine: "tilda" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });

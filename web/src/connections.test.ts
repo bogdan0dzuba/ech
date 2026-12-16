@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
-import { firstOpenService, parseSkipped, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -101,6 +101,10 @@ describe("состояния сервисов на экране «Подключ
       expect(by(m).blog).toBeTruthy();
     }
     expect(by(me({ site: site() })).access).toBeTruthy();
+  });
+
+  it("строка блога говорит, что доступ в сайт и пароли не нужны (Issue #567)", () => {
+    expect(by(me({ site: site({ engine: "tilda" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
@@ -272,5 +276,20 @@ describe("пометка «пропущено» в браузере", () => {
     } finally {
       Storage.prototype.setItem = orig;
     }
+  });
+});
+
+describe("строка итога «Статьи: …» (Issue #567)", () => {
+  it("WordPress: пока ответа о доступе нет, это «нет данных», а не «не выдан»", () => {
+    const m = me({ site: site() });
+    expect(publishingLine(m, { wordpress: { status: "loading" } }, none)).toBe("Статьи: выходят на ваш сайт WordPress, состояние доступа: нет данных");
+    expect(publishingLine(m, {}, none)).toBe("Статьи: выходят на ваш сайт WordPress, состояние доступа: нет данных");
+    expect(publishingLine(m, { wordpress: { status: "failed" } }, none)).toMatch(/нет данных/);
+    expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
+  });
+  it("блог: нет ответа это «нет данных»", () => {
+    const m = me({ site: site({ engine: "bitrix" }) });
+    expect(publishingLine(m, { blog: { status: "loading" } }, none)).toBe("Статьи: состояние блога: нет данных");
+    expect(publishingLine(m, { blog: { status: "failed" } }, none)).toBe("Статьи: состояние блога: нет данных");
   });
 });

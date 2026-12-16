@@ -205,6 +205,8 @@ describe("шаг «Доступ» у сайта не на WordPress: состо�
     expect(step(tilda, blog("disabled")).state).toBe("todo");
     expect(step(tilda, blog("not_configured"), new Set(["blog"])).state).toBe("skipped");
     expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("todo");
+    // пометка прежней версии («access») у сайта не на WordPress тоже пропуск блога
+    expect(step(tilda, blog("not_configured"), new Set(["access"])).state).toBe("skipped");
   });
   it("WordPress и сайт без адреса: прежний шаг про доступ", () => {
     expect(step({ ...tilda, site: { ...tilda.site, engine: "wordpress" as const } }).title).toBe("Доступ к сайту для публикации");

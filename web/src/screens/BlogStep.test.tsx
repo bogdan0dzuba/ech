@@ -97,9 +97,23 @@ describe("шаг «Доступ» у сайта не на WordPress", () => {
 
   it("«Не знаю»: объясняет, что это не мешает, и ведет к блогу", async () => {
     await show(meWith("unknown"), "/connect?step=access");
-    expect(await screen.findByText(/блог на своем адресе подходит любому сайту/)).toBeTruthy();
+    expect(await screen.findByText(/это не мешает, блог на своем адресе подходит любому сайту/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Инструкция: блог на поддомене" })).toBeTruthy();
     await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
+  });
+
+  it("число записей названо без обещания одной: «одну или две», пока флаг CNAME выключен", async () => {
+    await show(meWith("tilda"), "/connect?step=access");
+    expect(await screen.findByText(/Добавляете одну или две записи/)).toBeTruthy();
+    expect(screen.queryByText(/одну запись \(иногда две\)/)).toBeNull();
+  });
+
+  it("полоса помощника у такого сайта подписана «Статьи» и показывает пропуск блога", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
+    await show(meWith("tilda"), "/connect?step=access&guided=1");
+    const bar = await screen.findByRole("list", { name: "Шаги подключения" });
+    expect(within(bar).getByRole("button", { name: "Статьи, пропущено" })).toBeTruthy();
+    expect(within(bar).queryByRole("button", { name: /^Доступ/ })).toBeNull();
   });
 
   it("WordPress остается как был: пароль приложения, блога на шаге нет", async () => {
@@ -140,6 +154,15 @@ describe("итог мастера называет способ публикац
   it("сбой ответа о блоге: «нет данных», а не «не подключен»", async () => {
     await show(meWith("bitrix"), done, { getBlog: vi.fn().mockRejectedValue(new Error("500")) });
     expect(await screen.findByText("Статьи: состояние блога: нет данных")).toBeTruthy();
+  });
+  it("итог: пометка «access» от прежней версии у сайта не на WordPress тоже читается как пропуск", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
+    await show(meWith("tilda"), done);
+    expect(await screen.findByText("Статьи: блог не подключен (пропущено), пока статьи не выйдут; подключить можно позже")).toBeTruthy();
+  });
+  it("WordPress, ответ о доступе еще не пришел или сбой: «нет данных», а не «не выдан»", async () => {
+    await show(meWith("wordpress"), done, { getWordPressAccess: vi.fn().mockRejectedValue(new Error("500")) });
+    expect(await screen.findByText("Статьи: выходят на ваш сайт WordPress, состояние доступа: нет данных")).toBeTruthy();
   });
   it("WordPress: доступ выдан", async () => {
     await show(meWith("wordpress"), done, { getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }) });

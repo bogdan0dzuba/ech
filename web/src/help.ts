@@ -2,6 +2,7 @@
 // готовое сообщение «Написать нам» с описанием того, где клиент находится. Чистые функции без экрана,
 // чтобы каждый случай проверялся тестом. Тексты простые: без слов DNS, TXT, токен, OAuth (docs/CABINET.md, словарь замен Issue #495).
 // Состояние подключений берется только из ответов сервера (connections.ts); нет данных = «нет данных».
+import type { Engine } from "./api/types";
 import { ENGINE_LABEL, GUIDE } from "./guides";
 import { STATE_LABEL, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
@@ -243,9 +244,8 @@ export const TOPICS: readonly HelpTopic[] = [
     what: "Дайте нам ограниченный доступ, чтобы публиковать согласованные статьи. Основной пароль не нужен и не передается.",
     why: "Без доступа мы не можем выкладывать статьи на ваш сайт сами. Статьи выходят только после вашего согласования.",
     steps: [
-      "Откройте «Подключения», строку «Доступ к сайту».",
+      "Откройте «Подключения», строку «Доступ к сайту» (она есть у сайта на WordPress).",
       "WordPress: нажмите «Разрешить доступ на сайте», войдите под пользователем с ролью «Автор» и подтвердите. Пароль в кабинет вводить не нужно.",
-      "Тильда, Битрикс, другой движок: доступ в сайт не нужен, шаг называется «Как будут выходить статьи» и показывает блог на вашем адресе. Следуйте его шагам или инструкции под ваш движок.",
       "Нажмите «Понятно», когда доступ выдан или вы решили вернуться позже.",
     ],
     access: "Нужен отдельный пользователь с минимальными правами. Пароль администратора, почты, банка и хостинга не передавайте никому, в том числе нам.",
@@ -253,7 +253,7 @@ export const TOPICS: readonly HelpTopic[] = [
       { q: "Кабинет просит пароль от сайта или хостинга", a: "Такого не должно быть. Не вводите и не отправляйте пароли: напишите нам.", link: NEVER_SHARE },
       { q: "Кнопка «Разрешить доступ на сайте» не работает", a: "Ее мог выключить плагин защиты. Нажмите «Не получилось? Подключить вручную»: инструкция покажет, как создать пароль приложения.", link: { label: "Доступ на WordPress", guide: GUIDE.wordpress } },
       { q: "Кабинет не принимает мою роль на сайте", a: "Нужна роль «Автор». Редактор и администратор не принимаются: у них слишком много прав. Создайте для нас отдельного пользователя «Автор»." },
-      { q: "Мой сайт не на WordPress", a: "Для Тильды и Битрикса есть свои инструкции. Для остальных движков мы ведем блог на отдельном адресе вашего сайта: он не требует доступа к сайту.", link: { label: "Блог на поддомене", guide: GUIDE.blogSubdomain } },
+      { q: "Мой сайт не на WordPress", a: "Для Тильды, Битрикса и других движков доступ в сайт не нужен совсем. Статьи выходят в блоге на отдельном адресе вашего домена. В кабинете для вас шаг называется «Как будут выходить статьи».", link: { label: "Блог на поддомене", guide: GUIDE.blogSubdomain } },
       { q: "Я нажал «Отказать» на странице сайта", a: "Ничего не сохранилось. Нажмите кнопку еще раз." },
     ],
     next: "После проверки доступа можно запускать стратегию и статьи.",
@@ -508,10 +508,12 @@ export function helpUrl(pathname: string, search = ""): string {
 }
 
 /** Тема страницы помощи: явный ?topic=, иначе по ?from=, иначе «С чего начать». */
-export function resolveTopic(params: URLSearchParams): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
+export function resolveTopic(params: URLSearchParams, engine?: Engine | null): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
   const from = safeFrom(params.get("from"));
   const explicit = topicById(params.get("topic"));
-  const topic = explicit ?? topicById(from ? topicForLocation(from.pathname, from.search) : "start") ?? TOPICS[0];
+  let topic = explicit ?? topicById(from ? topicForLocation(from.pathname, from.search) : "start") ?? TOPICS[0];
+  // Сайт не на WordPress: доступа в сайт нет, шаг «Доступ» там называется «Как будут выходить статьи», и помощь говорит про блог (Issue #567).
+  if (topic.id === "access" && engine && engine !== "wordpress") topic = topicById("blog") ?? topic;
   return { topic, from };
 }
 

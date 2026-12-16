@@ -148,6 +148,8 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
               ("/api/admin/clients/{client_id}/generation-input", "GET"),
+              # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY
+              ("/api/admin/clients/{client_id}/topics-input", "GET"),
               # панель контрольных вопросов к нейросетям (Issue #658, решение 142), раздел «clients»
               ("/api/admin/clients/{client_id}/ai-panel", "GET"),
               ("/api/admin/clients/{client_id}/ai-panel/draft", "POST"),
@@ -156,7 +158,10 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST")}
+              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
+              # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
+              ("/api/admin/clients/{client_id}/index-gate", "GET"),
+              ("/api/admin/clients/{client_id}/index-gate", "PUT")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -182,6 +187,7 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:
     ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
     ("/api/admin/clients/{client_id}/generation-input", "POST"),  # архив для генерации с облачным брифом (Issue #514)
+    ("/api/admin/clients/{client_id}/topics-input", "POST"),  # вход треда набора тем с облачным брифом (Issue #516)
     ("/api/admin/clients/{client_id}/slug", "POST"),  # переименовать slug клиента (Issue #457)
     ("/api/admin/brief-exports/{export_id}/copy-deleted", "POST"),  # копия брифа удалена у получателя (Issue #371)
     ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)

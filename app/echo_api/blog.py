@@ -48,6 +48,13 @@ def server_ip() -> str:
         return SERVER_IP  # неверное значение не должно уводить клиентов на чужой адрес
 
 
+def cname_enabled() -> bool:
+    """Показывать клиенту основной путь «одна запись CNAME» (решение 129). Выключено, пока в нашей зоне нет
+    подстановочной записи `*.b.echo-ai.tech` и ее не проверили вживую: без нее запись клиента не получит адрес.
+    Проверка DNS принимает CNAME независимо от флага, флаг меняет только то, что показывает кабинет."""
+    return os.getenv("ECHO_BLOG_CNAME", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def resolvers() -> tuple:
     raw = [x.strip() for x in os.getenv("ECHO_DNS_RESOLVERS", "").split(",") if x.strip()]
     good = []
@@ -172,10 +179,12 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         blog.host = host
         blog.verify_token = secrets.token_hex(16)  # прежний токен относился к другому имени
         blog.indexnow_key = new_indexnow_key()  # ключ IndexNow выдается на имя: новому имени новый ключ
-        blog.verified_at = None
+        blog.verified_at = blog.verify_method = None
         blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
         _log(db, client.id, user_id, "blog_host_changed", host)
     elif not blog.enabled:
+        # повторное включение это новая заявка: доказательство прежней (в том числе оставленная запись) не годится
+        blog.verify_token = secrets.token_hex(16)
         _log(db, client.id, user_id, "blog_enabled", host)
     blog.enabled = True
     blog.description, blog.metrika_id, blog.indexable = description, counter, indexable
@@ -190,7 +199,7 @@ def disable(db: Session, client: Client, user_id) -> ClientBlog | None:
     if blog is None or not blog.enabled:
         return blog
     blog.enabled = False
-    blog.verified_at = None
+    blog.verified_at = blog.verify_method = None
     blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
     blog.updated_at = now()
     _log(db, client.id, user_id, "blog_disabled", blog.host)
@@ -216,7 +225,14 @@ def allow_check(db: Session, blog: ClientBlog) -> bool:
 def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsCheck:
     """Проверка DNS и владения. Нет ответов резолверов: статус «нет данных» (None), ничего не «подтверждается»."""
     db.refresh(blog)
-    res = blog_dns.check_dns(blog.host, server_ip(), blog.verify_token, resolver)
+    host, token = blog.host, blog.verify_token
+    res = blog_dns.check_dns(host, server_ip(), token, resolver)
+    # Пока шли запросы DNS (секунды), клиент мог сменить имя или выключить блог: тогда токен и имя уже другие, а
+    # результат относится к прежним. Строка блокируется заново, результат пишется только для тех же имени и токена.
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.id == blog.id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:
+        return res
     blog.dns_status = res.status
     blog.dns_problems = res.problems
     blog.dns_checked_at = now()
@@ -224,6 +240,7 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsC
         if _verified_elsewhere(db, blog.host, blog.client_id):
             raise BlogError("host_taken")
         blog.verified_at = now()
+        blog.verify_method = res.method
         _log(db, blog.client_id, user_id, "blog_verified", blog.host)
     blog.updated_at = now()
     db.flush()
@@ -250,6 +267,21 @@ def _iso(value: datetime | None):
     return value.isoformat() if value else None
 
 
+def records(blog: ClientBlog) -> dict:
+    """Записи домена для кабинета. Запись cname (основной путь) только при включенном флаге; a и txt всегда: запасной
+    путь для провайдеров без CNAME на этом имени и для уже подключенных блогов."""
+    out = {
+        "a": {"type": "A", "name": blog.host, "value": server_ip()},
+        "txt": {"type": "TXT", "name": blog_dns.OWNERSHIP_PREFIX + blog.host,
+                "value": blog_dns.OWNERSHIP_VALUE + blog.verify_token},
+    }
+    # подтвержденному через CNAME запись остается видна и при выключенном флаге
+    if cname_enabled() or blog.verify_method == "cname":
+        out = {"cname": {"type": "CNAME", "name": blog.host, "value": blog_dns.cname_target(blog.verify_token) + "."},
+               **out}
+    return out
+
+
 def view(blog: ClientBlog | None, site: Site | None) -> dict:
     domain = site_domain(site.url) if site is not None else None
     if blog is None:
@@ -273,12 +305,10 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
         "description": blog.description,
         "metrika_id": None if blog.metrika_id is None else str(blog.metrika_id),
         "indexable": blog.indexable,
-        "records": {
-            "a": {"type": "A", "name": blog.host, "value": server_ip()},
-            "txt": {"type": "TXT", "name": blog_dns.OWNERSHIP_PREFIX + blog.host,
-                    "value": blog_dns.OWNERSHIP_VALUE + blog.verify_token},
-        },
-        "ownership": {"verified": blog.verified_at is not None, "verified_at": _iso(blog.verified_at)},
+        "records": records(blog),
+        "primary_records": "cname" if cname_enabled() else "a_txt",
+        "ownership": {"verified": blog.verified_at is not None, "verified_at": _iso(blog.verified_at),
+                      "method": blog.verify_method},
         "dns": {"status": blog.dns_status, "problems": list(blog.dns_problems or []),
                 "checked_at": _iso(blog.dns_checked_at)},
         "issues": found,

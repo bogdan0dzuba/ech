@@ -1323,4 +1323,51 @@ export const scenarios = {
     await noOverflow("обзор, шаги запуска");
     await shot("g8-home-steps");
   },
+  async help({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Issue #560: «Нужна помощь» в шапке на каждом экране, подсказка по текущему шагу, готовое сообщение нам.
+    await start("fresh", "/connect");
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    const btn = page.getByRole("link", { name: "Нужна помощь" });
+    check(await btn.isVisible(), "кнопка «Нужна помощь» видна на экране подключений");
+    const box = await btn.boundingBox();
+    check(box !== null && box.width >= 44 && box.height >= 32, `кнопка помощи достаточно большая: ${box && `${Math.round(box.width)}x${Math.round(box.height)}`}`);
+    await btn.click();
+    await page.getByRole("heading", { name: "Помощь", level: 1 }).waitFor();
+    await page.getByRole("heading", { name: "Подключения: порядок и пропуск" }).waitFor();
+    await noOverflow("помощь по подключениям");
+    await noYo("помощь по подключениям");
+    await shot("h1-help-connect");
+    // шаг мастера: подсказка именно по этому шагу, ошибки раскрываются, сообщение называет страницу
+    await go("/connect?step=metrika&guided=1&mock=fresh&mock_login=1");
+    await page.locator(".app").waitFor();
+    await page.getByRole("link", { name: "Нужна помощь" }).click();
+    await page.getByRole("heading", { name: "Яндекс Метрика", level: 2 }).waitFor();
+    await page.getByText("Счетчик на сайте найден, но в вашем списке его нет").click();
+    check(await page.getByRole("link", { name: "Счетчик на чужом аккаунте" }).first().isVisible(), "раскрытая причина ведет на инструкцию");
+    const ext = page.getByRole("link", { name: /Открыть Яндекс Метрику/ });
+    check((await ext.getAttribute("target")) === "_blank" && /noopener/.test((await ext.getAttribute("rel")) ?? ""), "внешняя ссылка в новой вкладке без opener");
+    await page.getByLabel("Что не получается").fill("Не вижу свой счетчик");
+    const msg = await page.getByLabel("Сообщение, которое вы отправите").inputValue();
+    check(msg.includes("Не вижу свой счетчик") && msg.includes("/connect?step=metrika"), "сообщение называет проблему и страницу");
+    check(!/token|secret|пароль:/i.test(msg), "в сообщении нет секретов");
+    await noOverflow("помощь по Метрике");
+    await noYo("помощь по Метрике");
+    await shot("h2-help-metrika");
+    await page.getByRole("button", { name: "Скопировать сообщение" }).click();
+    await page.getByText(/Сообщение скопировано|Не удалось скопировать/).waitFor();
+    check(true, "копирование отвечает клиенту в любом случае");
+    // «Вернуться» ведет на тот же шаг
+    await page.getByRole("link", { name: "Вернуться" }).click();
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).first().waitFor();
+    check(page.url().includes("step=metrika"), "«Вернуться» ведет на тот же шаг");
+    // обзор и анкета тоже имеют свою подсказку
+    await go("/brief");
+    await page.getByRole("link", { name: "Нужна помощь" }).click();
+    await page.getByRole("heading", { name: "Анкета «О компании»", level: 2 }).waitFor();
+    await noOverflow("помощь по анкете");
+    // чужой адрес в from не принимается
+    await go("/help?from=%2F%2Fevil.example");
+    await page.getByRole("heading", { name: "С чего начать", level: 2 }).waitFor();
+    check((await page.getByRole("link", { name: "На обзор" }).getAttribute("href")) === "/", "чужой адрес в from отброшен");
+  },
 };

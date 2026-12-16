@@ -172,11 +172,11 @@ def prepare(db: Session, client: Client) -> dict:
         raise GenerationError(plan["reason"])
     if client.slug in brief_mod.PUBLIC_REPO_CLIENTS:
         raise GenerationError("public_client")
-    if client_slug.RANDOM_RE.fullmatch(client.slug):
-        raise GenerationError("slug_random")
     rows, skipped = rows_of(db, client.id, plan["topics"])
     if not rows:
         raise GenerationError("no_topics", skipped=skipped)
+    if client_slug.RANDOM_RE.fullmatch(client.slug):  # после «нет тем»: нечего передавать важнее переименования
+        raise GenerationError("slug_random")
     return {"plan": plan, "rows": rows, "skipped": skipped}
 
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { BlogView, SiteProbe } from "../api/types";
+import type { BlogRecord, BlogView, SiteProbe } from "../api/types";
 import { blogErrorText } from "../errors";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
@@ -22,7 +22,10 @@ const PROBLEM: Record<string, string> = {
   a_missing: "У адреса блога нет нужной записи: добавьте ее по таблице выше.",
   a_wrong: "Запись указывает не на наш сервер (или есть лишние адреса). Оставьте только то, что в таблице.",
   aaaa_present: "У адреса блога есть лишняя запись, из-за нее защищенное соединение не выпустится. Удалите ее (для специалиста: запись AAAA, адрес IPv6) или напишите нам, если без нее нельзя.",
-  cname_present: "У адреса блога есть другая запись, ее нужно удалить: вместо нее нужны записи из таблицы (для специалиста: запись CNAME).",
+  cname_present: "У адреса блога есть другая запись, ее нужно удалить: вместо нее нужно то, что в таблице (для специалиста: запись CNAME на другое имя).",
+  cname_target_missing: "Ваша запись добавлена верно, но с нашей стороны адрес еще не готов. Ничего менять не нужно: напишите нам, мы исправим.",
+  cname_target_wrong: "Ваша запись добавлена верно, но наше имя пока указывает на другой адрес. Ничего менять не нужно: напишите нам, мы исправим.",
+  target_caa_blocks: "С нашей стороны пока не готов выпуск защищенного соединения. Ничего менять не нужно: напишите нам, мы исправим.",
   caa_blocks: "Ваш домен не разрешает выпуск защищенного соединения для блога. Разрешите это там, где управляется домен, или напишите нам (для специалиста: записи CAA должны разрешать letsencrypt.org).",
 };
 
@@ -43,6 +46,17 @@ function RecordRow({ rec }: { rec: { type: string; name: string; value: string }
       </td>
     </tr>
   );
+}
+
+/** Что клиент должен добавить: одна запись (основной путь) или две (запасной путь и блоги, подтвержденные записью TXT). */
+function wantedRows(view: BlogView) {
+  const rec = view.records;
+  if (!rec) return { rows: [] as BlogRecord[], spare: false };
+  const cname = rec.cname;
+  // Уже подтвержденному блогу показываем то, чем он подтвержден (путь запоминается при проверке, у старых блогов null: A и TXT),
+  // независимо от того, включен ли основной путь для новых.
+  if (view.ownership.verified) return cname && view.ownership.method === "cname" ? { rows: [cname], spare: false } : { rows: [rec.a, rec.txt], spare: false };
+  return view.primary_records === "cname" && cname ? { rows: [cname], spare: true } : { rows: [rec.a, rec.txt], spare: false };
 }
 
 /**
@@ -110,6 +124,9 @@ export function BlogCard() {
   const platform = view?.site_url ? platformOf(view.site_url) : null;
   const access: ProviderAccess = platform ? { kind: "platform", platform } : view?.site_url && probeIsFor(probe, view.site_url) ? providerAccess(probe) : providerAccess(null);
 
+  const wanted = wantedRows(view ?? ({ records: null } as unknown as BlogView));
+  const one = wanted.rows.length === 1;
+
   const save = () => run("save", () => api.saveBlog({ host, description, metrika_id: counter.trim() || null, indexable }), "Настройки блога сохранены");
 
   return (
@@ -139,11 +156,11 @@ export function BlogCard() {
               <b>{access.kind === "provider" ? "Что сделать" : "Что сделать, три шага"}</b>
               <ProviderGuide
                 access={access}
-                recordCount={Object.keys(view.records).length}
+                recordCount={wanted.rows.length}
                 fallback={
                   <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
                     <li>Откройте управление вашим доменом там, где вы его оформили или продлеваете.</li>
-                    <li>Добавьте две записи из таблицы ниже. Значения копируйте целиком, остальное в домене не меняйте.</li>
+                    <li>{one ? "Добавьте запись из таблицы ниже." : "Добавьте две записи из таблицы ниже."} Значения копируйте целиком, остальное в домене не меняйте.</li>
                     <li>Вернитесь сюда и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.</li>
                   </ol>
                 }
@@ -159,16 +176,38 @@ export function BlogCard() {
                     </tr>
                   </thead>
                   <tbody>
-                    <RecordRow rec={view.records.a} />
-                    <RecordRow rec={view.records.txt} />
+                    {wanted.rows.map((r) => (
+                      <RecordRow key={r.type} rec={r} />
+                    ))}
                   </tbody>
                 </table>
               </div>
               <details className="small muted">
                 <summary>Подробнее для специалиста</summary>
-                <p>
-                  Запись A ведет имя блога на наш сервер. Запись TXT доказывает, что домен ваш: без нее мы блог не подключаем и сертификат не выпускаем. У этого имени не должно быть других записей (AAAA, CNAME), записи CAA должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
-                </p>
+                {one ? (
+                  <p>
+                    Запись CNAME ведет имя блога на наше имя, в котором есть ваш личный код: она же доказывает, что домен ваш (чужой код мы не принимаем, без своего блог и сертификат не подключаются). Значение пишется с точкой в конце; если панель просит без точки, уберите ее. Других записей у этого имени быть не должно, а записи CAA вашего домена должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
+                  </p>
+                ) : (
+                  <p>
+                    Запись A ведет имя блога на наш сервер. Запись TXT доказывает, что домен ваш: без нее мы блог не подключаем и сертификат не выпускаем. У этого имени не должно быть других записей (AAAA, CNAME), записи CAA должны разрешать letsencrypt.org. Остальные записи домена не трогайте. Подробнее: инструкция «Создайте поддомен для блога».
+                  </p>
+                )}
+                {wanted.spare && view.records && (
+                  <>
+                    <p>
+                      Если у вашего домена нельзя добавить запись CNAME к этому имени, вместо нее добавьте две записи: A и TXT (тогда запись CNAME не нужна, у имени не должно быть записей CNAME и AAAA).
+                    </p>
+                    <div style={{ overflowX: "auto" }}>
+                      <table className="small" style={{ width: "100%" }}>
+                        <tbody>
+                          <RecordRow rec={view.records.a} />
+                          <RecordRow rec={view.records.txt} />
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </details>
               <div className="row">
                 <button className="btn primary" disabled={busy !== null || !owner} onClick={() => void run("check", () => api.checkBlog())}>

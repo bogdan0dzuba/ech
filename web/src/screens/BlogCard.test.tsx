@@ -9,7 +9,7 @@ import { BlogCard } from "./BlogCard";
 
 const none: BlogView = {
   configured: false, state: "not_configured", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: false, host: null, description: "", metrika_id: null, indexable: true,
-  records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [],
+  records: null, primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [],
 };
 const saved: BlogView = {
   ...none, configured: true, state: "unverified", enabled: true, host: "blog.a.ru", description: "О нас",
@@ -123,6 +123,80 @@ describe("Блог на поддомене", () => {
     await open({ getBlog: vi.fn().mockResolvedValue({ ...none, site_url: null, suggested_host: null }) });
     expect(await screen.findByText(/Сначала сохраните адрес сайта/)).toBeTruthy();
     expect(screen.queryByLabelText("Имя поддомена")).toBeNull();
+  });
+});
+
+const TOKEN = "1".repeat(32);
+const withCname: BlogView = {
+  ...saved, primary_records: "cname",
+  records: { cname: { type: "CNAME", name: "blog.a.ru", value: TOKEN + ".b.echo-ai.tech." }, ...saved.records! },
+};
+
+describe("Блог одной записью (решение 129)", () => {
+  it("основной путь: в таблице одна запись, две записи только в блоке для специалиста", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue(withCname) });
+    expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
+    expect(screen.getByText(/Добавьте запись из таблицы ниже/)).toBeTruthy();
+    const main = document.querySelector("section table")!;
+    expect(main.querySelectorAll("tbody tr")).toHaveLength(1);
+    const details = document.querySelector("details")!;
+    expect(details.textContent).toContain("вместо нее добавьте две записи: A и TXT");
+    expect(details.querySelectorAll("tbody tr")).toHaveLength(2);
+    // видимый текст без технических слов
+    const card = document.querySelector("section")!.cloneNode(true) as HTMLElement;
+    card.querySelector("details")?.remove();
+    card.querySelector("table")?.remove();
+    expect(card.textContent).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
+  });
+
+  it("запасной путь без флага: две записи, как раньше", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue(saved) });
+    expect(await screen.findByText("159.194.252.11")).toBeTruthy();
+    expect(screen.queryByText(TOKEN + ".b.echo-ai.tech.")).toBeNull();
+    expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(screen.getByText(/Добавьте две записи из таблицы ниже/)).toBeTruthy();
+  });
+
+  it("подтвержденному блогу показывается то, чем он подтвержден", async () => {
+    const own = (method: "txt" | "cname" | null) => ({ ...withCname, state: "ready" as const, ownership: { verified: true, verified_at: "2026-12-16T10:00:00+00:00", method } });
+    for (const [method, rows] of [["cname", 1], ["txt", 2], [null, 2]] as const) {
+      const { unmount } = render(
+        <ApiProvider api={{ me: vi.fn().mockResolvedValue(me("owner")), getBlog: vi.fn().mockResolvedValue(own(method)) } as unknown as Api}>
+          <SessionProvider>
+            <MemoryRouter>
+              <Ready />
+            </MemoryRouter>
+          </SessionProvider>
+        </ApiProvider>,
+      );
+      await waitFor(() => expect(document.querySelector("section table")).toBeTruthy());
+      expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(rows);
+      unmount();
+    }
+  });
+
+  it("основной путь выключили, а блог подтвержден записью cname: карточка не просит две записи", async () => {
+    const off: BlogView = { ...withCname, state: "ready", primary_records: "a_txt", ownership: { verified: true, verified_at: "2026-12-16T10:00:00+00:00", method: "cname" } };
+    await open({ getBlog: vi.fn().mockResolvedValue(off) });
+    expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
+    expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(1);
+  });
+
+  it("неполадки нашей стороны говорят «ничего менять не нужно»", async () => {
+    const bad: BlogView = { ...withCname, dns: { status: "problem", problems: ["cname_target_missing", "cname_target_wrong", "target_caa_blocks"], checked_at: "2026-12-16T10:00:00+00:00" } };
+    await open({ getBlog: vi.fn().mockResolvedValue(bad) });
+    expect(await screen.findByText(/адрес еще не готов/)).toBeTruthy();
+    expect(screen.getByText(/указывает на другой адрес/)).toBeTruthy();
+    expect(screen.getByText(/не готов выпуск защищенного соединения/)).toBeTruthy();
+    expect(screen.getAllByText(/Ничего менять не нужно/)).toHaveLength(3);
+  });
+
+  it("разбор ответа: основной путь только при записи cname, путь подтверждения только из известных", () => {
+    expect(normalizeBlog(withCname).primary_records).toBe("cname");
+    expect(normalizeBlog({ ...withCname, records: saved.records }).primary_records).toBe("a_txt"); // нет записи cname: нечего показывать
+    expect(normalizeBlog({ ...withCname, primary_records: "weird" }).primary_records).toBe("a_txt");
+    expect(normalizeBlog({ ...withCname, ownership: { verified: true, verified_at: null, method: "zzz" } }).ownership.method).toBeNull();
+    expect(normalizeBlog(withCname).records?.cname?.value).toBe(TOKEN + ".b.echo-ai.tech.");
   });
 });
 

@@ -250,7 +250,7 @@ describe("BlogCard: инструкция под провайдера вмест�
   const view: BlogView = {
     configured: true, state: "unverified", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: true, host: "blog.a.ru", description: "", metrika_id: null, indexable: true,
     records: { a: { type: "A", name: "blog.a.ru", value: "159.194.252.11" }, txt: { type: "TXT", name: "_echo-blog.blog.a.ru", value: "echo-blog-verify=" + "0".repeat(32) } },
-    ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [],
+    primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [],
   };
   async function open(p: SiteProbe | null | "fail" | "absent") {
     const api: Record<string, unknown> = { me: vi.fn().mockResolvedValue(me()), getBlog: vi.fn().mockResolvedValue(view) };

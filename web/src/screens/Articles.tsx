@@ -28,7 +28,7 @@ export default function Articles() {
   const waiting = items.filter((a) => a.status === "in_review").length;
   return (
     <>
-      <PageHead title="Статьи" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Здесь статьи для вашего сайта: сначала вы читаете и утверждаете, потом они выходят по расписанию."} />
+      <PageHead title="Статьи" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
       <div className="tabs" role="tablist" aria-label="Фильтр статей">
         {FILTERS.map((x) => {
           const n = items.filter((a) => x.match(a.status)).length;

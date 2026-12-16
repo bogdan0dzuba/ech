@@ -17,6 +17,7 @@ localhost, сертификат стенда доверяется только �
 import json
 import os
 import ssl
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -36,8 +37,8 @@ STAND = os.environ.get("WP_STAND_HTTPS", "https://127.0.0.1:8443")
 CERT = os.environ.get("WP_STAND_CERT", "/tmp/wpstand/tls/cert.pem")
 CREDS = os.environ.get("WP_STAND_CREDS", "/tmp/wpstand/creds.json")
 
-pytestmark = pytest.mark.skipif(os.environ.get("WP_STAND_LIVE") != "1",
-                                reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
+LIVE = os.environ.get("WP_STAND_LIVE") == "1"
+pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
 
 
 def _ctx():
@@ -64,12 +65,31 @@ def editor():
     return se.Editor(factory)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def live_requirements():
+    """Явный живой прогон (WP_STAND_LIVE=1) не может «пройти» без стенда и базы: это ошибка, а не пропуск.
+    Только localhost."""
+    if not LIVE:
+        return
+    if urlsplit(STAND).hostname not in ("127.0.0.1", "localhost"):
+        pytest.fail("WP_STAND_HTTPS: только localhost, боевые сайты не проверяются", pytrace=False)
+    if not os.getenv("DATABASE_URL") or os.environ.get("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
+        pytest.fail("WP_STAND_LIVE=1 требует DATABASE_URL тестовой базы и ECHO_TESTS_ALLOW_TRUNCATE=1", pytrace=False)
+    if not os.path.exists(CREDS) or not os.path.exists(CERT):
+        pytest.fail("стенд не поднят (нет %s или %s): scripts/wp-stand/setup.sh up" % (CREDS, CERT), pytrace=False)
+
+
+class Creds(dict):
+    """Пароли приложений стенда: в трассировке pytest не печатаются."""
+
+    def __repr__(self):
+        return "<пароли стенда скрыты>"
+
+
 @pytest.fixture(scope="module")
 def pw():
-    if not os.path.exists(CREDS) or not os.path.exists(CERT):
-        pytest.skip("стенд не поднят: scripts/wp-stand/setup.sh up")
     with open(CREDS, encoding="utf-8") as f:
-        return json.load(f)
+        return Creds(json.load(f))
 
 
 class Admin:
@@ -266,7 +286,11 @@ def test_safe_edit_refuses_when_client_edited_other_part_of_post(db, pw, admin):
     cid, rid, post, slug = published(db, pw, admin)
     enable(db, cid)
     edit = propose(db, cid, rid, "title", "Заголовок от Echo AI")
-    admin.update(post["id"], content=post["content"]["raw"] + "<p>Абзац клиента</p>")
+    # метка изменения WordPress точна до секунды: без паузы правка в ту же секунду метку не меняет
+    # (тест тогда ничего не доказывает)
+    time.sleep(1.1)
+    changed = admin.update(post["id"], content=post["content"]["raw"] + "<p>Абзац клиента</p>")
+    assert changed["modified_gmt"] != post["modified_gmt"]
     done = approve(db, cid, edit)
     assert done.status == "stale" and done.error == "changed_on_site"
     cur = admin.one(post["id"])

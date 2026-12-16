@@ -43,6 +43,7 @@ foreign_db() {
   local pid args
   for pid in $(pgrep -x mariadbd; pgrep -x mysqld); do
     args="$(tr '\0' ' ' </proc/$pid/cmdline 2>/dev/null || true)"
+    [ -n "${args// /}" ] || continue   # пустая командная строка: зомби только что остановленного процесса, не чужой
     case "$args" in *"--datadir=$DIR/db"*) ;; *) return 0;; esac
   done
   return 1
@@ -122,4 +123,6 @@ setsid -f php -S 127.0.0.1:8088 -t "$DIR/www" "$HERE/router.php" >"$DIR/php.log"
 setsid -f python3 "$HERE/tls_front.py" "$DIR/tls/cert.pem" "$DIR/tls/key.pem" >"$DIR/tls.log" 2>&1 </dev/null
 for _ in $(seq 1 15); do curl -fsS -m 3 http://127.0.0.1:8088/wp-json/ >/dev/null 2>&1 && break; sleep 1; done
 for _ in $(seq 1 10); do curl -fsS -m 3 --cacert "$DIR/tls/cert.pem" https://127.0.0.1:8443/wp-json/ >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS -m 3 http://127.0.0.1:8088/wp-json/ >/dev/null 2>&1 || { echo "ошибка: сайт на 8088 не отвечает (см. $DIR/php.log)"; exit 5; }
+curl -fsS -m 3 --cacert "$DIR/tls/cert.pem" https://127.0.0.1:8443/wp-json/ >/dev/null 2>&1 || { echo "ошибка: https на 8443 не отвечает (см. $DIR/tls.log; порт занят?)"; exit 5; }
 echo "стенд поднят: http://127.0.0.1:8088 и https://127.0.0.1:8443 (сертификат $DIR/tls/cert.pem), доступы в $WP_STAND_CREDS (0600)"

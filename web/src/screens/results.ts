@@ -30,8 +30,8 @@ export function windowText(w: ResultWindow, fmtDate: (iso: string | null | undef
       const part = (label: string, v: number | null) => (v == null ? `${label} нет данных` : `${label} ${num(v)}`);
       return [
         part("показы", w.impressions), part("клики", w.clicks),
-        w.ctr == null ? "CTR нет данных" : `CTR ${dec(w.ctr, 2)}%`,
-        w.position == null ? "позиция нет данных" : `позиция ${dec(w.position, 1)}`,
+        w.ctr == null ? "доля кликов нет данных" : `доля кликов ${dec(w.ctr, 2)}%`,
+        w.position == null ? "средняя позиция нет данных" : `средняя позиция ${dec(w.position, 1)}`,
       ].join(" · ");
     }
     case "no_rows": return "Google не вернул данных за этот период";

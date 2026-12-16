@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText } from "./siteHealth";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealth";
 
 function SourceCard({ s }: { s: HealthSource }) {
   const st = HEALTH_STATUS[s.status];
@@ -43,15 +43,45 @@ function SourceCard({ s }: { s: HealthSource }) {
   );
 }
 
+/** Источники, которые ждут подключения, одной карточкой вместо одинакового блока на каждый (Issue #569). */
+function SetupCard({ sources, id, title, why = true }: { sources: HealthSource[]; id: string; title: string; why?: boolean }) {
+  return (
+    <section className="card stack" aria-labelledby={id} data-group="setup">
+      <div className="panel-title" style={{ marginBottom: 0 }}>
+        <h2 id={id}>{title}</h2>
+      </div>
+      {why && <p className="small">Причина: {setupText(sources)}.</p>}
+      <p className="small muted">{sources.map((s) => s.title).join(", ")}.</p>
+      <div>
+        <Link className="btn sm" to="/connect">
+          Открыть «Подключения»
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+/** Google без подключения: это по желанию (решение 110), поэтому такие источники собираются в разделе «Google», а не наверху. */
+const googleOptional = (s: HealthSource) => isGoogleSource(s.key) && setupReason(s) === "google_not_connected";
+
 export default function SiteHealth() {
   const api = useApi();
   const res = useAsync(() => api.getSiteHealth(), [api]);
-  const google = res.status === "ready" ? res.data.sources.filter((s) => isGoogleSource(s.key)) : [];
+  const all = res.status === "ready" ? res.data.sources : [];
+  // Два и больше источника без данных только из-за неподключенного: одна карточка. Один такой остается своим блоком.
+  // Нет сайта или Яндекса: карточка наверху. Не подключен только Google: своя карточка в разделе «Google».
+  const waiting = all.filter((s) => setupReason(s) && !googleOptional(s));
+  const googleWaiting = all.filter(googleOptional);
+  const grouped = waiting.length >= 2;
+  const googleGrouped = googleWaiting.length >= 2;
+  const hidden = new Set([...(grouped ? waiting : []), ...(googleGrouped ? googleWaiting : [])]);
+  const shown = all.filter((s) => !hidden.has(s));
+  const google = shown.filter((s) => isGoogleSource(s.key));
   return (
     <>
       <PageHead
         title="Здоровье сайта"
-        sub="Каждый источник показан отдельно, со своей датой. Сбой одного не скрывает другие. Если данных нет, так и написано."
+        sub="Каждый источник отдельно, со своей датой."
       />
       {res.status === "loading" && <LoadingBlock rows={4} />}
       {res.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(res.error)} onRetry={res.retry} />}
@@ -59,27 +89,30 @@ export default function SiteHealth() {
         <div className="stack-lg">
           <p className="small muted">
             {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
-            Позиции в Яндексе берутся только из Яндекс Вебмастера вашего сайта, позиции в Google из Google Search Console: поисковую выдачу мы сами не снимаем и позиции не обещаем.
+            Позиции: в Яндексе из Вебмастера, в Google из Search Console. Выдачу сами не снимаем, позиции не обещаем.
           </p>
+          {grouped && <SetupCard sources={waiting} id="health-setup" title="Нет данных" />}
           <div className="health-grid">
-            {res.data.sources
+            {shown
               .filter((s) => !isGoogleSource(s.key))
               .map((s) => (
                 <SourceCard key={s.key} s={s} />
               ))}
           </div>
-          {google.length > 0 && (
+          {(google.length > 0 || googleGrouped) && (
             <section className="stack" aria-labelledby="health-google-group" data-group="google">
               <h2 id="health-google-group">Google</h2>
               <p className="small muted">
-                Числа Search Console и Google Analytics 4 по выбранным вами сайту и ресурсу, отдельно от Яндекса: два источника в одно число не складываются и друг друга не заменяют.
-                Это по желанию: без подключения Google остальные блоки работают как раньше.
+                Отдельно от Яндекса: числа не складываются. Подключать по желанию.
               </p>
-              <div className="health-grid">
-                {google.map((s) => (
-                  <SourceCard key={s.key} s={s} />
-                ))}
-              </div>
+              {googleGrouped && <SetupCard sources={googleWaiting} id="health-google-setup" title="Google не подключен" why={false} />}
+              {google.length > 0 && (
+                <div className="health-grid">
+                  {google.map((s) => (
+                    <SourceCard key={s.key} s={s} />
+                  ))}
+                </div>
+              )}
             </section>
           )}
         </div>

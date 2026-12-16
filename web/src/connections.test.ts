@@ -191,6 +191,11 @@ describe("состояния сервисов на экране «Подключ
     // про Search Console сказано один раз (общий текст про недостающее право), без «выбран, но доступ не выдан»
     expect(mixed.note).toContain("Search Console не подключен");
     expect(mixed.note).not.toContain("выбран, но доступ не выдан");
+    // общего текста нет (сервер предлагает только Search Console), выбор GA4 остался от прежнего права: про него сказано
+    const kept = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(kept.note).toContain("Search Console: сайт a.ru");
+    expect(kept.note).toContain("GA4: ресурс №9 выбран, но доступ не выдан");
+    expect(kept.note).toContain("Пока подключаем только Search Console");
     // GA4 не предлагается и не выдан: молчим про него
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
     // список прав не пришел: не гадаем

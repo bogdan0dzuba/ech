@@ -105,6 +105,12 @@ describe("шаги запуска: Google и «по желанию»", () => {
     const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GA4_SCOPE] })], site };
     expect(get(me, "search_console").note).toContain("отметьте оба права");
   });
+  it("предлагается только Search Console, выдан только GA4: шаг Search Console просит «это право», не «оба»", () => {
+    const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })], site };
+    const note = get(me, "search_console").note;
+    expect(note).toContain("отметьте это право");
+    expect(note).not.toContain("оба права");
+  });
   it("сервер предлагает только Search Console: шаг GA4 «пока недоступно», без «не выдан» и без «отметьте это право»", () => {
     const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })], site };
     const ga4 = get(me, "ga4");

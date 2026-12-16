@@ -1,0 +1,79 @@
+// Возврат с согласия Яндекса или Google на тот шаг мастера, с которого человек начал (Issue #577).
+// Шаг помнится в sessionStorage этой вкладки: возврат идет на тот же адрес кабинета, поэтому сервер и cookie не нужны.
+// Принимается только путь мастера вида /connect?step=<известный шаг>[&guided=1]: никакого произвольного адреса.
+import type { Me } from "./api/types";
+import { googleReturnNotice } from "./google";
+
+export type ConnectProvider = "yandex" | "google";
+
+const KEY = "echo.connect.return.v1";
+const TTL_MS = 15 * 60 * 1000;
+const STEPS = ["site", "metrika", "webmaster", "google", "access", "done"];
+const PATH = new RegExp(`^/connect\\?step=(${STEPS.join("|")})(&guided=1)?$`);
+
+/** Канонический адрес шага мастера. Незнакомый шаг даст null: запоминать нечего. */
+export function wizardPath(step: string, guided: boolean): string | null {
+  return STEPS.includes(step) ? `/connect?step=${step}${guided ? "&guided=1" : ""}` : null;
+}
+
+/** Запомнить шаг перед уходом на согласие. Нет хранилища или неверный путь: молча без возврата на шаг (остается «Обзор»). */
+export function rememberReturn(provider: ConnectProvider, path: string | null | undefined): void {
+  try {
+    if (!path || !PATH.test(path)) return;
+    window.sessionStorage.setItem(KEY, JSON.stringify({ provider, path, at: Date.now() }));
+  } catch {
+    /* хранилище закрыто: возврат на «Обзор» с понятной плашкой */
+  }
+}
+
+/** Забрать запомненный шаг (один раз). Чужой поставщик, старая запись или неверный путь: null. */
+export function takeReturn(provider: ConnectProvider, now: number = Date.now()): string | null {
+  try {
+    const raw = window.sessionStorage.getItem(KEY);
+    window.sessionStorage.removeItem(KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { provider?: unknown; path?: unknown; at?: unknown };
+    if (v.provider !== provider || typeof v.path !== "string" || typeof v.at !== "number") return null;
+    if (now - v.at > TTL_MS || now < v.at) return null;
+    return PATH.test(v.path) ? v.path : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Параметры возврата с согласия: ?connected=1, ?connected=google, ?connect_error=<код>[&provider=google]. */
+export const RETURN_PARAMS = ["connected", "connect_error", "provider"] as const;
+
+export function returnProvider(params: URLSearchParams): ConnectProvider | null {
+  if (params.get("connected") === "google") return "google";
+  if (params.get("connected") === "1") return "yandex";
+  if (params.has("connect_error")) return params.get("provider") === "google" ? "google" : "yandex";
+  return null;
+}
+
+/** Адрес шага с теми же параметрами возврата: плашку об итоге покажет сам мастер. */
+export function pathWithReturn(path: string, params: URLSearchParams): string {
+  const keep = new URLSearchParams();
+  for (const k of RETURN_PARAMS) {
+    const v = params.get(k);
+    if (v !== null) keep.set(k, v);
+  }
+  return `${path}&${keep.toString()}`;
+}
+
+/** Что сказать после подключения Яндекса. Выбор счетчика и сайта просим, только если его еще нет (Issue #577). */
+export function yandexReturnNotice(me: Me, where: "home" | "wizard"): { ok: boolean; text: string } {
+  if (where === "wizard") return { ok: true, text: "Яндекс подключен." };
+  const counter = Boolean(me.site?.metrika_counter_id);
+  const host = Boolean(me.site?.webmaster_host_id);
+  if (counter && host) return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
+  if (counter || host) return { ok: true, text: `Яндекс подключен. Осталось выбрать ${counter ? "сайт в Вебмастере" : "счетчик Метрики"} на экране «Подключения».` };
+  return { ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения»." };
+}
+
+/** Что сказать после подключения Google: в мастере короткая строка, на «Обзоре» то, что осталось выбрать. */
+export function googleReturnText(me: Me, where: "home" | "wizard"): { ok: boolean; text: string } {
+  const n = googleReturnNotice(me);
+  if (where === "home" || !n.ok) return n;
+  return n.text.startsWith("Google подключен частично") ? { ok: true, text: n.text.replace(/ Сайт и ресурс можно выбрать в мастере подключения\.$/, "") } : { ok: true, text: "Google подключен." };
+}

@@ -2,11 +2,12 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { isOwner } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
-import { ARTICLE_STATUS, articleDateCaption } from "../ui/status";
+import { articleBadge, articleDateCaption, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
@@ -129,6 +130,7 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
 export default function ArticleView() {
   const { id = "" } = useParams();
   const api = useApi();
+  const me = useMe();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
   const [noticeFor, setNoticeFor] = useState<{ id: string; text: string } | null>(null);
@@ -148,13 +150,27 @@ export default function ArticleView() {
     );
   }
   const a = shown ?? q.data;
-  const st = ARTICLE_STATUS[a.status];
+  const st = articleBadge(a.status, a.publish_target);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to="/articles">К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
+      {a.publish_target && publishBlocked(a.status, a.publish_target) && (
+        <Banner kind="warn">
+          <p>{publishBlockText(a.publish_target)}</p>
+          <p>
+            {isOwner(me) ? (
+              <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : "Подключить доступ к сайту"}
+              </Link>
+            ) : (
+              "Подключить доступ может владелец проекта."
+            )}
+          </p>
+        </Banner>
+      )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>

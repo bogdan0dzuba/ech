@@ -486,8 +486,12 @@ def webmaster_rights(db: Session, site: Site | None) -> str | None:
         SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
         SiteMetric.subject == subject)).all()
     checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
+    # «Яндекс не ответил» значит отказ проверки прав. У сайта с подтвержденными правами проверки в сборе нет
+    # (rights() возвращает True до вызова Яндекса), поэтому там это сбой обычного чтения чисел: на права не влияет.
+    verified = site.wm_state == "VERIFIED"
     seen = {r.error for r in rows
-            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)}
+            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)
+            and not (verified and r.error == "yandex_unavailable")}
     for code, state in RIGHTS_FAILURES.items():
         if code in seen:
             return state

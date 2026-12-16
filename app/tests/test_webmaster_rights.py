@@ -7,7 +7,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select
 
 from echo_api import site_health as sh
-from echo_api.models import Connection, Site, now
+from echo_api.models import Client, Connection, Site, now
 
 HOST = "https:example.ru:443"
 SUBJECT = "https:example.ru:443"
@@ -48,13 +48,41 @@ def test_no_refusal_and_verified_is_ok(web, db, cid):
     assert health(web)["status"] in ("ok", "stale")
 
 
-@pytest.mark.parametrize("code,expected", [("forbidden", "needs_confirm"), ("not_found", "host_missing"),
-                                           ("yandex_unavailable", "unavailable")])
+@pytest.mark.parametrize("code,expected", [("forbidden", "needs_confirm"), ("not_found", "host_missing")])
 def test_collector_refusal_beats_an_older_verified(web, db, cid, code, expected):
     """Права подтверждены давно, а последний сбор отказ получил: «подключено» не утверждаем."""
     make_site(db, cid)
     refuse(db, cid, code)
     assert rights(web) == expected
+
+
+def test_unavailable_means_rights_check_only_when_rights_were_not_verified(web, db, cid):
+    """У сайта с подтвержденными правами проверки в сборе не было: временный сбой чтения чисел права не меняет, ни в
+    «Подключениях», ни на «Здоровье сайта». Если права не подтверждены, «Яндекс не ответил» это отказ их проверки."""
+    make_site(db, cid)
+    refuse(db, cid, "yandex_unavailable")
+    assert rights(web) == "ok"
+    assert health(web)["status"] in ("ok", "stale")
+    db.execute(Site.__table__.update().values(wm_state=None, wm_checked_at=None))
+    db.commit()
+    assert rights(web) == "unavailable"
+    assert (health(web)["status"], health(web)["reason"]) == ("error", "yandex_error")
+
+
+def test_refusal_of_one_client_is_not_seen_by_another_with_the_same_webmaster_site(web, db, cid):
+    """Два клиента с одним сайтом Вебмастера (тот же subject): отказ у первого второму не виден."""
+    make_site(db, cid)
+    refuse(db, cid, "forbidden")
+    assert rights(web) == "needs_confirm"
+    other_client = Client(name="Второй", slug="second")
+    db.add(other_client)
+    db.flush()
+    db.add(Site(client_id=other_client.id, url="https://example.ru", engine="wordpress", webmaster_host_id=HOST,
+                wm_state="VERIFIED", wm_checked_at=now() - timedelta(days=1)))
+    db.commit()
+    other_site = db.scalar(select(Site).where(Site.client_id == other_client.id))
+    assert sh.webmaster_rights(db, other_site) == "ok"
+    assert sh.webmaster_rights(db, db.scalar(select(Site).where(Site.client_id == cid))) == "needs_confirm"
 
 
 def test_refusal_in_any_one_of_the_three_sources_counts(web, db, cid):
@@ -129,8 +157,10 @@ def test_health_page_says_action_required_instead_of_ok(web, db, cid):
     refuse(db, cid, "not_found")
     s = health(web)
     assert (s["status"], s["reason"]) == ("action_required", "host_not_found")
+    db.execute(Site.__table__.update().values(wm_state=None, wm_checked_at=None))
+    db.commit()
     refuse(db, cid, "yandex_unavailable")
-    # забытый отказ не прячет «yandex_unavailable»: остальные коды перезаписаны, остался только он
+    # права не подтверждены, остался только «yandex_unavailable» (остальные коды перезаписаны): отказ проверки прав
     s = health(web)
     assert (s["status"], s["reason"]) == ("error", "yandex_error")
 

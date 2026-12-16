@@ -110,26 +110,57 @@ def _status(db: Session, client_id) -> str | None:
                                                      Connection.provider == "yandex").with_for_update(read=True))
 
 
-def _connected(db: Session, client_id) -> bool:
-    """Подключение Яндекса активно; строка подключения берется на чтение под блокировкой до конца транзакции: отзыв
-    (connections.revoke, UPDATE этой строки) ждет записи снимка и стирает его, а записанный после отзыва снимок не
-    ляжет (сборщик видит revoked)."""
-    return _status(db, client_id) == "active"
+def generation(db: Session, client_id, blob: bytes | None = None) -> tuple | None:
+    """Поколение токенов Яндекса: (provider_uid, refreshed_at). refreshed_at меняют только выдача токенов при
+    подключении (connections.save_tokens) и их обновление, provider_uid меняет другой аккаунт. Сборщик запоминает
+    поколение, когда берет токен (webmaster_collect.ClientRun.token), и передает в record: ответ, запрошенный токеном
+    прежнего аккаунта или до отключения и повторного подключения, не ляжет (дополнительная проверка PR 699, P2).
+    blob: шифртекст взятого токена (connections.access): если в строке уже другой токен (выданы новые между чтением
+    токена и этим чтением), поколение неизвестно, None, и запись снимка будет отклонена."""
+    row = db.execute(select(Connection.provider_uid, Connection.refreshed_at, Connection.access_token_enc)
+                     .where(Connection.client_id == client_id, Connection.provider == "yandex")).first()
+    if row is None or blob is not None and row[2] != blob:
+        return None
+    return (row[0], row[1])
+
+
+def _current_generation(db: Session, client_id) -> tuple[str | None, tuple | None]:
+    """Статус и поколение подключения. Строка берется на чтение под блокировкой до конца транзакции: отзыв
+    (connections.revoke, UPDATE этой строки) и новые токены (save_tokens, refresh) ждут записи снимка, отзыв стирает
+    его; записанный после отзыва или смены токенов снимок не ляжет."""
+    row = db.execute(select(Connection.status, Connection.provider_uid, Connection.refreshed_at)
+                     .where(Connection.client_id == client_id, Connection.provider == "yandex")
+                     .with_for_update(read=True)).first()
+    return (None, None) if row is None else (row[0], (row[1], row[2]))
+
+
+def _writable(db: Session, client_id, issued: tuple | None) -> str | None:
+    """None: писать можно. Иначе итог отказа: revoked (подключение не активно) или reissued (токены выданы заново
+    или другим аккаунтом после того, как сборщик взял свой токен; issued None тоже отказ: поколение не известно)."""
+    status, current = _current_generation(db, client_id)
+    if status != "active":
+        return "revoked"
+    if issued is None or current != tuple(issued):
+        return "reissued"
+    return None
 
 
 def _row(db: Session, client_id) -> WmQuery | None:
     return db.scalar(select(WmQuery).where(WmQuery.client_id == client_id).with_for_update())
 
 
-def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, date], started: datetime) -> str:
+def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, date], started: datetime, *,
+           issued: tuple | None) -> str:
     """Записать снимок. got: ответ yandex_api.webmaster_popular_queries. period: запрошенный период (если Яндекс
-    своего не прислал). Запись ложится, только если подключение Яндекса активно и в базе нет попытки новее started.
-    Возвращает итог: ok, empty, older (в базе попытка новее) или revoked (подключение отозвано). Не фиксирует
+    своего не прислал). issued: поколение токенов (generation), с которым сделан запрос. Запись ложится, только если
+    подключение Яндекса активно, поколение то же и в базе нет попытки новее started. Возвращает итог: ok, empty,
+    older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены выданы заново). Не фиксирует
     транзакцию."""
     host = sh.norm_subject(host_id)
     rows, dropped = clean_rows(got.get("rows") or [])
-    if not _connected(db, client_id):
-        return "revoked"
+    refused = _writable(db, client_id, issued)
+    if refused is not None:
+        return refused
     row = _row(db, client_id)
     if row is not None and row.attempted_at > started:
         return "older"
@@ -148,14 +179,16 @@ def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, 
     return status
 
 
-def record_error(db: Session, client_id, host_id: str, code: str, started: datetime) -> bool:
+def record_error(db: Session, client_id, host_id: str, code: str, started: datetime, *,
+                 issued: tuple | None) -> bool:
     """Сбор не удался: прежний снимок того же сайта и его дата остаются, строка получает status error и код из
     ERROR_CODES (иное становится error). Снимок другого сайта стирается: к новому сайту он не относится. Не
-    фиксирует транзакцию. False: в базе попытка новее или подключение Яндекса не активно."""
+    фиксирует транзакцию. False: в базе попытка новее, подключение Яндекса не активно или токены выданы заново после
+    запроса (issued, как в record)."""
     host = sh.norm_subject(host_id)
     code = code if code in ERROR_CODES else "error"
-    if not _connected(db, client_id):
-        return False  # после отключения строки нет и не появляется
+    if _writable(db, client_id, issued) is not None:
+        return False  # после отключения и смены аккаунта строки нет и не появляется
     row = _row(db, client_id)
     if row is None:
         db.add(WmQuery(client_id=client_id, host_id=host, status="error", error=code, rows=None, dropped_pii=0,

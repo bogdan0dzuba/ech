@@ -18,7 +18,7 @@ from test_webmaster_sitemap_api import BASE, api_with
 from echo_api import connections as conn_svc
 from echo_api import strategy as st
 from echo_api import webmaster_queries as wq
-from echo_api.database import database_url
+from echo_api.database import database_url, session_factory
 from echo_api.models import Connection, PlatformAuditLog, Site, Strategy, WmQuery, now
 from echo_api.yandex_api import POPULAR_LIMIT, ApiError
 
@@ -214,8 +214,9 @@ def test_disconnect_erases_and_late_write_is_refused(web, db, gw, on):
     conn_svc.revoke(db, cid)
     assert snap(db, cid) is None
     # сборщик, получивший ответ до отзыва, снимок не кладет
-    assert wq.record(db, cid, HOST, {"rows": QWm().rows}, (date(2026, 1, 1), date(2026, 1, 28)), now()) == "revoked"
-    assert wq.record_error(db, cid, HOST, "error", now()) is False
+    assert wq.record(db, cid, HOST, {"rows": QWm().rows}, (date(2026, 1, 1), date(2026, 1, 28)), now(),
+                     issued=wq.generation(db, cid)) == "revoked"
+    assert wq.record_error(db, cid, HOST, "error", now(), issued=wq.generation(db, cid)) is False
     db.commit()
     assert snap(db, cid) is None
 
@@ -225,7 +226,7 @@ def test_other_host_snapshot_is_not_shown_and_older_run_does_not_overwrite(web, 
     collect(gw, QWm())
     first = snap(db, cid).attempted_at
     assert wq.record(db, cid, HOST, {"rows": []}, (date(2026, 1, 1), date(2026, 1, 28)),
-                     first - timedelta(hours=1)) == "older"
+                     first - timedelta(hours=1), issued=wq.generation(db, cid)) == "older"
     db.rollback()
     db.execute(Site.__table__.update().where(Site.client_id == cid).values(webmaster_host_id="https:other.ru:443"))
     db.commit()
@@ -353,7 +354,8 @@ def test_race_collector_first_then_revoke_waits_and_erases(web, db, gw, on):
     cid, _ = setup_client(web, db, gw)
     engine = create_engine(database_url(), poolclass=NullPool)
     c = Session(engine)
-    assert wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now()) == "ok"  # держит FOR SHARE, не зафиксировано
+    # держит FOR SHARE, не зафиксировано
+    assert wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now(), issued=wq.generation(c, cid)) == "ok"
     done = {}
 
     def revoke():
@@ -383,8 +385,9 @@ def test_race_revoke_first_then_collector_waits_and_refuses(web, db, gw, on):
 
     def write():
         with Session(engine) as c:
-            out["rec"] = wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now())
-            out["err"] = wq.record_error(c, cid, HOST, "error", now())
+            gen = wq.generation(c, cid)
+            out["rec"] = wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now(), issued=gen)
+            out["err"] = wq.record_error(c, cid, HOST, "error", now(), issued=gen)
             c.commit()
 
     th = threading.Thread(target=write)
@@ -402,7 +405,8 @@ def test_race_revoke_first_then_collector_waits_and_refuses(web, db, gw, on):
 def test_error_for_other_host_clears_previous_rows(web, db, gw, on):
     cid, _ = setup_client(web, db, gw)
     collect(gw, QWm())
-    assert wq.record_error(db, cid, "https:other.ru:443", "forbidden", now()) is True
+    assert wq.record_error(db, cid, "https:other.ru:443", "forbidden", now(),
+                           issued=wq.generation(db, cid)) is True
     db.commit()
     row = snap(db, cid)
     assert row.host_id == "https:other.ru:443" and row.error == "forbidden"
@@ -412,7 +416,7 @@ def test_error_for_other_host_clears_previous_rows(web, db, gw, on):
 def test_same_host_error_keeps_rows(web, db, gw, on):
     cid, _ = setup_client(web, db, gw)
     collect(gw, QWm())
-    assert wq.record_error(db, cid, HOST, "timeout", now()) is True
+    assert wq.record_error(db, cid, HOST, "timeout", now(), issued=wq.generation(db, cid)) is True
     db.commit()
     assert len(snap(db, cid).rows) == 2
 
@@ -579,3 +583,133 @@ def test_race_strategy_build_then_revoke_waits_and_scrubs(web, db, gw, monkeypat
     left = [s.version for s in db.scalars(select(Strategy).where(Strategy.client_id == cid))
             if s.result["topics"][0]["yandex"] is not None]
     assert left == []
+
+
+
+# ---- дополнительная проверка PR 699, P2: ответ, запрошенный прежним токеном ---------------------------------------
+
+
+class SwapWm(QWm):
+    """Пока идет запрос популярных запросов, в другой сессии происходит действие с подключением (смена аккаунта,
+    отзыв и повторное подключение): ответ приходит уже после него."""
+
+    def __init__(self, during, rows=None, fail=None):
+        super().__init__(rows)
+        self.during, self.fail_with = during, fail
+
+    def webmaster_popular_queries(self, token, host_id, date_from, date_to):
+        self.during()
+        if self.fail_with is not None:
+            raise self.fail_with
+        return super().webmaster_popular_queries(token, host_id, date_from, date_to)
+
+
+def _relogin(cid, uid, revoke_first=False):
+    from echo_api import yandex_oauth as y
+
+    def act():
+        with session_factory()() as s:
+            conn = s.scalar(select(Connection).where(Connection.client_id == cid))
+            user = conn.created_by
+            if revoke_first:
+                conn_svc.revoke(s, cid)
+            conn_svc.save_tokens(s, cid, user, uid or conn.provider_uid, y.Tokens("NEW", "R9", 9999999999, None))
+            s.commit()
+    return act
+
+
+@pytest.mark.parametrize("revoke_first, other_account", [(False, True), (True, False), (True, True)])
+def test_answer_fetched_with_old_token_is_not_stored_after_relogin(web, db, gw, on, revoke_first, other_account):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, QWm())  # прежний снимок прежнего подключения
+    old = [r["query"] for r in snap(db, cid).rows]
+    act = _relogin(cid, "other-uid" if other_account else None, revoke_first)
+    counts = collect(gw, SwapWm(act, rows=[{"query": "старый ответ", "shows": 9, "clicks": 0, "position": 2.0}]),
+                     force=True)
+    assert counts["queries_reissued"] == 1
+    row = snap(db, cid)
+    if other_account or revoke_first:
+        assert row is None  # стерто при смене аккаунта или отзыве, старый ответ не лег
+    else:
+        assert [r["query"] for r in row.rows] == old
+
+
+def test_error_fetched_with_old_token_is_not_stored_after_relogin(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    counts = collect(gw, SwapWm(_relogin(cid, "other-uid"), fail=ApiError("forbidden")))
+    assert counts["queries_forbidden"] == 1
+    assert snap(db, cid) is None  # отказ прежнего аккаунта не пишется новому
+
+
+def test_token_refresh_by_same_account_after_request_is_refused_then_collected_next_run(web, db, gw, on):
+    """Обновление токена тем же аккаунтом во время запроса тоже меняет поколение: снимок не ложится (осторожная
+    сторона), следующий прогон собирает его: попытка не отмечена, пауза 20 часов не действует."""
+    cid, _ = setup_client(web, db, gw)
+
+    def refresh():
+        with session_factory()() as s:
+            s.execute(update(Connection).where(Connection.client_id == cid).values(refreshed_at=now()))
+            s.commit()
+
+    counts = collect(gw, SwapWm(refresh))
+    assert counts["queries_reissued"] == 1 and snap(db, cid) is None
+    counts = collect(gw, QWm())
+    assert counts["queries_ok"] == 1
+
+
+def test_record_without_generation_is_refused(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    assert wq.record(db, cid, HOST, {"rows": QWm().rows}, P, now(), issued=None) == "reissued"
+    assert wq.record_error(db, cid, HOST, "error", now(), issued=None) is False
+    gen = wq.generation(db, cid)
+    assert wq.generation(db, cid, b"other blob") is None
+    assert gen is not None and wq.record(db, cid, HOST, {"rows": QWm().rows}, P, now(), issued=gen) == "ok"
+
+
+def test_race_new_tokens_wait_for_snapshot_write_then_erase(web, db, gw, on):
+    """save_tokens другого аккаунта (FOR UPDATE строки подключения) ждет записи снимка под FOR SHARE и стирает его."""
+    from echo_api import yandex_oauth as y
+    cid, _ = setup_client(web, db, gw)
+    user = db.scalar(select(Connection.created_by).where(Connection.client_id == cid))
+    db.commit()
+    engine = create_engine(database_url(), poolclass=NullPool)
+    c = Session(engine)
+    assert wq.record(c, cid, HOST, {"rows": QWm().rows}, P, now(), issued=wq.generation(c, cid)) == "ok"
+
+    def relogin():
+        with Session(engine) as r:
+            conn_svc.save_tokens(r, cid, user, "other-uid", y.Tokens("NEW", "R9", 9999999999, None))
+            r.commit()
+
+    th = threading.Thread(target=relogin)
+    th.start()
+    time.sleep(1.0)
+    waited = th.is_alive()
+    c.commit()
+    c.close()
+    th.join(10)
+    engine.dispose()
+    assert waited, "смена аккаунта не ждала записи снимка"
+    assert snap(db, cid) is None
+
+
+def test_generation_is_per_client(web, db, gw, on):
+    """Смена аккаунта у другого клиента не трогает поколение и снимок этого (изоляция, самопроверка п. 3)."""
+    from fastapi.testclient import TestClient
+
+    from echo_api import yandex_oauth as y
+    from echo_api.main import app
+    cid, _ = setup_client(web, db, gw)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    other_id = other.get("/api/me").json()["client"]["id"]
+    assert str(other_id) != str(cid)
+    mine = wq.generation(db, cid)
+    db.rollback()
+    conn = db.scalar(select(Connection).where(Connection.client_id == other_id))
+    conn_svc.save_tokens(db, other_id, conn.created_by, "third-uid", y.Tokens("X", "R", 9999999999, None))
+    db.commit()
+    assert wq.generation(db, cid) == mine
+    counts = collect(gw, QWm())
+    assert counts["queries_ok"] == 1 and snap(db, cid).rows

@@ -1,5 +1,5 @@
 import type { BlogView, Connection, Me, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
-import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
+import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 import { publishKind } from "./blogPlace";
 
@@ -21,8 +21,8 @@ export interface SetupStep {
  */
 export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: string; note: string }> = {
   needs_confirm: {
-    what: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта",
-    note: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта. Откройте шаг «Вебмастер» и нажмите «Проверить права»",
+    what: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать",
+    note: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать. Откройте шаг «Вебмастер», там написано, что сделать, и нажмите «Проверить права»",
   },
   host_missing: {
     what: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права",
@@ -37,6 +37,23 @@ export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: st
     note: "Яндекс не ответил при проверке прав на сайт, мы проверим еще раз сами. Можно и нажать «Проверить права» на шаге",
   },
 };
+
+/**
+ * Сайт в Вебмастере подтвержден, а Яндекс не дает читать его данные (403): один вывод и шаги для новичка,
+ * вместо двух противоречащих плашек. Причина не доказана (список сайтов тем же доступом читается, чтение одного сайта получает 403):
+ * называем возможные и первым шагом даем переподключение. Логин не называем: подключенный Яндекс ID мог отличаться от того, под которым входят в кабинет.
+ */
+export function webmasterReadRefused(): { title: string; why: string; steps: string[] } {
+  return {
+    title: "Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные",
+    why: "Точную причину Яндекс не называет. Возможные: доступ к Яндексу выдан не полностью или устарел, либо подключен не тот Яндекс ID, что указан владельцем сайта.",
+    steps: [
+      "Нажмите «Подключить Яндекс заново» ниже и разрешите все запрошенные права.",
+      "В окне Яндекса выберите тот Яндекс ID, который указан владельцем сайта: в Вебмастере откройте сайт и раздел «Управление доступом». Если выберете другой Яндекс ID, выбор сайта в Вебмастере сбросится, выберите сайт на этом шаге заново; Метрика тоже будет читаться этим Яндекс ID, у него должен быть доступ к вашему счетчику.",
+      "Вернитесь сюда: ближайший ежедневный сбор покажет, читаются ли данные. Кнопка «Проверить права» показывает, подтвержден ли сайт.",
+    ],
+  };
+}
 
 /** Шаг «Вебмастер» в «Обзоре»: сделан, только если права на сайт не опровергнуты. Нет данных о правах ничего не меняет. */
 function webmasterStep(me: Me, base: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> {
@@ -158,7 +175,7 @@ function googleSteps(me: Me): SetupStep[] {
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
-    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан: подключите Google заново и отметьте ${offers.gsc && offers.ga4 ? "оба права" : "это право"}` };
+    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers)}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
     return chosen ? { ...base, state: "done", note: chosenNote } : { ...base, state: "todo", note: "Выберите в мастере подключения" };

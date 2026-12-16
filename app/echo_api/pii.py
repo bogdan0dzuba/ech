@@ -22,6 +22,57 @@ ADDRESS_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Доступы и секреты (аудит A3-02, Issue #632): пароль, логин, ключ API, токен, пароль приложения WordPress, адрес с
+# логином и паролем, ключи известных видов. Находка называется «секрет»: в облачный бриф доступы не вписываются никогда.
+_SECRET_WORD = (r"(?:парол[а-яё]*|логин[а-яё]*|password|passwd|pwd|(?<![a-z])pass(?![a-z])|login|токен[а-яё]*|token|"
+                r"secret|секрет[а-яё]*|api[\s_-]*key|ключ[а-яё]*\s+(?:api|доступа|апи)|апи[\s-]*ключ)")
+SECRET_VALUE_RE = re.compile(
+    rf"(?i:{_SECRET_WORD})[\s:=\-—]+(?:[а-яёa-z]+[\s:=\-—]+){{0,2}}?(?=\S*[\d!@#$%^&*])[^\s,;]{{4,}}")
+LOGIN_RE = re.compile(r"(?i:логин[а-яё]*|login|username)[\s:=\-—]+[A-Za-z][A-Za-z0-9._-]{2,}"
+                      r"|\b(?i:admin|administrator|root)[ \t]*[/|:][ \t]*[^\s,;]*[\d!@#$%^&*]")  # «admin / Qwerty123»
+SECRET_FORMAT_RE = re.compile(
+    r"\bsk-[A-Za-z0-9_-]{16,}|\b(?:gh[pousr])_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\bey[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b\d{8,10}:[A-Za-z0-9_-]{30,}|\by0_[A-Za-z0-9_-]{20,}"
+    r"|\bAQVN[A-Za-z0-9_-]{20,}"
+    r"|\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"
+    r"|\b(?:[A-Za-z0-9]{4}[ ]){5}[A-Za-z0-9]{4}\b")  # пароль приложения WordPress: шесть групп по четыре знака
+# длинная строка из латиницы и цифр без пробелов (токен, хеш): не часть адреса или пути
+LONG_TOKEN_RE = re.compile(r"(?<![/\w=.\-])(?=[A-Za-z0-9_+]*\d)(?=[A-Za-z0-9_+]*[A-Za-z])[A-Za-z0-9_+]{32,}(?![\w/\-])")
+
+# Личные контакты и реквизиты, которые прошли первую проверку (A3-02)
+PHONE_ANY_RE = re.compile(
+    r"(?<![\w.])(?:\+?7|8)(?:[\s\-().]*\d){10}(?!\d)|(?<![\w.])\+\d{1,3}(?:[\s\-().]*\d){8,12}(?!\d)")
+PHONE_LANDLINE_RE = re.compile(r"(?<![\d\-])\d{3}-\d{2}-\d{2}(?![\d\-])")
+# ник «@имя_1985» с цифрой или подчеркиванием это личный аккаунт; простой «@salon» ник компании, выгрузку не закрывает
+ACCOUNT_LINK_RE = re.compile(
+    r"(?i)\b(?:wa\.me|viber\.com|vk\.com/id\d|vk\.ru/id\d)\S*"
+    # t.me/ник и t.me/s/ник: ник только с цифрой или «_»
+    r"|(?i:\b(?:t|telegram)\.me/(?:s/)?(?=[A-Za-z0-9_]*[\d_])[A-Za-z][A-Za-z0-9_]{4,31}\b)"
+    r"|(?<![\w.@])@(?=[A-Za-z0-9_]*[\d_])[A-Za-z][A-Za-z0-9_]{4,31}\b")
+BIRTH_RE = re.compile(
+    r"(?i)(?:дат[аеу]\s+рождени\w*|день\s+рождени\w*|д\.\s?р\.|born|birth(?:day)?"
+    r"|(?<!компания )(?<!фирма )(?<!студия )(?<!бренд )(?<!команда )родил(?:ся|ась))[^.\n]{0,25}?"
+    r"(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)"
+    r"[а-яё]*\s+\d{4})")
+# номер квартиры; «квартиры 45 м²», «квартиры 1-3 комнатные», «квартира 2-комнатная» не адрес
+FLAT_RE = re.compile(
+    r"(?i)\b(?:кв\.\s*|кв\s+|квартир[аеуы]?\s*№?\s*)\d{1,4}(?!\d)"
+    r"(?!\s*(?:м\b|м[²2]|кв\b|комн|спальн|%|руб|тыс|кг|мм|см\b)|\s?[-–]\s?(?:\d|х?\s*комн))")
+PASSPORT_SERIES_RE = re.compile(r"(?i)\bсери[яи]\s+\d{2}\s?\d{2}[\s,;]*(?:№|номер)?\s*\d{6}\b")
+# Имя и фамилия человека после должности: словарь имен не нужен («Главный врач Хабибуллин Ильдар»)
+_ROLES = (r"(?:главн\w+\s+врач|врач|доктор|директор|владелец|владелица|основател\w+|руководител\w+|менеджер|мастер|"
+          r"бухгалтер|юрист|адвокат|генеральн\w+\s+директор)")
+# первое слово похоже на фамилию («Хабибуллин», «Орловская», «Петренко») или это частое имя; второе любое с заглавной.
+# «Менеджер Яндекс Директа», «основателя Школы Котлов» человеком не считаются (ложная находка приемки PR 734)
+_SURNAME = r"[А-ЯЁ][а-яё]{2,}(?:ов|ев|ёв|ин|ын|ский|ская|цкий|цкая|енко|ук|юк|ян|ич|ова|ева|ина|ына)(?:а|у|ым|ом|ой|е)?"
+_NOT_SURNAME = (r"(?:Проект|Магазин|Продаж|Клиент|Заказ|Отдел|Филиал|Компани|Школ|Студи|Центр|Салон|Клиник|"
+                r"Производств|Закупк|Сервис)")
+_ROLE_NAME_TMPL = (
+    rf"(?:\b(?i:{_ROLES})[ \t]+(?:(?!{_NOT_SURNAME}){_SURNAME}|(?-i:__NAMES__)[а-яё]{{0,3}})[ \t]+[А-ЯЁ][а-яё]{{2,}}\b)"
+    rf"|(?:\b(?i:{_ROLES})[ \t]+[А-ЯЁ][а-яё]{{2,}}[ \t]+(?-i:__NAMES__)[а-яё]{{0,3}}\b)"
+    r"|(?:\b(?i:owner|director|manager|ceo|founder|doctor)\s*:?\s+[A-Z][a-z]{2,}[ \t]+[A-Z][a-z]{2,}\b)")
+
 # Имена людей. Пробел между словами только горизонтальный: имя в конце строки и фамилия в начале следующей не пара.
 _CAP = r"[А-ЯЁ][а-яё]{2,}"
 _SP = r"[ \t]+"
@@ -42,6 +93,7 @@ _NAME_STEMS = (
     "Дарь Евгени Екатерин Елен Елизавет Ирин Ксени Лариса Лидия Любов Людмил Маргарит Мария Марин Наталь Наталия "
     "Надежд Нин Оксан Ольг Полин Светлан Софи Татьян Улья Юли Яна"
 ).split()
+ROLE_NAME_RE = re.compile(_ROLE_NAME_TMPL.replace("__NAMES__", "(?:" + "|".join(_NAME_STEMS) + ")"))
 NAME_RE = re.compile(
     r"(?:\b(?:" + "|".join(_NAME_STEMS) + rf")[а-яё]{{0,3}}{_SP}{_CAP}\b)"
     r"|(?:\b" + _CAP + _SP + r"(?:" + "|".join(_NAME_STEMS) + r")[а-яё]{0,3}\b)"
@@ -118,8 +170,19 @@ RULES = (
     ("телефон", PHONE_LOOSE_RE),
     ("ИНН", INN_LOOSE_RE),
     ("смешение букв", MIXED_ALPHABET_RE),
+    ("секрет", SECRET_VALUE_RE),
+    ("секрет", LOGIN_RE),
+    ("секрет", SECRET_FORMAT_RE),
+    ("секрет", LONG_TOKEN_RE),
+    ("телефон", PHONE_ANY_RE),
+    ("телефон", PHONE_LANDLINE_RE),
+    ("ссылка на аккаунт", ACCOUNT_LINK_RE),
+    ("дата рождения", BIRTH_RE),
+    ("адрес", FLAT_RE),
+    ("паспорт", PASSPORT_SERIES_RE),
+    ("ФИО", ROLE_NAME_RE),
 )
-_NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE, SOLE_TRADER_RE)
+_NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE, SOLE_TRADER_RE, ROLE_NAME_RE)
 # Невидимые и форматирующие знаки: категории Cc (кроме перевода строки и табуляции), Cf (в том числе знаки-теги
 # U+E0000-E007F, U+200B-200F, U+202A-202E, U+2060-2064), Co, Cn, Cs; селекторы вариантов и пустышки хангыля/брайля.
 # Белый список по категориям надежнее перечня знаков: перечень невидимого в Юникоде растет.
@@ -153,9 +216,9 @@ def normalize(text: str) -> str:
     return strip_invisible(unicodedata.normalize("NFKC", unify_lines(text)))
 
 
-_AT = re.compile(r"@|\(at\)|\[at\]|\{at\}|собака|\bat\b", re.IGNORECASE)
+_AT = re.compile(r"@|\(at\)|\[at\]|\{at\}|\(a\)|\[a\]|собака|sobaka|\bat\b", re.IGNORECASE)
 _LOCAL = re.compile(r"[\w.+-]")
-_DOT_WORDS = r"\(dot\)|\[dot\]|\{dot\}|\bdot\b|точка"
+_DOT_WORDS = r"\(dot\)|\[dot\]|\{dot\}|\bdot\b|точка|tochka"
 _DOMAIN_WORDY = re.compile(
     rf"[\w-]{{1,63}}(?:(?:[.\u3002]|[ \t]*(?:{_DOT_WORDS})[ \t]*)[\w-]{{1,63}}){{1,6}}", re.IGNORECASE
 )
@@ -197,6 +260,47 @@ def _name_skeleton(text: str) -> str:
     return _NON_LETTER.sub(fix, text)
 
 
+_CARD_RE = re.compile(r"(?<!\d)(?:\d{4}[ \-]\d{4}[ \-]\d{4}[ \-]\d{1,7}|\d{16})(?!\d)")
+_INN12_RE = re.compile(r"(?<![\d\-])\d{12}(?![\d\-])")
+_NUM_WORD = (r"(?:ноль|нуль|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать|"
+             r"тринадцать|четырнадцать|пятнадцать|шестнадцать|семнадцать|восемнадцать|девятнадцать|двадцать|тридцать|сорок|"
+             r"пятьдесят|шестьдесят|семьдесят|восемьдесят|девяносто|сто|двести|триста|четыреста|пятьсот|шестьсот|семьсот|"
+             r"восемьсот|девятьсот)")
+_SPOKEN_RE = re.compile(rf"(?<![а-яё])(?:{_NUM_WORD}(?![а-яё])[\s,.\-]+){{6,}}{_NUM_WORD}(?![а-яё])", re.IGNORECASE)
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def has_card(text: str) -> bool:
+    """Номер банковской карты: 16 цифр подряд или четыре группы, контрольная сумма Луна сходится."""
+    return any(_luhn(re.sub(r"\D", "", m.group())) for m in _CARD_RE.finditer(text)
+               if 13 <= len(re.sub(r"\D", "", m.group())) <= 19)
+
+
+def has_inn12(text: str) -> bool:
+    """ИНН физлица без слова «ИНН»: 12 цифр с верной контрольной суммой."""
+    for m in _INN12_RE.finditer(text):
+        d = [int(c) for c in m.group()]
+        c1 = sum(k * v for k, v in zip((7, 2, 4, 10, 3, 5, 9, 4, 6, 8), d)) % 11 % 10
+        c2 = sum(k * v for k, v in zip((3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8), d)) % 11 % 10
+        if c1 == d[10] and c2 == d[11]:
+            return True
+    return False
+
+
+def has_spoken_phone(text: str) -> bool:
+    """Телефон словами: семь и больше слов-цифр подряд («восемь девятьсот девяносто девять ...»)."""
+    return bool(_SPOKEN_RE.search(text))
+
+
 def kinds(text: str, *, names: bool = True) -> list[str]:
     """Виды находок без повторов, в порядке правил. Пусто значит «шаблонов не нашли», а не «ПДн нет».
 
@@ -208,7 +312,7 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
     skeleton = _name_skeleton(text)
     out: list[str] = []
     for kind, rx in RULES:
-        if kind in out or (rx is NAME_RE and not names):
+        if kind in out or (rx in (NAME_RE, ROLE_NAME_RE) and not names):
             continue
         if rx is MIXED_ALPHABET_RE:  # правило не регулярное, идет по тексту до NFKC
             if mixed_alphabet(raw):
@@ -219,5 +323,8 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
                 out.append(kind)
             continue
         if rx.search(text) or (rx in _NAME_RULES and (rx.search(caps) or rx.search(skeleton))):
+            out.append(kind)
+    for kind, found in (("банковская карта", has_card), ("ИНН", has_inn12), ("телефон", has_spoken_phone)):
+        if kind not in out and found(text):
             out.append(kind)
     return out

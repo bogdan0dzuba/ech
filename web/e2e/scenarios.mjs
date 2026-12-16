@@ -1318,11 +1318,15 @@ export const scenarios = {
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
     check(await page.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее");
     check((await page.getByText(/unverified\.example/).count()) === 0, "чужой сайт Search Console по умолчанию скрыт");
-    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
-    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (3)" }).click();
+    // у Search Console и GA4 по две скрытые строки (чужие); GA4 «потоки не читали» не спрятан, а выбирается и проверяется при сохранении (Issue #704)
+    const others = page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" });
+    await others.first().click();
+    await others.last().click();
     check((await page.getByRole("radio", { name: /unverified\.example/ }).count()) === 0, "чужой сайт Search Console выбрать нельзя");
     check(await page.getByText(/Не выбираются: относятся к другому сайту/).first().isVisible(), "пояснение «относятся к другому сайту»");
     check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» названы честно");
+    check(await page.getByRole("radio", { name: /Потоки не читали/ }).isEnabled(), "непроверенный ресурс GA4 можно выбрать, сервер проверит при сохранении");
+    check((await page.getByRole("radio", { name: /Старый сайт/ }).count()) === 0, "чужой ресурс GA4 выбрать нельзя");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
     await shot("g3-step-google");

@@ -6,14 +6,18 @@ from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import func, select
+from sqlalchemy import exc as sa_exc
+from sqlalchemy import func, select, text
 from test_metrika_collect import World, make_client
 
 from echo_api import lead_goals, metrika_collect, numbers_summary
 from echo_api import site_health as sh
 from echo_api import traffic_sources as ts
+from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
+from echo_api.main import app
 from echo_api.models import Connection, Site, SiteTrafficDay, SiteTrafficState, now
 from echo_api.yandex_api import ApiError, YandexApi
 
@@ -123,18 +127,19 @@ def api_with(answer):
 
 
 def test_table_url_and_parsing():
-    body = {"data": [{"dimensions": [{"name": "2026-12-01"}, {"id": "organic", "name": "Поиск"}, {"name": None}],
+    body = {"data": [{"dimensions": [{"name": None}, {"name": "2026-12-01"}, {"id": "organic", "name": "Поиск"}],
                       "metrics": [3.0, 1.0]}], "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
     api, seen = api_with((200, body))
     got = api.metrika_table("T", 7, ts.DIMENSIONS, ["ym:s:visits", "ym:s:goal5reaches"], date(2026, 12, 1),
                             date(2026, 12, 2), filters="ym:s:isRobot=='No'", offset=1, limit=10)
-    assert got == {"rows": [{"dims": [{"id": None, "name": "2026-12-01"}, {"id": "organic", "name": "Поиск"},
-                                      {"id": None, "name": None}], "values": [3.0, 1.0]}],
+    assert got == {"rows": [{"dims": [{"id": None, "name": None}, {"id": None, "name": "2026-12-01"},
+                                      {"id": "organic", "name": "Поиск"}], "values": [3.0, 1.0]}],
                    "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
     q = parse_qs(urlsplit(seen[0][1]).query)
-    assert q == {"ids": ["7"], "dimensions": ["ym:s:date,ym:s:lastTrafficSource,ym:s:referer"],
+    assert q == {"ids": ["7"], "dimensions": ["ym:s:referer,ym:s:date,ym:s:lastTrafficSource"],
                  "metrics": ["ym:s:visits,ym:s:goal5reaches"], "date1": ["2026-12-01"], "date2": ["2026-12-02"],
-                 "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "filters": ["ym:s:isRobot=='No'"]}
+                 "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "include_undefined": ["true"],
+                 "filters": ["ym:s:isRobot=='No'"]}
     assert seen[0][0] == "GET"
 
 
@@ -283,37 +288,147 @@ def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, 
     elif change == "bad_day":
         c["table"] = [(d, s, r, v, g) for d, s, r, v, g in rows]
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "вчера"}, {"id": "direct"},
-                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "вчера"},
+                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
     elif change == "out_of_range":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "2001-01-01"}, {"id": "direct"},
-                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "2001-01-01"},
+                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
     elif change == "fraction":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
-                                                                            {"id": "direct"}, {"name": None}],
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
+                                                                            {"name": last_day().isoformat()},
+                                                                            {"id": "direct"}],
                                                              "metrics": [1.5, 0.0]}])
     elif change == "no_totals":
         real = world.table
         world.table = lambda c_, p: {k: v for k, v in real(c_, p).items() if k != "totals"}
     elif change == "no_visits":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
-                                                                            {"id": "direct"}, {"name": None}],
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
+                                                                            {"name": last_day().isoformat()},
+                                                                            {"id": "direct"}],
                                                              "metrics": [None, 0.0]}])
     else:
         monkeypatch.setattr(ts, "MAX_PAGES", 2)
         c["table_page"] = 1
-    assert collect(gw, world, cid) == "ok"  # итоги goals записаны, разрез отдельно
+    detail = {"mismatch": "totals_mismatch", "sampled": "sampled", "bad_day": "bad_day",
+              "out_of_range": "day_out_of_range", "fraction": "fraction", "too_many": "too_many_rows",
+              "no_totals": "no_totals", "no_visits": "no_visits"}[change]
+    # итоги goals записаны, разрез отдельно; причина видна в счетчике сборщика и в состоянии (Issue #759)
+    assert collect(gw, world, cid) == "sources_" + detail
     state = db.get(SiteTrafficState, cid)
     db.refresh(state)
-    assert (state.status, state.error) == ("error", "bad_response") and state.fetched_at is not None
+    assert (state.status, state.error) == ("error", "bad_response:" + detail) and state.fetched_at is not None
+    assert not metrika_collect.failed(Counter({"sources_" + detail: 1}))  # данные Метрики, не наша ошибка
     after = report(db, cid)
     assert after["status"] == "error" and after["reason"] == "bad_response"
     assert after["rows"] == before["rows"]  # прежние дни на месте, частичных чисел нет
     assert sh.build(db, cid)["sources"]  # «Здоровье сайта» не задето
     assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+
+
+def test_rows_without_referer_need_include_undefined(db, gw, world):
+    """По справочнику Метрики include_undefined включает строки с неопределенной ПЕРВОЙ группировкой, без него их в
+    ответе нет, а итог отчета их содержит: сумма строк не сходится (Issue #759). Ссылающаяся страница стоит первой
+    группировкой, запрос просит такие строки."""
+    assert ts.DIMENSIONS[0] == "ym:s:referer"  # пустой бывает только она, параметр действует только на первую
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS), drop_undefined=True)
+    assert collect(gw, world, cid) == "ok"
+    assert table_calls(world)[0][2]["include_undefined"] == "true"
+    assert db.get(SiteTrafficState, cid).error is None
+    # без параметра тот же ответ Метрики не принимается, и причина видна
+    api = world.api()
+    got = api.metrika_table("TOKEN-A", 111, ts.DIMENSIONS, ["ym:s:visits"], last_day(), last_day(),
+                            filters="ym:s:isRobot=='No'", include_undefined=False)
+    assert got["totals"][0] > sum(r["values"][0] for r in got["rows"])
+
+
+@pytest.mark.parametrize("status,detail", [(400, "http_bad_request"), (418, "http_other"), (422, "http_other")])
+def test_http_status_of_report_is_recorded_as_detail(db, gw, world, status, detail):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = (status, {"errors": [{"message": "SECRET-TEXT-9"}]})
+    assert collect(gw, world, cid) == "sources_" + detail
+    assert db.get(SiteTrafficState, cid).error == "bad_response:" + detail
+    assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+    out = "\n".join(numbers_summary.run())
+    assert "sources=error:" + detail + " " in out and "SECRET-TEXT" not in out
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("error", "bad_response")  # экран и API видят только основной код
+
+
+def test_report_of_wrong_shape_is_recorded_as_shape(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = (200, {"data": "x", "total_rows": 1})
+    assert collect(gw, world, cid) == "sources_shape"
+    assert db.get(SiteTrafficState, cid).error == "bad_response:shape"
+
+
+@pytest.mark.parametrize("raised,detail", [
+    (sa_exc.IntegrityError("INSERT SECRET-SQL", {}, Exception("secret")), "db_integrity"),
+    (sa_exc.DataError("INSERT SECRET-SQL", {}, Exception("secret")), "db_data"),
+    (sa_exc.OperationalError("INSERT SECRET-SQL", {}, Exception("secret")), "db_other"),
+    (KeyError("secret"), "internal"),
+])
+def test_our_exception_is_recorded_by_class_only(db, gw, world, monkeypatch, raised, detail):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+
+    def boom(*a, **k):
+        raise raised
+
+    monkeypatch.setattr(ts, "save", boom)
+    assert collect(gw, world, cid) == "sources_error"
+    assert db.get(SiteTrafficState, cid).error == "error:" + detail
+    out = "\n".join(numbers_summary.run())
+    assert "sources=error:" + detail + " " in out and "SECRET" not in out.upper().replace("SECRETS", "")
+
+
+def test_detail_codes_are_closed_short_and_fit_counter_keys():
+    import re
+
+    assert not set(ts.DETAILS) & sh.ERROR_CODES  # подробность не путается с основным кодом
+    for d in ts.DETAILS:
+        assert re.fullmatch(r"[a-z_]{1,28}", d), d  # ключ счетчика token-health-run: a-z и _ (ops: [a-z_]{1,40})
+        assert len("sources_" + d) <= 40
+        for code in ("bad_response", "error"):
+            assert len(ts.pack(code, d)) <= 32  # колонка error: String(32)
+    assert set(ts.SOURCE_DETAILS) == {c for c in re.findall(r'SourceError\("([a-z_]+)"\)',
+                                                           open(ts.__file__, encoding="utf-8").read())}
+
+
+def test_pack_never_exceeds_the_column():
+    for code in sh.ERROR_CODES:
+        for d in ts.DETAILS:
+            assert len(ts.pack(code, d)) <= 32
+    assert ts.pack("yandex_unavailable", "http_bad_request") == "yandex_unavailable"  # длинная пара: только код
+
+
+def test_pack_unpack_keep_only_closed_values():
+    assert ts.pack("bad_response", "totals_mismatch") == "bad_response:totals_mismatch"
+    assert ts.pack("rate_limited", None) == "rate_limited"
+    assert ts.pack("strange", "totals_mismatch") == "error:totals_mismatch"  # код вне списка становится error
+    assert ts.pack("bad_response", "free text") == "bad_response"  # подробность вне списка отбрасывается
+    assert ts.unpack("bad_response:totals_mismatch") == ("bad_response", "totals_mismatch")
+    assert ts.unpack("timeout") == ("timeout", None)
+    assert ts.unpack("SECRET:SECRET") == ("error", None) and ts.unpack("bad_response:SECRET") == ("bad_response", None)
+    assert ts.unpack(None) == (None, None)
+
+
+def test_numbers_prints_stored_garbage_as_closed_code(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    state.status, state.error = "error", "weird://x.example/?a=1"
+    db.commit()
+    assert "sources=error:error " in _goals_line() and "x.example" not in _goals_line()
+    state.error = "rate_limited"
+    db.commit()
+    assert "sources=error:rate_limited " in _goals_line()
 
 
 def test_pages_are_read_until_total_rows(db, gw, world):
@@ -329,7 +444,7 @@ def test_yandex_failure_of_slices_is_recorded_with_closed_code(db, gw, world):
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])
     world.fail[(111, "table")] = ApiError("rate_limited", 120)
-    assert collect(gw, world, cid) == "ok"
+    assert collect(gw, world, cid) == "sources_rate_limited"
     state = db.get(SiteTrafficState, cid)
     assert (state.status, state.error, state.fetched_at) == ("error", "rate_limited", None)
     body = report(db, cid)
@@ -347,7 +462,7 @@ def test_slices_timeout_keeps_goals_and_records_timeout(db, gw, world):
     slow_world(world, clock, 100)
     # счетчик, цели, отчет, визиты без роботов (4 запроса по 100 с) укладываются, отчет с группировками уже нет
     out = metrika_collect.collect_client(session_factory(), gw, world.api(), cid, cb.Budget(350, clock=clock))
-    assert out == "ok" and not table_calls(world)
+    assert out == "sources_timeout" and not table_calls(world)
     assert db.get(SiteTrafficState, cid).error == "timeout"
 
 
@@ -361,7 +476,7 @@ def test_our_error_in_slices_fails_the_run_but_keeps_goals(db, gw, world, monkey
     monkeypatch.setattr(ts, "save", boom)
     assert collect(gw, world, cid) == "sources_error"
     assert metrika_collect.failed(Counter(sources_error=1))
-    assert db.get(SiteTrafficState, cid).error == "error"
+    assert db.get(SiteTrafficState, cid).error == "error:internal"  # класс RuntimeError, текст не пишется
     assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
 
 
@@ -458,6 +573,101 @@ def test_route_over_http_for_member_and_window_validation(web, db, gw, world):
     assert "SECRET" not in r.text and "chatgpt.com" not in r.text  # ни токена, ни адресов страниц
 
 
+def _support_setup(web, db, gw, world, monkeypatch):
+    """Суперадмин ivan со своим клиентом (счетчик 555, свои числа) и чужой клиент petr (счетчик 222, другие числа)."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    own = db.scalar(select(Connection.client_id))
+    db.add(Site(client_id=own, url="https://own.example.ru", engine="wordpress", metrika_counter_id=555,
+                lead_goal_ids=[1], lead_goals_counter=555))
+    db.commit()
+    world.add(555, "SECRET-ACCESS-TOKEN-123", goals=[1],
+              table=every_day(ts.BACKFILL_DAYS, lambda d: [("direct", None, 7, {})]))
+    assert collect(gw, world, own) == "ok"
+    other = make_client(db, 2, token="TOKEN-B", counter=222, picked=[1])
+    world.add(222, "TOKEN-B", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, other) == "ok"
+    return own, other
+
+
+def test_support_mode_reads_traffic_sources_of_the_client_only(web, db, gw, world, monkeypatch):
+    """Issue #746, решение 149 п. 7: поддержка читает источники визита клиента (числа Метрики), чужой кабинет и
+    собственный клиент админа не смешиваются, Яндекс не вызывается, запись закрыта, запрос идет в журнал."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    mine = web.get("/api/site/traffic-sources").json()  # до режима админ видит свой кабинет
+    assert line(mine, "direct")["visits"] == 7 * 28 and line(mine, "search_yandex")["visits"] == 0
+    calls = len(world.calls)
+    r = web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"}, headers=H)
+    assert r.status_code == 200, r.text
+    r = web.get("/api/site/traffic-sources")
+    assert r.status_code == 200, r.text
+    seen = r.json()
+    assert seen["status"] == "ok" and seen["days"] == 28
+    assert line(seen, "direct")["visits"] == 4 * 28 and line(seen, "search_yandex")["visits"] == 5 * 28  # чужие числа
+    assert line(seen, "direct")["visits"] != line(mine, "direct")["visits"]
+    assert web.get("/api/site/traffic-sources?days=90").json()["days"] == 90
+    assert web.get("/api/site/traffic-sources?days=30").status_code == 422  # проверка окна работает и в поддержке
+    assert len(world.calls) == calls  # только чтение базы: Метрика не вызывалась
+    assert "TOKEN-B" not in r.text and "SECRET-ACCESS-TOKEN" not in r.text and "chatgpt.com" not in r.text
+    # записи нет: у маршрута только GET, изменяющий метод не выполняется (405 от роутера, 403 от режима поддержки)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        r = web.request(method, "/api/site/traffic-sources", json={}, headers=H)
+        assert r.status_code in (403, 405), method
+    rows = db.execute(text("SELECT detail FROM platform_audit_log WHERE action = 'support.request' "
+                           "AND detail->>'route' = '/api/site/traffic-sources'")).scalars().all()
+    assert len(rows) == 3 and all(d["method"] == "GET" for d in rows)  # три успешных чтения, отказы не пишутся
+    assert "TOKEN" not in str(rows) and "visits" not in str(rows)  # журнал без содержимого ответа
+    assert web.post("/api/support/end", headers=H).json() == {"ended": True}
+    back = web.get("/api/site/traffic-sources").json()  # после выхода снова свой кабинет
+    assert line(back, "direct")["visits"] == 7 * 28 and line(back, "search_yandex")["visits"] == 0
+
+
+def test_support_mode_traffic_sources_do_not_carry_google_numbers(web, db, gw, world, monkeypatch):
+    """Решение 110: числа Search Console и GA4 поддержке закрыты. Ответ источников визита их не читает: группа
+    `search_google` это визиты из поиска Google по Метрике (решение 149 п. 7), а не данные Google по OAuth."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    site = db.scalar(select(Site).where(Site.client_id == other))
+    site.gsc_site_url, site.ga4_property_id = "sc-domain:petr.example", "777"
+    db.add(Connection(client_id=other, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly "
+                             "https://www.googleapis.com/auth/analytics.readonly"))
+    got = now()
+    for key, data in (("google_search", {"impressions": 918273, "clicks": 40617, "ctr": 4.44, "avg_position": 7.5}),
+                      ("google_traffic", {"sessions": 556677, "users": 445566})):
+        assert sh.record(db, other, key, sh.subject_of(key, site), data, period_from=got - timedelta(days=31),
+                         period_to=got - timedelta(days=1))
+    db.commit()
+    assert web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"},
+                    headers=H).status_code == 200
+    body = web.get("/api/site/traffic-sources").json()
+    blob = str(body)
+    for sentinel in ("918273", "40617", "556677", "445566", "google_search", "google_traffic", "777", "sc-domain"):
+        assert sentinel not in blob, sentinel
+    assert line(body, "search_google")["visits"] == 3 * 28  # визиты из поиска Google по Метрике: числа Метрики
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}  # решение 110 держится рядом
+    assert health["google_search"]["items"] == [] and health["google_search"]["reason"] == "support_hidden"
+    assert "918273" not in str(health)
+
+
+def test_support_mode_traffic_sources_without_closed_or_foreign_access(web, db, gw, world, monkeypatch):
+    """Маршрут открыт только через сессию поддержки админа: обычный участник не получает доступа к другому клиенту,
+    истекшая сессия возвращает админа в собственный кабинет."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    gw.info = y.YandexUser("4004", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-3")
+    olga_body = olga.get("/api/site/traffic-sources").json()
+    assert olga_body["status"] == "no_data" and olga_body["rows"] == []  # у Ольги свой пустой кабинет
+    assert olga.post("/api/support/start", json={"client_id": str(other), "reason": "x"}, headers=H).status_code == 403
+    assert olga.get("/api/site/traffic-sources").json() == olga_body  # попытка не открыла чужие числа
+    web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"}, headers=H)
+    assert web.get("/api/site/traffic-sources").status_code == 200
+    db.execute(text("UPDATE support_session SET expires_at = now() - interval '1 minute'"))
+    db.commit()
+    back = web.get("/api/site/traffic-sources").json()  # сессия истекла: снова только свой кабинет
+    assert line(back, "direct")["visits"] == 7 * 28
+
+
 def test_route_needs_sign_in(web):
     assert web.get("/api/site/traffic-sources").status_code == 401
 
@@ -468,7 +678,7 @@ def test_values_and_addresses_are_not_logged(db, gw, world, caplog):
         ("referral", "https://secret-partner.example/page", 987654, {1: 4321})]))
     world.counters[111]["table_totals"] = [1.0, 1.0]
     with caplog.at_level(logging.DEBUG):
-        assert collect(gw, world, cid) == "ok"
+        assert collect(gw, world, cid) == "sources_totals_mismatch"
     text = caplog.text
     assert "987654" not in text and "4321" not in text and "secret-partner" not in text and "TOKEN-A" not in text
 
@@ -506,8 +716,8 @@ def test_numbers_summary_flags_without_values(db, gw, world):
     assert collect(gw, world, cid) == "ok"
     assert "sources=differ" in _goals_line()  # группировки потеряли визиты: видно без чисел
     world.fail[(111, "table")] = ApiError("unavailable")
-    assert collect(gw, world, cid) == "ok"
-    assert "sources=error" in _goals_line()
+    assert collect(gw, world, cid) == "sources_yandex_unavailable"
+    assert "sources=error:yandex_unavailable " in _goals_line()  # причина без значений (Issue #759)
     make_client(db, 2, token="TOKEN-B", counter=222)  # клиент без сбора разреза
     assert "sources=- unknown=- ai_ads=-" in _goals_lines()[1]
 
@@ -591,4 +801,4 @@ def test_our_request_errors_in_slices_fail_the_run(db, gw, world, code):
     world.add(111, "TOKEN-A", goals=[1])
     world.fail[(111, "table")] = ApiError(code)
     assert collect(gw, world, cid) == "sources_error"
-    assert db.get(SiteTrafficState, cid).error == "error"
+    assert db.get(SiteTrafficState, cid).error == "error:" + code  # наш запрос: error, подробность это код ApiError

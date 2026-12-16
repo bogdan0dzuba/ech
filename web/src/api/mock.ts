@@ -89,13 +89,18 @@ import {
   type LeadGoalsList,
   type SiteHealth,
   type AiQuestionAnswers,
+  type AiBots,
   type AiResults,
+  type TrafficAi,
   type OptimizationPlan,
   type SiteEditItem,
   type SiteEditProposal,
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type AdminRepoAccess,
+  type AdminRepoFormat,
+  type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
@@ -139,6 +144,11 @@ const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "ad
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+const DEMO_REPO_FORMAT: AdminRepoFormat = {
+  generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+};
+let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null };
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
@@ -1064,6 +1074,61 @@ function aiDemoResults(scenario: MockScenario): AiResults {
     })),
   };
 }
+/** Демо-заходы роботов ИИ (Issue #611): числа выдуманы, как весь демо-кабинет. Нет блога у нас: «нет данных», не ноль. */
+function aiBotsDemo(scenario: MockScenario): AiBots {
+  const base: AiBots = { state: "unknown", days: 30, since: "2026-11-17", until: "2026-12-16", host: null, fresh: null, flushed_at: null, classes: [], families: [], fake_hits: 0, top_paths: [] };
+  if (scenario === "fresh" || scenario === "empty") return { ...base, state: "no_blog" };
+  if (scenario === "expired") return { ...base, state: "blog_not_live", host: "ventprom.b.echo-ai.tech" };
+  if (scenario === "failing") return { ...base, state: "no_collector", host: "ventprom.b.echo-ai.tech" };
+  return {
+    ...base,
+    state: "ok",
+    host: "ventprom.b.echo-ai.tech",
+    fresh: true,
+    flushed_at: "2026-12-16T20:00:00+00:00",
+    classes: [
+      { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
+    ],
+    families: [
+      { family: "Googlebot", publisher: "Google", class: "search", hits: 120 },
+      { family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 41 },
+      { family: "OAI-SearchBot", publisher: "OpenAI", class: "ai_search", hits: 18 },
+      { family: "ChatGPT-User", publisher: "OpenAI", class: "ai_user", hits: 3 },
+    ],
+    fake_hits: 2,
+    top_paths: [
+      { path: "/montazh-ventilyacii-ofisa/", hits: 14 },
+      { path: "/raschet-vozduhoobmena/", hits: 9 },
+    ],
+  };
+}
+
+/** Демо-переходы людей из нейросетей (Issue #613). Нет данных = null и причина, не ноль. */
+function trafficAiDemo(scenario: MockScenario): TrafficAi {
+  const none: TrafficAi = { status: "no_data", reason: null, days: 28, period: null, previous_period: null, data_from: null, fetched_at: null, leads: null, leads_text: null, total: null, systems: [], notes: [] };
+  if (scenario === "fresh") return { ...none, status: "not_connected" };
+  if (scenario === "empty") return { ...none, reason: "counter_not_selected" };
+  if (scenario === "failing") return { ...none, status: "error", reason: "yandex_unavailable" };
+  if (scenario === "expired") return { ...none, status: "action_required", reason: "refresh_rejected" };
+  return {
+    ...none,
+    status: "ok",
+    period: { from: "2026-11-19", to: "2026-12-16" },
+    previous_period: { from: "2026-10-22", to: "2026-11-18" },
+    fetched_at: "2026-12-16T06:00:00+00:00",
+    leads: "ok",
+    total: { key: "ai", label: "Нейросети (переход по ссылке из ответа)", visits: 37, leads: 3, previous: { visits: 22, leads: 1 } },
+    systems: [
+      { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
+      { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
+    ],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек."],
+  };
+}
+
 function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
   const q = aiDemoResults(scenario).questions.find((x) => x.key === key);
   if (!q) throw new ApiRequestError("question_not_found", 404);
@@ -1841,6 +1906,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if ("ga4_property_id" in input) {
         const v = input.ga4_property_id || null;
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
+        // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
+        if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
         site.ga4_property_id = v;
       }
       state.site = site;
@@ -1958,6 +2025,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return aiDemoAnswers(state.scenario, key);
+    },
+    async getAiBots(): Promise<AiBots> {
+      need();
+      await delay(120);
+      return aiBotsDemo(state.scenario);
+    },
+    async getTrafficAi(): Promise<TrafficAi> {
+      need();
+      await delay(120);
+      return trafficAiDemo(state.scenario);
     },
     getSitePlan: readSitePlan,
     runSitePlan: startSitePlan,
@@ -2698,6 +2775,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
     },
     // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    // Формат статьи канала «репозиторий сайта» (этап 4а, Issue #754): в демо доступ есть, формат не подтвержден.
+    async getClientRepoAccess(): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(80);
+      return { ...demoRepoAccess };
+    },
+    async suggestClientRepoFormat(): Promise<AdminRepoFormatSuggestion> {
+      needAdmin();
+      await delay(150);
+      return {
+        repo: demoRepoAccess.repo ?? "",
+        format: { ...DEMO_REPO_FORMAT },
+        warnings: ["unfilled_keys"],
+        evidence: {
+          branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
+          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [],
+        },
+      };
+    },
+    async setClientRepoFormat(_clientId: string, format: AdminRepoFormat, _repo?: string | null): Promise<AdminRepoAccess> {
+      needAdmin();
+      await delay(100);
+      demoRepoAccess = { ...demoRepoAccess, status: "active", format: { ...format } };
+      return { ...demoRepoAccess };
+    },
     async getClientWebmasterQueries(): Promise<AdminWebmasterQueries> {
       needAdmin();
       await delay(100);

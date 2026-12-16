@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectErrorText, emailErrorText, errorText, googleErrorText, linkErrorText, sourceErrorText, waitText } from "./errors";
+import { authErrorText, connectErrorText, emailErrorText, errorText, googleErrorText, linkErrorText, sourceErrorText, waitText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 describe("тексты ошибок", () => {
@@ -7,6 +7,14 @@ describe("тексты ошибок", () => {
     const t = errorText(new ApiRequestError(c, 403));
     expect(t.length).toBeGreaterThan(20);
     expect(t).not.toContain(c);
+  });
+  it("too_many_requests (общий ограничитель по адресу): время из retry_after, не текст чужого маршрута", () => {
+    const e = new ApiRequestError("too_many_requests", 429, { retry_after: 45 });
+    expect(errorText(e)).toContain("через 45 секунд");
+    expect(emailErrorText(e)).toContain("через 45 секунд");
+    expect(errorText(new ApiRequestError("too_many_requests", 429))).toContain("через 1 минуту");
+    expect(errorText(e)).not.toContain("Поиск");
+    expect(authErrorText("too_many_requests")).toContain("слишком много запросов");
   });
   it("сбой одного источника: код превращается в текст", () => {
     expect(sourceErrorText("token_rejected")).toContain("заново");

@@ -187,7 +187,7 @@ describe("доступ к репозиторию сайта", () => {
     expect(screen.getByText(/останутся в вашем репозитории/)).toBeTruthy();
     expect(disconnect).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
-    expect(await screen.findByText("Токен стерт у нас и отозван в GitHub.")).toBeTruthy();
+    expect(await screen.findByText(/GitHub принял запрос на отзыв/)).toBeTruthy();
     expect(await screen.findByText("Не подключено")).toBeTruthy();
   });
 

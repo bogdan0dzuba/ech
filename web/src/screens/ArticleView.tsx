@@ -185,7 +185,7 @@ export default function ArticleView() {
               {safePrUrl(a.site_state.pr_url) ? (
                 <a href={safePrUrl(a.site_state.pr_url) ?? undefined} target="_blank" rel="noopener noreferrer">Открыть запрос на слияние на GitHub</a>
               ) : (
-                "Ссылки на запрос нет: доступ к репозиторию отключен. Найдите запрос в вашем репозитории среди ветки echo/…"
+                "Ссылки на запрос нет: доступ к репозиторию отключен или репозиторий сменился. Найдите запрос в вашем репозитории, в ветках echo/…"
               )}
             </p>
           )}

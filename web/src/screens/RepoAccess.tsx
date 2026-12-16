@@ -226,7 +226,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
                 <li className="step" data-step="repo-token">
                   <StepHead n={1}>Создайте токен на GitHub</StepHead>
                   <p className="small" style={{ margin: 0 }}>
-                    Нужен fine-grained token (начинается с github_pat_): «Only select repositories», один репозиторий сайта. Разрешения: Contents и Pull requests, оба Read and write; Metadata: Read-only ставится сам. Workflows, Administration, Secrets и другие не выдавайте. Срок: до года.
+                    Нужен fine-grained token (начинается с github_pat_). Название токена (Token name): Echo AI. «Only select repositories», один репозиторий сайта. Разрешения: Contents и Pull requests, оба Read and write; Metadata: Read-only ставится сам. Workflows, Administration, Secrets и другие не выдавайте. Срок: до года.
                   </p>
                   <p className="small" style={{ margin: 0 }}>
                     <a href={GITHUB_TOKEN_URL} target="_blank" rel="noopener noreferrer">Открыть страницу создания токена на GitHub</a>. Если репозиторий принадлежит организации, токен может ждать одобрения ее администратора.

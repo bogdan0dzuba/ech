@@ -138,7 +138,7 @@ export interface RepoTaskInput {
 /**
  * Задание по доступу к репозиторию сайта (решение 131, docs/SITE-REPO.md, раздел 2): ИИ объясняет владельцу по шагам,
  * как создать fine-grained token с минимальными правами, но сам токен не создает, не просит и не принимает: владелец вставляет
- * его только в кабинет. Экран в кабинете: шаг «Доступ» (RepoAccess) (этап 3 Issue #589): функция готова для него.
+ * его только в кабинет. Экран в кабинете: шаг «Доступ» (RepoAccess, этап 3 Issue #589).
  */
 export function repoAiTask(t: RepoTaskInput): string {
   const repo = t.repo ?? "репозиторий, из которого собирается сайт (владелец подскажет)";
@@ -155,7 +155,7 @@ export function repoAiTask(t: RepoTaskInput): string {
     "4. Permissions, Repository permissions: Contents: Read and write; Pull requests: Read and write; Metadata: Read-only (ставится сам). Больше ничего: без Workflows, Administration, Secrets, Actions, Environments.",
     "5. Generate token, скопировать и сразу вставить в кабинет Echo AI. Если репозиторий принадлежит организации, токен может ждать одобрения ее администратора.",
     "",
-    "Советую также: правило для основной ветки «изменения только через pull request» (Settings → Rules → Rulesets). Тогда даже при утечке токен не изменит рабочий сайт напрямую.",
+    "Советую также: правило для основной ветки «изменения только через pull request» (Settings → Rules → Rulesets) с обязательным одобрением другим человеком. Только вместе с одобрением оно защищает: без него утекший токен сам откроет запрос и сам его сольет.",
     "",
     "Нельзя: classic token (кабинет его не примет), доступ ко всем репозиториям, лишние разрешения.",
     "",

@@ -82,3 +82,22 @@ describe("тексты", () => {
     expect(repoReasonText("x".repeat(100))).toBe(`Причина: ${"x".repeat(40)}.`);
   });
 });
+
+describe("текст согласия называет то, что мы делаем с токеном (приемка 736)", () => {
+  it("чтение файлов, ветки echo/…, запросы на слияние, не пишем в основную ветку", async () => {
+    const { CONSENT_LABEL, CONSENT_RISKS } = await import("./repoAccess");
+    expect(CONSENT_LABEL).toMatch(/читать файлы/);
+    expect(CONSENT_LABEL).toMatch(/ветки echo/);
+    expect(CONSENT_LABEL).toMatch(/В основную ветку Echo AI не пишет/);
+    const risks = CONSENT_RISKS.join("\n");
+    expect(risks).toMatch(/сам открыть и слить/);
+    expect(risks).toMatch(/одобрением другим человеком/);
+    expect(risks).not.toMatch(/мы сообщим/i);
+  });
+  it("отзыв в GitHub: «принял запрос», письмо владельцу токена", async () => {
+    const { REMOTE_OK, DISCONNECT_NOTE } = await import("./repoAccess");
+    expect(REMOTE_OK).toMatch(/принял запрос на отзыв/);
+    expect(DISCONNECT_NOTE).toMatch(/необратим/);
+    expect(DISCONNECT_NOTE).toMatch(/письмо/);
+  });
+});

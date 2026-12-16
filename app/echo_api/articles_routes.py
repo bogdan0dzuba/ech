@@ -193,15 +193,17 @@ def _status(art: Article, site: Publication | None) -> str:
 def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     """Что клиенту сказать о строке сайта канала «репозиторий сайта» (решение 131, SITE-REPO.md, раздел 5).
 
-    awaiting: PR открыт (`merged` false) или слит и ждем выкладку сайта (`merged` true); `pr_url` только пока у нас есть
-    доступ к репозиторию (после отключения имени репозитория у нас нет: null, «нет данных»). published_note: статья
-    вышла не согласованной версией (`owner_edited`: правка владельца сайта в PR, `version_unchecked`: версию нечем
-    сравнить). Остальным строкам null."""
+    awaiting: PR открыт (`merged` false) или слит и ждем выкладку сайта (`merged` true); `pr_url` только пока у нас
+    есть доступ к тому же репозиторию, где открыт PR (после отключения или смены репозитория: null).
+    published_note: статья вышла не согласованной версией (`owner_edited`: правка владельца сайта в PR,
+    `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
     if site is None:
         return None
     if site.status == "awaiting":
         number = site.external_id if (site.external_id or "").isdigit() else None
-        url = "https://github.com/%s/pull/%s" % (repo, number) if repo and number else None
+        # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет
+        same = bool(repo) and (site.target or "").startswith("repo:github:%s/" % repo.lower())
+        url = "https://github.com/%s/pull/%s" % (repo, number) if same and number else None
         return {"kind": "awaiting", "merged": site.last_reason.startswith("merged"), "pr_url": url}
     if site.status == "published" and site.last_reason in ("owner_edited", "version_unchecked"):
         return {"kind": "published_note", "note": site.last_reason}

@@ -28,9 +28,9 @@ from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
 PROVIDER = "github"
-# версия текста согласия, который клиент видит в кабинете (web/src/screens/RepoAccess.tsx, CONSENT_ITEMS): меняется
+# версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16"
+CONSENT_VERSION = "2026-12-16.2"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)

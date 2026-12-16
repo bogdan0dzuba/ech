@@ -529,6 +529,7 @@ def _article_with_pub(db, status, last_reason="", external_id="7"):
     pub = db.scalar(select(Publication).where(Publication.article_id == r.article_id, Publication.channel == "site"))
     pub.status, pub.last_reason, pub.external_id = status, last_reason, external_id
     pub.url = "https://%s/blog/kak-vybrat/" % SITE_HOST
+    pub.target = "repo:github:%s/src/content/blog" % REPO.lower()  # так публикатор помечает строку (repo_target)
     db.commit()
     assert db.scalar(select(Article.id)) == r.article_id
     return r.article_id
@@ -560,6 +561,20 @@ def test_pr_link_disappears_after_disconnect_and_junk_number_is_not_a_link(web, 
     assert web.get("/api/articles").json()[0]["site_state"]["pr_url"] is None
 
 
+def test_pr_link_is_not_built_after_the_repository_changed(web, db, remote):
+    """Номер PR относится к репозиторию, где он открыт: после смены ссылка вела бы на чужой запрос (приемка 736, О6)."""
+    owner_with_site(web)
+    connect(web)
+    _article_with_pub(db, "awaiting", "awaiting_merge")
+    assert web.get("/api/articles").json()[0]["site_state"]["pr_url"] is not None
+    db.execute(text("UPDATE publication SET target = 'repo:github:other/site/src/content/blog'"))
+    db.commit()
+    assert web.get("/api/articles").json()[0]["site_state"]["pr_url"] is None
+    db.execute(text("UPDATE publication SET target = ''"))
+    db.commit()
+    assert web.get("/api/articles").json()[0]["site_state"]["pr_url"] is None  # назначения нет: не гадаем
+
+
 @pytest.mark.parametrize("reason", ["owner_edited", "version_unchecked"])
 def test_published_with_owner_changes_carries_a_note(web, db, remote, reason):
     owner_with_site(web)
@@ -581,3 +596,26 @@ def test_site_target_for_static_site_without_access_asks_for_repository(web, db,
     assert t == {"ready": False, "kind": "repo", "reason": "format_pending"}
     confirm_format(db)
     assert web.get("/api/articles").json()[0]["publish_target"]["ready"] is True
+
+
+# ---- текст согласия привязан к версии (приемка 736, Ж5) -----------------------------------------------------------
+
+# Хеш текста согласия (блок consent-text в web/src/repoAccess.ts) по версии. Правка текста без новой версии роняет тест:
+# открытые вкладки иначе сохранили бы согласие со старым текстом. Новая версия: добавьте строку, старые не удаляйте.
+CONSENT_TEXT_SHA = {
+    "2026-12-16.2": "9cac4492e4cc1b1ce3b869408ce904a4c7ef57f01a67e41575d000ab12ba1d6d",
+}
+
+
+def test_consent_text_is_pinned_to_its_version():
+    import hashlib
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "web" / "src" / "repoAccess.ts"
+    if not src.exists():
+        pytest.skip("нет каталога web")
+    m = re.search(r"// consent-text:begin.*?\n(.*?)// consent-text:end", src.read_text(encoding="utf-8"), re.S)
+    assert m, "в repoAccess.ts нет блока consent-text"
+    digest = hashlib.sha256(m.group(1).encode()).hexdigest()
+    assert CONSENT_TEXT_SHA.get(repo_access.CONSENT_VERSION) == digest, "текст согласия изменен: поднимите версию"

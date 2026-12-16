@@ -21,7 +21,7 @@ from echo_api import yandex_oauth as y
 from echo_api.models import Connection, Site, SiteMetric, SiteMetricHistory, now
 
 H = {"Origin": ORIGIN}
-GOALS = {"visits": 480, "goal_reaches": 9}
+GOALS = {"visits": 480, "visits_no_robots": 9}
 INDEXING = {"articles_published": 10, "articles_in_search": 7, "articles_not_in_search_14d": 2,
             "pages_in_search": 55}
 GSC = {"impressions": 900, "clicks": 40, "ctr": 4.44, "avg_position": 7.5}
@@ -124,23 +124,23 @@ def test_snapshot_point_day_ignores_real_observation_date_of_indexing(web, db, c
 
 def test_two_runs_same_day_keep_later_one_point(web, db, client):
     end = today() - timedelta(days=4)
-    goals(db, client, end, {"visits": 100, "goal_reaches": 1}, lag=1)
-    goals(db, client, end, {"visits": 120, "goal_reaches": 2}, lag=2)
+    goals(db, client, end, {"visits": 100, "visits_no_robots": 1}, lag=1)
+    goals(db, client, end, {"visits": 120, "visits_no_robots": 2}, lag=2)
     rows = db.scalars(select(SiteMetricHistory)).all()
-    assert len(rows) == 1 and rows[0].data == {"visits": 120, "goal_reaches": 2}
+    assert len(rows) == 1 and rows[0].data == {"visits": 120, "visits_no_robots": 2}
 
 
 def test_older_point_for_same_day_does_not_replace_newer(web, db, client):
     """Точка того же дня с более ранним fetched_at не затирает более позднюю (прямой вызов, как прогон до отката)."""
     end = today() - timedelta(days=5)
-    goals(db, client, end, {"visits": 120, "goal_reaches": 2}, lag=2)
+    goals(db, client, end, {"visits": 120, "visits_no_robots": 2}, lag=2)
     site = db.scalar(select(Site))
     p_from, p_to = window(end)
     sh._remember(db, {"client_id": client, "source": "goals", "subject": sh.subject_of("goals", site),
-                      "data": {"visits": 1, "goal_reaches": 0}, "period_from": p_from, "period_to": p_to,
+                      "data": {"visits": 1, "visits_no_robots": 0}, "period_from": p_from, "period_to": p_to,
                       "fetched_at": datetime.combine(end + timedelta(days=1), time(6), sh.MSK)})
     db.commit()
-    assert db.scalar(select(SiteMetricHistory.data)) == {"visits": 120, "goal_reaches": 2}
+    assert db.scalar(select(SiteMetricHistory.data)) == {"visits": 120, "visits_no_robots": 2}
 
 
 def test_observed_replaces_backfilled_and_day_values_stay_apart(web, db, client):
@@ -152,17 +152,17 @@ def test_observed_replaces_backfilled_and_day_values_stay_apart(web, db, client)
     p_from, p_to = window(end)
     later = now()
     db.add(SiteMetricHistory(client_id=client, source="goals", subject=subj, day=end, grain="window",
-                             origin="backfilled", data={"visits": 1, "goal_reaches": 0}, period_from=p_from,
+                             origin="backfilled", data={"visits": 1, "visits_no_robots": 0}, period_from=p_from,
                              period_to=p_to, fetched_at=later))  # догрузка позже наблюдения
     db.add(SiteMetricHistory(client_id=client, source="goals", subject=subj, day=end, grain="day",
-                             origin="backfilled", data={"visits": 3, "goal_reaches": 0},
+                             origin="backfilled", data={"visits": 3, "visits_no_robots": 0},
                              period_from=datetime.combine(end, time.min, sh.MSK), period_to=p_to, fetched_at=later))
     db.add(SiteMetricHistory(client_id=client, source="goals", subject=subj, day=end - timedelta(days=28),
-                             grain="window", origin="backfilled", data={"visits": 40, "goal_reaches": 1},
+                             grain="window", origin="backfilled", data={"visits": 40, "visits_no_robots": 1},
                              period_from=p_from - timedelta(days=28), period_to=p_to - timedelta(days=28),
                              fetched_at=later))
     db.commit()
-    goals(db, client, end, {"visits": 50, "goal_reaches": 2})  # наблюдение раньше по времени, но наблюдение
+    goals(db, client, end, {"visits": 50, "visits_no_robots": 2})  # наблюдение раньше по времени, но наблюдение
     db.expire_all()
     rows = {(r.grain, r.day): (r.origin, r.data["visits"]) for r in db.scalars(select(SiteMetricHistory))}
     assert rows == {("window", end): ("observed", 50), ("day", end): ("backfilled", 3),
@@ -197,7 +197,7 @@ def test_failure_and_dropped_write_add_no_point(web, db, client):
     # прогон, начавшийся раньше уже записанного, отбрасывается целиком: и site_metric, и история
     p_from, p_to = window(end - timedelta(days=1))
     old = datetime.combine(end, time(6), sh.MSK)
-    assert sh.record(db, client, "goals", sh.subject_of("goals", site), {"visits": 5, "goal_reaches": 0},
+    assert sh.record(db, client, "goals", sh.subject_of("goals", site), {"visits": 5, "visits_no_robots": 0},
                      period_from=p_from, period_to=p_to, fetched_at=old, attempted_at=old) is False
     assert db.scalar(select(func.count()).select_from(SiteMetricHistory)) == 1
 
@@ -208,9 +208,9 @@ def test_history_failure_does_not_block_current_numbers(web, db, client, monkeyp
 
     monkeypatch.setattr(sh, "_remember", boom)
     caplog.set_level(logging.WARNING, logger="echo_api.site_health")
-    assert goals(db, client, today() - timedelta(days=3), {"visits": 4321, "goal_reaches": 7}) is True
+    assert goals(db, client, today() - timedelta(days=3), {"visits": 4321, "visits_no_robots": 7}) is True
     db.expire_all()
-    assert db.get(SiteMetric, (client, "goals")).data == {"visits": 4321, "goal_reaches": 7}
+    assert db.get(SiteMetric, (client, "goals")).data == {"visits": 4321, "visits_no_robots": 7}
     assert db.scalar(select(func.count()).select_from(SiteMetricHistory)) == 0
     assert "история чисел" in caplog.text and "4321" not in caplog.text
 
@@ -266,16 +266,16 @@ def test_requires_login_and_validates_query(web, db, gw):
 def test_series_has_every_day_and_gap_is_null_not_zero(web, db, client):
     t = today()
     for back in (20, 19, 17):  # день 18 сборщик пропустил
-        goals(db, client, t - timedelta(days=back), {"visits": 100 + back, "goal_reaches": 1})
+        goals(db, client, t - timedelta(days=back), {"visits": 100 + back, "visits_no_robots": 1})
     body = history(web, weeks=4)
     assert (body["status"], body["kind"], body["weeks"], body["to"]) == ("ok", "window", 4, t.isoformat())
     assert len(body["points"]) == 28 and body["from"] == (t - timedelta(days=27)).isoformat()
     days = by_day(body)
     assert days[(t - timedelta(days=18)).isoformat()]["values"] is None  # пропуск, а не ноль
-    assert days[(t - timedelta(days=17)).isoformat()]["values"] == {"visits": 117, "goal_reaches": 1}
+    assert days[(t - timedelta(days=17)).isoformat()]["values"] == {"visits": 117, "visits_no_robots": 1}
     assert days[(t - timedelta(days=17)).isoformat()]["period"]["to"]
     assert sum(1 for p in body["points"] if p["values"] is not None) == 3
-    assert [m["key"] for m in body["metrics"]] == ["visits", "goal_reaches"]
+    assert [m["key"] for m in body["metrics"]] == ["visits_no_robots", "visits", "leads"]
     assert len(history(web)["points"]) == mh.WEEKS_DEFAULT * 7 == 91  # по умолчанию 13 недель
 
 
@@ -293,7 +293,7 @@ def test_subject_change_breaks_series(web, db, client):
     db.commit()
     body = history(web)
     assert (body["status"], body["reason"]) == ("no_data", "not_collected_yet")  # числа прежнего счетчика не наши
-    goals(db, client, t - timedelta(days=3), {"visits": 7, "goal_reaches": 0})
+    goals(db, client, t - timedelta(days=3), {"visits": 7, "visits_no_robots": 0})
     body = history(web)
     assert [p["day"] for p in body["points"] if p["values"]] == [(t - timedelta(days=3)).isoformat()]
     assert body["compare"]["previous"] is None and body["compare"]["reason"] == "no_previous_window"
@@ -321,7 +321,7 @@ def test_corrupted_row_is_a_gap(web, db, client):
 
 
 def test_client_sees_only_own_series(web, db, client, gw):
-    goals(db, client, today() - timedelta(days=3), {"visits": 98765, "goal_reaches": 4})
+    goals(db, client, today() - timedelta(days=3), {"visits": 98765, "visits_no_robots": 4})
     gw.info = y.YandexUser("2002", "petr", "Петр")
     from fastapi.testclient import TestClient
 
@@ -341,25 +341,26 @@ def test_compare_takes_adjacent_whole_window(web, db, client):
     cur_end = t - timedelta(days=3)
     for back in range(60, 2, -1):  # каждый день окно 28 дней, кончающееся в этот день
         end = t - timedelta(days=back)
-        data = {"visits": 1, "goal_reaches": 1}
+        data = {"visits": 1, "visits_no_robots": 1}
         if end == cur_end:
-            data = {"visits": 200, "goal_reaches": 4}
+            data = {"visits": 200, "visits_no_robots": 4}
         elif end == cur_end - timedelta(days=28):
-            data = {"visits": 160, "goal_reaches": 0}
+            data = {"visits": 160, "visits_no_robots": 0}
         goals(db, client, end, data)
     c = history(web)["compare"]
     assert c["current"]["day"] == cur_end.isoformat()
     assert c["previous"]["day"] == (cur_end - timedelta(days=28)).isoformat()  # окно целиком до нынешнего
     assert (c["gap_days"], c["same_length"], c["reason"]) == (0, True, None)
-    assert c["changes"] == {"visits": {"delta": 40, "pct": 25.0}, "goal_reaches": {"delta": 4, "pct": None}}
+    assert c["changes"] == {"visits": {"delta": 40, "pct": 25.0}, "visits_no_robots": {"delta": 4, "pct": None},
+                          "leads": {"delta": None, "pct": None}}
 
 
 def test_compare_never_uses_overlapping_window_and_reports_gap(web, db, client):
     t = today()
     cur_end = t - timedelta(days=3)
-    goals(db, client, cur_end - timedelta(days=40), {"visits": 50, "goal_reaches": 1})  # не пересекается
-    goals(db, client, cur_end - timedelta(days=10), {"visits": 70, "goal_reaches": 1})  # пересекается: не берется
-    goals(db, client, cur_end, {"visits": 100, "goal_reaches": 2})
+    goals(db, client, cur_end - timedelta(days=40), {"visits": 50, "visits_no_robots": 1})  # не пересекается
+    goals(db, client, cur_end - timedelta(days=10), {"visits": 70, "visits_no_robots": 1})  # пересекается: не берется
+    goals(db, client, cur_end, {"visits": 100, "visits_no_robots": 2})
     c = history(web)["compare"]
     assert c["previous"]["day"] == (cur_end - timedelta(days=40)).isoformat()
     assert c["gap_days"] == 12 and c["changes"]["visits"] == {"delta": 50, "pct": 100.0}
@@ -372,20 +373,21 @@ def test_compare_never_uses_overlapping_window_and_reports_gap(web, db, client):
 def test_compare_reports_unequal_windows_and_missing_numbers(web, db, client):
     t = today()
     cur_end = t - timedelta(days=3)
-    goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "goal_reaches": None}, length=20)
-    goals(db, client, cur_end, {"visits": 10, "goal_reaches": 3})
+    goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "visits_no_robots": None}, length=20)
+    goals(db, client, cur_end, {"visits": 10, "visits_no_robots": 3})
     c = history(web)["compare"]
     assert (c["same_length"], c["reason"]) == (False, "unequal_windows")
-    assert c["previous"]["values"] == {"visits": 0, "goal_reaches": None}  # окно показано, но не сравнивается
-    assert c["changes"] == {"visits": {"delta": None, "pct": None}, "goal_reaches": {"delta": None, "pct": None}}
+    assert c["previous"]["values"] == {"visits": 0, "visits_no_robots": None}  # окно показано, но не сравнивается
+    assert c["changes"] == {"visits": {"delta": None, "pct": None}, "visits_no_robots": {"delta": None, "pct": None},
+                          "leads": {"delta": None, "pct": None}}
 
 
 def test_unequal_windows_give_no_percent_growth(web, db, client):
     """Проба приемки «сломай»: прежнее окно 7 дней, нынешнее 28: «рост на 300%» был бы ложным."""
     t = today()
     cur_end = t - timedelta(days=3)
-    goals(db, client, cur_end - timedelta(days=28), {"visits": 100, "goal_reaches": 1}, length=7)
-    goals(db, client, cur_end, {"visits": 400, "goal_reaches": 4})
+    goals(db, client, cur_end - timedelta(days=28), {"visits": 100, "visits_no_robots": 1}, length=7)
+    goals(db, client, cur_end, {"visits": 400, "visits_no_robots": 4})
     c = history(web)["compare"]
     assert c["reason"] == "unequal_windows"
     assert all(v == {"delta": None, "pct": None} for v in c["changes"].values())
@@ -394,11 +396,12 @@ def test_unequal_windows_give_no_percent_growth(web, db, client):
 def test_missing_number_in_one_window_is_null_not_zero(web, db, client):
     t = today()
     cur_end = t - timedelta(days=3)
-    goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "goal_reaches": None})
-    goals(db, client, cur_end, {"visits": 10, "goal_reaches": 3})
+    goals(db, client, cur_end - timedelta(days=28), {"visits": 0, "visits_no_robots": None})
+    goals(db, client, cur_end, {"visits": 10, "visits_no_robots": 3})
     c = history(web)["compare"]
     assert (c["same_length"], c["reason"]) == (True, None)
-    assert c["changes"] == {"visits": {"delta": 10, "pct": None}, "goal_reaches": {"delta": None, "pct": None}}
+    assert c["changes"] == {"visits": {"delta": 10, "pct": None}, "visits_no_robots": {"delta": None, "pct": None},
+                          "leads": {"delta": None, "pct": None}}
 
 
 def test_snapshot_compare_is_four_weeks_back(web, db, client):
@@ -456,7 +459,7 @@ def test_support_mode_sees_no_google_series(web, db, gw, monkeypatch):
     pid = petr.get("/api/me").json()["client"]["id"]
     make_site(db, pid)
     _google_client(db, pid)
-    goals(db, pid, today() - timedelta(days=3), {"visits": 4567, "goal_reaches": 3})
+    goals(db, pid, today() - timedelta(days=3), {"visits": 4567, "visits_no_robots": 3})
     own = history(web, "google_search", client=petr)
     assert own["status"] == "ok" and own["compare"]["current"]["values"]["impressions"] == 900
     assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка графиков"},
@@ -554,3 +557,85 @@ def test_migration_seeds_first_point_and_downgrade_keeps_current_numbers(schema_
     with eng.connect() as c:
         assert c.execute(text("SELECT to_regclass('site_metric_history')")).scalar() is None
         assert c.execute(text("SELECT count(*) FROM site_metric")).scalar() == 3  # нынешние числа не тронуты
+
+
+# ---- стык с заявками по отмеченным целям (Issue #603) ------------------------------------------------------
+
+def test_history_of_goals_hides_set_fingerprint_and_leads_of_other_goal_set(web, db, client):
+    from echo_api import lead_goals as lg
+    site = db.scalar(select(Site))
+    lg.save(site, [1, 2])
+    db.commit()
+    end = today() - timedelta(days=3)
+    fp = lg.fingerprint([1, 2])
+    assert goals(db, client, end, {"visits": 480, "visits_no_robots": 450, "leads": 7, "leads_set": fp})
+    body = history(web)
+    assert [m["key"] for m in body["metrics"]] == ["visits_no_robots", "visits", "leads"]  # отпечатка в перечне нет
+    point = by_day(body)[end.isoformat()]
+    assert point["values"] == {"visits_no_robots": 450, "visits": 480, "leads": 7}  # отпечатка в значениях нет
+    assert "leads_set" not in json.dumps(body)
+    # выбор целей сменился: заявки прежнего набора в ряд не идут (null, не ноль и не чужое число), визиты остаются
+    lg.save(db.scalar(select(Site)), [3])
+    db.commit()
+    point = by_day(history(web))[end.isoformat()]
+    assert point["values"] == {"visits_no_robots": 450, "visits": 480, "leads": None}
+    # цели не выбраны вовсе: заявок в ряду нет
+    lg.save(db.scalar(select(Site)), [])
+    db.commit()
+    assert by_day(history(web))[end.isoformat()]["values"]["leads"] is None
+
+
+def test_compare_of_goals_has_no_fingerprint_and_no_leads_across_different_goal_sets(web, db, client):
+    from echo_api import lead_goals as lg
+    site = db.scalar(select(Site))
+    lg.save(site, [1])
+    db.commit()
+    end = today() - timedelta(days=3)
+    old = lg.fingerprint([9])  # прежний набор: заявки той точки не сравниваются с нынешними
+    goals(db, client, end - timedelta(days=28), {"visits": 400, "leads": 5, "leads_set": old}, lag=1)
+    goals(db, client, end, {"visits": 480, "leads": 7, "leads_set": lg.fingerprint([1])}, lag=1)
+    changes = history(web)["compare"]["changes"]
+    assert set(changes) == {"visits_no_robots", "visits", "leads"}
+    assert changes["visits"] == {"delta": 80, "pct": 20.0}
+    assert changes["leads"] == {"delta": None, "pct": None}
+
+
+def test_history_reads_point_with_legacy_goal_reaches_key(web, db, client):
+    """Точку, скопированную миграцией 0049 из старой строки site_metric, ряд читает: прежний ключ goal_reaches не
+    показывается, визиты на месте."""
+    end = today() - timedelta(days=3)
+    p_from, p_to = window(end)
+    got = datetime.combine(end + timedelta(days=2), time(6), sh.MSK)
+    site = db.scalar(select(Site))
+    db.add(SiteMetricHistory(client_id=client, source="goals", subject=sh.subject_of("goals", site), grain="window",
+                             day=end, origin="observed", data={"visits": 300, "goal_reaches": 5}, period_from=p_from,
+                             period_to=p_to, fetched_at=min(got, now())))
+    db.commit()
+    point = by_day(history(web))[end.isoformat()]
+    assert point["values"] == {"visits": 300}
+
+
+@pytest.mark.parametrize("source,junk", [("goals", [1, 2]), ("goals", "строка"), ("goals", 5), ("goals", True),
+                                         ("indexing", [1, 2])])
+def test_history_row_with_non_dict_data_is_a_gap_not_a_lost_series(web, db, client, source, junk):
+    end = today() - timedelta(days=3)
+    assert goals(db, client, end) is True
+    site = db.scalar(select(Site))
+    p_from, p_to = window(end - timedelta(days=1))
+    db.add(SiteMetricHistory(client_id=client, source=source, subject=sh.subject_of(source, site),
+                             grain=sh.history_grain(source), day=end - timedelta(days=1), origin="observed",
+                             data=junk, period_from=p_from if source == "goals" else None,
+                             period_to=p_to if source == "goals" else None,
+                             fetched_at=min(datetime.combine(end, time(6), sh.MSK), now())))
+    db.commit()
+    body = history(web, "goals")
+    assert body["status"] == "ok"
+    assert by_day(body)[end.isoformat()]["values"] == GOALS
+    assert by_day(body)[(end - timedelta(days=1)).isoformat()]["values"] is None
+    assert history(web, source)["status"] in ("ok", "no_data")  # ряд читается, не error/internal
+
+
+def test_history_values_without_site_never_show_leads():
+    got = sh.history_values("goals", None, {"visits": 5, "leads": 3, "leads_set": 7})
+    assert got == {"visits": 5, "leads": None}
+    assert sh.history_values("goals", None, {"visits": 5}) == {"visits": 5}

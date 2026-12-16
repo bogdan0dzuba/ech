@@ -63,7 +63,7 @@ def ago(**kw):
 def numbers(source):
     return {"indexing": {"articles_published": 4, "articles_in_search": 2, "pages_in_search": 30},
             "search": {"impressions": 1000, "clicks": 40, "avg_position": 12.5},
-            "goals": {"visits": 500, "goal_reaches": 7},
+            "goals": {"visits": 500, "visits_no_robots": 480, "leads": 7, "leads_set": 12345},
             "speed": {"perf_mobile": 60, "perf_desktop": 80, "lcp_ms": 2500, "cls": 0.1}}[source]
 
 

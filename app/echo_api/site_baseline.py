@@ -296,7 +296,8 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
         dims = {"region": "all", "query": "all", "device": "all"} if source in DIMENSION_SOURCES else {}
         try:
             add_item(db, client_id, user, source=source, origin=PROJECTION_ORIGIN[source], status="ok",
-                     subject=row.subject, method="projection", captured_at=_aware(row.fetched_at), data=row.data,
+                     subject=row.subject, method="projection", captured_at=_aware(row.fetched_at),
+                     data=sh.goals_for_capture(site, row.data) if source == "goals" else row.data,
                      # у источников без периода period_to это дата последнего реального наблюдения (Issue #607), в
                      # срез она не идет: срез снимает числа, а не историю
                      period_from=spec.get("period") and row.period_from and _aware(row.period_from) or None,

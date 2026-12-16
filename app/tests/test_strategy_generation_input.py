@@ -10,6 +10,7 @@ import importlib.util
 import io
 import pathlib
 import sys
+import uuid
 import zipfile
 from datetime import timedelta
 
@@ -22,6 +23,7 @@ from test_strategy_api import admin_import, client_of, setup_site, sign_boss, t,
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
+from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PlatformAuditLog, SiteMetric, SitePlan, now
@@ -377,22 +379,403 @@ def test_refusal_random_slug(web, db, gw, monkeypatch):
 
 def test_refusal_own_public_client(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "c-" + "0" * 8}))
+    db.execute(text("UPDATE client SET slug = 'c-00000000' WHERE id = :i"), {"i": cid})
+    db.commit()
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "public_client"
+    refusal(boss, cid, "public_client", view=False)
+
+
+def test_refusal_no_topics_when_everything_is_page_update(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, t("диваны с доставкой"))
+    v = boss.get(url(cid)).json()
+    assert v["blocked"]["code"] == "no_topics" and [x["query"] for x in v["skipped"]] == ["диваны с доставкой"]
+    out = refusal(boss, cid, "no_topics", view=False)
+    assert out["skipped"][0]["query"] == "диваны с доставкой"
+
+
+def test_short_asset_topic_is_skipped_not_exported(web, db, gw, monkeypatch, tmp_path):
+    """Актив короче 10 знаков генерация отвергает целым запуском: тема не выгружается, причина видна."""
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", asset="таблица"), t("шкаф купе на заказ", asset="калькулятор расхода"))
+    v = boss.get(url(cid)).json()
+    assert [x["primary_query"] for x in v["topics"]] == ["шкаф купе на заказ"]
+    assert "актив" in v["skipped"][0]["reason"]
+    cdir, _ = unpack(tmp_path, export(boss, cid, v))
+    assert load_script("generate_articles").load_plan(cdir)[1] == []
+
+
+def test_forbidden_characters_never_reach_plan(web, db, gw, monkeypatch, tmp_path):
+    """Кавычка и угловые скобки в тексте темы остановили бы весь запуск генерации: в строке их нет."""
+    boss, cid = ready(web, db, gw, monkeypatch,
+                      t('кухня "эконом" <новая>', asset='таблица <размеров> "Эконом" и "Комфорт"', demand=10))
+    v = boss.get(url(cid)).json()
+    cdir, _ = unpack(tmp_path, export(boss, cid, v))
+    topics, notes = load_script("generate_articles").load_plan(cdir)
+    assert len(topics) == 1 and notes == [] and '"' not in topics[0].asset
+
+
+# ---------- права и изоляция ----------
+
+def test_rights_and_foreign_client(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    # клиент (не админ)
+    assert web.get(url(cid)).status_code in (401, 403)
+    assert web.post(url(cid), json={"ymyl": {}, "plan_sha": SHA0}, headers=H).status_code in (401, 403)
+    # админ без раздела «clients»: 403 и на просмотр, и на выгрузку
+    gw.info = y.YandexUser("5005", "olga", "Ольга")
+    staff = TestClient(app, follow_redirects=False)
+    sign_in(staff, "code-4")
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = '5005'"))
+    db.commit()
+    for r in (staff.get(url(cid)), staff.post(url(cid), json={"ymyl": {}, "plan_sha": SHA0}, headers=H)):
+        assert r.status_code == 403, r.text
+    # админ с разделом «clients», но не владелец: смотреть можно, выгружать (бриф за пределы России) нет
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) SELECT id, 'clients', now() FROM app_user "
+                    "WHERE yandex_uid = '5005'"))
+    db.commit()
+    assert staff.get(url(cid)).status_code == 200
+    r = staff.post(url(cid), json={"ymyl": {}, "plan_sha": SHA0}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    assert db.scalar(select(text("count(*)")).select_from(BriefExport)) == 0
+    # несуществующий и чужой клиент
+    assert boss.get(url("not-a-uuid")).status_code == 404
+    assert boss.get(url("00000000-0000-0000-0000-000000000001")).json() == {"error": "not_found"}
+    assert boss.post(url("00000000-0000-0000-0000-000000000001"), json={"ymyl": {}, "plan_sha": SHA0}, headers=H).status_code == 404
+
+
+def test_isolation_between_clients(web, db, gw, monkeypatch):
+    """Выгрузка клиента A содержит только его темы, страницы и бриф; клиент B со своим планом не примешивается."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    gw.info = y.YandexUser("3003", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    petr.put("/api/site", json={"url": "petr.ru", "engine": "wordpress"}, headers=H)
+    petr.put("/api/brief", json={"data": {"company": "Чужая Компания", "services": "Чужие услуги", "regions": "Омск"}},
+             headers=H)
+    pid = client_of(db, "petr")
+    plan_row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    db.add(SitePlan(client_id=pid, host="petr.ru", site_url="https://petr.ru", started_at=now(), finished_at=now(),
+                    running=False, result={**plan_row.result, "pages": [{"url": "https://petr.ru/x", "title": "Чужая страница",
+                                                                         "h1": "Чужая"}]}))
+    db.commit()
+    blob = b"\n".join(files_of(export(boss, cid)).values()).decode()
+    assert "Чужая" not in blob and "petr.ru" not in blob and "Омск" not in blob
+    # у Петра плана нет: его выгрузка не получает чужих тем
+    v = boss.get(url(pid)).json()
+    assert v["topics"] == [] and v["blocked"]["code"] in ("no_site", "not_approved")
+    assert "кухонный" not in str(v)
+
+
+# ---------- функции без базы ----------
+
+def test_translit_and_fields():
+    assert gen.translit("Кухонный уголок: таблица размеров") == "kuhonnyy-ugolok-tablitsa-razmerov"
+    assert gen.translit("Щётка ёлки, 2 шт.") == "schetka-elki-2-sht"
+    assert gen.translit("!!!") == ""
+    assert gen.translit("київ доставка") == ""  # украинские буквы: slug не собирается из обрывков
+    assert gen.translit("iPhone 15 чехол") == "iphone-15-chehol"
+    word = "а" * 59 + " " + "б" * 10  # граница слова ровно на 60-м знаке: слово не теряется
+    assert gen.translit(word) == "a" * 59
+    long = gen.translit("очень длинный запрос " * 10)
+    assert len(long) <= 60 and not long.endswith("-") and gen.SLUG_RE.fullmatch(long)
+    assert gen.field('а\tб"в<г>\n') == "а б в г"
+    assert gen.demand_text(None) == "нет данных"
+    d = {"count": 1200, "month": "2026-11", "region": "Москва, МО", "checked_at": "2026-12-09"}
+    assert gen.demand_text(d) == "1200, Вордстат, Москва; МО, 2026-11, 09.12.2026"
+    assert gen.demand_text({**d, "region": None}) == "1200, Вордстат, все регионы, 2026-11, 09.12.2026"
+    ga = load_script("generate_articles")
+    assert ga.DEMAND_RE.fullmatch(gen.demand_text(d)) and ga.DEMAND_RE.fullmatch(gen.demand_text({**d, "region": ""}))
+
+
+def test_plan_slug_clash_inside_plan_gets_suffix():
+    class Db:  # у клиента статей нет
+        def execute(self, *_):
+            return []
+
+    cards = [{"key": "k%d" % i, "query": q, "intent": "покупка", "asset": "таблица размеров", "decision": "new",
+              "nearest": None, "demand": None} for i, q in enumerate(("шкаф купе", "Шкаф-купе!"))]
+    rows, skipped = gen.rows_of(Db(), "cid", cards)
+    assert [r["slug"] for r in rows] == ["shkaf-kupe", "shkaf-kupe-2"] and skipped == []
+    cards[0]["decision"] = "check"
+    rows, skipped = gen.rows_of(Db(), "cid", cards[:1])
+    assert rows == [] and skipped[0]["reason"].startswith("Нужна проверка")
+
+
+def test_script_constants_match():
+    ga = load_script("generate_articles")
+    assert ga.PLAN_COLS == gen.PLAN_COLS and ga.SLUG_RE.pattern.strip("^$") == gen.SLUG_RE.pattern
+    assert ga.MAX_SLUG == gen.MAX_SLUG
+    assert gen.ASSET_MIN == 10 and any("len(t.asset) < 10" in line for line in
+                                       (ROOT / "scripts" / "generate_articles.py").read_text(encoding="utf-8").splitlines())
+
+
+@pytest.mark.parametrize("code", sorted(gen.MESSAGES))
+def test_every_message_is_russian_without_yo(code):
+    msg = gen.MESSAGES[code]
+    assert msg and not msg.isascii() and "ё" not in msg.lower()
+
+
+# ---------- замечания приемок PR 521 (круг 1) ----------
+
+def journal(db):
+    db.expire_all()
+    return db.scalar(select(text("count(*)")).select_from(BriefExport))
+
+
+def plan_lines(resp):
+    return files_of(resp)["content/shop-ru/plan.tsv"].decode().splitlines()
+
+
+class FakeDb:
+    def __init__(self, taken=()):
+        self.taken = taken
+
+    def execute(self, *_):
+        return [(s,) for s in self.taken]
+
+
+def card(i, q, decision="new", nearest=None, asset="таблица размеров", demand=None):
+    return {"key": "k%d" % i, "query": q, "intent": "покупка", "asset": asset, "decision": decision,
+            "nearest": nearest, "demand": demand}
+
+
+def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
+    """Приемка «сломай» Б1: запрос и актив темы вводит человек; телефон, почта и ФИО не уходят в plan.tsv за пределы России."""
+    boss, cid = ready(web, db, gw, monkeypatch,
+                      t("кухонный уголок", asset="таблица размеров, менеджер Иван Сидоров +7 912 345-67-89"),
+                      t("шкаф купе secret.person@example.org", asset="калькулятор расхода"),
+                      t("обеденный стол раздвижной", asset="таблица размеров стола"))
+    v = boss.get(url(cid)).json()
+    assert [x["primary_query"] for x in v["topics"]] == ["обеденный стол раздвижной"]
+    assert len(v["skipped"]) == 2 and all("ПДн" in x["reason"] for x in v["skipped"])
+    blob = "\n".join(plan_lines(export(boss, cid, v)))
+    for leaked in ("912", "secret.person", "Сидоров"):
+        assert leaked not in blob
+    # обычные запросы с именем, цифрами и маркой находок не дают
+    rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "iPhone 15 чехол"), card(1, "ГОСТ 12345-67 сталь"),
+                                                  card(2, "Петр Первый биография")])
+    assert len(rows) == 3 and skipped == []
+
+
+def test_suffix_slug_does_not_hit_existing_article():
+    """Приемка «сломай» Б2: суффиксный slug не совпадает со статьей клиента (генерация пропустила бы тему молча)."""
+    rows, _ = gen.rows_of(FakeDb(["mer-goroda-2"]), "cid", [card(0, "мэр города"), card(1, "мер города")])
+    assert [r["slug"] for r in rows] == ["mer-goroda", "mer-goroda-3"]
+    rows, _ = gen.rows_of(FakeDb(), "cid", [card(0, "шкаф купе"), card(1, "шкаф-купе!"), card(2, "шкаф купе 2")])
+    assert len({r["slug"] for r in rows}) == 3
+
+
+def test_suffix_slug_through_api(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = setup_site(web, db)
+    web.put("/api/brief", json={"data": {"company": "Мебель Плюс"}}, headers=H)
+    boss = sign_boss(gw, monkeypatch)
+    assert boss.post("/api/admin/clients/%s/slug" % cid, json={"slug": "shop-ru"}, headers=H).status_code == 200
+    make_article(db, db.get(Client, cid), title="Старая статья про мэров", slug="mer-goroda-2")
+    body = topics_body(db, cid, t("мэр города", asset="таблица мэров по годам"), t("мер города", asset="таблица мер длины"))
+    assert admin_import(boss, cid, body).status_code == 201
+    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H)
+    slugs = [x["slug"] for x in boss.get(url(cid)).json()["topics"]]
+    assert "mer-goroda-2" not in slugs and len(slugs) == len(set(slugs))
+
+
+def test_stale_login_is_refused_without_journal(web, db, gw, monkeypatch):
+    """Свежий вход: сессия старше 10 минут без кода TOTP: 403 reauth_required, журнал пуст, просмотр доступен."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11), mfa_at = NULL "
+                    "WHERE user_id = (SELECT id FROM app_user WHERE yandex_uid = '9009')"))
+    db.commit()
+    view = boss.get(url(cid))
+    assert view.status_code == 200
+    r = export(boss, cid, view.json())
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert journal(db) == 0
+
+
+def test_plan_sha_binds_post_to_viewed_plan(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get(url(cid)).json()
+    r = export(boss, cid, v, plan_sha="1" * 64)
+    assert (r.status_code, r.json()["error"]) == (409, "stale") and "изменился" in r.json()["message"]
+    assert journal(db) == 0
+    assert export(boss, cid, v).status_code == 200
+
+
+@pytest.mark.parametrize("kind", ["deletion_pending", "pii_found"])
+def test_brief_refusals_through_route_leave_no_journal(web, db, gw, monkeypatch, kind):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get(url(cid)).json()
+    if kind == "deletion_pending":
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    else:  # облачное поле с телефоном в обход API: хеш просмотра уже другой, план теряет силу или бриф не проходит ПДн
+        row = db.get(Brief, cid)
+        row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}
+    db.commit()
+    r = export(boss, cid, v)
+    assert r.status_code == 409 and r.json()["error"] in (kind, "brief_changed", "brief_stale"), r.json()
+    if kind == "deletion_pending":
+        assert r.json()["error"] == "deletion_pending" and boss.get(url(cid)).json()["blocked"]["code"] == "deletion_pending"
+    assert journal(db) == 0
+
+
+def test_veto_after_approval_is_excluded_from_export(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get(url(cid)).json()
+    gone = v["topics"][0]
+    assert web.post("/api/strategy/topics/reject", json={"key": gone["key"], "reason": "не надо"}, headers=H).status_code == 200
+    lines = plan_lines(export(boss, cid, v))  # ymyl и plan_sha от старого просмотра: план тот же, лишний ключ не мешает
+    assert all(not ln.startswith(gone["slug"] + "\t") for ln in lines[1:]) and len(lines) == 2
+    for x in boss.get(url(cid)).json()["topics"]:
+        web.post("/api/strategy/topics/reject", json={"key": x["key"]}, headers=H)
+    before = journal(db)
+    r = boss.post(url(cid), json={"ymyl": {}, "plan_sha": v["plan_sha"]}, headers=H)
+    assert r.json()["error"] == "no_topics" and journal(db) == before
+
+
+def test_brief_changed_between_plan_check_and_lock(web, db, gw, monkeypatch):
+    """Гонка: план проверен с одним брифом, к блокировке бриф другой: отказ, журнал откатан."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get(url(cid)).json()
+    real = gen.svc.approved_plan
+    monkeypatch.setattr(gen.svc, "approved_plan", lambda d, c: {**real(d, c), "brief_sha": "0" * 64})
+    r = export(boss, cid, v)
+    assert (r.status_code, r.json()["error"]) == (409, "brief_changed")
+    assert journal(db) == 0
+    db.expire_all()
+    assert db.get(Brief, cid).exported_at is None
+    assert db.scalar(select(text("count(*)")).select_from(PlatformAuditLog).where(
+        PlatformAuditLog.action == "brief.export")) == 0
+
+
+def test_crash_after_journal_flush_leaves_nothing(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get(url(cid)).json()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(gen, "site_pages_tsv", boom)
+    c = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+    c.cookies = boss.cookies
+    assert c.post(url(cid), json={"ymyl": full_ymyl(v), "plan_sha": v["plan_sha"]}, headers=H).status_code == 500
+    assert journal(db) == 0
+
+
+def test_site_pages_of_other_address_and_broken_urls(web, db, gw, monkeypatch, tmp_path):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    good = list(row.result["pages"])
+    row.result = {**row.result, "pages": good + [
+        {"url": "https://shop.ru/x", "title": "Заголовок\tхвост \"кавычка\"", "h1": "H1\x85NEL"},
+        {"url": "https://shop.ru/y\tz", "title": "t", "h1": "h"}, {"url": "https://shop.ru/ y", "title": "t", "h1": "h"},
+        {"url": 5, "title": "t"}, "мусор"]}
+    db.commit()
+    cdir, _ = unpack(tmp_path, export(boss, cid))
+    c = load_script("check_articles").load_client(cdir, [])
+    assert all(len(p) == 3 for p in c.site_pages)
+    urls = {p[0] for p in c.site_pages}
+    assert "https://shop.ru/x" in urls and not any("y" == u[-1] and "shop.ru/y" in u for u in urls)
+    assert len(c.site_pages) == len(good) + 1
+    # план оптимизации другого адреса в выгрузку не идет
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    row.site_url = "https://other.ru"
+    db.commit()
+    sp = files_of(export(boss, cid))["content/shop-ru/site-pages.tsv"].decode()
+    assert sp.startswith("# нет списка") and "shop.ru" not in sp
+
+
+def test_skipped_count_in_platform_journal(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert export(boss, cid).status_code == 200
+    d = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "strategy.generation_export"))
+    assert d["topics"] == 2 and d["skipped"] == 1
+
+
+def gen_state(web):
+    return web.get("/api/strategy").json()["strategy"]["generation"]
+
+
+def test_client_sees_plan_waiting_then_handed_to_generation(web, db, gw, monkeypatch):
+    """Issue #548: «ждет» до выгрузки архива и «передан» с датой после; журнал платформы клиенту не раскрывается."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+    assert files_of(export(boss, cid))
+    g = gen_state(web)
+    row = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "strategy.generation_export")).one()
+    assert g["state"] == "handed" and g["handed_at"].startswith(row.created_at.strftime("%Y-%m-%dT%H:%M"))
+    assert "plan_sha" not in str(web.get("/api/strategy").json()["strategy"]["generation"])
+    # новая версия без согласования: состояния нет
+    web.post("/api/strategy", headers=H)
+    assert gen_state(web) is None
+
+
+def test_unapproved_plan_has_no_generation_state(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = setup_site(web, db)
+    boss = sign_boss(gw, monkeypatch)
+    assert admin_import(boss, cid, topics_body(db, cid, t("кухонный уголок", demand=3000))).status_code == 201
+    assert web.post("/api/strategy", headers=H).json()["strategy"]["generation"] is None
+
+
+def test_generation_state_hidden_after_brief_changed(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert gen_state(web)["state"] == "waiting"
+    web.put("/api/brief", json={"data": {"services": "Только кровати"}}, headers=H)
+    d = web.get("/api/strategy").json()
+    assert "brief_changed" in d["stale"] and d["strategy"]["generation"] is None
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "brief_changed"
+
+
+def test_generation_state_hidden_when_all_topics_vetoed(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    for tp in svc.approved_plan(db, cid)["topics"]:
+        web.post("/api/strategy/topics/reject", json={"key": tp["key"]}, headers=H)
+    db.expire_all()
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "no_topics"
+    assert gen_state(web) is None
+
+
+def test_generation_state_hidden_on_deletion_request(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    assert gen_state(web) is None
 
 
 def test_own_client_has_no_generation_state(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
-    assert web.get("/api/strategy").json()["strategy"]["generation"]["state"] == "waiting"
+    assert gen_state(web)["state"] == "waiting"
     monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"shop-ru"}))
     s = web.get("/api/strategy").json()["strategy"]
     assert s["approved"] is True and s["generation"] is None
 
 
-def test_handed_state_survives_many_exports_of_other_plans(web, db, gw, monkeypatch):
-    """Приемка PR 564 (Ж1): журнал фильтруется в запросе, 50 новых записей других планов признак не теряют."""
+def test_foreign_client_export_with_same_plan_sha_is_not_counted(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
-    assert files_of(export(boss, cid))
-    for i in range(60):
-        db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="strategy.generation_export",
-                                object_id=str(cid), detail={"plan_sha": "%064d" % i}))
+    sha = web.get("/api/strategy").json()["strategy"]["plan_sha"]
+    other = uuid.uuid4()
+    db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="strategy.generation_export",
+                            object_id=str(other), detail={"plan_sha": sha}))
     db.commit()
-    assert web.get("/api/strategy").json()["strategy"]["generation"]["state"] == "handed"
+    assert gen_state(web)["state"] == "waiting"
+
+
+def test_handed_state_follows_the_latest_export_not_an_older_one_with_same_hash(web, db, gw, monkeypatch):
+    """Приемка PR 564 (С2): v1 выгружен, v2 (другой потолок) выгружен, потолок вернули, v3 с хешем v1 не выгружался."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    month = "/api/admin/clients/%s/strategy-month" % cid
+    sha1 = web.get("/api/strategy").json()["strategy"]["plan_sha"]
+    assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
+    boss.put(month, json={"month_articles": 1}, headers=H)
+    s2 = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert s2["plan_sha"] != sha1
+    assert web.post("/api/strategy/approve", json={"version": s2["version"], "plan_sha": s2["plan_sha"]}, headers=H).status_code == 200
+    assert gen_state(web)["state"] == "waiting"
+    assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
+    boss.put(month, json={"month_articles": 5}, headers=H)
+    s3 = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert s3["plan_sha"] == sha1 and s3["version"] == 3
+    assert web.post("/api/strategy/approve", json={"version": 3, "plan_sha": sha1}, headers=H).status_code == 200
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}

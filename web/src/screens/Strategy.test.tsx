@@ -142,6 +142,7 @@ describe("Стратегия продвижения", () => {
     const base = state();
     show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "handed", handed_at: "2026-12-16T09:00:00Z" } } }) });
     expect((await screen.findByText(/План передан в подготовку статей/)).textContent).toMatch(/согласуете каждую перед выходом/);
+    expect(screen.getByText(/передан в подготовку статей 16\.12\.2026/)).toBeTruthy();
   });
 
   it("согласованный план без состояния передачи: только факт согласования, без обещаний", async () => {

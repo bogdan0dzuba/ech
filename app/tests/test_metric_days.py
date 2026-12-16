@@ -481,3 +481,82 @@ def test_full_service_hold_stops_day_job(web, db, client, gw):
     db.commit()
     api = FakeYandex()
     assert run_client(db, client, gw, api) == Counter(service_hold=1) and api.calls == []
+
+
+# ---- замечания приемки на eaf4ae0 ---------------------------------------------------------------------------------
+
+def test_webmaster_answer_without_indicator_writes_nothing_and_is_read_again(web, db, client, gw):
+    class NoClicks(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            got = super().webmaster_search_history(token, host_id, first, last)
+            got["TOTAL_CLICKS"] = None  # показателя нет в ответе целиком
+            return got
+
+    counts = run_client(db, client, gw, NoClicks())
+    assert counts["error_bad_response"] == 1 and days_rows(db, client, "search") == {}
+    run_client(db, client, gw, FakeYandex())
+    assert len(days_rows(db, client, "search")) == md.DEPTH_DAYS  # на следующий запуск читается вся глубина
+
+
+def test_empty_answer_does_not_mark_whole_range_checked(web, db, client, gw):
+    counts = run_client(db, client, gw, FakeYandex(days={}))
+    assert counts["empty_response"] == 1 and days_rows(db, client) == {}
+
+
+def test_empty_day_does_not_overwrite_written_numbers(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5},
+        skip={end - timedelta(days=100)})  # дыра: читается диапазон от нее
+    api = FakeYandex(days={(end - timedelta(days=100)).isoformat(): 1})
+    run_client(db, client, gw, api, day=t)
+    rows = days_rows(db, client)
+    assert rows[end - timedelta(days=100)].data["visits"] == 1
+    assert rows[end - timedelta(days=50)].data["visits"] == 5  # дня нет в ответе: числа остались
+
+
+def test_webmaster_retry_after_is_respected_and_set_on_429(web, db, client, gw):
+    from echo_api.models import WmSync
+    db.add(WmSync(client_id=client, host_id="https:example.ru:443", retry_after_at=now() + timedelta(hours=1)))
+    db.commit()
+    api = FakeYandex()
+    counts = run_client(db, client, gw, api)
+    assert counts["wm_retry_after"] == 1 and not [c for c in api.calls if c[0] == "wm"]
+    db.execute(text("UPDATE wm_sync SET retry_after_at = NULL"))
+    db.commit()
+
+    class Limited(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            raise ya.ApiError("rate_limited", retry_after=300)
+
+    db.execute(text("DELETE FROM site_metric_history"))
+    db.commit()
+    counts = run_client(db, client, gw, Limited())
+    db.expire_all()
+    until = db.scalar(select(WmSync.retry_after_at))
+    assert counts["error_rate_limited"] == 1 and until is not None and until > now() + timedelta(seconds=250)
+
+
+def test_start_period_needs_28_days_since_start(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
+    assert md.periods(db, client, "goals", "start", start=end)["reason"] == "too_early"  # один день не месяц
+    assert md.periods(db, client, "goals", "start", start=end - timedelta(days=26))["reason"] == "too_early"
+    assert md.periods(db, client, "goals", "start", start=end - timedelta(days=27))["status"] == "ok"
+
+
+def test_start_date_survives_package_replacement_but_not_ended_package(web, db, client):
+    from echo_api.models import ServicePackage
+    t = today()
+    old = ServicePackage(client_id=client, plan_title="A", articles_per_month=4, term_months=6,
+                         started_on=t - timedelta(days=200), closed_at=now() - timedelta(days=10),
+                         closed_reason="replaced", created_at=now() - timedelta(days=200))
+    db.add(old)
+    db.commit()
+    db.add(ServicePackage(client_id=client, plan_title="B", articles_per_month=8, term_months=6,
+                          started_on=t - timedelta(days=10), created_at=now()))
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=200)  # смена тарифа не сбрасывает «с начала»
+    old.closed_reason = "ended"
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=10)  # пакет был снят: новый пакет это новое начало

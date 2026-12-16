@@ -47,10 +47,11 @@ from echo_api import google_oauth as go
 from echo_api import metric_history as mh
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
+from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.models import Connection, Site, SiteMetricHistory, now
+from echo_api.models import Connection, ServicePackage, Site, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.metric_days")
 
@@ -64,6 +65,8 @@ DEPTH_DAYS = 180  # глубина догрузки: период 90 дней и
 REFRESH_DAYS = 7  # пустые последние дни перечитываются (данные дня могут прийти позже)
 DAYS_MAX = 400  # дней в одном запросе (google_api.DAILY_MAX_ROWS, yandex_api.METRIKA_DAILY_LIMIT)
 MONTH_DAYS = 30  # «средний месяц» периода «с начала»
+START_MIN_DAYS = 28  # «с начала» считается, когда с даты начала есть не меньше 28 дней чисел
+WM_MIN_WAIT = 60  # секунд паузы после 429 Вебмастера, как webmaster_collect.MIN_WAIT
 LOCK_NS = 643_001  # advisory-блокировка задания на клиента (свое пространство, сборщики ее не касаются)
 RUN_DEADLINE = 10 * 60
 ADDITIVE = {
@@ -260,11 +263,20 @@ def _per_month(source: str, agg: dict) -> dict:
 
 
 def start_date(db: Session, client_id) -> date | None:
-    """Дата начала сотрудничества: начало открытого пакета услуги (#601, service_package.work_started_on). Пакета нет:
-    None, ответ «нет данных» с причиной start_unknown."""
-    from echo_api import service_package  # пакет тянет публикацию: импорт по месту, без цикла через сборщики
-
-    return service_package.work_started_on(db, client_id)
+    """Дата начала сотрудничества: самое раннее начало в непрерывной цепочке пакетов услуги (#601), которая кончается
+    открытым пакетом. Замена пакета (смена тарифа, closed_reason replaced) сотрудничество не прерывает: «с начала»
+    остается от первого пакета цепочки; снятый пакет (ended) цепочку обрывает, новый пакет после него это новое начало.
+    Открытого пакета нет: None, ответ «нет данных» с причиной start_unknown."""
+    rows = list(db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id)
+                           .order_by(ServicePackage.created_at.desc(), ServicePackage.started_on.desc())))
+    if not rows or rows[0].closed_at is not None:
+        return None
+    start = rows[0].started_on
+    for pkg in rows[1:]:
+        if pkg.closed_reason != "replaced":
+            break
+        start = min(start, pkg.started_on)
+    return start
 
 
 def periods(db: Session, client_id, key: str, period: str, start: date | None = None) -> dict:
@@ -298,8 +310,8 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         if start is None:
             body["reason"] = "start_unknown"
             return body
-        if start > last:
-            body["reason"] = "too_early"
+        if (last - start).days + 1 < START_MIN_DAYS:
+            body["reason"] = "too_early"  # меньше 28 дней с начала: средний месяц из нескольких дней не строим
             return body
         rows = _day_rows(db, client_id, key, subject, start, last)
         cur = _per_month(key, aggregate(key, rows, start, last, site))
@@ -354,8 +366,8 @@ def safe_periods(db: Session, client_id, key: str, period: str) -> dict:
 # ---------- задание: догрузка и числа одного дня ----------
 
 def needed_range(db: Session, client_id, source: str, subject: str, today: date) -> tuple | None:
-    """(начало, конец, последний известный день или None, дни с наблюденной точкой) диапазона, который нужно
-    прочитать, или None: все дни глубины DEPTH_DAYS есть и последние REFRESH_DAYS не пусты."""
+    """(начало, конец, последний известный день или None, дни с наблюденной точкой, дни с числами) диапазона, который
+    нужно прочитать, или None: все дни глубины DEPTH_DAYS есть и последние REFRESH_DAYS не пусты."""
     end = today - timedelta(days=DAY_SOURCES[source])
     first = end - timedelta(days=DEPTH_DAYS - 1)
     newest = db.scalar(select(SiteMetricHistory.day).where(
@@ -369,7 +381,8 @@ def needed_range(db: Session, client_id, source: str, subject: str, today: date)
     if not need:
         return None
     observed = frozenset(d for d, r in have.items() if r.origin == "observed")
-    return min(need), end, newest, observed
+    numbered = frozenset(d for d, r in have.items() if r.data)
+    return min(need), end, newest, observed, numbered
 
 
 def _origin_of(day: date, newest: date | None, observed: frozenset) -> str:
@@ -424,6 +437,10 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
 def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget) -> dict:
     budget.check()
     got = api.webmaster_search_history(token, host_id, first, last)
+    if any(got.get(name) is None for name in ya.SEARCH_INDICATORS):
+        # показателя нет в ответе целиком: это «нет данных» (непонятный ответ), а не «проверено, чисел нет» по всем
+        # дням: ничего не пишется, диапазон читается снова в следующий запуск
+        raise ya.ApiError("bad_response")
     return days_from_search_history(got, first, last, all_days=True)
 
 
@@ -547,11 +564,14 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             db.rollback()
         tokens = {}
         yandex_stopped = False
-        for source, (first, last, newest, observed) in ranges.items():
+        for source, (first, last, newest, observed, numbered) in ranges.items():
             subject = todo[source]
             is_google = source in GOOGLE_DAY
             if (is_google and google is None) or (not is_google and (yandex is None or yandex_stopped)):
                 counts["skipped"] += 1
+                continue
+            if source == "search" and _webmaster_waiting(factory, client_id):
+                counts["wm_retry_after"] += 1  # Яндекс просил не обращаться (429): срок общий со сборщиком Вебмастера
                 continue
             if budget.expired():
                 counts["client_timeout"] += 1
@@ -566,6 +586,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 counts["error_" + (e.code if isinstance(e.code, str) and len(e.code) < 30 else "error")] += 1
                 if not is_google and e.code in ("rate_limited", "token_rejected"):
                     yandex_stopped = True  # общий для клиента отказ Яндекса: остальные вызовы клиента не делаем
+                if source == "search" and e.code == "rate_limited":
+                    _webmaster_hold(factory, client_id, subject, getattr(e, "retry_after", None))
                 continue
             except crypto.KeyUnavailable:
                 raise
@@ -582,9 +604,17 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                         db.rollback()
                         counts["skipped"] += 1
                         continue
+                    if not any(v for v in days.values()):
+                        # ни одного дня с числами: ответ пуст целиком (сбой у сервиса или данных еще нет), отметки
+                        # «проверено, чисел нет» по всему диапазону не ставим, чтобы завтра прочитать его снова
+                        db.rollback()
+                        counts["empty_response"] += 1
+                        continue
                     stamp = now()
                     by_origin = {}
                     for d, values in days.items():
+                        if values is None and d in numbered:
+                            continue  # пустой ответ за день не затирает уже записанные числа этого дня
                         by_origin.setdefault(_origin_of(d, newest, observed), {})[d] = values
                     for origin, part in by_origin.items():
                         remember_days(db, client_id, source, subject, part, origin, stamp)
@@ -598,6 +628,24 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     return counts
 
 
+def _webmaster_waiting(factory, client_id) -> bool:
+    """Срок «не обращаться» после 429 Вебмастера (wm_sync.retry_after_at, его ставит и сборщик Вебмастера) не вышел."""
+    with factory() as db:
+        until = db.scalar(select(WmSync.retry_after_at).where(WmSync.client_id == client_id))
+        db.rollback()
+    return until is not None and now() < until
+
+
+def _webmaster_hold(factory, client_id, subject: str, seconds) -> None:
+    """429 Вебмастера: тот же срок, что ставит сборщик (не меньше минуты), чтобы и он клиента не трогал."""
+    try:
+        with factory() as db:
+            sm.ensure(db, client_id, sh.norm_subject(subject))
+            sm.hold(db, client_id, max(WM_MIN_WAIT, seconds or 0), now())
+    except Exception as e:  # noqa: BLE001 - срок не записался: задание завтра попробует снова, сбор не падает
+        log.warning("числа дня: срок после 429 не записан (%s)", type(e).__name__)
+
+
 def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget) -> dict:
     is_google = source in GOOGLE_DAY
     provider = conns.GOOGLE if is_google else conns.PROVIDER
@@ -606,6 +654,7 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
     def token(fresh: bool = False) -> str:
         if provider in tokens and not fresh:
             return tokens[provider][0]
+        budget.check()  # обновление токена это тоже вызов наружу
         with factory() as db:
             conn = conns.get(db, client_id, provider=provider)
             if conn is None or conn.status != "active":

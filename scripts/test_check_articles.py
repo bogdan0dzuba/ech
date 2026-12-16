@@ -637,6 +637,41 @@ class ExternalRepo(Base):
         # последняя строка только счетчики: ее читает доставка (Issue #618)
         self.assertRegex(out.rstrip().splitlines()[-1], r"^Итог: блокирующих \d+, проверяющему \d+$")
 
+    def test_past_date_of_added_article_blocks_in_pr_but_not_in_delivery(self):
+        # дата раньше сегодняшней у файла, добавленного PR, блокирует PR; при доставке и проверке после слияния нет
+        self.r.art("02-old.md", card(date="2020-01-01", primary_query="аудит сайта",
+                                     title="Аудит сайта для малого бизнеса: чек-лист и сроки проверки"), GOOD_BODY.replace(words(1, 120), words(9, 120)))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "old date")
+        env = ca.os.environ
+        for event, want in ((None, 1), ("pull_request", 1), ("push", 0), ("schedule", 0), ("workflow_dispatch", 0)):
+            with self.subTest(event):
+                saved = env.pop("GITHUB_EVENT_NAME", None)
+                if event:
+                    env["GITHUB_EVENT_NAME"] = event
+                try:
+                    rc, out = self.cli("--base", "main")
+                finally:
+                    env.pop("GITHUB_EVENT_NAME", None)
+                    if saved is not None:
+                        env["GITHUB_EVENT_NAME"] = saved
+                self.assertEqual(rc, want, out)
+                self.assertEqual("date-past" in out, bool(want), out)
+
+    def test_changed_old_article_is_not_added(self):
+        a = self.r.art("02-old.md", card(date="2020-01-01", primary_query="аудит сайта",
+                                         title="Аудит сайта для малого бизнеса: чек-лист и сроки проверки"), GOOD_BODY.replace(words(1, 120), words(9, 120)))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "old")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "pr")
+        self.git("checkout", "-q", "-b", "pr3")
+        a.write_text(a.read_text(encoding="utf-8") + "\nправка\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "edit")
+        rc, out = self.cli("--base", "main")
+        self.assertNotIn("date-past", out)
+
     def test_whole_tree_without_base(self):
         self.assertEqual(self.cli()[0], 0)
         self.r.art("02-bad.md", card(asset=None))
@@ -745,7 +780,8 @@ class InputChange(Base):
         self.art = self.r.art(meta=card(), body=self.PRICE_BODY)
 
     def run_changed(self, *paths, today=TODAY):
-        return self.r.run(changed={str(p) for p in paths}, today=today)
+        # файл цен в тестах это только пример входных данных; сам запрет файла цен проверяет PricesFile (Issue #632)
+        return [f for f in self.r.run(changed={str(p) for p in paths}, today=today) if f.code != "prices-file"]
 
     def test_scenario_from_audit_price_only_change_finds_error_in_untouched_article(self):
         self.assertEqual(codes(self.r.run()), [])  # до правки прайса статья чистая
@@ -982,6 +1018,467 @@ class InputChangeEdges(Base):
         for rel in ("brief-old/brief.md", "brief.txt"):
             p = self.r.write(rel, "аудит 10 000 руб.\n")
             self.assertNotIn("inputs-changed", codes(self.run_changed(p), "review"), rel)
+
+
+# ---------- смысловые правила (Issue #632, аудит A9-05, A9-06, A9-12) ----------
+
+BAN_BRIEF = BRIEF + "\n## Запретные слова и обещания\n\nНе писать «самый дешевый», «гарантия навсегда». Не обещать ремонт за один день.\n"
+
+
+class ContentBase(Base):
+    def check(self, extra, meta=None, brief=None, **kw):
+        """Коды блокирующих нарушений статьи с абзацем extra после основного текста."""
+        if brief is not None:
+            self.r.client("acme", brief)
+        self.r.art(meta=meta or card(), body=GOOD_BODY + "\n" + extra + "\n")
+        return codes(self.r.run(**kw))
+
+
+class MoneyForms(ContentBase):
+    """Каждая форма записи суммы, которой нет в брифе, блокируется (пробы price-* аудита A9-05)."""
+
+    BLOCKED = {
+        "р. с точкой": "Ремонт стоит от 4990 р., диагностика 1200 р.",
+        "р без точки слитно": "Ремонт стоит 4990р.",
+        "жирный": "Настройка стоит **4990** руб.",
+        "подчеркнутый": "Выезд __2500__ рублей.",
+        "наклонный": "Выезд *2500* ₽.",
+        "неразрывный пробел сущностью": "Замена насоса 7400&nbsp;руб.",
+        "числовая сущность": "Замена насоса 7400&#160;руб.",
+        "двойная сущность": "Замена насоса 7400&amp;nbsp;руб.",
+        "символ неразрывного пробела": "Замена насоса 7 400 руб.",
+        "узкий неразрывный": "Замена насоса 7 400 руб.",
+        "латинская p в слове": "Выезд 900 pуб.",
+        "латинские буквы вместо русских": "Выезд 900 pуб.",
+        "греческая о": "Выезд 900 ρуб.",
+        "теги внутри числа": "Выезд <b>49</b><i>90</i> руб.",
+        "мягкий перенос": "Выезд 49­90 руб.",
+        "нулевая ширина": "Выезд 49​90 руб.",
+        "перевод строки перед валютой": "Выезд 4990\nруб.",
+        "буква О вместо нуля": "Выезд 4О00 руб.",
+        "арабские цифры": "Выезд ٤٩٩٠ руб.",
+        "RUB": "Выезд 4990 RUB.",
+        "rub маленькими": "Выезд 4 990 rub.",
+        "доллары словом": "Установка стоит 300 долларов.",
+        "евро": "Установка стоит 280 евро.",
+        "знак доллара перед": "Выезд $20.",
+        "знак доллара после": "Выезд 20$.",
+        "знак евро": "Выезд € 300.",
+        "фунты": "Выезд £45.",
+        "словами": "Запуск стоит пять тысяч рублей.",
+        "словами составное": "Выезд двадцать три рубля.",
+        "словами с дефисом": "Выезд сто-двадцать рублей.",
+        "полторы тысячи": "Запуск полторы тысячи рублей.",
+        "цена без валюты": "Цена замены: 18500.",
+        "стоимость без валюты": "Стоимость выезда 900.",
+        "стоит без валюты": "Диагностика стоит от 1900.",
+        "тариф без валюты": "Тариф в месяц 2900.",
+        "тыс": "Выезд 5 тыс. руб.",
+        "к": "Выезд 5к руб.",
+        "диапазон": "Выезд 3000-4000 руб.",
+        "в комментарии": "Выезд <!-- 4990 руб --> по записи.",
+        "в атрибуте": 'Выезд <span title="4990 руб">по записи</span>.',
+        "в подписи картинки": "![Выезд 4990 руб](https://example.com/x.png)",
+    }
+
+    def test_every_form_is_blocked(self):
+        for name, text in self.BLOCKED.items():
+            with self.subTest(name):
+                self.assertIn("price", self.check(text))
+
+    def test_table_with_currency_in_header(self):
+        table = "\n| Работа | Цена, руб. |\n|---|---|\n| Диагностика | 1900 |\n| Замена датчика | 2700 |\n"
+        self.assertIn("price", self.check(table))
+
+    def test_table_with_thousands_in_header(self):
+        table = "\n| Работа | Стоимость, тыс. руб |\n|:--|--:|\n| Диагностика | 19 |\n"
+        f = [x for x in (self.check(table) and self.r.run()) if x.code == "price"]
+        self.assertTrue(any("19000" in x.message for x in f), f)
+
+    def test_transposed_table(self):
+        table = "\n| Пакет | Старт | Профи |\n|---|---|---|\n| Цена | 4990 | 9990 |\n"
+        self.assertIn("price", self.check(table))
+
+    def test_table_prices_from_brief_pass(self):
+        table = "\n| Работа | Цена, руб. |\n|---|---|\n| Пакет | 7500 |\n"
+        self.assertNotIn("price", self.check(table))
+
+    def test_brief_amounts_pass_in_any_spelling(self):
+        for text in ("Пакет 7 500 р.", "Пакет **7500** ₽.", "Пакет семь тысяч пятьсот рублей.", "Цена от 7500.",
+                     "Пакет 7,5 тыс. руб.", "Пакет 7500 RUB.", "Пакет 60 000 рублей.", "Пакет 35 тыс руб."):
+            with self.subTest(text):
+                self.assertNotIn("price", self.check(text))
+
+    def test_not_prices(self):
+        for text in ("Цена в 2026 году вырастет.", "Стоимость включает 3 этапа.", "Цена за 1000 знаков зависит от сложности.",
+                     "Цена 2027 в заголовке.", "В рубрике 500 статей.", "Подготовьте 5 р-н карты.", "Тариф рассчитан на 30 дней.",
+                     "Стоимость 50% от общей суммы.", "Срок 14 дней."):
+            with self.subTest(text):
+                self.assertNotIn("price", self.check(text))
+
+    def test_price_from_brief_prices_file_counts(self):
+        # сумма из файла цен остается допустимой, но сам новый файл цен блокируется (PricesFile)
+        self.r.write("prices.md", "Аудит: 20 000 руб")
+        self.r.art(body=GOOD_BODY + "\nАудит стоит двадцать тысяч рублей.\n")
+        self.assertNotIn("price", codes(self.r.run()))
+
+    def test_variants_name_no_sum_in_any_form(self):
+        self.r.client("acme", BRIEF.replace("channels: site, tg", "channels: site, tg"))
+        self.r.art(meta=card(channels="site, tg"))
+        for name, text in (("долл", "Запуск от 300 долларов: " + "слово " * 40), ("слова", "Запуск пять тысяч рублей " + "слово " * 40),
+                           ("р", "Запуск 4990 р. " + "слово " * 40)):
+            with self.subTest(name):
+                self.r.write("2026-12/channels/01-seo-price.tg.md",
+                             "---\narticle: 01-seo-price\nchannel: tg\n---\n" + text + " {{article_url}}\n")
+                self.assertIn("variant-price", codes(self.r.run()))
+
+
+class Promises(ContentBase):
+    BLOCKED = {
+        "первое место": "Мы гарантируем первое место в Яндексе.",
+        "гарантия в топ": "Гарантируем ваш сайт в топ-3.",
+        "выведем в топ": "Выведем ваш сайт в топ за месяц.",
+        "за срок в топ": "Вы будете в топ-10 за 30 дней.",
+        "рост трафика в раз": "Это даст рост трафика в три раза.",
+        "рост трафика процент": "Рост посещаемости на 300% уже в первый месяц.",
+        "увеличим": "Увеличим ваш трафик вдвое.",
+        "вырастет": "Трафик вырастет в два раза.",
+        "нейросети": "Статья попадет в ответы нейросетей.",
+        "нейросети ваш": "Ваш бренд обязательно попадет в ответы ChatGPT.",
+        "нейросеть порекомендует вас": "Алиса порекомендует вас клиентам.",
+        "гарантия результата": "Мы гарантируем результат и рост заявок.",
+        "разные регистры и разметка": "Мы **ГАРАНТИРУЕМ** первое место.",
+        "мы можем гарантировать": "Мы можем гарантировать топ-3 по запросу.",
+        "результат гарантирован": "Результат гарантирован договором.",
+        "латиница вместо кириллицы": "Мы гарантируем первое место.",
+        "перенос строки": "Мы гарантируем\nпервое место.",
+        "двойной пробел": "Мы  гарантируем   первое   место.",
+        "сущность пробела": "Мы гарантируем&nbsp;первое&nbsp;место.",
+        "мягкий перенос": "Мы гарант­ируем первое место.",
+        "не только": "Мы не только гарантируем первое место, но и рост.",
+    }
+    ALLOWED = {
+        "отрицание": "Мы не обещаем первое место: никто не может гарантировать позиции в выдаче.",
+        "никто": "Никто не может гарантировать рост трафика в три раза.",
+        "нельзя": "Нельзя гарантировать попадание в ответы нейросетей.",
+        "без гарантий": "Результат без гарантий: позиции зависят от конкурентов.",
+        "описание": "Нейросети учитывают источники, поэтому статья с таблицей чаще цитируется.",
+        "слово топ": "В топ-3 по запросу попадают страницы с таблицами.",
+        "история": "Раньше рост трафика обещали агентства, это неверно.",
+        "предупреждение": "Не верьте агентствам, которые гарантируют первое место в Яндексе.",
+        "миф": "Гарантия первого места это миф: поиск решает сам.",
+        "нельзя обещать": "Обещать рост трафика в три раза нельзя.",
+        "чужие данные": "Рост трафика в 3 раза у конкурента был за год по их данным.",
+    }
+
+    def test_blocked(self):
+        for name, text in self.BLOCKED.items():
+            with self.subTest(name):
+                self.assertIn("promise", self.check(text))
+
+    def test_allowed_texts_pass(self):
+        for name, text in self.ALLOWED.items():
+            with self.subTest(name):
+                self.assertNotIn("promise", self.check(text))
+
+    def test_negation_in_other_clause_does_not_cover_promise(self):
+        self.assertIn("promise", self.check("Мы не обещаем много, но гарантируем первое место."))
+
+    def test_title_and_description_are_checked(self):
+        self.r.art(meta=card(title="Гарантируем первое место: SEO продвижение сайта цена 2026",
+                             description="Гарантируем первое место по запросу."))
+        self.assertIn("promise", codes(self.r.run()))
+
+    def test_sources_section_is_not_exempt_for_body_but_promise_words_go_to_review(self):
+        f = self.r.run()
+        self.r.art(body=GOOD_BODY + "\nЛучший вариант: первое место в рейтинге.\n")
+        self.assertIn("promise-word", codes(self.r.run(), "review"))
+
+    def test_variants_are_checked(self):
+        self.r.client("acme", BRIEF)
+        self.r.art(meta=card(channels="site, tg"))
+        self.r.write("2026-12/channels/01-seo-price.tg.md",
+                     "---\narticle: 01-seo-price\nchannel: tg\n---\nМы гарантируем первое место. " + "слово " * 40 + "{{article_url}}\n")
+        self.assertIn("promise", codes(self.r.run()))
+
+
+class BannedWords(ContentBase):
+    def test_quoted_and_unquoted_phrases_block_in_any_form(self):
+        for text in ("У нас самый дешевый ремонт.", "У нас самого дешевого ремонта нет.", "Дадим гарантия навсегда.",
+                     "Сделаем ремонт за один день.", "Ремонт за один день возможен.", "САМЫЙ ДЕШЕВЫЙ вариант.",
+                     "У нас **самый** дешевый вариант.", "Самый дешевый вариант.", "Самый\nдешевый вариант.",
+                     "Самый&nbsp;дешевый вариант."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=BAN_BRIEF))
+
+    def test_title_is_checked(self):
+        self.r.client("acme", BAN_BRIEF)
+        self.r.art(meta=card(description="Самый дешевый вариант и порядок работ по этапам."))
+        self.assertIn("forbidden-phrase", codes(self.r.run()))
+
+    def test_words_not_in_row_pass(self):
+        self.assertNotIn("forbidden-phrase", self.check("Дешевый ремонт бывает разным, самый важный шаг один.", brief=BAN_BRIEF))
+
+    def test_no_section_no_finding(self):
+        self.assertNotIn("forbidden-phrase", self.check("У нас самый дешевый ремонт."))
+
+    def test_list_items_and_other_triggers(self):
+        brief = BRIEF + "\n## Запретные слова и обещания\n\n- бесплатно навсегда\n- лучший в городе\nЗапрещено: сертификат Эхо, топ один\n"
+        for text in ("Это бесплатно навсегда.", "Мы лучший в городе.", "Берите сертификат Эхо.", "Топ один гарантирован."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=brief))
+
+    def test_unparsed_section_goes_to_review(self):
+        self.r.client("acme", BRIEF + "\n## Запретные слова и обещания\n\nклиент просит осторожнее с обещаниями\n")
+        self.r.art()
+        self.assertIn("forbidden-unparsed", codes(self.r.run(), "review"))
+
+    def test_prices_file_does_not_feed_the_section(self):
+        self.r.write("prices.md", "## Запретные слова и обещания\n\n«скидка»\n")
+        self.r.art(body=GOOD_BODY + "\nСкидка в праздники.\n")
+        self.assertNotIn("forbidden-phrase", codes(self.r.run()))
+
+    def test_variants_are_checked(self):
+        self.r.client("acme", BAN_BRIEF)
+        self.r.art(meta=card(channels="site, tg"))
+        self.r.write("2026-12/channels/01-seo-price.tg.md",
+                     "---\narticle: 01-seo-price\nchannel: tg\n---\nСамый дешевый вариант. " + "слово " * 40 + "{{article_url}}\n")
+        self.assertIn("forbidden-phrase", codes(self.r.run()))
+
+    def test_brief_change_rechecks_untouched_article(self):
+        art = self.r.art(body=GOOD_BODY + "\nСамый дешевый вариант.\n")
+        brief = self.r.content / "acme" / "brief-public.md"
+        brief.write_text(BAN_BRIEF, encoding="utf-8")
+        f = self.r.run(changed={str(brief)})
+        self.assertIn("forbidden-phrase", codes(f))
+        self.assertEqual([x.file for x in f if x.code == "forbidden-phrase"], [str(art)] * len(
+            [x for x in f if x.code == "forbidden-phrase"]))
+
+
+class Invented(ContentBase):
+    BLOCKED = {
+        "цитата и автор": "«Лучший сервис в городе», пишет она в отзыве клиента.",
+        "автор и цитата": "Клиентка пишет: «Мы сэкономили половину бюджета на отоплении».",
+        "клиент с именем": "Клиент Мария из Химок сэкономила половину бюджета.",
+        "наш клиент": "Наш клиент сэкономил половину бюджета.",
+        "наши клиенты": "Наши клиенты выбирают предоплату.",
+        "один из наших": "Один из наших клиентов вернулся через год.",
+        "по словам клиента": "По словам нашего клиента, ремонт занял день.",
+        "наш кейс": "Наш кейс показал рост в три раза.",
+        "двойная кодировка и разметка": "**Наш** клиент сэкономил половину бюджета.",
+    }
+
+    def test_blocked(self):
+        for name, text in self.BLOCKED.items():
+            with self.subTest(name):
+                self.assertIn("invented-claim", self.check(text))
+
+    def test_phrase_from_brief_is_not_invented(self):
+        brief = BRIEF + "\n## Опыт компании\n\nНаши клиенты: владельцы магазинов. Отзыв: «Мастер пришел вовремя и все объяснил».\n"
+        self.assertNotIn("invented-claim", self.check("Наши клиенты часто спрашивают про сроки. Один отзыв: «Мастер пришел вовремя и все объяснил», пишет покупатель.", brief=brief))
+
+    def test_expert_words_and_statistics_go_to_review(self):
+        self.check("Главный инженер компании отмечает: большинство поломок из-за накипи. Девять из десяти котлов ломаются зимой.")
+        got = codes(self.r.run(), "review")
+        self.assertIn("claim", got)
+
+    def test_generic_text_passes(self):
+        self.assertNotIn("invented-claim", self.check("Клиент выбирает подрядчика по цене и срокам. Заказчик получает акт."))
+
+
+class YmylSource(ContentBase):
+    PLAN = "slug\tprimary_query\tintent\tasset\tdecision\tclosest\tdemand\tymyl\n"
+
+    def plan(self, ymyl, slug="seo-price"):
+        self.r.write("plan.tsv", self.PLAN + f"{slug}\tSEO продвижение сайта цена\tпокупка\tтаблица\tновая\tнет\tнет данных\t{ymyl}\n")
+
+    def test_plan_ymyl_must_match_card(self):
+        self.plan("медицина")
+        self.r.art(meta=card(ymyl="нет"))
+        self.assertIn("ymyl-plan", codes(self.r.run()))
+
+    def test_plan_ymyl_checked_in_both_directions(self):
+        self.plan("нет")
+        self.r.art(meta=card(ymyl="право"))
+        self.assertIn("ymyl-plan", codes(self.r.run()))
+
+    def test_matching_plan_and_card_pass(self):
+        self.plan("нет")
+        self.r.art()
+        self.assertNotIn("ymyl-plan", codes(self.r.run()))
+
+    def test_unknown_plan_value_blocks(self):
+        self.plan("Медицина")
+        self.r.art()
+        self.assertIn("ymyl-plan", codes(self.r.run()))
+
+    def test_plan_of_other_slug_is_ignored(self):
+        self.plan("медицина", slug="other")
+        self.r.art()
+        self.assertNotIn("ymyl-plan", codes(self.r.run()))
+
+    def test_plan_change_rechecks_untouched_article(self):
+        self.r.art(meta=card(ymyl="нет"))
+        self.plan("финансы")
+        f = self.r.run(changed={str(self.r.content / "acme" / "plan.tsv")})
+        self.assertIn("ymyl-plan", codes(f))
+
+    def test_medical_topic_with_ymyl_no_blocks(self):
+        meta = card(primary_query="симптомы отравления", title="Симптомы отравления угарным газом: что делать дома 2026",
+                    ymyl="нет")
+        self.r.art(meta=meta)
+        self.assertIn("ymyl-topic", codes(self.r.run()))
+
+    def test_one_word_topic_goes_to_review_without_brief_topic(self):
+        meta = card(primary_query="аллергия на пыль", title="Аллергия на пыль в офисе: как выбрать увлажнитель воздуха",
+                    ymyl="нет")
+        self.r.art(meta=meta)
+        f = self.r.run()
+        self.assertNotIn("ymyl-topic", codes(f))
+        self.assertIn("ymyl-topic", codes(f, "review"))
+
+    def test_brief_topic_makes_one_word_a_block(self):
+        self.r.client("acme", BRIEF + "\n## Тематика\n\nСтоматологическая клиника\n")
+        meta = card(primary_query="аллергия на пыль", title="Аллергия на пыль в офисе: как выбрать увлажнитель воздуха",
+                    ymyl="нет")
+        self.r.art(meta=meta)
+        self.assertIn("ymyl-topic", codes(self.r.run()))
+
+    def test_plan_no_is_trusted(self):
+        self.plan("нет")
+        self.r.art(meta=card(primary_query="симптомы отравления", title="Симптомы отравления угарным газом: что делать дома 2026",
+                             ymyl="нет"))
+        self.assertNotIn("ymyl-topic", codes(self.r.run()))
+
+
+class ImportFields(ContentBase):
+    def test_missing_or_bad_date_and_status_block(self):
+        for name, kw, code in (("нет даты", {"date": None}, "date"), ("формат", {"date": "28.12.2026"}, "date"),
+                               ("несуществующая", {"date": "2026-02-30"}, "date"), ("без нуля", {"date": "2026-1-5"}, "date"),
+                               ("нет статуса", {"status": None}, "status"), ("статус ready", {"status": "ready"}, "status"),
+                               ("статус с заглавной", {"status": "Published"}, "status")):
+            with self.subTest(name):
+                self.r.art(meta=card(**kw))
+                self.assertIn(code, codes(self.r.run()))
+
+    def test_bad_slug_blocks(self):
+        for name in ("01-Статья.md", "01-big_slug.md", "01-" + "a" * 160 + ".md"):
+            with self.subTest(name[:20]):
+                self.r.art(name, card())
+                self.assertIn("slug", codes(self.r.run()))
+                (self.r.content / "acme" / "2026-12" / name).unlink()
+
+    def test_slug_field_of_card_is_used(self):
+        self.r.art(meta=card(slug="Bad Slug"))
+        self.assertIn("slug", codes(self.r.run()))
+
+    def test_empty_body_blocks(self):
+        self.r.art(body="\n")
+        self.assertIn("body", codes(self.r.run()))
+
+    def test_duplicate_channels_block(self):
+        self.r.client("acme", BRIEF)
+        self.r.art(meta=card(channels="site, tg, tg"))
+        self.assertIn("card-format", codes(self.r.run()))
+
+    def test_huge_file_blocks(self):
+        self.r.art(body=GOOD_BODY + ("слово " * 200000))
+        self.assertIn("file-size", codes(self.r.run()))
+
+    def test_old_published_article_with_past_date_passes(self):
+        self.r.art(meta=card(date="2020-01-01", status="published"))
+        self.assertNotIn("date-past", codes(self.r.run(changed=None)))
+
+    def test_added_article_with_past_date_blocks(self):
+        a = self.r.art(meta=card(date="2020-01-01"))
+        rel = str(a)
+        f = self.r.run(changed={rel}, added={rel})
+        self.assertIn("date-past", codes(f))
+
+    def test_changed_but_not_added_article_with_past_date_passes(self):
+        a = self.r.art(meta=card(date="2020-01-01"))
+        f = self.r.run(changed={str(a)}, added=set())
+        self.assertNotIn("date-past", codes(f))
+
+    def test_added_article_dated_today_or_later_passes(self):
+        a = self.r.art(meta=card(date=TODAY.isoformat()))
+        self.assertNotIn("date-past", codes(self.r.run(changed={str(a)}, added={str(a)})))
+
+    def test_server_constants_match_importer(self):
+        root = Path(__file__).resolve().parents[1] / "app/echo_api/publishing"
+        if not (root / "importer.py").exists():
+            self.skipTest("нет каталога сервера (закрытый репозиторий)")
+        base = (root / "base.py").read_text(encoding="utf-8")
+        imp = (root / "importer.py").read_text(encoding="utf-8")
+        self.assertIn(f'SLUG_RE = re.compile(r"{ca.SLUG_RE.pattern}")', base)
+        self.assertIn(f"MAX_SLUG = {ca.MAX_SLUG}", base)
+        self.assertIn(f"MAX_FILE = {ca.MAX_FILE:_}", imp)
+        self.assertIn('status not in ("published", "draft")', imp)
+        self.assertEqual(ca.STATUSES, {"published", "draft"})
+        self.assertIn(f"len(title) > {ca.MAX_TITLE_IMPORT}", imp)
+
+
+class PricesFile(ContentBase):
+    def test_new_or_changed_prices_file_blocks(self):
+        p = self.r.write("prices.md", "Аудит: 20 000 руб")
+        f = self.r.run(changed={str(p)})
+        self.assertIn("prices-file", codes(f))
+
+    def test_old_prices_file_goes_to_review_on_full_run(self):
+        self.r.write("prices.md", "Аудит: 20 000 руб")
+        f = self.r.run()
+        self.assertNotIn("prices-file", codes(f))
+        self.assertIn("prices-file", codes(f, "review"))
+
+    def test_unchanged_prices_file_does_not_block_other_pr(self):
+        self.r.write("prices.md", "Аудит: 20 000 руб")
+        a = self.r.art()
+        self.assertNotIn("prices-file", codes(self.r.run(changed={str(a)})))
+
+    def test_deleted_prices_file_is_fine(self):
+        p = self.r.write("prices.md", "Аудит: 20 000 руб")
+        gone = str(p)
+        p.unlink()
+        self.assertNotIn("prices-file", codes(self.r.run(changed={gone})))
+
+
+class Hostile(ContentBase):
+    """Вход, на котором регулярные выражения не должны зависать, и обходы, на которых правила не должны падать."""
+
+    def test_adversarial_inputs_are_fast(self):
+        import time
+        nasty = [
+            "цена " + "слово " * 60000, "гарантируем " + "а " * 80000, "«" + "а" * 150000, "пишет " + "в " * 50000 + "«",
+            "1 " * 100000 + "руб", "наш " * 50000, "5 " * 80000 + "тысяч " * 20000 + "рублей", "| а | цена |\n|---|---|\n" + "| 1 | 2 |\n" * 20000,
+            "клиент " + "Мария " * 40000, "<" + "a" * 100000, "&" * 100000, "​" * 100000 + "руб",
+        ]
+        for text in nasty:
+            with self.subTest(text[:12]):
+                t0 = time.time()
+                ca.money_values(text)
+                list(ca.promises(text))
+                list(ca.invented(text, " "))
+                self.assertLess(time.time() - t0, 5, text[:30])
+
+    def test_any_text_does_not_crash(self):
+        rnd = random.Random(7)
+        alphabet = "абвгд еёж123456789 .,:;-—«»\"'()|*_`<>&#!?$€₽рубРУБ\n\t ​pyAa"
+        for _ in range(300):
+            text = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 200)))
+            ca.money_values(text)
+            list(ca.promises(text))
+            list(ca.invented(text, " а "))
+            list(ca.claim_reviews(text))
+            ca.banned_phrases("## Запретные слова и обещания\n\n" + text)
+
+    def test_docs_name_every_new_code(self):
+        doc = (Path(__file__).resolve().parents[1] / "docs/CONTENT-QUALITY.md")
+        if not doc.exists():
+            self.skipTest("нет docs")
+        text = doc.read_text(encoding="utf-8")
+        for code in ("promise", "forbidden-phrase", "invented-claim", "ymyl-plan", "ymyl-topic", "date", "status", "slug",
+                     "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed"):
+            self.assertIn(f"`{code}`", text, code)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +49,12 @@ YMYL = {"нет", "медицина", "право", "финансы", "безо�
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
+# то, что требует серверный импорт файла (app/echo_api/publishing/importer.py и base.py); тест сверяет значения с исходным текстом
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+MAX_SLUG = 150
+MAX_FILE = 1_000_000
+MAX_TITLE_IMPORT = 300
+STATUSES = {"published", "draft"}
 
 DEFAULTS = {
     "title": {"min": 50, "max": 60},
@@ -84,13 +91,16 @@ BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|за
 
 _stemmer = snowballstemmer.stemmer("russian")
 
-NUM = r"\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
-RUB = r"(?:руб(?![а-яё])|рубл[а-яё]*|₽)"
+NUM = r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+# валюты: рубль во всех записях (руб, руб., рублей, ₽, р., rub), доллар, евро, юань и др. Цена, записанная любой валютой,
+# это цена: сверяется с брифом по значению (Issue #632, A9-05)
+RUB = (r"(?:руб(?![а-яё])|рубл[а-яё]*|₽|р(?![а-яё\w]|-[а-яё])|rub(?![a-z])|rur(?![a-z])|долл[а-яё]*|евро(?![а-яё])"
+       r"|eur(?![a-z])|usd(?![a-z])|юан[а-яё]*|тенге|грн(?![а-яё])|гривн[а-яё]*|\$|€|£|¥)")
 AMOUNT_RE = re.compile(
     rf"(?P<a>{NUM})(?:\s*[-–—]\s*(?P<b>{NUM}))?\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|млн\.?|млрд\.?|к(?![а-яё]))?\s*{RUB}",
     re.IGNORECASE,
 )
-AMOUNT_PREFIX_RE = re.compile(rf"₽\s*(?P<a>{NUM})")
+AMOUNT_PREFIX_RE = re.compile(rf"[₽$€£¥]\s*(?P<a>{NUM})")
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PHONE_RE = re.compile(r"(?<![\w.])(?:\+7|8)[\s\-]*\(?\d{3}\)?[\s\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
@@ -139,6 +149,11 @@ class Client:
     brief_files: list = field(default_factory=list)
     plan: list = field(default_factory=list)  # (slug, query)
     site_pages: list = field(default_factory=list)  # (url, title, h1)
+    plan_ymyl: dict = field(default_factory=dict)  # slug темы -> ymyl, который назвал человек при выгрузке плана
+    brief_text: str = ""  # только brief*.md (без файлов цен)
+    forbidden: list = field(default_factory=list)  # фразы раздела брифа «Запретные слова и обещания»
+    forbidden_unparsed: bool = False
+    prices_files: list = field(default_factory=list)
 
 
 # ---------- разбор ----------
@@ -226,24 +241,9 @@ def to_float(num: str) -> float:
     return float(re.sub(r"[   ]", "", num).replace(",", "."))
 
 
-def rub_amounts(text: str) -> set:
-    """Множество сумм в рублях (число, тыс., млн., диапазоны) как значения, а не как написание."""
-    out = set()
-    for m in AMOUNT_RE.finditer(text):
-        mult = 1.0
-        if m.group("m"):
-            mult = _mult_key(m.group("m"))
-        for g in ("a", "b"):
-            if m.group(g):
-                out.add(round(to_float(m.group(g)) * mult, 2))
-    for m in AMOUNT_PREFIX_RE.finditer(text):
-        out.add(round(to_float(m.group("a")), 2))
-    return out
-
-
 def _mult_key(raw: str) -> float:
     low = raw.lower()
-    if low.startswith("тыс") or low == "к":
+    if low.startswith(("тыс", "тыщ")) or low == "к":
         return 1e3
     if low.startswith("млрд"):
         return 1e9
@@ -282,6 +282,409 @@ def pii_findings(text: str):
             yield name
 
 
+# ---------- смысловые правила: цены, обещания, запретные слова, выдуманное (Issue #632, A9-05) ----------
+
+# Что видит читатель, а не что написано в файле: сущности (&nbsp;, &#8381;), совместимые формы (NFKC: неразрывный пробел,
+# полуширинные знаки), невидимые знаки, теги и разметка, латинские и греческие двойники русских букв внутри слова
+# («pуб», «Mapия»). Правила ниже ищут по этому виду текста; иначе их обходят записью, которую человек читает так же.
+_INVISIBLE = re.compile("[­͏؜ᅟᅠ឴឵᠋-᠎​-‏‪-‮"
+                        "⁠-⁯ㅤ︀-️﻿ﾠ]")
+_TAG_PLAIN = re.compile(r"</?[A-Za-z][A-Za-z0-9]*/?>")  # теги без атрибутов склеивают текст: 49<b>90</b> это 4990
+_ANGLE = re.compile(r"<!--|-->|[<>]")  # остальное (комментарии, атрибуты title и alt) читают роботы: текст остается
+_DOUBLES = {ord(k): v for k, v in (
+    ("A", "А"), ("a", "а"), ("B", "В"), ("C", "С"), ("c", "с"), ("E", "Е"),
+    ("e", "е"), ("H", "Н"), ("K", "К"), ("k", "к"), ("M", "М"), ("m", "м"),
+    ("O", "О"), ("o", "о"), ("P", "Р"), ("p", "р"), ("T", "Т"), ("X", "Х"),
+    ("x", "х"), ("Y", "У"), ("y", "у"), ("Α", "А"), ("α", "а"), ("Β", "В"),
+    ("Ε", "Е"), ("ε", "е"), ("Η", "Н"), ("Κ", "К"), ("κ", "к"), ("Μ", "М"),
+    ("Ο", "О"), ("ο", "о"), ("Ρ", "Р"), ("ρ", "р"), ("Τ", "Т"), ("τ", "т"),
+    ("Χ", "Х"), ("χ", "х"), ("Υ", "У"),
+)}
+_MIXED_WORD = re.compile(r"[A-Za-zА-Яа-яЁёͰ-Ͽ]+")
+_HAS_CYR = re.compile(r"[А-Яа-яЁё]")
+_HAS_FOREIGN = re.compile(r"[A-Za-zͰ-Ͽ]")
+
+
+def _fix_script(m) -> str:
+    w = m.group(0)
+    return w.translate(_DOUBLES) if _HAS_CYR.search(w) and _HAS_FOREIGN.search(w) else w
+
+
+def flat(text: str) -> str:
+    """Текст так, как его читает человек (см. выше). Регистр и переводы строк сохраняются."""
+    t = text
+    for _ in range(3):  # &amp;nbsp; и другое двойное кодирование
+        n = html.unescape(t)
+        if n == t:
+            break
+        t = n
+    t = unicodedata.normalize("NFKC", t)
+    t = _INVISIBLE.sub("", t)
+    t = _TAG_PLAIN.sub("", t)
+    t = _ANGLE.sub(" ", t)
+    t = re.sub(r"[*_~`\\]", "", t)
+    t = _MIXED_WORD.sub(_fix_script, t)
+    t = re.sub(r"(?<=\d)[OoОо](?=\d)", "0", t)  # «4О00»: буква О между цифрами
+    return re.sub(r"[^\S\n]+", " ", t)
+
+
+def key_text(text: str) -> str:
+    """flat() в нижнем регистре, «ё» как «е»: вид для поиска фраз."""
+    return norm_text(flat(text))
+
+
+def _stem_line(text: str) -> str:
+    """Основы слов через пробел с пробелами по краям: поиск фразы по целым словам и любым окончаниям."""
+    return " " + " ".join(stems(tokens(flat(text)))) + " "
+
+
+def phrase_in(stem_line: str, phrase: str) -> bool:
+    ps = stems(tokens(flat(phrase)))
+    return bool(ps) and " " + " ".join(ps) + " " in stem_line
+
+
+# --- деньги
+
+_NUMW_FORMS = {
+    0: "ноль нуль", 1: "один одна одно одну одного одной одному одним", 2: "два две двух двум двумя",
+    3: "три трех трем тремя", 4: "четыре четырех четырем четырьмя", 5: "пять пяти пятью", 6: "шесть шести шестью",
+    7: "семь семи семью", 8: "восемь восьми восемью", 9: "девять девяти девятью", 10: "десять десяти десятью",
+    11: "одиннадцать одиннадцати", 12: "двенадцать двенадцати", 13: "тринадцать тринадцати",
+    14: "четырнадцать четырнадцати", 15: "пятнадцать пятнадцати", 16: "шестнадцать шестнадцати",
+    17: "семнадцать семнадцати", 18: "восемнадцать восемнадцати", 19: "девятнадцать девятнадцати",
+    20: "двадцать двадцати", 30: "тридцать тридцати", 40: "сорок сорока", 50: "пятьдесят пятидесяти",
+    60: "шестьдесят шестидесяти", 70: "семьдесят семидесяти", 80: "восемьдесят восьмидесяти",
+    90: "девяносто девяноста", 100: "сто ста", 200: "двести двухсот", 300: "триста трехсот",
+    400: "четыреста четырехсот", 500: "пятьсот пятисот", 600: "шестьсот шестисот", 700: "семьсот семисот",
+    800: "восемьсот восьмисот", 900: "девятьсот девятисот", 1.5: "полтора полторы",
+}
+_NUMW = {w: v for v, forms in _NUMW_FORMS.items() for w in forms.split()}
+_MULTW = {w: 1000 for w in "тысяча тысячи тысяч тысячу тысячей тыс тыща тыщи тыщ тыщу".split()}
+_MULTW.update({w: 10 ** 6 for w in "миллион миллиона миллионов миллионы млн".split()})
+_CUR_WORD = re.compile(r"(?<![а-яa-z])(?:рубл[а-я]*|руб(?![а-я]))")
+
+
+def words_value(words: list):
+    """Число, записанное словами («пять тысяч», «двадцать три», «полторы тысячи»): значение или None."""
+    total = cur = 0.0
+    for w in words:
+        if w in _MULTW:
+            total += (cur or 1) * _MULTW[w]
+            cur = 0.0
+        else:
+            cur += _NUMW[w]
+    return round(total + cur, 2) if words else None
+
+
+def _word_amounts(low: str) -> set:
+    out = set()
+    for m in _CUR_WORD.finditer(low):
+        tail = low[max(0, m.start() - 160):m.start()]
+        run = re.search(r"(?<![а-я])((?:[а-я]+[\s\-]+)+)$", tail)
+        if not run:
+            continue
+        words = []
+        for w in reversed(re.findall(r"[а-я]+", run.group(1))):
+            if w not in _NUMW and w not in _MULTW:
+                break
+            words.append(w)
+        if words and not re.search(r"\d\s*$", tail[:run.end(1) - len(run.group(1)) + run.start(1) - run.start(1)] if False else tail[:run.start(1)]):
+            out.add(words_value(list(reversed(words))))
+    return out
+
+
+PRICE_HDR = re.compile(r"цен|стоим|руб|₽|\$|€|£|price|cost|сумм|тариф|оплат|прайс|тыс|eur|usd", re.I)
+PRICE_ROW = re.compile(r"^\s*(?:цен|стоим|price|тариф|прайс)", re.I)
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_CELL_NUM = re.compile(rf"(?<![\w.,])(?P<n>{NUM})(?![\d])(?!\s*%)")
+
+
+def _cells(line: str) -> list:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _table_amounts(text: str) -> set:
+    """Числа в столбце таблицы, заголовок которого про цену («Цена, руб.», «Стоимость», «Тариф»), и в строке «Цена | ...»:
+    валюта в заголовке, в ячейках голые числа (самый частый вид таблицы цен)."""
+    out = set()
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        if lines[i].count("|") >= 2 and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1]):
+            header = _cells(lines[i])
+            cols = {j: (1e3 if "тыс" in h.lower() else 1e6 if "млн" in h.lower() else 1.0)
+                    for j, h in enumerate(header) if PRICE_HDR.search(h)}
+            k = i + 2
+            while k < len(lines) and lines[k].strip() and "|" in lines[k]:
+                cells = _cells(lines[k])
+                for j, mult in cols.items():
+                    if j < len(cells):
+                        out.update(round(to_float(m.group("n")) * mult, 2) for m in _CELL_NUM.finditer(cells[j]))
+                if cells and PRICE_ROW.match(cells[0]):
+                    for cell in cells[1:]:
+                        out.update(round(to_float(m.group("n")), 2) for m in _CELL_NUM.finditer(cell))
+                k += 1
+            i = k
+        else:
+            i += 1
+    return out
+
+
+_BARE_UNITS = (r"дн\w*|день|дней|час\w*|мин\w*|сек\w*|мес\w*|недел\w*|год\w*|лет|г\b|шт\w*|раз\w*|кв\w*|м2|м²|"
+               r"страниц\w*|стат\w*|слов\w*|знак\w*|символ\w*|пункт\w*|этап\w*|шаг\w*|клиент\w*|сайт\w*|запрос\w*|"
+               r"ключ\w*|пользовател\w*|человек|чел\b|позици\w*|товар\w*|услуг\w*")
+# «Цена замены: 18500», «Стоимость выезда 900», «стоит от 5000»: цена без названия валюты. Годы (2015-2040), числа до 100 и
+# количества («цена за 1000 знаков», «стоимость 3 этапов») ценой не считаются
+_PRICE_KEY = r"(?<![а-яёa-z])(?:цен[а-яё]*|стоимост[а-яё]*|стоит|стоят|стоил[а-яё]*|прайс[а-яё]*|тариф[а-яё]*|(?:за|о)?плат(?:ите|ить|ишь|ят|а|ы|у|ой|ежа?|ежи)(?![а-яё]))"
+_GAP = r"[\s:,;()«»\"\-–—≈~]"
+BARE_PRICE_RE = re.compile(
+    rf"{_PRICE_KEY}(?:{_GAP}+[а-яёa-z]+){{0,3}}{_GAP}+(?P<n>{NUM})(?:\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|тыщ[а-яё]*|млн\.?|млрд\.?|к(?![а-яё])))?"
+    rf"(?![\d%])(?!\s*(?:%|{_BARE_UNITS}))",
+    re.IGNORECASE)
+_PRICE_KEY_RE = re.compile(_PRICE_KEY, re.IGNORECASE)
+
+
+def _bare_word_prices(low: str) -> set:
+    """«цена от пяти тысяч», «стоимость — двадцать пять тысяч»: слова-числа после слов о цене без названия валюты."""
+    out = set()
+    for m in _PRICE_KEY_RE.finditer(low):
+        words = re.findall(r"[а-я]+|\d+", low[m.end():m.end() + 160])
+        i = 0
+        while i < len(words) and i < 4 and words[i] not in _NUMW and words[i] not in _MULTW and not words[i].isdigit():
+            i += 1
+        run = []
+        while i < len(words) and (words[i] in _NUMW or words[i] in _MULTW):
+            run.append(words[i])
+            i += 1
+        if run and not (i < len(words) and re.match(rf"(?:{_BARE_UNITS})", words[i])):
+            out.add(words_value(run))
+    return out
+
+
+def money_values(text: str) -> set:
+    """Все суммы текста как значения (а не как написание): в любой валюте, цифрами и словами, в таблице цен, после слов
+    «цена», «стоимость» без названия валюты."""
+    text = strip_for_numbers(flat(text))
+    out = set()
+    for m in AMOUNT_RE.finditer(text):
+        mult = _mult_key(m.group("m")) if m.group("m") else 1.0
+        for g in ("a", "b"):
+            if m.group(g):
+                out.add(round(to_float(m.group(g)) * mult, 2))
+    for m in AMOUNT_PREFIX_RE.finditer(text):
+        out.add(round(to_float(m.group("a")), 2))
+    out |= _word_amounts(norm_text(text))
+    out |= _table_amounts(text)
+    for m in BARE_PRICE_RE.finditer(text):
+        val = round(to_float(m.group("n")) * (_mult_key(m.group("m")) if m.group("m") else 1.0), 2)
+        if val >= 100 and not 2015 <= val <= 2040:
+            out.add(val)
+    out |= {v for v in _bare_word_prices(norm_text(text)) if v >= 100}
+    return out
+
+
+def rub_amounts(text: str) -> set:  # прежнее имя: теперь все валюты, см. money_values
+    return money_values(text)
+
+
+# --- обещания (раздел 4, п. 8 CONTENT-QUALITY.md)
+
+# обещание это конструкция «гарантируем + результат», «выведем + в топ», «рост трафика в N раз», «попадете в ответы
+# нейросетей»; одно слово («топ», «первое место») не блок, а строка проверяющему
+_RESULT = (r"(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|позици\w*|топ|трафик\w*|посещаемост\w*|рост\w*|результат\w*|"
+           r"выдач\w*|попадани\w*|нейросет\w*|продаж\w*|заявк\w*|клиент\w*|лид\w*|окупаемост\w*|конверси\w*|очеред\w*)")
+_P_HARD = r"(?:гарантиру(?:ем|ю)|гарантируется|обещаем|обещаю|обеспечим|обеспечиваем)"  # мы обещаем: блок всегда
+_P_SOFT = r"(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантированн\w+)"  # описание, предупреждение: не блок при оговорке
+# (kind, regex, мягкое): мягкое правило молчит, если в предложении оговорка («нельзя», «миф», «не верьте»)
+PROMISE_RES = [
+    ("гарантия результата", re.compile(rf"(?<!\w){_P_HARD}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT}"), False),
+    ("гарантия результата", re.compile(rf"(?<!\w){_P_SOFT}[\s:]+(?:\w+[ \-]+){{0,4}}?{_RESULT}"), True),
+    ("выход в топ или на первое место", re.compile(
+        r"(?<!\w)(?:выведем|выведу|выведет|поднимем|поднимаем|выйдете|выйдет|попадете|попадет|окажетесь|окажется|будете|будет|станете|"
+        r"получите|получит|займете|займет|достигнете)"
+        r"[\s:]+(?:\w+[ \-]+){0,4}?(?:(?:в|на)\s+топ\w*|(?:на\s+)?перв\w+\s+(?:мест|страниц|строчк|позици)\w*|"
+        r"перв\w+\s+в\s+(?:яндекс|google|гугл|поиск|выдач)\w*)"), False),
+    ("гарантия после названия результата", re.compile(
+        rf"(?<!\w){_RESULT}[ \-]+(?:\w+[ \-]+){{0,2}}(?:гарантирован\w*|гарантируем\w*|гарантия)(?!\w)"), True),
+    ("гарантированный срок выхода в топ", re.compile(
+        r"(?<!\w)за\s+\d+\s+(?:дн\w+|недел\w+|месяц\w*)\s+(?:в\s+топ\w*|на\s+перв\w+)"), False),
+    ("рост трафика или заявок с числом (вам, нам или срок)", re.compile(
+        r"(?<!\w)(?:рост\w*|увеличени\w+|прирост\w*)\s+(?:\w+\s+){0,2}?(?:трафик|посещаемост|заявок|продаж|клиентов)\w*\s+"
+        r"(?:в\s+(?:\w+\s+)?раз\w*|на\s+\d[\d\s,.]*\s*%|вдвое|втрое)"), True),
+    ("обещание роста трафика или заявок", re.compile(
+        r"(?<!\w)(?:увеличим|удвоим|утроим|вырастим|нарастим|повысим)\s+(?:ваш\w*\s+)?(?:трафик|посещаемост|продаж|заявк|клиент|конверси)\w*"
+        r"|(?<!\w)(?:трафик|посещаемость|продажи|заявки)\s+(?:вырастет|вырастут|увеличится|увеличатся|удвоится|утроится)"), False),
+]
+_DISCLAIMER = re.compile(r"(?<!\w)(?:нельзя|невозможно|не\s+вправе|миф\w*|мошенник\w*|обман\w*|не\s+верьте|не\s+доверяйте|"
+                         r"остерегайтесь|избегайте|ложн\w+|подозрительн\w+|фейков\w+|нереальн\w+)")
+_NEURAL = re.compile(r"(?<!\w)(?:нейросет\w*|chatgpt|gpt|алис\w*|perplexity|gemini|deepseek|гигачат|giga\s*chat|"
+                     r"искусственн\w+\s+интеллект\w*|llm)")
+_NEURAL_VERB = re.compile(
+    r"(?<!\w)(?:попадет|попадут|попадете|окажет\w+|появит\w+|(?:будет|будут)\s+(?:цитирова\w+|упомина\w+|рекомендова\w+|показыва\w+|в\s+(?:ответ|выдач)\w*)|"
+    r"порекомендует|порекомендуют|процитирует|процитируют|упомянет|упомянут|гарантиру(?:ем|ю)|гарантированно|"
+    r"обязательно\s+(?:попад\w+|порекоменд\w+|процитир\w+|упомян\w+))")
+_NEURAL_VERB_SOFT = re.compile(r"(?<!\w)(?:гарантировать|обещать|гарантия|гарантии|гарантию|гарантирован\w*|гарантированн\w+)")
+_NEURAL_SUBJECT = re.compile(r"(?<!\w)(?:вы|вас|вам|ваш\w*|мы|нас|нам|наш\w*|статья|статьи|статью|сайт\w*|компани\w*|бренд\w*|страниц\w*)(?!\w)")
+# рост с числом это обещание, если речь о читателе или нас, срок («в первый месяц») или будущее; рассказ о чужих данных идет
+# проверяющему
+_GROWTH_SUBJECT = re.compile(r"(?<!\w)(?:вы|вас|вам|ваш\w*|мы|нас|нам|наш\w*|даст|дает|даем|получите|получит|принесет|принесем|"
+                             r"обеспечит|будет|будут|вырастет|вырастут|уже\s+в|первый\s+месяц|за\s+\d+\s+(?:дн|недел|месяц))")
+_CLAUSE = re.compile(r"[,;:—–()]|\s-\s|(?<!\w)(?:но|а|однако|зато|хотя)(?!\w)")
+_NEG = re.compile(r"(?<!\w)(?:не(?!\s+(?:только|просто|столько))|нет|нельзя|невозможно|никто|никогда|без|ни)(?!\w)")
+# одно слово или короткая фраза без глагола обещания: проверяющему
+PROMISE_WORDS = re.compile(
+    r"(?<!\w)(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|(?:в\s+)?топ[е]?(?:[-\s]?\d+)?(?!\w)|гарант\w+|100\s*%|"
+    r"самы[йеаяо]\w*\s+(?:лучш|дешев|быстр|надежн|выгодн)\w*|номер\s+один|№\s*1)")
+_SENT = re.compile(r"(?<=[.!?…])\s+|\n")
+_SOFT_WRAP = re.compile(r"(?<!\n)\n(?!\s*(?:\n|[-*•+|#>]|\d+[.)]\s))")  # перенос строки внутри абзаца это пробел
+
+
+def _negated(sent: str, pos: int) -> bool:
+    """Перед обещанием в той же части предложения есть отрицание («не гарантируем», «никто не может обещать»)."""
+    start = 0
+    for m in _CLAUSE.finditer(sent):
+        if m.end() <= pos:
+            start = m.end()
+        else:
+            break
+    return bool(_NEG.search(sent[start:pos]))
+
+
+def promises(text: str):
+    """Пары (вид, фрагмент) обещаний позиций, трафика и попадания в ответы нейросетей, и пары (None, фрагмент) для слов,
+    которые только проверяющему."""
+    t = _SOFT_WRAP.sub(" ", key_text(text))
+    for sent in (s.strip() for s in _SENT.split(t)):
+        if not sent:
+            continue
+        disclaimer = bool(_DISCLAIMER.search(sent))
+        for kind, rx, soft in PROMISE_RES:
+            if soft and disclaimer:
+                continue
+            for m in rx.finditer(sent):
+                if _negated(sent, m.start()):
+                    continue
+                if kind.startswith("рост трафика") and not _GROWTH_SUBJECT.search(sent):
+                    yield None, m.group(0)[:70]
+                    continue
+                yield kind, m.group(0)[:70]
+        if _NEURAL.search(sent) and _NEURAL_SUBJECT.search(sent):
+            verbs = list(_NEURAL_VERB.finditer(sent)) + ([] if disclaimer else list(_NEURAL_VERB_SOFT.finditer(sent)))
+            for m in verbs:
+                if not _negated(sent, m.start()):
+                    yield "обещание попадания в ответы нейросетей", sent[:70]
+        for m in PROMISE_WORDS.finditer(sent):
+            if not _negated(sent, m.start()):
+                yield None, m.group(0)[:70]
+
+
+# --- запретные слова брифа
+
+_BAN_SECTION = re.compile(r"(?ms)^##[ \t]+Запретные слова и обещания[ \t]*$(.*?)(?=^##[ \t]|\Z)")
+_QUOTED = re.compile(r"[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
+_NOT_LIST = re.compile(
+    r"(?i)(?:не\s+(?:обещать|писать|использовать|употреблять|говорить|упоминать|называть)|запрещено|нельзя(?:\s+(?:писать|"
+    r"использовать|обещать|упоминать))?)\s*:?\s+([^.\n«»\"“”]{3,120})")
+
+
+def banned_phrases(brief_text: str):
+    """(фразы, есть_раздел_без_разбора): фразы из раздела «Запретные слова и обещания» облачного брифа: в кавычках,
+    после «не обещать», «не писать», «запрещено», пунктами списка до пяти слов. Раздел с текстом, из которого фраз не
+    вышло, возвращается признаком для списка проверяющему."""
+    phrases, present = [], False
+    for sec in _BAN_SECTION.findall(brief_text):
+        body = sec.strip()
+        if not body:
+            continue
+        present = True
+        phrases += [m.group(1).strip() for m in _QUOTED.finditer(body)]
+        for m in _NOT_LIST.finditer(body):
+            phrases += [p.strip() for p in re.split(r",|;|\bи\b", m.group(1)) if len(p.strip()) >= 3]
+        for line in body.splitlines():
+            item = re.sub(r"^\s*(?:[-*•+–]|\d+[.)])\s+", "", line)
+            if item != line and len(item.split()) <= 5 and not re.match(r"(?i)не\s", item) and not _QUOTED.search(item):
+                phrases.append(item.strip(" .;,"))
+    uniq = list(dict.fromkeys(p for p in phrases if p))
+    return uniq, present and not uniq
+
+
+# --- выдуманное: отзывы, кейсы, цитаты, «наши клиенты»
+
+_VERB_SAY = (r"(?:пишет|пишут|писал\w*|говорит|говорят|говорил\w*|отмечает|отметил\w*|рассказывает|рассказал\w*|делится|"
+             r"поделил\w*|считает|уверен\w*|сообщает|признал\w*|заявил\w*|добавляет|подчеркива\w+|советует|объясняет)")
+_Q = r"[«\"“„]([^«»\"“”„\n]{8,300})[»\"”“]"
+INVENTED = [
+    ("цитата с автором", re.compile(rf"{_Q}\s*[,—–-]?\s*(?:[\w\s]{{0,30}}?){_VERB_SAY}")),
+    ("цитата с автором", re.compile(rf"{_VERB_SAY}\s*[^.!?\n«»\"“”]{{0,60}}[:,—–-]\s*{_Q}")),
+    ("слова клиента или эксперта", re.compile(
+        r"(?i)(?:по\s+словам|по\s+мнению|как\s+(?:рассказал|рассказывает|говорит|отмечает|считает))\s+"
+        r"(?:нашего\s+|нашей\s+|одного\s+из\s+)?(?:клиент\w*|заказчик\w*|покупател\w*|пациент\w*)")),
+    ("клиент с именем", re.compile(
+        r"(?i:клиент|клиентк|заказчик|пациент|покупател)\w*\s+[А-ЯЁ][а-яё]{2,}(?!\w)")),
+    ("наши клиенты", re.compile(
+        r"(?i)(?:наш(?:а|ей|у|и|их|им|ими|его|ему)?|один\s+из\s+наших|одна\s+из\s+наших)\s+"
+        r"(?:клиент\w*|заказчик\w*|покупател\w*|пациент\w*|кейс\w*)")),
+]
+CLAIM_REVIEW = [
+    ("отзыв", re.compile(r"(?<!\w)(?:в\s+отзыв\w*|отзыв\w*\s+(?:клиент|покупател|пациент|заказчик)\w*|реальн\w+\s+отзыв\w*|"
+                         r"рейтинг\s+\d[.,]\d)")),
+    ("слова эксперта без источника", re.compile(
+        r"(?i)(?:главн\w+\s+)?(?:инженер|врач|юрист|эксперт|директор|специалист|мастер|основател\w+|руководител\w+)\w*\s+"
+        r"(?:компании\s+)?(?:\w+\s+)?(?:отмечает|считает|говорит|рассказывает|советует|подчеркивает|утверждает|объясняет)")),
+    ("число словами без источника", re.compile(
+        r"(?i)(?:один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|\d+)\s+из\s+(?:десяти|ста|двадцати|\d+)|"
+        r"каждый\s+(?:второй|третий|четвертый|пятый|десятый)|в\s+\w+\s+раз[аов]?\s+(?:чаще|быстрее|больше|дешевле|меньше|лучше)")),
+]
+
+
+def invented(text: str, brief_stems: str):
+    """Пары (вид, фрагмент): отзыв, цитата с автором, клиент с именем, «наши клиенты». Фраза, которая есть в брифе клиента,
+    не выдумана и не находка (факты только из брифа)."""
+    t = flat(text)
+    for kind, rx in INVENTED:
+        for m in rx.finditer(t):
+            core = m.group(1) if rx.groups and m.lastindex else m.group(0)
+            if not phrase_in(brief_stems, core):
+                yield kind, m.group(0)[:70]
+
+
+def claim_reviews(text: str):
+    t = flat(text)
+    for kind, rx in CLAIM_REVIEW:
+        for m in rx.finditer(t):
+            yield kind, m.group(0)[:70]
+
+
+# --- ymyl: тема из плана и брифа, а не из карточки автора
+
+YMYL_WORDS = {
+    "медицина": "лечение лечить лечебный симптом болезнь заболевание диагноз таблетка лекарство препарат "
+                "терапия беременность болеть отравление аллергия врач здоровье стоматолог клиника вакцина зуб".split(),
+    "право": "суд судебный закон юрист штраф наследство развод алименты увольнение гражданство адвокат нотариус "
+             "арбитраж иск".split(),
+    "финансы": "кредит ипотека займ инвестиция вклад страхование налог банкротство пенсия акция облигация криптовалюта "
+               "заем".split(),
+    "безопасность": "пожар угарный мошенник мошенничество взлом охрана утечка уязвимость вирус".split(),
+}
+# основа слова в начальной форме может не совпасть с основой формы из текста («симптом» и «симптомы»): берем и формы с окончаниями
+_YMYL_STEMSET = {k: set(_stemmer.stemWords([w + e for w in v for e in ("", "ы", "а", "и", "ов", "е", "ом")]))
+                 for k, v in YMYL_WORDS.items()}
+
+
+def ymyl_hits(text: str) -> set:
+    """Разделы ymyl, слова которых есть в тексте (по основам). Это подсказка, а не диагноз: блок только вместе с темой
+    клиента из брифа."""
+    st = set(stems(tokens(flat(text))))
+    return {cat for cat, words in _YMYL_STEMSET.items() if st & words}
+
+
+def brief_section(brief_text: str, *titles: str) -> str:
+    out = []
+    for t in titles:
+        out += re.findall(rf"(?ms)^##[ \t]+{re.escape(t)}[ \t]*$(.*?)(?=^##[ \t]|\Z)", brief_text)
+    return "\n".join(out)
+
+
 # ---------- загрузка ----------
 
 def md_files(d: Path):
@@ -298,12 +701,21 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     c = Client(name=cdir.name, dir=cdir)
     for p in sorted(cdir.glob("brief*.md")) + sorted(cdir.glob("prices*")):
         if p.is_file():
-            c.brief += "\n" + p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8")
+            c.brief += "\n" + text
             c.brief_files.append(p)
+            if p.name.startswith("brief"):
+                c.brief_text += "\n" + text
+            else:
+                c.prices_files.append(p)
+    c.forbidden, c.forbidden_unparsed = banned_phrases(c.brief_text)
     for month in sorted(d for d in cdir.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}", d.name)):
         for p, bucket in [(f, c.articles) for f in md_files(month)] + [(f, c.variants) for f in md_files(month / "channels")]:
             rel = rel_path(p, repo)
             raw = p.read_bytes()
+            if len(raw) > MAX_FILE:  # сервер такой файл не импортирует (importer.MAX_FILE)
+                errors.append(Finding("error", rel, "file-size", f"файл больше {MAX_FILE} байт: сервер его не импортирует"))
+                continue
             if re.search(rb"\r(?!\n)", raw):  # read_text превратил бы одиночный CR в перевод строки, а blog.mjs файл отклоняет
                 errors.append(Finding("error", rel, "front-matter", "в файле одиночный символ CR (\\r без \\n)"))
                 continue
@@ -321,6 +733,8 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
                 parts = line.split("\t")
                 if len(parts) >= 2:
                     c.plan.append((parts[0].strip(), parts[1].strip()))
+                if len(parts) >= 8 and parts[7].strip():
+                    c.plan_ymyl[parts[0].strip()] = parts[7].strip()
     sp = cdir / "site-pages.tsv"
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
@@ -442,7 +856,7 @@ def check_link_schemes(doc: "Doc", out: list):
                                f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
 
 
-def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list):
+def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
@@ -466,6 +880,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             "который проверит текст. Добавьте в бриф строку «Специалист: <роль без имени, например практикующий врач>» "
             "(раздел «Опыт компании» или «Факты и ограничения»), выгрузите бриф заново и обновите brief_sha статьи; "
             "без роли статья блокируется (docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
+    check_import_fields(doc, slug, today, added, err)
+    check_ymyl_source(doc, c, slug, err, review)
     decision = meta.get("decision", "")
     update_target = None
     if decision:
@@ -534,10 +950,11 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
 
     # 2. цены
     src = sources_section(body)
-    allowed = rub_amounts(c.brief) | rub_amounts(src)
+    allowed = c.__dict__.setdefault("_brief_money", money_values(c.brief)) | money_values(src)
     visible = "\n".join([title, meta.get("description", ""), body_without_sources(body)])
-    for val in sorted(rub_amounts(visible) - allowed):
-        err("price", f"сумма {val:g} руб не найдена в брифе, файле цен и строках «Источников»")
+    for val in sorted(money_values(visible) - allowed):
+        err("price", f"сумма {val:g} (в любой валюте, цифрами или словами) не найдена в брифе, файле цен и строках «Источников»")
+    check_claims(doc, c, visible, err, review)
 
     # 3. конфликт запроса
     q = meta.get("primary_query", "")
@@ -611,6 +1028,80 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         host = re.sub(r"^https?://([^/:?#]+).*", r"\1", m.group(0)).lower()
         if not own or not (host == own or host.endswith("." + own)):
             review("external-link", f"внешняя ссылка {m.group(0)} вне раздела «Источники»")
+
+
+def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
+    """Поля и пределы, без которых сервер файл не импортирует (importer.parse_article): CI и сервер проверяют одно и то же,
+    иначе файл проходит CI, а доставка краснеет каждый час (A9-06)."""
+    meta = doc.meta
+    d = meta.get("date", "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) or not _valid_date(*d.split("-")):
+        err("date", f"date «{d}»: нужна существующая дата ГГГГ-ММ-ДД (сервер такой файл не импортирует)")
+    elif added and dt.date.fromisoformat(d) < today:
+        err("date-past", f"date {d} раньше сегодняшней: новая статья выйдет сразу после согласования; дата не раньше "
+                         "чем через 7 дней по плану (CONTENT-GENERATION.md)")
+    if meta.get("status", "") not in STATUSES:
+        err("status", f"status «{meta.get('status', '')}»: нужно published или draft (сервер такой файл не импортирует)")
+    if not SLUG_RE.match(slug) or len(slug) > MAX_SLUG:
+        err("slug", f"slug «{slug[:40]}»: латиница в нижнем регистре, цифры и дефисы, не длиннее {MAX_SLUG} (иначе сервер файл не импортирует)")
+    if not doc.body.strip():
+        err("body", "пустой текст статьи")
+    if len(meta.get("title", "")) > MAX_TITLE_IMPORT or len(meta.get("description", "")) > MAX_TITLE_IMPORT:
+        err("title", f"title или description длиннее {MAX_TITLE_IMPORT} знаков (сервер файл не импортирует)")
+    channels = [x.strip().lower() for x in meta.get("channels", "site").split(",") if x.strip()]
+    if len(set(channels)) != len(channels):
+        err("card-format", "channels: коды без повторов (сервер такой файл не импортирует)")
+
+
+def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
+    """ymyl называет человек (в плане при выгрузке) и клиент (тематика в брифе), а не только автор карточки: расхождение
+    с планом блокируется; тема статьи из раздела ymyl при `ymyl: нет` и той же теме клиента в брифе блокируется, без темы
+    в брифе идет проверяющему."""
+    meta = doc.meta
+    card = meta.get("ymyl", "")
+    plan = c.plan_ymyl.get(slug) or c.plan_ymyl.get(meta.get("slug", "")) or c.plan_ymyl.get(doc.path.stem)
+    if plan and plan not in YMYL:
+        err("ymyl-plan", f"ymyl темы в plan.tsv «{plan}»: нужно одно из {', '.join(sorted(YMYL))}")
+    elif plan and card and card in YMYL and plan != card:
+        err("ymyl-plan", f"ymyl карточки «{card}» не совпадает с ymyl темы в plan.tsv «{plan}»: его назвал человек при выгрузке плана")
+    if card != "нет" or plan == "нет":  # «нет» назвал человек в плане: ему верим (его ответственность)
+        return
+    text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
+    st = set(stems(tokens(flat(text))))
+    topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
+    for cat in sorted(ymyl_hits(text)):
+        strong = len(st & _YMYL_STEMSET[cat]) >= 2 or cat in topic  # два слова раздела или тема клиента из брифа
+        if strong:
+            err("ymyl-topic", f"тема статьи относится к «{cat}» (слова раздела в запросе, title или description"
+                              + (", тематика клиента в брифе)" if cat in topic else ")") + ", а в карточке ymyl: нет. "
+                              f"Поставьте ymyl «{cat}» (нужна роль специалиста в брифе) или переформулируйте тему")
+        else:
+            review("ymyl-topic", f"в запросе, title или description слово раздела ymyl «{cat}», а в карточке ymyl: нет: сверить с планом и брифом")
+
+
+def check_claims(doc: Doc, c: Client, visible: str, err, review):
+    """Обещания, запретные слова брифа, выдуманные отзывы и кейсы (раздел 4 CONTENT-QUALITY.md, п. 8-10)."""
+    seen = set()
+    for kind, frag in promises(visible):
+        if (kind, frag) in seen:
+            continue
+        seen.add((kind, frag))
+        if kind:
+            err("promise", f"обещание ({kind}): «{frag}». Позиции, трафик и попадание в ответы нейросетей не обещаем (AGENTS.md)")
+        else:
+            review("promise-word", f"«{frag}»: проверить, что это не обещание и не недоказуемое «самый лучший»")
+    stem_line = _stem_line(visible)
+    for phrase in c.forbidden:
+        if phrase_in(stem_line, phrase):
+            err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
+    if c.forbidden_unparsed:
+        review("forbidden-unparsed", "раздел брифа «Запретные слова и обещания» не разобран по фразам (нет кавычек и «не писать …»): "
+                                     "сверить текст вручную")
+    brief_stems = c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))
+    for kind, frag in invented(visible, brief_stems):
+        err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
+    for kind, frag in claim_reviews(visible):
+        review("claim", f"{kind}: «{frag}»: источник или «удалить»")
 
 
 def _valid_date(y, m, d) -> bool:
@@ -702,8 +1193,17 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     if len(re.findall(r"#\w+", body)) > v["hashtags_max"]:
         err("variant-hashtags", f"хештегов больше {v['hashtags_max']}")
 
-    if rub_amounts(body):
-        err("variant-price", "в варианте названа сумма в рублях: цены только в статье (раздел 14.3, п. 7)")
+    if money_values(body):
+        err("variant-price", "в варианте названа сумма (в любой валюте): цены только в статье (раздел 14.3, п. 7)")
+    for kind, frag in promises(body):
+        if kind:
+            err("promise", f"обещание ({kind}): «{frag}». Позиции, трафик и попадание в ответы нейросетей не обещаем (AGENTS.md)")
+    stem_line = _stem_line(body)
+    for phrase in c.forbidden:
+        if phrase_in(stem_line, phrase):
+            err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
+    for kind, frag in invented(body, c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))):
+        err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
     if re.search(BUY_VERBS, norm_text(body)):
         err("variant-buy", "призыв «купить/заказать» в варианте запрещен (раздел 14.3, п. 7)")
     elif re.search(r"\bзаказ\w*", norm_text(body)):
@@ -749,13 +1249,22 @@ def changed_files(base: str, repo: Path | None = None) -> set:
     return {x for x in res.stdout.split("\0") if x}
 
 
+def added_files(base: str, repo: Path | None = None) -> set:
+    """Файлы content/, которых нет в base (новые статьи): у них дата в прошлом это ошибка, у старых нет (Issue #632)."""
+    res = subprocess.run(
+        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", f"{base}...HEAD", "--", "content"],
+        cwd=repo or ROOT, capture_output=True, text=True, check=True)
+    return {x for x in res.stdout.split("\0") if x}
+
+
 # ---------- входные данные клиента (Issue #376) ----------
 
 # Что в статье зависит от входных данных клиента, а не от ее текста: цены и числа (бриф, файл цен, «Источники»), каналы
 # (бриф), конфликт запроса и цель обновления (план, страницы сайта, другие статьи), длина варианта (домен брифа).
 # Остальные проверки (источник старше 180 дней, ПДн, title) от входных данных не зависят и неизмененную статью не
 # трогают: старые статьи не ломают чужие PR (CONTENT-QUALITY, раздел 4, п. 5).
-INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length", "variant-missing", "ymyl-specialist"}
+INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length", "variant-missing", "ymyl-specialist",
+               "forbidden-phrase", "ymyl-plan", "ymyl-topic", "invented-claim"}
 INPUT_PLAN_FILES = {"plan.tsv", "site-pages.tsv"}
 
 
@@ -826,7 +1335,7 @@ def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, c
 
 
 def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | None = None, cfg: dict | None = None,
-        repo: Path | None = None):
+        repo: Path | None = None, added: set | None = None):
     """Возвращает список Finding. changed=None: проверить все файлы; иначе только перечисленные (пути от корня репозитория
     repo, по умолчанию этого)."""
     today = today or (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
@@ -840,11 +1349,12 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
         for a in c.articles:
             if a.rel in targets_a:
-                check_article(a, c, cfg, today, c.articles, findings)
+                check_article(a, c, cfg, today, c.articles, findings, added=bool(added) and a.rel in added)
         for v in c.variants:
             if v.rel in targets_v:
                 check_variant(v, c, cfg, findings)
         check_missing_variants(c, targets_a, findings)
+        check_prices_files(c, changed, repo, findings)
         inputs = changed_inputs(cdir, content, changed, repo) if changed is not None else []
         if inputs:
             findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",
@@ -852,6 +1362,21 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
                                     "перепроверены все статьи и варианты клиента, а не только измененные"))
             recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
     return findings
+
+
+def check_prices_files(c: Client, changed: set | None, repo: Path | None, out: list):
+    """Файл цен в каталоге клиента: загрузить его в продукте негде (цены клиент вносит полем «Цены» облачного брифа), а
+    положенный руками файл минует проверку ПДн, просмотр владельцем и журнал выгрузки (решение 87; A9-12). Новый или
+    измененный файл цен блокируется; при полной проверке без --base (старый файл) идет проверяющему."""
+    for p in c.prices_files:
+        rel = rel_path(p, repo)
+        if changed is None:
+            out.append(Finding("review", rel, "prices-file", "файл цен лежит в репозитории вне журнала выгрузки брифа: "
+                               "перенести цены в раздел «Цены» облачного брифа и удалить файл"))
+        elif rel in changed:
+            out.append(Finding("error", rel, "prices-file", "файл цен добавлять и менять нельзя: цены только в разделе «Цены» "
+                               "облачного брифа клиента (кабинет, выгрузка с просмотром владельца); файл, положенный руками, "
+                               "минует проверку ПДн и журнал выгрузки (решение 87)"))
 
 
 def report(findings: list) -> str:
@@ -885,7 +1410,11 @@ def main(argv=None) -> int:
         return 2
     cfg = load_config(Path(args.config)) if args.config else None
     changed = changed_files(args.base, repo) if args.base else None
-    findings = run(content, changed, today, cfg, repo)
+    # дата в прошлом у новой статьи это ошибка PR; при доставке и проверке после слияния (push, расписание) такая статья
+    # уже согласована и влита, ее дата не повод остановить доставку
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    added = added_files(args.base, repo) if args.base and event in (None, "", "pull_request", "pull_request_target") else None
+    findings = run(content, changed, today, cfg, repo, added)
     text = report(findings)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

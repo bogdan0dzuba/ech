@@ -630,7 +630,7 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     if row.subject != subject_of(key, site):
         return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
     try:
-        if not isinstance(row.data or {}, dict):
+        if row.data is not None and not isinstance(row.data, dict):
             raise MetricError("unknown_key")  # не словарь (ручная правка, старый код): «нет данных», не сбой страницы
         stored = {k: v for k, v in (row.data or {}).items() if k not in LEGACY_METRICS.get(key, ())}
         data = _clean(key, stored)

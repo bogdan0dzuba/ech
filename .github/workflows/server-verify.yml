@@ -158,6 +158,13 @@ jobs:
             res=$(systemctl show -p Result --value $t.service 2>&1); code=$(systemctl show -p ExecMainStatus --value $t.service 2>&1)
             echo "$t.timer enabled=$e active=$a last=${last:-нет} next=${next:-нет}; $t.service result=$res status=$code"
           done
+          echo "== числа клиентов (echo-ctl numbers, Issue 553: статус источника, даты и итог последней попытки сбора; только сведения, не провал; значений, имен и адресов нет)"
+          if [[ -x /opt/echo/bin/echo-ctl ]]; then
+            nm=$(sudo -n /opt/echo/bin/echo-ctl numbers 2>&1); nrc=$?
+            if [[ $nrc -eq 0 ]]; then echo "$nm"; else echo "сводка недоступна (код $nrc): команда доставляется вместе с ops/, миграции должны быть на head"; echo "$nm" | head -3; fi
+          else
+            echo "echo-ctl еще нет"
+          fi
           echo "== доступ сервера к api.github.com (только чтение без токена, сведения, не провал; канал «репозиторий сайта», решение 131)"
           gh=$(curl -sS -m 15 -o /dev/null -w '%{http_code} %{ssl_verify_result}' https://api.github.com/ 2>&1 | head -c 200)
           echo "api.github.com: ${gh:-нет ответа}"

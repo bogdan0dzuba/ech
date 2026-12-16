@@ -108,6 +108,16 @@ def _audit(db: Session, client_id, user_id, action: str, role: str = "client", *
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
 
 
+def consent_version(db: Session, client_id) -> str | None:
+    """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect`
+    (отдельного поля в таблице нет, решение 736). None: записи нет или в ней нет версии (тогда считать устаревшей)."""
+    detail = db.scalar(select(AuditLog.detail)
+                       .where(AuditLog.client_id == client_id, AuditLog.action == "repo.connect")
+                       .order_by(AuditLog.id.desc()).limit(1))
+    value = detail.get("consent_version") if isinstance(detail, dict) else None
+    return value if isinstance(value, str) else None
+
+
 def allow_call(db: Session, client_id) -> bool:
     """Одно обращение к GitHub из кабинета в CHECK_INTERVAL секунд на клиента.
     Строки нет: создается пустая (revoked)."""

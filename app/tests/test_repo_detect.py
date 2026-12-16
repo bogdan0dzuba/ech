@@ -219,6 +219,45 @@ def test_push_workflows(text, default, ours):
     assert push_workflows({"w.yml": text.decode()}, "main") == (default, ours)
 
 
+@pytest.mark.parametrize("text, default, ours", [
+    # список [...] на нескольких строках (Ж из приемки PR 766)
+    ("on:\n  push:\n    branches: [\n      main,\n      '**'\n    ]\n", ["w.yml"], ["w.yml"]),
+    ("on:\n  push:\n    branches: [\n      main\n    ]\n", ["w.yml"], []),
+    # события пунктами: push без фильтров
+    ("on:\n  - push\n  - pull_request\n", ["w.yml"], ["w.yml"]),
+    ("on: [\n  push,\n  workflow_dispatch\n]\n", ["w.yml"], ["w.yml"]),
+    ("on:\n  - pull_request\n", [], []),
+    # ветка с push в имени не событие
+    ("on:\n  pull_request:\n    branches: [feature-push, push-fix]\n", [], []),
+])
+def test_push_workflows_multiline(text, default, ours):
+    unparsed = []
+    assert push_workflows({"w.yml": text}, "main", None, unparsed) == (default, ours)
+    assert unparsed == []
+
+
+@pytest.mark.parametrize("text", [
+    "on:\n  push:\n    branches: ['+']\n",  # Ж6: шаблоны, на которых падало регулярное выражение (500)
+    "on:\n  push:\n    branches: ['[]']\n",
+    "on:\n  push:\n    branches: ['[z-a]']\n",
+    "on:\n  push:\n    paths: ['[z-a]']\n",
+    "on: {push: {branches: [main]}}\n",  # запись не разобрана
+    "on:\n  push:\n    branches: [main,\n",  # незакрытый список
+])
+def test_push_workflows_unparsed(text):
+    unparsed = []
+    assert push_workflows({"w.yml": text, "ok.yml": "on:\n  push:\n    branches: [main]\n"},
+                          "main", "src/content/blog/x.md", unparsed) == (["ok.yml"], [])
+    assert unparsed == ["w.yml"]
+
+
+def test_unparsed_filter_warns_instead_of_500():
+    res = run(site({".github/workflows/deploy.yml": b"on:\n  push:\n    branches: ['[z-a]']\n"}))
+    assert "workflow_filter_unparsed" in res.warnings
+    assert "no_deploy_workflow" not in res.warnings  # неразобранная работа может собирать сайт
+    assert res.evidence["unparsed_workflows"] == ["deploy.yml"]
+
+
 def test_paths_filters_use_article_path():
     ignore = {"w.yml": "on:\n  push:\n    paths-ignore: ['src/content/**']\n"}
     assert push_workflows(ignore, "main", "src/content/blog/echo-probe-slug.md") == ([], [])
@@ -416,3 +455,67 @@ def test_admin_confirm_refuses_changed_repo(admin, db, detector):  # noqa: F811
     assert r.status_code == 409 and r.json() == {"error": "repo_changed"}
     db.expire_all()
     assert repo_access.get(db, cid).format_confirmed_at is None
+
+
+def test_admin_suggest_requires_current_consent(admin, db, detector):  # noqa: F811
+    """Ж7 приемки PR 766: доступ, сохраненный с прежним текстом согласия, не читаем шире этого текста."""
+    from helpers import ORIGIN
+    from sqlalchemy import text
+
+    from echo_api import repo_access
+    h = {"Origin": ORIGIN}
+    gh = site()
+    detector.update(gh=gh)
+    cid = _client(db, gh)
+    assert repo_access.consent_version(db, cid) == repo_access.CONSENT_VERSION
+    db.execute(text("UPDATE audit_log SET detail = jsonb_set(detail, '{consent_version}', '\"2026-12-16.3\"') "
+                    "WHERE client_id = :c AND action = 'repo.connect'"), {"c": cid})
+    db.commit()
+    before = len(gh.calls)
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 409 and r.json() == {"error": "consent_outdated"}
+    db.execute(text("DELETE FROM audit_log WHERE client_id = :c AND action = 'repo.connect'"), {"c": cid})
+    db.commit()
+    assert repo_access.consent_version(db, cid) is None
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 409 and r.json() == {"error": "consent_outdated"}  # версии нет: считаем устаревшей
+    assert len(gh.calls) == before  # GitHub не читали
+    # отказ до allow_call: предел обращений не потрачен, сразу после нового согласия запрос проходит
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers=h)
+    assert r.status_code == 200, r.text  # согласие сохранено заново: читаем
+
+
+def test_admin_suggest_releases_github_slot_before_live_check(admin, db, detector):  # noqa: F811
+    """Н2 приемки PR 766: на время проверки живого сайта слот обращений к GitHub свободен."""
+    from helpers import ORIGIN
+
+    from echo_api import repo_access
+    seen = []
+
+    class SlotLive(Live):
+        def __call__(self, url, title="", fragment=""):
+            free = repo_access._SLOTS.acquire(blocking=False)  # noqa: SLF001
+            if free:
+                repo_access._SLOTS.release()  # noqa: SLF001
+            seen.append(free)
+            return super().__call__(url, title, fragment)
+
+    gh = site()
+    detector.update(gh=gh, live=SlotLive({SITE + "/blog/gamma/"}))
+    cid = _client(db, gh)
+    taken = 0
+    while repo_access._SLOTS.acquire(blocking=False):  # noqa: SLF001 - занять все слоты, кроме одного
+        taken += 1
+    repo_access._SLOTS.release()  # noqa: SLF001
+    taken -= 1
+    try:
+        r = admin.post("/api/admin/clients/%s/repo-access/format/suggest" % cid, headers={"Origin": ORIGIN})
+        assert r.status_code == 200, r.text
+        assert seen and all(seen)  # единственный свободный слот отпущен до проверки сайта
+    finally:
+        for _ in range(taken):
+            repo_access._SLOTS.release()  # noqa: SLF001
+    assert repo_access._SLOTS.acquire(blocking=False)  # noqa: SLF001 - слот не утек (отпущен ровно один раз)
+    repo_access._SLOTS.release()  # noqa: SLF001

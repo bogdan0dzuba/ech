@@ -24,10 +24,10 @@ class Detector:
         self._transport = transport
         self._live_check = live_check or live_page.check
 
-    def run(self, token: str, repo: str, site_url: str) -> Suggestion:
+    def run(self, token: str, repo: str, site_url: str, github_done=lambda: None) -> Suggestion:
         client = gh.GitHubClient(token, repo, transport=self._transport, budget=BUDGET)
         try:
-            return suggest(client, site_url, live_check=self._live_check)
+            return suggest(client, site_url, live_check=self._live_check, github_done=github_done)
         finally:
             client.close()
 
@@ -38,7 +38,8 @@ def get_detector() -> Detector:
 
 def suggest_format(db: Session, detector: Detector, client_id) -> dict:
     """Предложение для клиента. ConnectError: service_hold 409 (клиент закрыт или идет удаление: его репозиторий
-    не читаем, как в кабинете), no_access 409, needs_action 409, no_site 422, rate_limited 429,
+    не читаем, как в кабинете), no_access 409, needs_action 409, consent_outdated 409 (доступ сохранен с прежним
+    текстом согласия, клиент сохраняет его заново), no_site 422, rate_limited 429,
     reconnect_needed 409, busy 503, коды проверки доступа 422, сбой GitHub 503 (network, unexpected,
     github_rate_limited: предел GitHub, повторять позже, а не через 10 секунд). KeyUnavailable идет наружу."""
     if service_hold.is_held(db, client_id, service_hold.FULL):
@@ -48,6 +49,9 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
         raise repo_access.ConnectError("no_access", 409)
     if row.status != "active":
         raise repo_access.ConnectError("needs_action", 409)  # сначала клиент сохраняет доступ заново
+    if repo_access.consent_version(db, client_id) != repo_access.CONSENT_VERSION:
+        # клиент согласился с прежним текстом: чтения настроек сборки и образцов страниц в нем могло не быть
+        raise repo_access.ConnectError("consent_outdated", 409)
     site = repo_access.site_of(db, client_id)
     if site is None or not site.url:
         raise repo_access.ConnectError("no_site")
@@ -69,12 +73,19 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
     db.rollback()  # на время обращения к GitHub транзакцию не держим
     if not repo_access._SLOTS.acquire(blocking=False):  # noqa: SLF001 - общий предел обращений к GitHub
         raise repo_access.ConnectError("busy", 503)
+    held = [True]
+
+    def release() -> None:  # один раз: после чтений GitHub (до проверки живого сайта) или по выходу
+        if held[0]:
+            held[0] = False
+            repo_access._SLOTS.release()  # noqa: SLF001
+
     try:
-        result = detector.run(token, repo, site_url)
+        result = detector.run(token, repo, site_url, github_done=release)
     except DetectError as e:
         raise repo_access.ConnectError(e.code, 503 if e.code in LATER else 422) from None
     finally:
-        repo_access._SLOTS.release()  # noqa: SLF001
+        release()
     body = result.to_json()
     body["repo"] = repo
     return body

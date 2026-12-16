@@ -122,6 +122,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
             {hint.evidence.workflows_total !== null && hint.evidence.workflows_read !== null && hint.evidence.workflows_read < hint.evidence.workflows_total
               ? ` (прочитано файлов сборки ${hint.evidence.workflows_read} из ${hint.evidence.workflows_total})`
               : ""}
+            {hint.evidence.unparsed_workflows.length > 0 ? `; запуск не разобран: ${hint.evidence.unparsed_workflows.join(", ")}` : ""}
             {hint.evidence.unfilled_keys.length > 0 ? `; ключи, которые мы не заполняем: ${hint.evidence.unfilled_keys.join(", ")}` : ""}
           </p>
           {!hint.format && <p className="small">Сервер не смог предложить формат: впишите его вручную по образцу из docs/SITE-REPO.md, раздел 3.</p>}

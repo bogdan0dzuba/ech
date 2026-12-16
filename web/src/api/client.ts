@@ -1663,6 +1663,7 @@ export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSugg
       workflows_read: typeof e.workflows_read === "number" ? e.workflows_read : null,
       workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
       any_branch_workflows: strs(e.any_branch_workflows),
+      unparsed_workflows: strs(e.unparsed_workflows),
     },
   };
 }

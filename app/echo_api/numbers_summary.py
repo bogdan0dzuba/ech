@@ -14,6 +14,8 @@
   номер по дате создания и признак «внутренний» (решение 99: Лида и Echo AI), распознаваемый по сайту в самом коде;
 - вывод только ASCII (ops/echo-ctl сверяет это перед печатью в канал SSH);
 - нет данных = «нет данных» (`status=no_data`, `значений=0/N`), в ноль это не превращается;
+- предел вывода 1 МБ в `ops/echo-ctl` (около 800 клиентов при полном наборе источников, около 1,3 КБ на клиента):
+  после него сводка отказывает целиком, а не обрезается;
 - в `site_metric` хранится только последнее значение источника (истории нет), поэтому «число точек за 30 дней» из
   задачи заменено числом непустых показателей последней записи и датой периода, за который они получены.
 """
@@ -44,7 +46,6 @@ GROUPS = (
 )
 STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})
 CONN_STATUSES = frozenset({"active", "needs_action", "revoked"})
-CLIENT_STATUSES = frozenset({"trial", "active", "suspended", "closed"})
 WM_STATES = frozenset({"NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR"})
 # исходы проверки живости токена (token_health.Result.kind) и карты сайта: закрытые списки, остальное «other»
 CHECK_RESULTS = frozenset({"ok", "expiring", "needs_action", "api_rejected", "refresh_lost", "unavailable",
@@ -99,9 +100,17 @@ def _connection(conn: Connection | None) -> dict:
 
 
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
-    """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются."""
+    """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются.
+
+    Источники Google (решение 110, п. 4) печатаются не шире, чем видит поддержка (`hide_google_numbers`): статус и
+    причина после этого правила, без счета показателей, даты и периода данных Google; итог попытки только `done` или
+    код сбоя (факт «Google не вернул строк» и `no_rows` скрыты). Время попытки наше: оно показывает, что сборщик
+    ходил."""
     if built is None:
         return {"key": key, "status": "other", "reason": "not_built"}
+    google = key in sh.GOOGLE_KEYS
+    if google:
+        built = sh.hide_google_numbers(built)
     items = built.get("items") or []
     period = built.get("period") or {}
     out = {
@@ -121,6 +130,10 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
     else:
         out["attempt"] = _moment(row.attempted_at) if row else "-"
         out["result"] = ("ok" if row.status == "ok" else _code(row.error, sh.ERROR_CODES)) if row else "-"
+    if google:
+        out.update(values=None, data="-", period="-")
+        if row is not None:
+            out["result"] = "done" if row.status == "ok" or row.error == "no_rows" else _code(row.error, sh.ERROR_CODES)
     return out
 
 
@@ -135,7 +148,6 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out = {
         "n": number,
         "internal": INTERNAL_SITES.get(_host(site.url if site else None), "no"),
-        "client_status": _code(client.status, CLIENT_STATUSES),
         "site": _yes(site is not None),
         "selected": {
             "metrika_counter": _yes(site and site.metrika_counter_id),
@@ -155,10 +167,11 @@ def client_view(db: Session, number: int, client: Client) -> dict:
 
 def _line(group: str, s: dict) -> str:
     head = "  %s/%s: status=%s reason=%s" % (group, s["key"], s["status"], s["reason"])
-    if "values" not in s:
+    if "attempt" not in s:
         return head
-    tail = " values=%d/%d data=%s period=%s attempt=%s result=%s" % (
-        s["values"], s["total"], s["data"], s["period"], s["attempt"], s["result"])
+    values = "-" if s["values"] is None else "%d/%d" % (s["values"], s["total"])
+    tail = " values=%s data=%s period=%s attempt=%s result=%s" % (
+        values, s["data"], s["period"], s["attempt"], s["result"])
     if s["key"] == "sitemap":
         tail += " read=%s" % s["read"]
     return head + tail
@@ -173,8 +186,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("client %d: summary failed (%s)" % (v["n"], _code(v["error"].lower())))
             continue
         sel = v["selected"]
-        lines.append("client %d internal=%s account=%s site=%s selected: counter=%s webmaster=%s gsc=%s ga4=%s "
-                     "wm_state=%s" % (v["n"], v["internal"], v["client_status"], v["site"], sel["metrika_counter"],
+        lines.append("client %d internal=%s site=%s selected: counter=%s webmaster=%s gsc=%s ga4=%s "
+                     "wm_state=%s" % (v["n"], v["internal"], v["site"], sel["metrika_counter"],
                                       sel["webmaster_host"], sel["gsc_site"], sel["ga4_property"], v["wm_state"]))
         y, g = v["yandex"], v["google"]
         lines.append("  connection yandex: status=%s reason=%s check=%s checked=%s" % (
@@ -200,6 +213,12 @@ def collect(db: Session) -> list[dict]:
         except Exception as exc:  # noqa: BLE001 - один клиент не должен скрыть остальных; текст ошибки наружу не идет
             db.rollback()
             views.append({"n": number, "error": type(exc).__name__})
+    # метка по сайту, а владение сайтом не подтверждено: два клиента с одним сайтом помечаются `dup`, чтобы по строке
+    # нельзя было принять чужого клиента за внутреннего
+    labels = Counter(v["internal"] for v in views if "error" not in v and v["internal"] != "no")
+    for v in views:
+        if "error" not in v and labels[v["internal"]] > 1:
+            v["internal"] = "dup"
     return views
 
 

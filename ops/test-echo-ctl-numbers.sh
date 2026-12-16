@@ -18,7 +18,7 @@ mkdir -p "$ROOT/releases/$SHA/api" "$VENVS/vid/bin"; ln -s "$ROOT/releases/$SHA"
 release_api() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "неверный идентификатор релиза"; echo "$1" >> "$T/rel"; printf '%s' "$ROOT/releases/$1/api"; }
 lock_id() { printf vid; }
 MODE=ok
-OK_OUT=$'numbers: schema=1 generated=2026-12-16T07:00Z clients=1\nclient 1 internal=lida account=- site=yes selected: counter=yes webmaster=yes gsc=yes ga4=yes wm_state=VERIFIED\n  metrika/goals: status=ok reason=- values=2/2 data=2026-12-15 period=2026-11-15..2026-12-14 attempt=2026-12-16T03:39Z result=ok\ntotals (first source of each group: goals, indexing, google_search, google_traffic):\n  metrika: ok=1'
+OK_OUT=$'numbers: schema=1 generated=2026-12-16T07:00Z clients=1\nclient 1 internal=lida site=yes selected: counter=yes webmaster=yes gsc=yes ga4=yes wm_state=VERIFIED\n  metrika/goals: status=ok reason=- values=2/2 data=2026-12-15 period=2026-11-15..2026-12-14 attempt=2026-12-16T03:39Z result=ok\ntotals (first source of each group: goals, indexing, google_search, google_traffic):\n  metrika: ok=1'
 run_py_as_echo() {  # run_py_as_echo VID API args...
   shift 2
   echo "py: $*" >> "$T/calls"
@@ -36,7 +36,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
         nohead) echo 'something else' ;;
         text) echo 'Traceback (most recent call last)' ;;
         empty) : ;;
-        big) awk 'BEGIN { print "numbers: schema=1"; for (i = 0; i < 30000; i++) print "client 1 internal=no account=- site=yes" }' ;;  # короткие допустимые строки, но больше 1 МБ
+        big) awk 'BEGIN { print "numbers: schema=1"; for (i = 0; i < 60000; i++) print "client 1 internal=no site=yes" }' ;;  # короткие допустимые строки, но больше 1 МБ
         long) printf 'numbers: schema=1\n%s\n' "$(head -c 400 /dev/zero | tr '\0' a)" ;;
       esac ;;
   esac
@@ -74,10 +74,20 @@ mktemp() { echo ""; }
 rc=0; ( numbers_summary ) >"$T/o" 2>"$T/e" || rc=$?
 [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "пустой каталог mktemp принят (rc=$rc)"
 unset -f mktemp
-# 5. миграции не на head, нет окружения, нет релиза: отказ
-HEADS="0024"; try numbers_summary; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "миграции не на head: принято"; unset HEADS
-mv "$VENVS/vid" "$VENVS/vid.off"; try numbers_summary; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет окружения: принято"; mv "$VENVS/vid.off" "$VENVS/vid"
-rm "$ROOT/current"; try numbers_summary; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет текущего релиза: принято"
+# 5. миграции не на head, нет окружения, нет релиза: отказ. try() запускает функцию под set -e, а в echo-ctl она стоит в контексте `|| rc=$?`,
+# где errexit подавлен: отказ release_api внутри $(...) должен останавливать функцию явным `|| exit 1`, не случайностью (ловушка приемки PR 555).
+ctx() { rc=0; ( numbers_summary ) >"$T/o" 2>"$T/e" || rc=$?; }
+HEADS="0024"; ctx; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "миграции не на head: принято"; unset HEADS
+mv "$VENVS/vid" "$VENVS/vid.off"; ctx; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет окружения: принято"; mv "$VENVS/vid.off" "$VENVS/vid"
+: > "$T/calls"
+rm "$ROOT/current"; ctx; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет текущего релиза: принято (rc=$rc)"
+[[ ! -s "$T/calls" ]] || fail "python вызван без релиза: $(cat "$T/calls")"
+# release_api и lock_id как настоящие: пустой идентификатор не доходит до python, даже если окружение по пустому пути случайно есть
+release_api() { echo "$1" >> "$T/rel"; [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "die: неверный идентификатор релиза" >&2; exit 1; }; printf '%s' "$ROOT/releases/$1/api"; }
+lock_id() { [[ -d "$1" ]] || exit 1; printf vid; }
+mkdir -p "$VENVS/bin"; : > "$VENVS/bin/python"; chmod +x "$VENVS/bin/python"   # путь «$VENVS//bin/python» существует: так пустой vid прошел бы проверку
+ctx; [[ $rc -ne 0 && ! -s "$T/o" && ! -s "$T/calls" ]] || fail "пустой релиз принят при существующем пути с пустым vid (rc=$rc)"
+ln -s "$ROOT/releases/$SHA" "$ROOT/current"   # возвращен для проверки временных каталогов ниже
 # 6. временные каталоги не остаются
 [[ "$(find /var/tmp -maxdepth 1 -name 'echo-numbers.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "остался временный каталог в /var/tmp"
 # 7. ветка в echo-ctl: аргументы, вызов в контексте || rc=$?, команда в списке допустимых и в справке
@@ -85,4 +95,6 @@ grep -qE '^  numbers\)' "$here/echo-ctl" && grep -q 'numbers без аргуме
 branch=$(sed -n '/^  numbers)/,/exit "\$rc" ;;/p' "$here/echo-ctl")
 grep -q 'numbers_summary || rc=\$?' <<< "$branch" || fail "вызов numbers_summary не в контексте || rc=\$?, как в echo-ctl (тест выше его моделирует)"
 grep -q '^\*) \|^  \*) die "команды:.*| numbers |' "$here/echo-ctl" || fail "numbers нет в списке команд"
+grep -q "trap 'rm -rf -- \"\${numbers_work:-}\"' EXIT" "$here/echo-ctl" || fail "в ветке numbers нет очистки временного каталога по EXIT"
+grep -q "trap 'exit 1' HUP INT TERM" "$here/echo-ctl" || fail "в ветке numbers нет выхода по сигналу"
 echo "OK: numbers"

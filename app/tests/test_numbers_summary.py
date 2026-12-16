@@ -110,7 +110,7 @@ def test_client_without_site_is_no_data_not_zero(db):
     for group, key in (("metrika", "goals"), ("webmaster", "indexing"), ("gsc", "google_search"),
                        ("ga4", "google_traffic")):
         line = lines_of(out, "%s/%s:" % (group, key))[0]
-        assert "status=no_data reason=site_missing" in line and "values=0/0" in line
+        assert "status=no_data reason=site_missing" in line and ("values=0/0" in line or "values=-" in line)
         assert "attempt=-" in line and "data=-" in line  # нет данных: не ноль и не выдуманная дата
     assert "connection yandex: status=none" in out and "connection google: status=none" in out
 
@@ -121,17 +121,21 @@ def test_full_client_shows_every_source_with_dates_and_counts(db):
     assert "client 1 internal=lida" in out  # внутренний клиент опознан по сайту, имя и адрес наружу не идут
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     for group, key, values in (("metrika", "goals", "2/2"), ("webmaster", "indexing", "4/4"),
-                               ("webmaster", "search", "3/3"), ("webmaster", "diagnostics", "4/4"),
-                               ("gsc", "google_search", "3/4"), ("ga4", "google_traffic", "2/2")):
+                               ("webmaster", "search", "3/3"), ("webmaster", "diagnostics", "4/4")):
         line = lines_of(out, "%s/%s:" % (group, key))[0]
         assert "status=ok" in line, line
         assert "values=%s" % values in line and "data=%s" % today in line and "result=ok" in line, line
         assert "attempt=%sT" % today in line, line
+    # Google печатается не шире, чем видит поддержка (решение 110, п. 4): без счета показателей, даты и периода данных
+    for group, key in (("gsc", "google_search"), ("ga4", "google_traffic")):
+        line = lines_of(out, "%s/%s:" % (group, key))[0]
+        assert "status=no_data reason=support_hidden values=- data=- period=- attempt=%sT" % today in line, line
+        assert "result=done" in line, line
     assert "period=" in lines_of(out, "metrika/goals:")[0] and ".." in lines_of(out, "metrika/goals:")[0]
-    assert "connection yandex: status=active reason=- check=ok" in out
+    assert "connection yandex: status=active reason=- check=ok checked=%s" % today in out
     assert "connection google: status=active reason=- check=ok" in out and "scope_gsc=yes scope_ga4=yes" in out
     assert "selected: counter=yes webmaster=yes gsc=yes ga4=yes wm_state=VERIFIED" in out
-    assert "metrika: ok=1" in out and "ga4: ok=1" in out  # итоги по группам
+    assert "metrika: ok=1" in out and "webmaster: ok=1" in out and "ga4: no_data=1" in out  # итоги по группам
 
 
 def test_output_has_no_values_names_addresses_or_tokens(db):
@@ -293,3 +297,91 @@ def test_summary_does_not_change_the_database(db):
     after = db.execute(text("SELECT (SELECT count(*) FROM site_metric), (SELECT max(attempted_at) FROM site_metric), "
                             "(SELECT count(*) FROM connection), (SELECT max(updated_at) FROM connection)")).one()
     assert tuple(before) == tuple(after)
+
+
+# --- правки после приемки «сломай» (PR 555, e362648) ---
+
+def test_google_numbers_period_date_and_no_rows_are_not_in_public_output(db):
+    """Б1: данные Google в публичном журнале не шире, чем видит поддержка (решение 110, п. 4)."""
+    client = full_lida(db)
+    out = summary(db)
+    for key in ("google_search", "google_traffic"):
+        line = lines_of(out, "%s/%s:" % ("gsc" if key == "google_search" else "ga4", key))[0]
+        assert "values=-" in line and "data=-" in line and "period=-" in line, line
+        assert "/4" not in line and "/2" not in line
+    # Google ответил без строк: ни google_no_rows, ни no_rows наружу
+    sh.record_error(db, client.id, "google_search", sh.subject_of("google_search", db.scalar(select(Site))), "no_rows")
+    out = summary(db)
+    line = lines_of(out, "gsc/google_search:")[0]
+    assert "no_rows" not in out and "google_no_rows" not in out, line
+    assert "result=done" in line, line
+
+
+def test_google_failure_code_and_non_numeric_states_stay_visible(db):
+    client = full_lida(db)
+    sh.record_error(db, client.id, "google_traffic", sh.subject_of("google_traffic", db.scalar(select(Site))),
+                    "rate_limited")
+    out = summary(db)
+    assert "result=rate_limited" in lines_of(out, "ga4/google_traffic:")[0]  # сбой нашей стороны это не данные Google
+    db.execute(update(Connection).where(Connection.client_id == client.id, Connection.provider == "google")
+               .values(status="needs_action", reason="refresh_rejected"))
+    db.commit()
+    out = summary(db)
+    assert "status=action_required reason=google_refresh_rejected" in lines_of(out, "gsc/google_search:")[0]
+
+
+def test_two_clients_with_the_same_internal_site_are_marked_dup(db):
+    """Ж2: сайт по клиентам не уникален, владение не подтверждено: метка не должна указывать на чужого клиента."""
+    a = new_client(db, created=now() - timedelta(days=2))
+    add_site(db, a)
+    b = new_client(db, created=now() - timedelta(days=1))
+    add_site(db, b, url="https://www.lida-ai.ru/")
+    out = summary(db)
+    assert "client 1 internal=dup" in out and "client 2 internal=dup" in out and "internal=lida" not in out
+
+
+def test_attempt_time_comes_from_attempted_at_not_fetched_at(db):
+    """Ж1: главное поле для проверки #454: когда сборщик ходил (attempted_at), а не дата данных (fetched_at)."""
+    client = full_lida(db)
+    moment = datetime(2026, 12, 14, 3, 39, tzinfo=UTC)
+    db.execute(update(SiteMetric).where(SiteMetric.client_id == client.id, SiteMetric.source == "goals")
+               .values(attempted_at=moment))
+    db.commit()
+    assert "attempt=2026-12-14T03:39Z" in lines_of(summary(db), "metrika/goals:")[0]
+
+
+def test_selected_flags_are_not_swapped_and_group_total_uses_first_source(db):
+    client = new_client(db)
+    add_site(db, client, gsc_site_url=None, webmaster_host_id=None)
+    yandex_conn(db, client)
+    google_conn(db, client)
+    out = summary(db)
+    assert "selected: counter=yes webmaster=no gsc=no ga4=yes" in out
+    # у группы «Вебмастер» итог по первому источнику (indexing: нет сайта Вебмастера), а не по последнему (sitemap)
+    assert "  webmaster: no_data=1" in out and "ga4: no_data=1" in out
+
+
+def test_sitemap_status_codes_are_closed_lists_not_free_text(db):
+    client = full_lida(db)
+    db.add(WmSync(client_id=client.id, host_id=HOST, read_status="secrettext",
+                  submit_status="secretother", attempted_at=now()))
+    db.commit()
+    out = summary(db)
+    assert "secret" not in out and "read=other" in out and "result=other" in out
+
+
+def test_database_error_of_one_client_does_not_break_the_next(db, monkeypatch):
+    """Ж1: после сбоя базы у одного клиента сессия откатывается, следующий клиент собирается."""
+    full_lida(db)
+    second = new_client(db, created=now() + timedelta(seconds=5))
+    real = numbers_summary.client_view
+
+    def view(db_, number, client):
+        if number == 1:
+            db_.execute(text("SELECT * FROM table_that_does_not_exist"))  # транзакция в ошибке
+        return real(db_, number, client)
+
+    monkeypatch.setattr(numbers_summary, "client_view", view)
+    out = summary(db)
+    assert "client 1: summary failed (programmingerror)" in out
+    assert "client 2 internal=no" in out and second.id

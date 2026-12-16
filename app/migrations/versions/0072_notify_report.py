@@ -5,11 +5,11 @@
 отчета и не отправляет их, а чат с видом weekly_report ведет себя у него как чат с пустым выбором сводок. Откат
 (downgrade) убирает вид из чатов, удаляет очередь и возвращает прежнюю проверку.
 
-Номер 0072 предварительный: 0069 влит (PR #768), 0070 PR #784, 0071 задачей #720 (сигналы). Перед слиянием родитель
+Номер 0072 предварительный: 0069 влит (PR #768), 0070 влит (PR #784), 0071 задачей #720 (сигналы). Перед слиянием родитель
 равен голове main на момент слияния; голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0072
-Revises: 0069
+Revises: 0070
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0072'
-down_revision: Union[str, Sequence[str], None] = '0069'
+down_revision: Union[str, Sequence[str], None] = '0070'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

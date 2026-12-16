@@ -367,7 +367,6 @@ describe("шаг мастера «Google»", () => {
   it("единственный подходящий предвыбран, но не сохранен до «Все верно»", async () => {
     const api = await show(step(), withConn());
     const btn = await screen.findByRole("button", { name: "Все верно" });
-    expect(screen.getAllByText(/Нашли подходящий для вашего сайта/).length).toBeGreaterThan(0);
     expect(api.saveGoogleSite).not.toHaveBeenCalled();
     await userEvent.click(btn);
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledTimes(1));

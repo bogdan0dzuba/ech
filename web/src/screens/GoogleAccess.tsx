@@ -282,7 +282,6 @@ function PickBlock<T extends ResourceFlags>({
   value,
   onPick,
   canPick,
-  auto,
   staleWhat,
   staleNone,
   replaceLabel,
@@ -306,8 +305,6 @@ function PickBlock<T extends ResourceFlags>({
   onPick: (v: string | null) => void;
   /** Дополнительное условие выбора (сайт подтвержден в Search Console). */
   canPick?: (x: T) => boolean;
-  /** Единственный подходящий выбран заранее: подсказка «нажмите «Все верно»». */
-  auto: boolean;
   staleWhat: (x: T) => React.ReactNode;
   staleNone: React.ReactNode;
   replaceLabel: (x: T) => React.ReactNode;
@@ -381,7 +378,6 @@ function PickBlock<T extends ResourceFlags>({
           <legend className="label" style={{ marginBottom: 8 }}>
             {legend}
           </legend>
-          {auto && <p className="hint">Нашли подходящий для вашего сайта. Если это он, нажмите «Все верно».</p>}
           {split.list.map((x) => {
             const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
             return (
@@ -568,7 +564,7 @@ export function GoogleStep({
             result={data.search_console}
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
-            none={<>В Search Console на этом аккаунте Google сайтов нет. Search Console по желанию: можно подключить позже.</>}
+            none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             noFit={<>В Search Console на этом аккаунте нет сайта этого домена: добавьте и подтвердите его там (<Link to={guideUrl("google-search-console-verify")}>как это сделать</Link>) или подключите позже. Search Console по желанию, остальные шаги от нее не зависят.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
@@ -577,7 +573,6 @@ export function GoogleStep({
             value={gscValue}
             onPick={setGscPick}
             canPick={(x) => x.verified}
-            auto={gscAuto}
             staleWhat={(x) => <>Выбранный сайт Search Console {gscLabel(x.site_url).title}</>}
             staleNone={<>Подходящего сайта на этом аккаунте Google нет: добавьте и подтвердите нужный сайт в Search Console или подключите позже.</>}
             replaceLabel={(x) => <>{gscLabel(x.site_url).title}</>}
@@ -591,7 +586,7 @@ export function GoogleStep({
             result={data.analytics}
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
-            none={<>В GA4 на этом аккаунте Google ресурсов нет. GA4 по желанию: можно подключить позже.</>}
+            none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
             noFit={<>В аккаунте нет ресурса GA4 для этого сайта: установите GA4 на сайт (<Link to={guideUrl("google-ga4-create")}>как это сделать</Link>) или подключите без аналитики позже. GA4 по желанию, остальные шаги от него не зависят.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
@@ -599,7 +594,6 @@ export function GoogleStep({
             id={(x) => x.property_id}
             value={gaValue}
             onPick={setGaPick}
-            auto={gaAuto}
             staleWhat={(x) => <>Выбранный ресурс GA4 «{x.name || "Без названия"}» № {x.property_id}</>}
             staleNone={<>Подходящего ресурса на этом аккаунте Google нет: добавьте ресурс GA4 для вашего сайта или подключите позже.</>}
             replaceLabel={(x) => <>«{x.name || "Без названия"}» № {x.property_id}</>}
@@ -617,7 +611,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
-          <p className="hint">Сайт Search Console и ресурс GA4 выбираются отдельно: можно выбрать один из двух или ничего. Выбор можно снять здесь в любой момент.</p>
+          <p className="hint">Можно выбрать одно из двух.</p>
         </>
       )}
 

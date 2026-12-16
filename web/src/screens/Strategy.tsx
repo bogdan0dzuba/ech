@@ -185,12 +185,11 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         ) : (
           <>
             <p className="small">
-              Тем в плане: {planTopics.length}
-              {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
+              Тем в плане: {planTopics.length}.
               {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
             </p>
             <p className="small muted">
-              Это темы статей на ближайший месяц. Проверьте, что они про ваши услуги: лишнюю тему можно убрать кнопкой «Отклонить» в конце строки, остальное согласуйте кнопкой под таблицей. Каждую статью вы увидите в разделе «Статьи» и решите сами: без вашего согласия ничего не публикуется. На телефоне таблицу можно листать вбок.
+              Лишнюю тему уберите кнопкой «Отклонить», остальное согласуйте кнопкой под таблицей. Каждую статью вы утвердите отдельно.
             </p>
             <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" />
           </>
@@ -276,7 +275,6 @@ export default function Strategy() {
     <>
       <PageHead
         title="Стратегия продвижения"
-        sub="Что продвигаем, по каким запросам, в каком порядке и какими статьями в ближайший месяц. Без обещаний позиций и трафика."
       />
       {view.status === "loading" && <LoadingBlock rows={4} />}
       {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
@@ -297,8 +295,7 @@ export default function Strategy() {
           ) : (
             <div className="card stack">
               <p className="small">
-                Сайт: <strong>{data.site}</strong>. Набор тем:{" "}
-                {data.topic_set ? `${data.topic_set.count}, загружен ${fmtDate(data.topic_set.imported_at)}` : "еще не загружен (его готовит команда Echo AI)"}.
+                Сайт: <strong>{data.site}</strong>.{data.topic_set ? "" : " Темы готовит команда Echo AI."}
               </p>
               {!owner && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
               {owner && (
@@ -311,7 +308,7 @@ export default function Strategy() {
             </div>
           )}
           {data.site !== null && !data.strategy && (
-            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию»: мы сведем анкету, данные сервисов, план оптимизации и набор тем.</EmptyState>
+            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
           )}
           <Body data={data} owner={owner} act={act} />
         </div>

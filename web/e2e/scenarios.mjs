@@ -122,7 +122,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
     await page.getByText("Совпадает с вашим сайтом").waitFor();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
-    check(await page.getByText(/он есть на вашем Яндекс-аккаунте/).isVisible(), "статус: найден и есть на аккаунте");
+    check(await page.getByText(/Нашли на вашем сайте счетчик № \d+\./).isVisible(), "статус: найден и есть на аккаунте");
     check(await page.getByRole("radio", { name: /Сайт ВентПром/ }).isChecked(), "найденный счетчик выбран заранее");
     check(await page.getByRole("button", { name: "Все верно" }).isEnabled(), "единственный подходящий счетчик выбран, остается нажать «Все верно»");
     check((await page.getByText(/Старый сайт/).count()) === 0, "чужой счетчик по умолчанию скрыт");
@@ -136,7 +136,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
     check((await page.getByRole("radio", { name: /old-ventprom/ }).count()) === 0, "чужой сайт Вебмастера выбрать нельзя и по умолчанию его нет");
     await shot("7-connect-webmaster");
-    check(await page.getByText(/уже добавлен в Вебмастере и подтвержден/).isVisible(), "статус Вебмастера: подтвержден");
+    check(await page.getByText(/есть в Вебмастере и подтвержден/).isVisible(), "статус Вебмастера: подтвержден");
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Все верно" }).click();
     // Google настроен в демо по умолчанию: между Вебмастером и доступом стоит необязательный шаг Google
@@ -321,7 +321,7 @@ export const scenarios = {
     await card("webmaster").getByRole("link", { name: "Продолжить" }).click();
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
     check((await page.getByRole("list", { name: "Шаги подключения" }).count()) === 0, "прямое открытие: полосы шагов нет, порядок не навязан");
-    await page.getByText(/уже добавлен в Вебмастере/).waitFor();
+    await page.getByText(/есть в Вебмастере и подтвержден/).waitFor();
     await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await page.locator('[data-service="webmaster"][data-state="connected"]').waitFor(); // на телефоне текст «Подключено» скрыт, состояние в data-state

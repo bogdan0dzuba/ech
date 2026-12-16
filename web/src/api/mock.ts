@@ -84,6 +84,7 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type NotifyPurpose,
+  type BlogPlace,
   type Site,
   type LeadGoalsList,
   type SiteHealth,
@@ -1583,7 +1584,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         google_available: state.googleMode !== "off",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
-        site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
+        site: now.id === "c1" ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
@@ -1798,6 +1799,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.site) throw new ApiRequestError("no_site", 409);
+      if (state.site.blog_place === "path") throw new ApiRequestError("place_path", 409);
       await delay(250);
       const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
       const raw = input.host.trim().toLowerCase();
@@ -1812,6 +1814,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      if (state.site?.blog_place === "path") throw new ApiRequestError("place_path", 409);
       await delay(400);
       blog.checks += 1;
       if (blog.checks >= 2) blog.verified = true;
@@ -1936,7 +1939,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
         ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
         lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
+        // как сервер (решение 768): ответ «где выходят статьи» относится к сайту, другой домен спрашивает заново
+        blog_place: sameHost ? (state.site?.blog_place ?? null) : null,
+        blog_url: sameHost ? (state.site?.blog_url ?? null) : null,
       };
+      save();
+      return state.site;
+    },
+    async saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      let blogUrl: string | null = null;
+      if (place !== "path" && repoAccess.status !== "none") throw new ApiRequestError("repo_active", 409);
+      if (place === "path") {
+        if (!url?.trim()) throw new ApiRequestError("blog_url_needed", 422);
+        if (blog?.enabled && blog.verified) throw new ApiRequestError("blog_active", 409);
+        const raw = url.trim();
+        const full = raw.startsWith("/") ? state.site.url + raw : /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
+        let u: URL;
+        try {
+          u = new URL(full);
+        } catch {
+          throw new ApiRequestError("bad_blog_url", 422);
+        }
+        if (googleHost(u.origin) !== googleHost(state.site.url)) throw new ApiRequestError("blog_url_other_site", 422);
+        const path = u.pathname.replace(/\/+$/, "");
+        if (!path || u.search || u.hash) throw new ApiRequestError("bad_blog_url", 422);
+        blogUrl = state.site.url.replace(/\/+$/, "") + path + "/";
+      }
+      state.site = { ...state.site, blog_place: place, blog_url: blogUrl };
       save();
       return state.site;
     },
@@ -2184,6 +2217,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.site) throw new ApiRequestError("no_site", 422);
+      if (state.site.blog_place === "subdomain" || state.site.blog_place === "none") throw new ApiRequestError("place_blog", 409);
       await delay(250);
       if (!input.consent) throw new ApiRequestError("consent_required", 422);
       if (input.consent_version !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);

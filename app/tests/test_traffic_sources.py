@@ -76,7 +76,7 @@ DAY_ROWS = [
     ("organic", "https://yandex.ru/search/?text=x", ("search_yandex", "", None)),
     ("organic", "https://ya.ru/", ("search_yandex", "", None)),
     ("organic", "https://www.google.co.uk/", ("search_google", "", None)),
-    ("organic", "https://go.mail.ru/", ("search_other", "", "unknown_engine")),
+    ("organic", "https://go.mail.ru/", ("search_other", "", None)),  # узнаваемая другая система: не признак
     ("organic", None, ("search_other", "", "unknown_engine")),
     ("organic", "https://gemini.google.com/app", ("ai", "gemini", None)),  # нейросеть Google это не поиск Google
     ("referral", "https://chat.openai.com/c/1", ("ai", "chatgpt", None)),
@@ -86,7 +86,7 @@ DAY_ROWS = [
     ("referral", "https://chatgpt.com.evil.example/", ("links", "", None)),  # чужой домен с похожим началом
     ("referral", "https://notchatgpt.com/", ("links", "", None)),
     ("referral", "chatgpt.com", ("links", "", None)),  # не адрес страницы: домена нет
-    ("ad", "https://chatgpt.com/", ("ads", "", None)),
+    ("ad", "https://chatgpt.com/", ("ads", "", "ai_ad")),  # правило прежнее, признак для живой сверки
     ("internal", "https://chatgpt.com/", ("other", "", None)),
     ("direct", None, ("direct", "", None)),
     ("social", "https://t.me/x", ("links", "", None)),
@@ -189,7 +189,8 @@ def test_first_collect_backfills_days_and_report_splits_sources_once(db, gw, wor
     assert calls[0][2]["date1"] == (last - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
     assert calls[0][2]["metrics"] == "ym:s:visits,ym:s:goal1reaches,ym:s:goal2reaches"  # цель 3 не заявка
     state = db.get(SiteTrafficState, cid)
-    assert (state.status, state.error, state.subject, state.unknown_engines) == ("ok", None, "111", ts.BACKFILL_DAYS)
+    assert (state.status, state.error, state.subject, state.unknown_engines, state.ai_ads) == (
+        "ok", None, "111", ts.BACKFILL_DAYS, ts.BACKFILL_DAYS)
     assert db.scalar(select(func.count()).where(SiteTrafficDay.bucket == "total")) == ts.BACKFILL_DAYS
 
     body = report(db, cid)
@@ -498,7 +499,8 @@ def test_numbers_summary_flags_without_values(db, gw, world):
               table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
     assert collect(gw, world, cid) == "ok"
     line_ = _goals_line()
-    assert "sources=ok unknown=engines" in line_  # переход из поиска без ссылающейся страницы в DAY_ROWS
+    # переход из поиска без ссылающейся страницы и реклама с домена ChatGPT в DAY_ROWS
+    assert "sources=ok unknown=engines ai_ads=yes" in line_
     assert str(per_day * 28) not in line_ and "99999" not in line_
     world.counters[111]["human"] = per_day * 28 - 1
     assert collect(gw, world, cid) == "ok"
@@ -507,7 +509,7 @@ def test_numbers_summary_flags_without_values(db, gw, world):
     assert collect(gw, world, cid) == "ok"
     assert "sources=error" in _goals_line()
     make_client(db, 2, token="TOKEN-B", counter=222)  # клиент без сбора разреза
-    assert "sources=- unknown=-" in _goals_lines()[1]
+    assert "sources=- unknown=- ai_ads=-" in _goals_lines()[1]
 
 
 def test_days_before_first_visit_are_not_compared_as_zero(db, gw, world):
@@ -522,3 +524,35 @@ def test_days_before_first_visit_are_not_compared_as_zero(db, gw, world):
     ninety = report(db, cid, 90)
     assert ninety["data_from"] == (last_day() - timedelta(days=39)).isoformat()  # окно шире данных: подпись
     assert line(ninety, "search_yandex")["visits"] == 5 * 40
+
+
+def test_counter_without_any_visit_is_no_data_not_zero_without_change(db, gw, world):
+    """Новый счетчик или счетчик не на сайте: ни одного визита за все дни. Не «0, без изменений», а «нет данных»."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=[])
+    assert collect(gw, world, cid) == "ok"
+    assert db.scalar(select(func.count()).where(SiteTrafficDay.bucket == "total")) == ts.BACKFILL_DAYS
+    for days in ts.WINDOWS:
+        body = report(db, cid, days)
+        assert body["status"] == "no_data" and body["reason"] == "no_visits_yet"
+        assert body["rows"] == [] and body["total"] is None and body["previous_period"] is None
+        assert body["fetched_at"] is not None  # сбор был: видно, что это не «еще не собирали»
+
+
+def test_two_goals_of_one_request_are_two_leads_and_the_screen_says_so(db, gw, world):
+    cid = make_client(db, picked=[1, 2])
+    world.add(111, "TOKEN-A", goals=[1, 2], table=every_day(ts.BACKFILL_DAYS, lambda d: [
+        ("direct", None, 1, {1: 1, 2: 1})]))  # одно обращение засчитали обе отмеченные цели
+    assert collect(gw, world, cid) == "ok"
+    body = report(db, cid)
+    assert line(body, "direct")["leads"] == 2 * 28 and line(body, "direct")["visits"] == 28
+    assert any("две заявки" in n for n in body["notes"])
+
+
+@pytest.mark.parametrize("code", ["bad_metric", "bad_dimension", "bad_page", "bad_period", "bad_filter"])
+def test_our_request_errors_in_slices_fail_the_run(db, gw, world, code):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = ApiError(code)
+    assert collect(gw, world, cid) == "sources_error"
+    assert db.get(SiteTrafficState, cid).error == "error"

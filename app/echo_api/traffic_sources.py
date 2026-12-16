@@ -102,6 +102,8 @@ NOTES = (
     "Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек. Переход без "
     "ссылающегося сайта Метрика считает прямым заходом. Алиса в поиске Яндекса входит в поиск Яндекса.",
     "Заявки здесь посчитаны без роботов, поэтому их сумма может быть меньше числа заявок в «Здоровье сайта».",
+    "Заявка это достижение отмеченной цели: если одно обращение засчитали две отмеченные цели, это две заявки. «Один "
+    "раз» значит, что заявка относится к одному источнику визита.",
 )
 _HOST = re.compile(r"^[a-z][a-z0-9+.-]*://([^/?#]+)", re.I)
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -152,18 +154,22 @@ def search_engine(host: str | None) -> str:
 
 
 def classify(source_id: str | None, referer: str | None) -> tuple[str, str, str | None]:
-    """(группа, система ИИ или пустая строка, признак для служебных счетчиков: unknown_source, unknown_engine, None)."""
+    """(группа, система ИИ или пустая строка, признак для служебных счетчиков: unknown_source, unknown_engine, ai_ad,
+    None). unknown_engine только у перехода из поиска без ссылающегося домена (Bing, Mail.ru и другие узнаваемые
+    системы признаком не считаются, иначе он горел бы у любого сайта). ai_ad: рекламный переход с домена нейросети
+    (ChatGPT ставит в ссылки utm_source=chatgpt.com; если Метрика относит такие визиты к рекламе, нейросеть ушла бы в
+    «Рекламу» незаметно): правило не меняется, признак показывает это на живой сверке."""
     host = referer_host(referer)
-    system = ai_system(host) if source_id not in NOT_AI else None
-    if system is not None:
+    system = ai_system(host)
+    if system is not None and source_id not in NOT_AI:
         return "ai", system, None
     kind = TRAFFIC_SOURCES.get(source_id or "")
     if kind is None:
         return "other", "", "unknown_source"
     if kind == "search":
         bucket = search_engine(host)
-        return bucket, "", "unknown_engine" if bucket == "search_other" else None
-    return kind, "", None
+        return bucket, "", "unknown_engine" if host is None else None
+    return kind, "", "ai_ad" if source_id == "ad" and system is not None else None
 
 
 # ---- сбор -------------------------------------------------------------------------------------------------------
@@ -190,7 +196,7 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
     ids = lead_goals.normalize(list(lead_ids)) or []
     metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
     days = {first + timedelta(days=i): defaultdict(lambda: [0, 0]) for i in range((last - first).days + 1)}
-    sums, totals, unknown = [0] * len(metrics), [], {"unknown_source": 0, "unknown_engine": 0}
+    sums, totals, unknown = [0] * len(metrics), [], {"unknown_source": 0, "unknown_engine": 0, "ai_ad": 0}
     offset, page = 1, 0
     while True:
         page += 1
@@ -232,7 +238,7 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
     if [_int(v) for v in totals] != sums:
         raise SourceError("totals_mismatch")  # строки потерялись (группировка без значения и т. п.): отчет неполный
     return {"days": days, "leads": bool(ids), "unknown_sources": unknown["unknown_source"],
-            "unknown_engines": unknown["unknown_engine"]}
+            "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"]}
 
 
 def plan(db: Session, client_id, subject: str, last: date, fp: int | None) -> date:
@@ -274,7 +280,7 @@ def save(db: Session, client_id, subject: str, first: date, last: date, got: dic
         db.execute(insert(SiteTrafficDay), rows)
     state = {"subject": subject, "status": "ok", "error": None, "attempted_at": started, "fetched_at": stamp,
              "day_from": first, "day_to": last, "unknown_sources": got["unknown_sources"],
-             "unknown_engines": got["unknown_engines"], "domains_version": AI_DOMAINS_VERSION}
+             "unknown_engines": got["unknown_engines"], "ai_ads": got["ai_ads"], "domains_version": AI_DOMAINS_VERSION}
     db.execute(insert(SiteTrafficState).values(client_id=client_id, **state).on_conflict_do_update(
         index_elements=[SiteTrafficState.client_id], set_=state))
 
@@ -306,7 +312,10 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
         db.commit()
         return "ok"
     except ApiError as e:
+        # сбои Яндекса из закрытого списка; наши (bad_metric, bad_dimension, bad_page, bad_period, bad_filter,
+        # bad_counter) это error: сборщик поднимет sources_error
         code = {"unavailable": "yandex_unavailable"}.get(e.code, e.code)
+        code = code if code in sh.ERROR_CODES else "error"
     except SourceError as e:
         log.info("разрезы метрики клиента %s: отчет не принят (%s)", client_id, e)
         code = "bad_response"
@@ -416,6 +425,12 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     # пустые дни). Нули до первого визита не выдаются за измеренные: прежнее окно, начатое раньше, не сравнивается,
     # а нынешнее отдается с датой первого визита (экран подписывает «данные с ...»)
     data_from = db.scalar(select(func.min(SiteTrafficDay.day)).where(*mine, SiteTrafficDay.visits > 0))
+    if data_from is None:
+        # ни одного визита во всех хранимых днях: новый счетчик или счетчик не стоит на сайте. «0, без изменений» не
+        # показываем: это «нет данных», а не измеренный ноль
+        body.update(reason="no_visits_yet", period=None)
+        body["fetched_at"] = sh._iso(state.fetched_at) if state is not None and state.fetched_at else None
+        return body
     leading = data_from is not None and data_from > oldest
     if leading and data_from > first:
         body["data_from"] = data_from.isoformat()

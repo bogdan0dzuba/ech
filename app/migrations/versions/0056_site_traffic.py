@@ -57,6 +57,7 @@ def upgrade() -> None:
         sa.Column('day_to', sa.Date(), nullable=True),
         sa.Column('unknown_sources', sa.Integer(), server_default='0', nullable=False),
         sa.Column('unknown_engines', sa.Integer(), server_default='0', nullable=False),
+        sa.Column('ai_ads', sa.Integer(), server_default='0', nullable=False),
         sa.Column('domains_version', sa.String(length=16), nullable=True),
         sa.CheckConstraint("status IN ('ok', 'error')", name='ck_site_traffic_state_status'),
         sa.CheckConstraint("(status = 'ok') = (error IS NULL)", name='ck_site_traffic_state_error'),

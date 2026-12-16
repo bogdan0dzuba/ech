@@ -1813,8 +1813,9 @@ class SiteTrafficDay(Base):
 class SiteTrafficState(Base):
     """Итог последнего сбора разрезов по источнику визита (Issue #613): одна строка на клиента. Статус ok или error с
     кодом из закрытого списка site_health.ERROR_CODES; при сбое прежние дни в site_traffic_day остаются. Служебные
-    счетчики для живой сверки (echo-ctl numbers): сколько строк отчета пришло с неизвестным источником и сколько
-    переходов из поиска без узнаваемой поисковой системы (число строк отчета, не визитов)."""
+    счетчики для живой сверки (echo-ctl numbers): сколько строк отчета пришло с неизвестным источником, сколько
+    переходов из поиска без ссылающегося домена и сколько рекламных переходов с домена нейросети (число строк отчета,
+    не визитов)."""
 
     __tablename__ = "site_traffic_state"
     __table_args__ = (
@@ -1831,4 +1832,5 @@ class SiteTrafficState(Base):
     day_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     unknown_sources: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     unknown_engines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    ai_ads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # строк «реклама» с домена нейросети
     domains_version: Mapped[str | None] = mapped_column(String(16), nullable=True)  # версия списка доменов ИИ

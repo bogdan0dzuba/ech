@@ -521,3 +521,61 @@ def test_failed_snapshot_write_is_contained(web, db, gw, on, monkeypatch):
     counts = collect(gw, api)
     assert counts["error"] == 1 and snap(db, cid).error == "error"
     assert counts["queries_error"] == 1 and any(k.startswith("sitemap") for k in counts)  # шаги после запросов идут
+
+
+def test_disconnect_scrubs_first_page_decision_reason_and_inputs(web, db, gw, monkeypatch):
+    """Приемка PR 699, С8: причина решения «уже на первой странице Яндекса» тоже вывод из Вебмастера."""
+    cid = _strategy_with_shows(web, db, gw, monkeypatch, position=3.0)
+    before = db.scalar(select(Strategy).where(Strategy.client_id == cid))
+    card = before.result["topics"][0]
+    assert card["decision_reason"] == st.FIRST_PAGE_REASON
+    sha, decision = before.plan_sha, card["decision"]
+    conn_svc.revoke(db, cid)
+    db.expire_all()
+    after = db.scalar(select(Strategy).where(Strategy.client_id == cid))
+    card = after.result["topics"][0]
+    assert card["decision"] == decision and card["decision_reason"] == st.FIRST_PAGE_ERASED
+    assert "Яндекс" not in str(after.result["topics"]) and "Вебмастер" not in str(after.result["topics"])
+    assert {i["name"]: i for i in after.inputs}["yandex_queries"] == {"name": "yandex_queries", "status": "erased",
+                                                                       "at": None}
+    assert after.plan_sha == sha
+    shown = web.get("/api/strategy").json()
+    assert "Вебмастер" not in str(shown["strategy"]["result"]["topics"])
+    assert shown["stale"] == []  # стирание версию устаревшей не делает
+
+
+def test_human_decision_over_first_page_rule_is_scrubbed_too():
+    card = _build_unit(3.0, reviews={"decision": "new", "reason": "статья о другом", "at": "x"})
+    assert st.FIRST_PAGE_REASON in card["decision_reason"]
+    cleaned = wq._scrub({"topics": [card], "yandex_queries": {"status": "ok"}})
+    assert "Яндекс" not in str(cleaned["topics"]) and st.FIRST_PAGE_ERASED in cleaned["topics"][0]["decision_reason"]
+
+
+def test_race_strategy_build_then_revoke_waits_and_scrubs(web, db, gw, monkeypatch):
+    """Без FOR SHARE в by_key отзыв прошел бы мимо незафиксированной версии стратегии, и та осталась бы с данными
+    Вебмастера (приемка PR 699, Ж1; тест приемщика)."""
+    from echo_api import strategy_service as svc
+    cid = _strategy_with_shows(web, db, gw, monkeypatch, position=14.0)
+    user = db.scalar(select(Connection.created_by).where(Connection.client_id == cid))
+    db.commit()
+    engine = create_engine(database_url(), poolclass=NullPool)
+    a, b = Session(engine), Session(engine)
+    try:
+        row = svc.build(a, cid, user)
+        a.flush()
+        assert row.result["topics"][0]["yandex"] is not None
+        th = threading.Thread(target=lambda: conn_svc.revoke(b, cid))
+        th.start()
+        time.sleep(1.0)
+        waited = th.is_alive()
+        a.commit()
+        th.join(10)
+    finally:
+        a.close()
+        b.close()
+        engine.dispose()
+    assert waited, "отзыв не ждал сборки стратегии"
+    db.expire_all()
+    left = [s.version for s in db.scalars(select(Strategy).where(Strategy.client_id == cid))
+            if s.result["topics"][0]["yandex"] is not None]
+    assert left == []

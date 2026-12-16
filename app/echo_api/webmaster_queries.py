@@ -181,8 +181,9 @@ YANDEX_REASONS = ("есть показы в Яндексе", "сайт уже н
 
 
 def _scrub(result: dict) -> dict | None:
-    """Копия результата стратегии без данных Вебмастера: карточка yandex, причины приоритета из запросов, сводка
-    yandex_queries. None: стирать нечего. Решение темы и план месяца не меняются (plan_sha и согласование остаются)."""
+    """Копия результата стратегии без данных Вебмастера: карточка yandex, причины приоритета из запросов, причина
+    решения «уже на первой странице» (заменяется нейтральной), сводка yandex_queries. None: стирать нечего. Решение
+    темы и план месяца не меняются (plan_sha и согласование остаются)."""
     out = copy.deepcopy(result)
     changed = False
     for card in out.get("topics") or []:
@@ -190,6 +191,10 @@ def _scrub(result: dict) -> dict | None:
             continue
         if card.get("yandex") is not None:
             card["yandex"] = None
+            changed = True
+        why = card.get("decision_reason")
+        if isinstance(why, str) and st.FIRST_PAGE_REASON in why:  # и внутри «решение Echo AI: ... (правило: ...)»
+            card["decision_reason"] = why.replace(st.FIRST_PAGE_REASON, st.FIRST_PAGE_ERASED)
             changed = True
         reasons = card.get("reasons")
         if isinstance(reasons, list):
@@ -214,6 +219,10 @@ def erase(db: Session, client_id) -> None:
         cleaned = _scrub(row.result) if isinstance(row.result, dict) else None
         if cleaned is not None:
             row.result = cleaned
+        if isinstance(row.inputs, list) and any(isinstance(i, dict) and i.get("name") == "yandex_queries"
+                                                and i.get("status") not in ("no_data", "erased") for i in row.inputs):
+            row.inputs = [{"name": "yandex_queries", "status": "erased", "at": None}
+                          if isinstance(i, dict) and i.get("name") == "yandex_queries" else i for i in row.inputs]
     db.flush()
 
 

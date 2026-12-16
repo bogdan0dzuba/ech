@@ -4,7 +4,7 @@ import type { AiQuestionRow, AiResults, AiSystemRow } from "../api/types";
 import { useMe } from "../auth/session";
 import { errorText } from "../errors";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { flagText, noteText, pct, safeHref, shortName, systemTitle } from "./aiVisibility";
+import { flagText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle } from "./aiVisibility";
 import { SourceCard } from "./SiteHealth";
 
 /**
@@ -39,7 +39,7 @@ function GoogleGenai() {
           {genai && <SourceCard s={genai} />}
           <article className="card stack" data-source="yandex_alice" style={{ alignContent: "start" }}>
             <h3>Алиса AI в поиске Яндекса</h3>
-            <p className="small muted">Нет данных.</p>
+            <p className="small muted">Нет данных: доступа к этим данным у нас пока нет.</p>
           </article>
         </div>
       )}
@@ -62,21 +62,21 @@ function ProbeResults() {
   if (res.status === "loading") return <LoadingBlock rows={3} />;
   if (res.status === "error") return <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />;
   const data: AiResults = res.data;
-  if (data.panel_version === null) return <p className="small muted">Вопросы еще не составлены.</p>;
+  if (data.panel_version === null) return <p className="small muted">Вопросы еще не составлены. Их готовит команда, от вас ничего не нужно.</p>;
   const general = data.questions.filter((q) => q.kind === "general");
   const branded = data.questions.filter((q) => q.kind === "branded");
   return (
     <>
       {data.systems.length === 0 ? (
         <p className="small muted">
-          Замеров еще не было.{data.next_planned ? ` Первый: ${fmtDate(data.next_planned)}.` : ""}
+          Замеров еще не было. {data.next_planned ? `Первый: ${fmtDate(data.next_planned)}.` : "Дату первого замера покажем здесь, когда назначим."}
         </p>
       ) : (
         <>
-          <p className="small muted">Ответы программного доступа систем: в приложении у человека ответ может быть другим.</p>
+          <p className="small muted">Вопросы задаем нейросетям через их сервис для разработчиков. В приложении у человека ответ может быть другим.</p>
           <div className="health-grid">
             {data.systems.map((s) => (
-              <SystemCard key={`${s.system}-${s.kind}`} s={s} />
+              <SystemCard key={`${s.system}-${s.kind}`} s={s} current={data.panel_version} />
             ))}
           </div>
           {data.next_planned && <p className="small muted">Следующий замер: {fmtDate(data.next_planned)}.</p>}
@@ -88,18 +88,22 @@ function ProbeResults() {
   );
 }
 
-function SystemCard({ s }: { s: AiSystemRow }) {
+function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) {
   const [last, ...rest] = s.history;
   const why = noteText(last);
+  const other = otherQuestions(s.history);
+  const model = modelText(s.model, s.model_version);
+  const region = regionText(s.region_applied);
   const id = `ai-sys-${s.system}-${s.kind}`;
   return (
     <article className="card stack" aria-labelledby={id} data-system={s.system}>
       <h3 id={id}>{systemTitle(s)}</h3>
       <p className="small muted">
         Замер {fmtDate(last.planned_for)}
-        {s.model ? `, модель ${s.model}` : ""}
-        {s.region_applied ? `, регион ${s.region_applied}` : ""}.
+        {model ? `, ${model}` : ""}
+        {region ? `, регион ${region}` : ""}.
       </p>
+      {current !== null && last.panel_version !== current && <p className="small">Замер по прежнему списку вопросов.</p>}
       <dl className="health-items">
         <div className="health-item">
           <dt className="small muted">Упоминают вас</dt>
@@ -129,12 +133,12 @@ function SystemCard({ s }: { s: AiSystemRow }) {
               </tr>
             </thead>
             <tbody>
-              {/* смена списка вопросов отмечается у более нового замера: сравнивать через нее нельзя */}
-              {s.history.slice(1).map((h, i) => (
-                <tr key={h.planned_for}>
+              {/* каждый замер по другой версии вопросов, чем верхний, помечен: сравнивать с ним нельзя */}
+              {rest.map((h, i) => (
+                <tr key={`${h.planned_for}-${h.panel_version}-${i}`}>
                   <td>
                     {fmtDate(h.planned_for)}
-                    {s.history[i].series_break ? <span className="muted"> (другие вопросы)</span> : null}
+                    {other[i + 1] ? <span className="muted"> (другие вопросы)</span> : null}
                   </td>
                   <td className="r">{pct(h.mention_share)}</td>
                   <td className="r">{pct(h.link_share)}</td>
@@ -171,7 +175,7 @@ function Question({ q }: { q: AiQuestionRow }) {
             const f = flagText(a);
             return (
               <Badge key={`${a.system}-${a.kind}`} tone={f.tone} plain={!f.tone}>
-                {shortName(a)}: {f.label}
+                {systemTitle(a)}: {f.label}
               </Badge>
             );
           })}

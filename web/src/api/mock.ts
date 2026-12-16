@@ -1035,14 +1035,14 @@ function aiDemoResults(scenario: MockScenario): AiResults {
     next_planned: "2027-01-01",
     systems: [
       {
-        system: "alice", kind: "search", route: "direct", model: "demo-model", model_version: null, region_applied: "Москва",
+        system: "alice", kind: "search", model: "demo-model", model_version: null, region_applied: "Москва",
         history: [
           { planned_for: "2026-12-16", status: "done", panel_version: 1, conclusion: true, mention_share: 0.43, link_share: 0.14, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 3 }, series_break: false },
           { planned_for: "2026-12-01", status: "done", panel_version: 1, conclusion: true, mention_share: 0.36, link_share: 0.07, note: null, general_total: 15, general_answered: 14, branded: { total: 5, answered: 5, linked: 2 }, series_break: false },
         ],
       },
       {
-        system: "perplexity", kind: "search", route: "direct", model: "demo-model", model_version: null, region_applied: null,
+        system: "perplexity", kind: "search", model: "demo-model", model_version: null, region_applied: null,
         history: [
           { planned_for: "2026-12-16", status: "done", panel_version: 1, conclusion: false, mention_share: null, link_share: null, note: "small_sample", general_total: 15, general_answered: 9, branded: { total: 5, answered: 5, linked: 1 }, series_break: false },
         ],

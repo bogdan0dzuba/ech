@@ -1564,7 +1564,6 @@ export interface AiRunRow {
 export interface AiSystemRow {
   system: string;
   kind: "search" | "model";
-  route: string;
   model: string | null;
   model_version: string | null;
   region_applied: string | null;

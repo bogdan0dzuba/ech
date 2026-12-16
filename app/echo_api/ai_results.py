@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_store as st
 from echo_api.ai_panel import PanelError
-from echo_api.models import AiProbeAnswer, AiProbeRun
+from echo_api.models import AiPanel, AiProbeAnswer, AiProbeRun
 
 CLOSED = ("done", "limit", "failed")
 HISTORY = 12  # замеров одной системы в ответе: два в месяц, полгода
@@ -27,9 +27,13 @@ SUMMARY_KEYS = ("planned_for", "status", "panel_version", "conclusion", "mention
 
 
 def _runs(db: Session, client_id) -> list[AiProbeRun]:
-    return list(db.scalars(select(AiProbeRun).where(
+    """Закрытые live-замеры от старых к новым. После переутверждения панели планировщик создает замеры новой версии
+    на те же даты, что у прежней, поэтому на одной дате выше версия панели, затем время окончания, создания и id:
+    порядок не зависит от физического порядка строк (приемка PR 713, С1)."""
+    return list(db.scalars(select(AiProbeRun).join(AiPanel, AiPanel.id == AiProbeRun.panel_id).where(
         AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED))
-        .order_by(AiProbeRun.system, AiProbeRun.kind, AiProbeRun.planned_for)))
+        .order_by(AiProbeRun.system, AiProbeRun.kind, AiProbeRun.planned_for, AiPanel.version,
+                  AiProbeRun.finished_at.asc().nulls_first(), AiProbeRun.created_at, AiProbeRun.id)))
 
 
 def _latest(db: Session, client_id) -> dict:
@@ -58,9 +62,12 @@ def _linked(a: AiProbeAnswer):
 def results(db: Session, client_id) -> dict:
     """Ответ GET /api/ai-panel/results. Нет утвержденной панели: `panel_version` пусто, систем и вопросов нет."""
     panel = svc.approved(db, client_id)
-    nxt = db.scalar(select(AiProbeRun.planned_for).where(
-        AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status == "planned")
-        .order_by(AiProbeRun.planned_for).limit(1))
+    nxt = None
+    if panel is not None:  # только будущие даты текущей панели: застрявший план прошлой даты не обещаем
+        nxt = db.scalar(select(AiProbeRun.planned_for).where(
+            AiProbeRun.client_id == client_id, AiProbeRun.panel_id == panel.id, AiProbeRun.mode == "live",
+            AiProbeRun.status == "planned", AiProbeRun.planned_for >= st.moscow_day())
+            .order_by(AiProbeRun.planned_for).limit(1))
     out = {"panel_version": panel.version if panel else None,
            "next_planned": nxt.isoformat() if nxt else None, "systems": [], "questions": []}
     groups: dict = {}
@@ -74,7 +81,8 @@ def results(db: Session, client_id) -> dict:
             prev = row["panel_version"]
             history.append({k: row.get(k) for k in SUMMARY_KEYS})
         last = runs[-1]
-        out["systems"].append({"system": system, "kind": kind, "route": last.route, "model": last.model,
+        # маршрут (напрямую или шлюз) это наша настройка доступа: клиенту не отдается
+        out["systems"].append({"system": system, "kind": kind, "model": last.model,
                                "model_version": last.model_version, "region_applied": last.region_applied,
                                "history": history[::-1]})  # новые сверху
     if panel is None:

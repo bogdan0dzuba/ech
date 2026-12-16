@@ -1180,7 +1180,6 @@ export function normalizeAiResults(raw: unknown): AiResults {
       .map((s) => ({
         system: str(s.system),
         kind: aiKind(s.kind),
-        route: str(s.route),
         model: strOrNull(s.model),
         model_version: strOrNull(s.model_version),
         region_applied: strOrNull(s.region_applied),

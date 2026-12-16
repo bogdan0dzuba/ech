@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
+from sqlalchemy import text
 from test_ai_panel_api import admin_url, setup
 from test_strategy_api import sign_boss
 
@@ -11,7 +12,7 @@ from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_store as st
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AiProbeAnswer, now
+from echo_api.models import AiProbeAnswer, AiProbeRun, now
 
 H = {"Origin": ORIGIN}
 DAY = date(2026, 12, 1)
@@ -59,14 +60,14 @@ def test_without_panel_the_screen_gets_an_honest_empty_answer(web, db):
 def test_fake_runs_never_reach_the_client_and_the_next_planned_date_is_shown(web, db, gw, monkeypatch):
     cid, _ = approve(web, db, gw, monkeypatch)
     measured(db, cid, mode="fake", mentioned=15, linked=15)
-    st.create_run(db, cid, system="alice", kind="search", route="direct", planned_for=DAY + timedelta(days=15),
-                  mode="live")
-    st.create_run(db, cid, system="perplexity", kind="search", route="direct", planned_for=DAY + timedelta(days=20),
-                  mode="live")
+    today = st.moscow_day()
+    for system, days in (("alice", 15), ("perplexity", 20), ("gemini", -3)):  # gemini: застрявший план прошлой даты
+        st.create_run(db, cid, system=system, kind="search", route="direct", planned_for=today + timedelta(days=days),
+                      mode="live")
     db.commit()
     body = web.get("/api/ai-panel/results").json()
     assert body["panel_version"] == 1 and body["systems"] == []  # поддельный и плановые замеры не показываются
-    assert body["next_planned"] == "2026-12-16"
+    assert body["next_planned"] == (today + timedelta(days=15)).isoformat()  # прошедшая дата не обещается
     assert len(body["questions"]) == 20 and all(q["answers"] == [] for q in body["questions"])
     one = web.get("/api/ai-panel/results/g01").json()
     assert one["answers"] == [] and one["text"]
@@ -79,6 +80,7 @@ def test_live_run_shows_shares_flags_texts_and_sources_without_money_or_settings
     body = r.json()
     (sysrow,) = body["systems"]
     assert (sysrow["system"], sysrow["kind"], sysrow["model"]) == ("alice", "search", "m-1")
+    assert "route" not in sysrow and "direct" not in r.text  # маршрут доступа это наша настройка
     last = sysrow["history"][0]
     assert last["conclusion"] is True and last["mention_share"] == 0.43 and last["link_share"] == 0.21  # из 14 полных
     assert last["planned_for"] == "2026-12-01" and last["branded"] == {"total": 5, "answered": 2, "linked": 2}
@@ -155,3 +157,35 @@ def test_other_client_anonymous_and_support_mode_do_not_see_results(web, db, gw,
     assert r.status_code == 200, r.text
     assert b.get("/api/ai-panel/results").status_code == 403
     assert b.get("/api/ai-panel/results/g01").status_code == 403
+
+
+def test_same_date_runs_of_two_panel_versions_pick_the_current_one_whatever_the_row_order(web, db, gw, monkeypatch):
+    """Приемка PR 713, С1: после переутверждения панели планировщик создает замеры новой версии на те же даты.
+    Последним считается замер новой версии, даже если он создан и закрыт раньше и строки лежат в другом порядке."""
+    cid, b = approve(web, db, gw, monkeypatch)
+    old = measured(db, cid, planned=DAY, ok=15, mentioned=3)
+    b.post(admin_url(cid) + "/draft", headers=H)
+    assert b.post(admin_url(cid) + "/draft/approve", headers=H).status_code == 200
+    new = measured(db, cid, planned=DAY, ok=15, mentioned=9)
+    # новый замер «раньше» по времени, старый переписан (строка переезжает в конец таблицы)
+    db.execute(text("UPDATE ai_probe_run SET created_at = created_at - interval '1 day', "
+                    "finished_at = finished_at - interval '1 day' WHERE id = :id"), {"id": new.id})
+    db.execute(text("UPDATE ai_probe_run SET model = 'm-2', planned_for = planned_for WHERE id = :id"), {"id": old.id})
+    db.commit()
+    body = web.get("/api/ai-panel/results").json()
+    hist = body["systems"][0]["history"]
+    assert [(h["panel_version"], h["mention_share"]) for h in hist] == [(2, 0.6), (1, 0.2)]
+    assert hist[0]["series_break"] is True
+    assert sum(1 for q in body["questions"] if q["answers"]) == 15
+    (ans,) = web.get("/api/ai-panel/results/" + keys(db, cid)[0]).json()["answers"]
+    assert db.get(AiProbeRun, new.id).planned_for.isoformat() == ans["planned_for"] and ans["mentioned"] is True
+
+
+def test_next_planned_ignores_plans_of_a_replaced_panel(web, db, gw, monkeypatch):
+    cid, b = approve(web, db, gw, monkeypatch)
+    st.create_run(db, cid, system="alice", kind="search", route="direct",
+                  planned_for=st.moscow_day() + timedelta(days=5), mode="live")
+    db.commit()
+    b.post(admin_url(cid) + "/draft", headers=H)
+    assert b.post(admin_url(cid) + "/draft/approve", headers=H).status_code == 200
+    assert web.get("/api/ai-panel/results").json()["next_planned"] is None

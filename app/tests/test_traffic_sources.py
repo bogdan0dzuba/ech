@@ -6,14 +6,17 @@ from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from test_metrika_collect import World, make_client
 
 from echo_api import lead_goals, metrika_collect, numbers_summary
 from echo_api import site_health as sh
 from echo_api import traffic_sources as ts
+from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
+from echo_api.main import app
 from echo_api.models import Connection, Site, SiteTrafficDay, SiteTrafficState, now
 from echo_api.yandex_api import ApiError, YandexApi
 
@@ -456,6 +459,101 @@ def test_route_over_http_for_member_and_window_validation(web, db, gw, world):
     assert web.get("/api/site/traffic-sources?days=30").status_code == 422
     assert web.get("/api/site/traffic-sources?days=x").status_code == 422
     assert "SECRET" not in r.text and "chatgpt.com" not in r.text  # ни токена, ни адресов страниц
+
+
+def _support_setup(web, db, gw, world, monkeypatch):
+    """Суперадмин ivan со своим клиентом (счетчик 555, свои числа) и чужой клиент petr (счетчик 222, другие числа)."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    own = db.scalar(select(Connection.client_id))
+    db.add(Site(client_id=own, url="https://own.example.ru", engine="wordpress", metrika_counter_id=555,
+                lead_goal_ids=[1], lead_goals_counter=555))
+    db.commit()
+    world.add(555, "SECRET-ACCESS-TOKEN-123", goals=[1],
+              table=every_day(ts.BACKFILL_DAYS, lambda d: [("direct", None, 7, {})]))
+    assert collect(gw, world, own) == "ok"
+    other = make_client(db, 2, token="TOKEN-B", counter=222, picked=[1])
+    world.add(222, "TOKEN-B", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, other) == "ok"
+    return own, other
+
+
+def test_support_mode_reads_traffic_sources_of_the_client_only(web, db, gw, world, monkeypatch):
+    """Issue #746, решение 149 п. 7: поддержка читает источники визита клиента (числа Метрики), чужой кабинет и
+    собственный клиент админа не смешиваются, Яндекс не вызывается, запись закрыта, запрос идет в журнал."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    mine = web.get("/api/site/traffic-sources").json()  # до режима админ видит свой кабинет
+    assert line(mine, "direct")["visits"] == 7 * 28 and line(mine, "search_yandex")["visits"] == 0
+    calls = len(world.calls)
+    r = web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"}, headers=H)
+    assert r.status_code == 200, r.text
+    r = web.get("/api/site/traffic-sources")
+    assert r.status_code == 200, r.text
+    seen = r.json()
+    assert seen["status"] == "ok" and seen["days"] == 28
+    assert line(seen, "direct")["visits"] == 4 * 28 and line(seen, "search_yandex")["visits"] == 5 * 28  # чужие числа
+    assert line(seen, "direct")["visits"] != line(mine, "direct")["visits"]
+    assert web.get("/api/site/traffic-sources?days=90").json()["days"] == 90
+    assert web.get("/api/site/traffic-sources?days=30").status_code == 422  # проверка окна работает и в поддержке
+    assert len(world.calls) == calls  # только чтение базы: Метрика не вызывалась
+    assert "TOKEN-B" not in r.text and "SECRET-ACCESS-TOKEN" not in r.text and "chatgpt.com" not in r.text
+    # записи нет: у маршрута только GET, изменяющий метод не выполняется (405 от роутера, 403 от режима поддержки)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        r = web.request(method, "/api/site/traffic-sources", json={}, headers=H)
+        assert r.status_code in (403, 405), method
+    rows = db.execute(text("SELECT detail FROM platform_audit_log WHERE action = 'support.request' "
+                           "AND detail->>'route' = '/api/site/traffic-sources'")).scalars().all()
+    assert len(rows) == 3 and all(d["method"] == "GET" for d in rows)  # три успешных чтения, отказы не пишутся
+    assert "TOKEN" not in str(rows) and "visits" not in str(rows)  # журнал без содержимого ответа
+    assert web.post("/api/support/end", headers=H).json() == {"ended": True}
+    back = web.get("/api/site/traffic-sources").json()  # после выхода снова свой кабинет
+    assert line(back, "direct")["visits"] == 7 * 28 and line(back, "search_yandex")["visits"] == 0
+
+
+def test_support_mode_traffic_sources_do_not_carry_google_numbers(web, db, gw, world, monkeypatch):
+    """Решение 110: числа Search Console и GA4 поддержке закрыты. Ответ источников визита их не читает: группа
+    `search_google` это визиты из поиска Google по Метрике (решение 149 п. 7), а не данные Google по OAuth."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    site = db.scalar(select(Site).where(Site.client_id == other))
+    site.gsc_site_url, site.ga4_property_id = "sc-domain:petr.example", "777"
+    db.add(Connection(client_id=other, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly "
+                             "https://www.googleapis.com/auth/analytics.readonly"))
+    got = now()
+    for key, data in (("google_search", {"impressions": 918273, "clicks": 40617, "ctr": 4.44, "avg_position": 7.5}),
+                      ("google_traffic", {"sessions": 556677, "users": 445566})):
+        assert sh.record(db, other, key, sh.subject_of(key, site), data, period_from=got - timedelta(days=31),
+                         period_to=got - timedelta(days=1))
+    db.commit()
+    assert web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"},
+                    headers=H).status_code == 200
+    body = web.get("/api/site/traffic-sources").json()
+    blob = str(body)
+    for sentinel in ("918273", "40617", "556677", "445566", "google_search", "google_traffic", "777", "sc-domain"):
+        assert sentinel not in blob, sentinel
+    assert line(body, "search_google")["visits"] == 3 * 28  # визиты из поиска Google по Метрике: числа Метрики
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}  # решение 110 держится рядом
+    assert health["google_search"]["items"] == [] and health["google_search"]["reason"] == "support_hidden"
+    assert "918273" not in str(health)
+
+
+def test_support_mode_traffic_sources_without_closed_or_foreign_access(web, db, gw, world, monkeypatch):
+    """Маршрут открыт только через сессию поддержки админа: обычный участник не получает доступа к другому клиенту,
+    истекшая сессия возвращает админа в собственный кабинет."""
+    own, other = _support_setup(web, db, gw, world, monkeypatch)
+    gw.info = y.YandexUser("4004", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-3")
+    olga_body = olga.get("/api/site/traffic-sources").json()
+    assert olga_body["status"] == "no_data" and olga_body["rows"] == []  # у Ольги свой пустой кабинет
+    assert olga.post("/api/support/start", json={"client_id": str(other), "reason": "x"}, headers=H).status_code == 403
+    assert olga.get("/api/site/traffic-sources").json() == olga_body  # попытка не открыла чужие числа
+    web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"}, headers=H)
+    assert web.get("/api/site/traffic-sources").status_code == 200
+    db.execute(text("UPDATE support_session SET expires_at = now() - interval '1 minute'"))
+    db.commit()
+    back = web.get("/api/site/traffic-sources").json()  # сессия истекла: снова только свой кабинет
+    assert line(back, "direct")["visits"] == 7 * 28
 
 
 def test_route_needs_sign_in(web):

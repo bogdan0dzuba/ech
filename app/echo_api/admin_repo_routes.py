@@ -1,19 +1,21 @@
 """Формат статьи канала «репозиторий сайта» в админке (решение 131, docs/SITE-REPO.md, разделы 3 и 9). Раздел «clients».
 
 Формат (каталог, имя файла, адрес статьи, поля frontmatter) подтверждает админ Echo AI: на этапе 2 только Astro `.md`.
-Без подтвержденного формата публикатор адаптер не создает (строки ждут). Токен и маска в ответах админки не
-показываются: только состояние, репозиторий и формат. Журнал платформы: repo.format (id клиента), журнал клиента:
-repo.format (каталог и имя файла). Ответы не кэшируются.
+Без подтвержденного формата публикатор адаптер не создает (строки ждут). Предложение формата (этап 4а, Issue #754)
+читает репозиторий ключом клиента и ничего не сохраняет: сохраняет админ тем же `PUT`.
+Токен и маска в ответах админки не показываются: только состояние, репозиторий и формат.
+Журнал платформы: repo.format и repo.format_suggest (id клиента), журнал клиента: repo.format (каталог и имя файла).
+Ответы не кэшируются.
 """
 import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, repo_access
+from echo_api import access, repo_access, repo_suggest
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.models import Client
@@ -27,6 +29,7 @@ NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 class FormatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: dict
+    repo: str | None = Field(default=None, max_length=140)  # репозиторий, по которому составлен формат (этап 4а)
 
 
 def reply(body, status: int = 200) -> JSONResponse:
@@ -65,7 +68,7 @@ def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(re
         return reply({"error": "not_found"}, 404)
     access.audit(db, admin.user, "repo.format", object_id=cid)  # фиксируется одной транзакцией с форматом
     try:
-        repo_access.set_format(db, cid, body.format, admin.user.id)
+        repo_access.set_format(db, cid, body.format, admin.user.id, expected_repo=body.repo)
     except FormatError as exc:
         db.rollback()
         return reply({"error": "format", "code": exc.code}, 422)
@@ -73,3 +76,25 @@ def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(re
         db.rollback()
         return reply({"error": exc.code}, exc.status)
     return reply(_view(db, cid))
+
+
+@router.post("/{client_id}/repo-access/format/suggest")
+def repo_access_format_suggest(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db),
+                               detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
+    """Предложение формата по репозиторию клиента (только чтение). Ответ: format (или null), warnings (коды),
+    evidence (пути, число статей, имена работ сборки), repo. Токен и текст файлов в ответ не попадают."""
+    cid = _client(db, client_id)
+    if cid is None:
+        return reply({"error": "not_found"}, 404)
+    try:
+        body = repo_suggest.suggest_format(db, detector, cid)
+    except repo_access.ConnectError as exc:
+        db.rollback()
+        if exc.code not in ("rate_limited", "busy"):  # отказ до чтения репозитория не журналируем
+            access.audit(db, admin.user, "repo.format_suggest", object_id=cid, ok=False, error=exc.code)
+            db.commit()
+        return reply({"error": exc.code}, exc.status)
+    access.audit(db, admin.user, "repo.format_suggest", object_id=cid, ok=body["format"] is not None,
+                 warnings=body["warnings"][:20])
+    db.commit()
+    return reply(body)

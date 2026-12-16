@@ -137,6 +137,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # формат статьи канала «репозиторий сайта» (решение 131): раздел «clients»
               ("/api/admin/clients/{client_id}/repo-access", "GET"),
               ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
+              ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),
               ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
               ("/api/admin/clients/{client_id}/baseline/seal", "POST"),

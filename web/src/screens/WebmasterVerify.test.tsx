@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeWebmaster } from "../api/client";
 import { ApiRequestError, type Api, type WebmasterStatus } from "../api/types";
-import { WebmasterVerify } from "./WebmasterVerify";
+import { checkOutcome, WebmasterVerify } from "./WebmasterVerify";
 
 const base: WebmasterStatus = { site: "https://a.ru", host_id: null, host_url: null, host_mismatch: false, state: null, method: null, fail_reason: null, fail_text: null, checked_at: null, instructions: null };
 const added: WebmasterStatus = {
@@ -102,6 +102,31 @@ describe("Подтверждение прав в Вебмастере", () => {
     fireEvent.click(screen.getByRole("button", { name: "Проверить права" }));
     expect(await screen.findByText(/Вебмастер уже запрашивали/)).toBeTruthy();
     expect(seen).toHaveLength(2);
+  });
+});
+
+describe("итог «Проверить права»: таблица исходов (checkOutcome)", () => {
+  const cases: [string, Parameters<typeof checkOutcome>[0], "ok" | "warn" | null, RegExp | null][] = [
+    ["подтвержден, чтение ok", { state: "verified", read: "ok" }, "ok", /Яндекс отдает его данные/],
+    ["подтвержден, чтение отказано", { state: "verified", read: "refused" }, "warn", /по-прежнему не дает читать его данные/],
+    ["подтвержден, чтение неизвестно", { state: "verified", read: "unknown" }, "ok", /ближайший ежедневный сбор/],
+    ["подтвержден, без поля read", { state: "verified" }, "ok", /ближайший ежедневный сбор/],
+    ["подтвержден, read null", { state: "verified", read: null }, "ok", /ближайший ежедневный сбор/],
+    ["Яндекс еще проверяет", { state: "checking" }, "warn", /еще проверяет/],
+    ["не начато", { state: "not_started" }, "warn", /не подтвердил права/],
+    ["не удалось", { state: "failed" }, "warn", /не подтвердил права/],
+    ["ошибка Яндекса", { state: "yandex_error" }, "warn", /ответил ошибкой/],
+    ["нет состояния", { state: null }, "warn", /Нет данных/],
+    ["403 кнопки", { error: new ApiRequestError("webmaster_forbidden", 403) }, "warn", /нет разрешения на проверку сайта/],
+    ["иная ошибка", { error: new ApiRequestError("network", 0) }, null, null],
+    ["не ошибка API", { error: new Error("x") }, null, null],
+  ];
+  it.each(cases)("%s", (_name, input, tone, text) => {
+    const out = checkOutcome(input);
+    if (tone === null) return expect(out).toBeNull();
+    expect(out?.tone).toBe(tone);
+    expect(out?.text).toMatch(text as RegExp);
+    expect(out?.text).toMatch(/^Проверили только что: /);
   });
 });
 

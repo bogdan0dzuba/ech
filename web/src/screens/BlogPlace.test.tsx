@@ -55,7 +55,7 @@ describe("«Где выходят статьи» в настройках", () =>
     show(me({}, { blog_place: "path", blog_url: "https://lida-ai.ru/blog/" }), {
       getBlog: vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.lida-ai.ru", suggested_host: null, site_url: "https://lida-ai.ru", description: "", metrika_id: null, indexable: true, issues: [], records: null, ownership: { verified: true }, dns: { status: null, problems: [] } }),
     });
-    expect(await screen.findByText(/а блог на поддомене еще включен/)).toBeTruthy();
+    expect(await screen.findByText(/а блог на поддомене еще работает/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
   });
   it("поддомен: карточка блога на поддомене", async () => {

@@ -318,10 +318,13 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
         <h2 id="blog-h">Блог на вашем поддомене</h2>
         {view && <Badge tone={STATE[view.state].tone}>{STATE[view.state].label}</Badge>}
       </div>
-      {onlyIfEnabled && (
+      {onlyIfEnabled && view?.state === "ready" && (
         <Banner kind="warn">
-          Вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще включен. Пока он включен, статьи ждут, чтобы одна статья не вышла на двух адресах. Выключите блог в «Настройках блога» ниже или поменяйте ответ.
+          Вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще работает. Пока он работает, статьи ждут, чтобы одна статья не вышла на двух адресах. Выключите блог в «Настройках блога» ниже или поменяйте ответ.
         </Banner>
+      )}
+      {onlyIfEnabled && view && view.state !== "ready" && (
+        <p className="small muted">Блог на поддомене начат, но не подключен: статьям он не мешает, они выходят в разделе сайта. Если блог не нужен, выключите его в «Настройках блога» ниже.</p>
       )}
       {error && <Banner kind="crit">{error}</Banner>}
       {!view && !error && <p className="small muted">Загружаем…</p>}

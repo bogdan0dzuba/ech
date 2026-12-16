@@ -1584,7 +1584,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         google_available: state.googleMode !== "off",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
-        site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
+        site: now.id === "c1" ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен

@@ -63,7 +63,7 @@ export default function Home() {
   const skipped = useSkipped(me.client.id);
   // Доступ WordPress и блог на поддомене загружаются так же, как на «Подключениях» (Issue #568): одни ответы, одни статусы на обоих экранах.
   // Раньше «Обзор» брал только /api/me и не знал, выдан ли доступ WordPress, поэтому писал «нет данных» там, где «Подключения» видели «не выдан».
-  const kind = publishKind(me.site?.engine, me.site?.blog_place);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");

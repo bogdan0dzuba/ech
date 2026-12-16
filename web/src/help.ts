@@ -538,12 +538,12 @@ export function helpUrl(pathname: string, search = ""): string {
 }
 
 /** Тема страницы помощи: явный ?topic=, иначе по ?from=, иначе «С чего начать». */
-export function resolveTopic(params: URLSearchParams, engine?: Engine | null, place?: BlogPlace | null): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
+export function resolveTopic(params: URLSearchParams, engine?: Engine | null, place?: BlogPlace | null, repoKept = false): { topic: HelpTopic; from: { pathname: string; search: string } | null } {
   const from = safeFrom(params.get("from"));
   const explicit = topicById(params.get("topic"));
   let topic = explicit ?? topicById(from ? topicForLocation(from.pathname, from.search) : "start") ?? TOPICS[0];
   // Сайт не на WordPress: доступа в сайт нет, шаг «Доступ» там называется «Как будут выходить статьи», и помощь говорит про блог (Issue #567).
-  if (topic.id === "access" && publishKind(engine, place) === "repo") topic = topicById("repo") ?? topic;
+  if (topic.id === "access" && publishKind(engine, place, repoKept) === "repo") topic = topicById("repo") ?? topic;
   else if (topic.id === "access" && engine && engine !== "wordpress") topic = topicById("blog") ?? topic;
   return { topic, from };
 }

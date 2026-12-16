@@ -60,6 +60,7 @@ def test_blog_path_url_accepts(raw, want):
     ("/blog%2f..%2fadmin", "bad_blog_url"),
     ("/blog/%00", "bad_blog_url"),
     ("/blog/%5c", "bad_blog_url"),
+    ("/blog/%252e%252e/admin", "bad_blog_url"),  # двойное кодирование
     ("", "bad_blog_url"),
     ("https://lida-ai.ru", "bad_blog_url"),  # корень сайта это не раздел
     ("https://lida-ai.ru/", "bad_blog_url"),
@@ -170,3 +171,12 @@ def test_path_refused_while_subdomain_blog_works(web, db, enabled, verified, cod
         assert r.json()["error"] == "blog_active"
         assert site_of(db, cid).blog_place is None  # ответ не сохранен
     assert web.put(URL, json={"place": "subdomain"}, headers=H).status_code == 200  # поддомен выбрать можно всегда
+
+
+def test_long_site_and_path_is_refused_not_500(web, db):
+    """Адрес сайта до 263 знаков и путь до 200 вместе длиннее столбца blog_url (300): 422, а не 500."""
+    host = "a" * 60 + "." + "b" * 60 + ".ru"
+    owner_with_site(web, db, url="https://" + host)
+    r = web.put(URL, json={"place": "path", "url": "/" + "c" * 190}, headers=H)
+    assert r.status_code == 422 and r.json()["error"] == "bad_blog_url"
+    assert len(blog_path_url("https://" + host, "/" + "c" * 160)) <= 300

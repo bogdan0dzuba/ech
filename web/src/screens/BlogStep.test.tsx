@@ -317,8 +317,26 @@ describe("вопрос «Где будут выходить статьи?» (р�
     await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example", ownership: { verified: true, verified_at: null, method: "cname" } })),
     });
-    expect(await screen.findByText(/а блог на поддомене еще включен/)).toBeTruthy();
+    expect(await screen.findByText(/а блог на поддомене еще работает/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
+  });
+
+  it("раздел сайта, блог начат, но не подтвержден: карточка для выключения без «статьи ждут»", async () => {
+    await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example" })),
+    });
+    expect(await screen.findByText(/Блог на поддомене начат, но не подключен: статьям он не мешает/)).toBeTruthy();
+    expect(screen.queryByText(/статьи ждут/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
+  });
+
+  it("движок сменили с репозитория на Тильду, доступ к репозиторию сохранен: шаг ведет по репозиторию, не «ставите вы»", async () => {
+    await show({ ...meWith("tilda", "path", "https://ventprom.example/blog/"), site: { ...meWith("tilda", "path", "https://ventprom.example/blog/").site!, repo_kept: true } }, "/connect?step=access", {
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "active", reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: CONSENT_VERSION }),
+    });
+    expect(await screen.findByText(/статья приходит в ваш репозиторий запросом на слияние/)).toBeTruthy();
+    expect(screen.queryByText(/на сайт ее ставите вы/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Да, сайт из репозитория GitHub" })).toBeNull();
   });
 
   it("раздел сайта, блог выключен или не заводился: карточки блога нет", async () => {

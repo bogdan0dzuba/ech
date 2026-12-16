@@ -76,11 +76,14 @@ export function placeSummary(site: Site | null): string | null {
  */
 export type PlaceFlow = "ask" | "repo" | "manual" | "blog";
 
-export function placeFlow(engine: Engine | null | undefined, place: BlogPlace | null | undefined): PlaceFlow {
-  if (place === "path") return engine === "static" ? "repo" : "manual";
+export function placeFlow(engine: Engine | null | undefined, place: BlogPlace | null | undefined, repoKept = false): PlaceFlow {
+  // доступ к репозиторию сохранен: публикатор шлет PR при любом движке (решение 131), поэтому шаг ведет по нему, а не
+  // по движку; иначе клиент ставил бы руками статью, которая уже пришла запросом на слияние (решение 768)
+  const repo = engine === "static" || repoKept;
+  if (place === "path") return repo ? "repo" : "manual";
   if (place === "subdomain" || place === "none") return "blog";
   // сайт из репозитория без ответа: путь статей через репозиторий (решение 131), раздел подскажет задание для ИИ
-  return engine === "static" ? "repo" : "ask";
+  return repo ? "repo" : "ask";
 }
 
 /**
@@ -109,8 +112,9 @@ export function sectionAiTask(blogUrl: string, engineLabel: string | null): stri
 /**
  * Чем у этого сайта выходят статьи: доступом WordPress, запросами на слияние в репозиторий сайта (static, решение 131) или
  * без доступа в сайт (blog: ответ клиента «где выходят статьи», решение 768, затем блог на поддомене или раздел, где публикует
- * сам клиент). Сайт из репозитория, где клиент выбрал поддомен или «блога нет», идет как blog.
+ * сам клиент). Сайт из репозитория, где клиент выбрал поддомен или «блога нет», идет как blog. repoKept (site.repo_kept):
+ * доступ к репозиторию сохранен при другом движке (движок сменили, проба не узнала генератор): идет как repo, как у публикатора.
  */
 export type PublishKind = "wordpress" | "repo" | "blog";
-export const publishKind = (engine: string | null | undefined, place?: BlogPlace | null): PublishKind =>
-  engine === "wordpress" ? "wordpress" : engine === "static" && place !== "subdomain" && place !== "none" ? "repo" : "blog";
+export const publishKind = (engine: string | null | undefined, place?: BlogPlace | null, repoKept = false): PublishKind =>
+  engine === "wordpress" ? "wordpress" : (engine === "static" || repoKept) && place !== "subdomain" && place !== "none" ? "repo" : "blog";

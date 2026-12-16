@@ -57,6 +57,12 @@ describe("что показывать по ответу", () => {
     expect(placeFlow("static", "none")).toBe("blog");
     expect(publishKind("static", "subdomain")).toBe("blog");
     expect(publishKind("static", "none")).toBe("blog"); // «блога нет» у сайта из репозитория: блог, не PR
+    // доступ к репозиторию сохранен при другом движке: как у публикатора, репозиторий (решение 768, Б5)
+    expect(publishKind("tilda", "path", true)).toBe("repo");
+    expect(publishKind("unknown", null, true)).toBe("repo");
+    expect(publishKind("tilda", "subdomain", true)).toBe("blog");
+    expect(placeFlow("tilda", "path", true)).toBe("repo");
+    expect(placeFlow("tilda", "path", false)).toBe("manual");
     expect(publishKind("static", "path")).toBe("repo");
     expect(publishKind("static", null)).toBe("repo");
     expect(publishKind("wordpress", "subdomain")).toBe("wordpress");

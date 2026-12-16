@@ -147,8 +147,13 @@ describe("состояния сервисов на экране «Подключ
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
-    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще включен/);
+    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще работает/);
     expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("connected");
+    // начатый, но не подтвержденный или сломанный блог публикатор не использует: статьи не ждут, «ставите вы»
+    for (const st of ["unverified", "blocked"] as const) {
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("connected");
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/статьи ставите вы/);
+    }
     expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: статьи ставите вы/);
   });
 

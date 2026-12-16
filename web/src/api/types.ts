@@ -53,6 +53,8 @@ export interface Site {
    */
   blog_place?: BlogPlace | null;
   blog_url?: string | null;
+  /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
+  repo_kept?: boolean;
 }
 
 export type BlogPlace = "path" | "subdomain" | "none";

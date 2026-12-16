@@ -206,7 +206,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
-    site && publishKind(site.engine, site.blog_place) === "repo"
+    site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"
       ? { id: "access", title: "Доступ к репозиторию сайта", ...repoStep(opts.repo, opts.skipped) }
       : site && site.engine !== "wordpress"
       ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Где выходят статьи", ...blogStep(me, opts.blog, opts.skipped) }

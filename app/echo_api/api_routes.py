@@ -156,6 +156,9 @@ def _site_view(site, db=None):
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
+        # доступ к репозиторию сайта сохранен (любое состояние, кроме отключенного): публикатор выбирает его раньше
+        # блога и ручной публикации и при смене движка, поэтому кабинет ведет по нему, а не по движку (решение 768)
+        **({"repo_kept": repo_access.state(db, site.client_id) != "none"} if db is not None else {}),
     }
 
 
@@ -500,9 +503,12 @@ def blog_path_url(site_url: str, raw: str) -> str:
     path = "".join(quote(c, safe="") if ord(c) > 127 else c for c in path)
     plain = unquote(path)  # «%2e%2e», «%2f» и «%00» проверяем в раскрытом виде
     if (not _BLOG_PATH.match(path) or any(seg in (".", "..") for seg in plain.split("/"))
-            or any(ord(c) < 32 or c in "\\\x7f" for c in plain) or len(path) > 200):
+            or any(ord(c) < 32 or c in "\\\x7f" for c in plain) or "%" in plain or len(path) > 200):
+        raise ValueError("bad_blog_url")  # «%» после раскрытия: двойное кодирование (%252e), его не принимаем
+    full = site_url.rstrip("/") + path.rstrip("/") + "/"
+    if len(full) > 300:  # столбец site.blog_url: длинный адрес сайта и длинный путь вместе дали бы 500
         raise ValueError("bad_blog_url")
-    return site_url.rstrip("/") + path.rstrip("/") + "/"
+    return full
 
 
 @router.put("/site/blog-place")

@@ -126,3 +126,29 @@ def test_verified_blog_kept_after_answer_is_conflict_not_silent(db):
     assert site_target(db, cid)["reason"] == "place_conflict"
     assert LiveSource(SECRET).get(db, cid, "site") is None
 
+
+
+def test_engine_changed_from_static_keeps_repo_channel_and_me_says_so(db, web):
+    """Б5: движок сменили с репозитория на Тильду, доступ сохранен: публикатор шлет PR, кабинет ведет по репозиторию
+    (site.repo_kept), а не пишет «ставите вы». Ответ «в разделе сайта» с репозиторием не спорит."""
+    cid, gh = setup_client(db)
+    db.execute(text("UPDATE site SET engine = 'tilda' WHERE client_id = :c"), {"c": cid})
+    answer(db, cid, "path", "https://acme.example/blog/")
+    got, adapter = both(db, cid, gh)
+    assert got == {"ready": True, "kind": "repo", "reason": None} and adapter.platform == "repo"
+    from echo_api.api_routes import _site_view
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert _site_view(site, db)["repo_kept"] is True
+    db.execute(text("UPDATE repo_access SET status = 'revoked', reason = NULL, token_enc = NULL, token_last4 = NULL, "
+                    "repo = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    assert _site_view(site, db)["repo_kept"] is False
+    assert site_target(db, cid) == {"ready": False, "kind": "blog", "reason": "manual_section"}
+
+
+def test_unverified_blog_with_section_answer_is_manual_not_waiting(db):
+    """Б4: начатый, но не подтвержденный блог статьям не мешает: раздел сайта, ставит клиент, никто не ждет."""
+    cid = blog_client(db, slug="u", site="https://u.ru", host="blog.u.ru", engine="tilda", verified=False)
+    answer(db, cid, "path", "https://u.ru/blog/")
+    got, adapter = both(db, cid)
+    assert got == {"ready": False, "kind": "blog", "reason": "manual_section"} and adapter is None

@@ -212,8 +212,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   }
 
   // У WordPress шаг «Доступ» это пароль приложения, у сайта из репозитория токен GitHub (запросы на слияние). У остальных доступа в сайт нет вовсе: статьи выходят в блоге на поддомене (одна строка ниже).
-  if (!site || publishKind(site.engine, site.blog_place) !== "blog") {
-    const repo = site && publishKind(site.engine, site.blog_place) === "repo";
+  if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) !== "blog") {
+    const repo = site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo";
     out.push({
       id: "access",
       title: repo ? "Доступ к репозиторию сайта" : "Доступ к сайту для публикации",
@@ -229,7 +229,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 
   // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение 768),
   // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
-  if (!site || publishKind(site.engine, site.blog_place) === "blog") {
+  if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) === "blog") {
     const place = site?.blog_place ?? null;
     out.push({
       id: "blog",
@@ -311,7 +311,7 @@ function googleState(me: Me): { state: ConnState; note: string } {
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
-  if (publishKind(site.engine, site.blog_place) === "repo") {
+  if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     if (!repo || repo.status === "loading") return { state: "loading", note: "Проверяем состояние доступа" };
     if (repo.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
     return repoStateNote(repo.data);
@@ -337,8 +337,9 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
     // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)
-    if (blog?.status === "ready" && ["ready", "unverified", "blocked"].includes(blog.data.state)) {
-      return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще включен: статьи ждут. Выключите блог или поменяйте ответ" };
+    // только работающий блог (подтвержден, ошибок нет: условие blog_channel_for, state ready) спорит с ответом
+    if (blog?.status === "ready" && blog.data.state === "ready") {
+      return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще работает: статьи ждут. Выключите блог или поменяйте ответ" };
     }
     return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы и указываете адрес страницы` };
   }
@@ -424,7 +425,7 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
 export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<ServiceId>): string {
   const site = me.site;
   if (!site) return "Статьи: сначала нужен адрес сайта";
-  if (publishKind(site.engine, site.blog_place) === "repo") {
+  if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан, сливаете запросы вы",

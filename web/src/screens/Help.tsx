@@ -37,10 +37,10 @@ export default function Help() {
   const me = useMe();
   const api = useApi();
   const [params] = useSearchParams();
-  const { topic, from } = resolveTopic(params, me.site?.engine, me.site?.blog_place);
+  const { topic, from } = resolveTopic(params, me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const skipped = useSkipped(me.client.id);
   // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
-  const kind = publishKind(me.site?.engine, me.site?.blog_place);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");

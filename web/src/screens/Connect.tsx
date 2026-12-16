@@ -321,7 +321,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
   // Сайт не на WordPress и не из репозитория: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
-  const otherEngine = Boolean(me.site) && publishKind(me.site?.engine, me.site?.blog_place) === "blog";
+  const otherEngine = Boolean(me.site) && publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog";
   const steps = stepsFor(showGoogle, otherEngine);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
@@ -344,7 +344,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   };
   const leave = () => nav("/connect");
   // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
-  const kind = publishKind(me.site?.engine, me.site?.blog_place);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const [extras, setExtras] = useState<Extras>({});
   useEffect(() => {
     if (step !== "done" || !me.site) return;
@@ -791,7 +791,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             engine={me.site.engine}
             guided={guided}
             onNext={() => advance("done", "Готово")}
-            onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place) === "blog" ? "blog" : "access", "done")}
+            onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog" ? "blog" : "access", "done")}
             onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
           />
         )}
@@ -981,7 +981,7 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
 function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   const me = useMe();
   const site = me.site;
-  const flow = placeFlow(engine, site?.blog_place);
+  const flow = placeFlow(engine, site?.blog_place, site?.repo_kept);
   const name = engine ? FOR_ENGINE[engine] : undefined;
   const label = engine ? ENGINE_LABEL[engine] : null;
   // Инструкция про блог на поддомене нужна только тем, кто его выбрал; для «не знаю» отдельной нет, ведем в общую.

@@ -1,17 +1,18 @@
 import base64
 import os
+import uuid
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, count, sign_in, state_of
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 
 from echo_api import connections as conn_svc
 from echo_api import crypto
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Connection, Membership, Site, UserSession, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, UserSession, now
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 H = {"Origin": ORIGIN}
@@ -692,62 +693,62 @@ def test_standard_base64_key_is_accepted(env, monkeypatch):
     assert crypto.decrypt(crypto.encrypt("t", "c", "yandex", "access"), "c", "yandex", "access") == "t"
 
 
-# ---- клиент «Echo AI» для владельца (Issue #70) ---------------------------------------------------
+# ---- владелец платформы это обычный клиент (решение 99, Issue #440; прежде #70) -------------------------------
 
-def test_owner_login_gets_echo_ai_client_with_site(web, db, gw, api, monkeypatch):
+def test_owner_first_login_gets_ordinary_client(web, db, gw, api, monkeypatch):
+    """Особого клиента «Echo AI» с сайтом при входе владельца нет: такой же клиент, как у любого человека."""
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "Ivan")  # регистр логина не важен
     sign_in(web)
     me = web.get("/api/me").json()
-    assert me["client"]["name"] == "Echo AI" and me["client"]["slug"] == "echo-ai" and me["membership_role"] == "owner"
-    assert me["site"]["url"] == "https://echo-ai.tech"
+    assert me["client"]["name"] == "Иван" and me["client"]["slug"].startswith("c-") and me["membership_role"] == "owner"
+    assert me["site"] is None
+    assert db.scalar(select(Client.id).where(Client.slug == "echo-ai")) is None
+    assert db.scalar(select(func.count()).select_from(Site)) == 0
     # подключение Метрики у него то же, что у обычных клиентов
     assert me["connections"][0]["status"] == "connected"
     assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
 
 
-def test_other_user_is_not_echo_ai(web, db, gw, monkeypatch):
-    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "somebody-else")
-    sign_in(web)
-    web.post("/auth/logout", headers=H)
-    sign_in(web)
-    me = web.get("/api/me").json()
-    assert me["client"]["name"] == "Иван" and me["client"]["slug"] != "echo-ai" and me["site"] is None
-
-
-def test_echo_ai_slug_taken_falls_back_to_random(web, db, gw, monkeypatch):
-    from echo_api.models import Client
-
-    db.add(Client(name="Занят", slug="echo-ai"))
-    db.commit()
+def test_owner_and_other_user_get_the_same_kind_of_client(web, db, gw, monkeypatch):
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     sign_in(web)
-    me = web.get("/api/me").json()
-    assert me["client"]["slug"].startswith("c-") and me["site"] is None
+    owner = web.get("/api/me").json()
+    web.post("/auth/logout", headers=H)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    sign_in(web)
+    other = web.get("/api/me").json()
+    shape = lambda m: (m["client"]["slug"][:2], m["site"], m["membership_role"])  # noqa: E731
+    assert shape(owner) == shape(other) == ("c-", None, "owner")
 
 
-def test_owner_who_logged_in_earlier_is_renamed_once(web, db, gw, monkeypatch):
+def test_owner_who_logged_in_earlier_is_not_renamed(web, db, gw, monkeypatch):
     sign_in(web)  # логин владельца еще не задан: обычный клиент
-    assert web.get("/api/me").json()["client"]["name"] == "Иван"
+    before = web.get("/api/me").json()["client"]
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     web.post("/auth/logout", headers=H)
     sign_in(web)
     me = web.get("/api/me").json()
-    assert me["client"]["name"] == "Echo AI" and me["client"]["slug"] == "echo-ai"
-    assert me["site"]["url"] == "https://echo-ai.tech"
+    assert me["client"] == before and me["site"] is None
 
 
-def test_owner_with_own_site_is_not_renamed(web, db, gw, monkeypatch):
-    sign_in(web)
-    web.put("/api/site", json={"url": "client.ru"}, headers=H)
+def test_existing_echo_ai_client_is_kept_as_is(web, db, gw, monkeypatch):
+    """Клиент echo-ai, созданный прежним кодом, остается со своим сайтом: вход владельца его не трогает и не создает
+    второго (ничего не удаляется, решение 99а)."""
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    db.execute(update(Client).where(Client.id == cid).values(name="Echo AI", slug="echo-ai"))
+    db.add(Site(client_id=cid, url="https://echo-ai.tech", engine="other"))
+    db.commit()
     web.post("/auth/logout", headers=H)
     sign_in(web)
     me = web.get("/api/me").json()
-    assert me["client"]["name"] == "Иван" and me["site"]["url"] == "https://client.ru"
+    assert (me["client"]["name"], me["client"]["slug"], me["site"]["url"]) == ("Echo AI", "echo-ai", "https://echo-ai.tech")
+    assert db.scalar(select(func.count()).select_from(Client)) == 1
 
 
 def test_owner_login_dot_and_dash_are_equal(web, db, gw, monkeypatch):
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan.petrov")
     gw.info = y.YandexUser("1001", "Ivan-Petrov", "Иван")
     sign_in(web)
-    assert web.get("/api/me").json()["client"]["slug"] == "echo-ai"
+    assert db.scalar(select(AppUser.platform_role).where(AppUser.yandex_uid == "1001")) == "super_admin"

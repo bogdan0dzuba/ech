@@ -1544,6 +1544,7 @@ def test_main_exit_code_counts_google_failures(monkeypatch):
     monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: Counter())  # результаты статей (#453) отдельно
     monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 118)
     monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.metric_days.run", lambda *a, **k: Counter())  # числа дня (#643)
     assert token_health.main() == 1
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_not_configured=1, ok=2, busy=1))
     assert token_health.main() == 0

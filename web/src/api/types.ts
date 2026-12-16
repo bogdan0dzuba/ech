@@ -2106,6 +2106,8 @@ export interface Api {
   sealClientBaseline(clientId: string): Promise<AdminBaseline>;
   /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
+  /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
+  getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
@@ -2295,6 +2297,30 @@ export interface PackageHistoryItem {
 }
 
 /** Набор тем стратегии и потолок статей в админке (Issue #452, docs/STRATEGY.md). */
+/** Популярный запрос Яндекс Вебмастера (Issue #679): null у показателя = нет данных, не ноль. */
+export interface WebmasterQueryRow {
+  query: string;
+  shows: number;
+  clicks: number | null;
+  position: number | null;
+}
+
+/** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
+export interface AdminWebmasterQueries {
+  /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
+  status: "ok" | "empty" | "error" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  fetched_at: string | null;
+  stale: boolean;
+  total: number | null;
+  dropped_pii: number;
+  enabled: boolean;
+  rows: WebmasterQueryRow[];
+}
+
 export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;

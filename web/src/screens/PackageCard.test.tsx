@@ -1,0 +1,82 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { normalizePackageView } from "../api/client";
+import { ApiProvider } from "../api/context";
+import type { Api } from "../api/types";
+import { PackageCard } from "./PackageCard";
+
+const withPackage = normalizePackageView({
+  package: { id: "p", title: "Рост", articles_per_month: 3, term_months: 3, started_on: "2026-10-01", opening_balance: 0, closed: false, closed_reason: null },
+  ends_on: "2026-12-31",
+  months: [
+    { n: 1, from: "2026-10-01", to: "2026-10-31", state: "past", paid: 3, carried_in: 0, due: 3, prepared: 3, approved: 3, published: 3, shortfall: 0, carried_out: 0 },
+    { n: 2, from: "2026-11-01", to: "2026-11-30", state: "past", paid: 3, carried_in: 0, due: 3, prepared: 2, approved: 1, published: 1, shortfall: 2, carried_out: 2 },
+    { n: 3, from: "2026-12-01", to: "2026-12-31", state: "future", paid: 3, carried_in: 2, due: 5, prepared: null, approved: null, published: null, shortfall: null, carried_out: null },
+  ],
+  totals: { paid: 9, opening_balance: 0, obligation: 9, published: 4, published_in_term: 4, remaining: 5 },
+  pipeline: { waiting_client: 0, awaiting_site_merge: 1, publish_problem: 0, queued: 0 },
+  reasons: ["waiting_site_merge"],
+});
+
+function show(over: Record<string, unknown> = {}) {
+  const api = {
+    getPackage: vi.fn().mockResolvedValue(withPackage),
+    getPackageHistory: vi.fn().mockResolvedValue({
+      items: [{ title: "Как выбрать кухню", url: "https://shop.ru/a", published_at: "2026-11-05T09:00:00Z", package: "Рост", month: 2, after_term: false }],
+      total: 1,
+    }),
+    ...over,
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <PackageCard />
+    </ApiProvider>,
+  );
+  return api;
+}
+
+describe("Тариф и статьи в «Настройках»", () => {
+  it("без тарифа пишет «не назначен» и не показывает числа", async () => {
+    show({ getPackage: vi.fn().mockResolvedValue(normalizePackageView({})) });
+    expect(await screen.findByText("Не назначен")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("показывает условия, итог, месяцы, перенос и причину; ожидание слияния не названо вышедшим", async () => {
+    show();
+    expect(await screen.findByText(/Рост: 3 в месяц, 3 мес\./)).toBeTruthy();
+    expect(screen.getByTestId("package-remaining").textContent).toBe("Вышло 4 из 9, осталось 5.");
+    expect(screen.getByText(/ждут слияния на вашем сайте/)).toBeTruthy();
+    expect(screen.getByText(/переходит на следующий месяц: 2/)).toBeTruthy();
+    // у месяца, который не начался, «нет данных», не ноль
+    const rows = screen.getAllByRole("row");
+    expect(rows[3].textContent).toMatch(/нет данных.*нет данных.*нет данных/);
+    expect(screen.queryByText(/руб|цена|₽/)).toBeNull();
+  });
+
+  it("история работ с месяцем пакета, без кнопок изменения тарифа", async () => {
+    show();
+    expect(await screen.findByText("Как выбрать кухню")).toBeTruthy();
+    expect(screen.getByText(/месяц 2 пакета/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Назначить|Заменить|Снять/ })).toBeNull();
+  });
+
+  it("«Показать еще» догружает следующую страницу", async () => {
+    const getPackageHistory = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [{ title: "Первая", url: null, published_at: "2026-11-05T09:00:00Z", package: null, month: null, after_term: false }], total: 2 })
+      .mockResolvedValueOnce({ items: [{ title: "Вторая", url: null, published_at: "2026-11-04T09:00:00Z", package: null, month: null, after_term: false }], total: 2 });
+    show({ getPackageHistory });
+    await userEvent.click(await screen.findByRole("button", { name: "Показать еще" }));
+    await waitFor(() => expect(screen.getByText(/Вторая/)).toBeTruthy());
+    expect(getPackageHistory).toHaveBeenLastCalledWith(20, 1);
+    expect(screen.queryByRole("button", { name: "Показать еще" })).toBeNull();
+  });
+
+  it("сбой загрузки не рисует нули", async () => {
+    show({ getPackage: vi.fn().mockRejectedValue(new Error("x")) });
+    expect(await screen.findByText(/Не удалось загрузить тариф/)).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

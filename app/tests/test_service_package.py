@@ -1,0 +1,386 @@
+"""Тарифы и пакет услуги (Issue #601, B14.5, решение 142 предв.): счет по месяцам с переносом, остаток после срока,
+назначение и замена пакета, права раздела «finance», изоляция клиентов, ответ кабинета без цен. Сеть не вызывается."""
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from notify_support import make_article, make_client
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from test_admin_ai_keys import staff_user
+from test_strategy_api import client_of, sign_boss
+
+from echo_api import service_package as sp
+from echo_api.main import app
+from echo_api.models import (
+    Client,
+    PlatformAuditLog,
+    Publication,
+    ServicePackage,
+    ServicePlan,
+)
+
+H = {"Origin": ORIGIN}
+MSK = sp.MSK
+
+
+def at(day: date, hour: int = 12) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, tzinfo=MSK).astimezone(UTC)
+
+
+def plan_of(db, apm=3, term=3, title="Старт"):
+    plan = ServicePlan(title=title, articles_per_month=apm, term_months=term)
+    db.add(plan)
+    db.commit()
+    return plan
+
+
+def make_pkg(db, client, started=date(2026, 10, 1), apm=3, term=3, opening=0):
+    pkg = ServicePackage(client_id=client.id, plan_title="Старт", articles_per_month=apm, term_months=term,
+                         started_on=started, opening_balance=opening)
+    db.add(pkg)
+    db.commit()
+    return pkg
+
+
+def publish(db, client, day: date, channel="site", status="published", withdrawn=False, created=None):
+    """Статья, вышедшая (или в другом состоянии) на дату `day`."""
+    art = make_article(db, client, title="Статья %s" % uuid.uuid4().hex[:6], status="approved", approved=True)
+    art.created_at = created or at(day - timedelta(days=2))
+    art.approved_at = at(day - timedelta(days=1))
+    if withdrawn:
+        art.withdrawn_at = at(day)
+    pub = Publication(client_id=client.id, article_id=art.id, channel="site", status=status,
+                      idempotency_key="k-%s" % uuid.uuid4().hex, url="https://shop.ru/a",
+                      published_at=at(day) if status == "published" else None)
+    db.add(pub)
+    db.commit()
+    return art
+
+
+def months(view):
+    return {m["n"]: m for m in view["months"]}
+
+
+def test_add_months_clamps_day_and_is_not_chained():
+    assert sp.add_months(date(2026, 1, 31), 1) == date(2026, 2, 28)
+    assert sp.add_months(date(2026, 1, 31), 2) == date(2026, 3, 31)
+    assert sp.add_months(date(2028, 1, 31), 1) == date(2028, 2, 29)
+    assert sp.add_months(date(2026, 12, 15), 1) == date(2027, 1, 15)
+    assert sp.month_window(date(2026, 1, 31), 2) == (date(2026, 2, 28), date(2026, 3, 31))
+
+
+def test_months_carry_and_shortfall(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)  # 3 статьи в месяц, 3 месяца с 1 октября
+    for d in (date(2026, 10, 3), date(2026, 10, 9), date(2026, 10, 30)):
+        publish(db, client, d)
+    publish(db, client, date(2026, 11, 20))
+    for d in (date(2026, 12, 2), date(2026, 12, 5)):
+        publish(db, client, d)
+    v = sp.view(db, pkg, date(2026, 12, 16))
+    m = months(v)
+    assert (m[1]["published"], m[1]["shortfall"], m[1]["state"]) == (3, 0, "past")
+    assert (m[2]["published"], m[2]["shortfall"], m[2]["carried_in"], m[2]["carried_out"]) == (1, 2, 0, 2)
+    # третий месяц идет: перенос в следующий еще не итог
+    assert (m[3]["state"], m[3]["published"], m[3]["carried_in"], m[3]["due"], m[3]["shortfall"]) == (
+        "current", 2, 2, 5, 3)
+    assert m[3]["carried_out"] is None
+    assert v["totals"] == {"paid": 9, "opening_balance": 0, "obligation": 9, "published": 6, "published_in_term": 6,
+                           "remaining": 3}
+    assert v["after_term"] is None and v["ends_on"] == "2026-12-31"
+
+
+def test_surplus_covers_later_months(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    for i in range(5):
+        publish(db, client, date(2026, 10, 2 + i))
+    publish(db, client, date(2026, 11, 5))
+    m = months(sp.view(db, pkg, date(2026, 11, 30)))
+    assert (m[1]["published"], m[1]["shortfall"]) == (5, 0)
+    assert (m[2]["published"], m[2]["shortfall"]) == (1, 0)  # лишние две из октября закрыли ноябрь
+    assert m[3]["state"] == "future" and m[3]["published"] is None and m[3]["shortfall"] is None
+
+
+def test_remainder_after_term_is_released_without_extra_payment(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    for d in (date(2026, 10, 5), date(2026, 11, 5), date(2026, 12, 5), date(2026, 12, 6)):
+        publish(db, client, d)
+    publish(db, client, date(2027, 1, 12))  # после срока
+    v = sp.view(db, pkg, date(2027, 1, 20))
+    assert v["after_term"] == {"from": "2027-01-01", "remaining_at_end": 5, "published_after": 1, "remaining": 4}
+    assert v["totals"]["paid"] == 9 and v["totals"]["published_in_term"] == 4
+    # пока срок идет, блока «после срока» нет, а не нули
+    assert sp.view(db, pkg, date(2026, 12, 20))["after_term"] is None
+
+
+def test_only_site_published_not_withdrawn_counts(db):
+    client, _ = make_client(db)
+    other, _ = make_client(db, "Другой", "petr")
+    pkg = make_pkg(db, client)
+    publish(db, client, date(2026, 10, 5))
+    publish(db, client, date(2026, 10, 6), status="awaiting")  # ждет слияния на сайте: не вышла
+    publish(db, client, date(2026, 10, 7), status="failed")
+    publish(db, client, date(2026, 10, 8), withdrawn=True)  # снята: ее нет на сайте
+    publish(db, other, date(2026, 10, 9))  # чужая
+    v = sp.view(db, pkg, date(2026, 10, 20))
+    assert months(v)[1]["published"] == 1
+    assert v["pipeline"] == {"waiting_client": 0, "awaiting_site_merge": 1, "publish_problem": 1, "queued": 0}
+    assert v["reasons"] == ["waiting_site_merge", "publication_problem"]
+
+
+def test_reasons_come_only_from_facts(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    v = sp.view(db, pkg, date(2026, 10, 20))
+    assert v["reasons"] == ["no_articles_prepared"]  # статей нет вовсе
+    art = make_article(db, client, status="in_review")
+    art.created_at = at(date(2026, 10, 10))
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 10, 20))["reasons"] == ["waiting_client_approval"]
+    publish(db, client, date(2026, 10, 12), status="awaiting")
+    assert set(sp.view(db, pkg, date(2026, 10, 20))["reasons"]) == {"waiting_client_approval", "waiting_site_merge"}
+
+
+def test_package_not_started_has_no_numbers(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=date(2027, 2, 1))
+    v = sp.view(db, pkg, date(2026, 12, 16))
+    assert v["totals"]["published"] is None and v["totals"]["remaining"] is None
+    assert all(m["state"] == "future" and m["published"] is None for m in v["months"])
+    assert v["reasons"] == [] and v["pipeline"] is None
+
+
+def test_assign_replaces_open_package_and_carries_remainder(db):
+    client, _ = make_client(db)
+    old_plan = plan_of(db, 3, 3, "Старый")
+    new_plan = plan_of(db, 5, 2, "Новый")
+    first, carried = sp.assign(db, client.id, None, old_plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
+    assert carried == 0
+    for d in (date(2026, 10, 5), date(2026, 11, 5)):
+        publish(db, client, d)
+    second, carried = sp.assign(db, client.id, None, new_plan.id, date(2026, 12, 16), at=date(2026, 12, 16))
+    assert carried == 7  # 9 оплаченных минус 2 вышедших
+    db.refresh(first)
+    assert first.closed_reason == "replaced" and first.closed_at is not None
+    assert second.opening_balance == 7 and second.plan_title == "Новый"
+    assert sp.open_package(db, client.id).id == second.id
+    third, carried = sp.assign(db, client.id, None, old_plan.id, date(2026, 12, 16), carry_over=False,
+                               at=date(2026, 12, 16))
+    assert carried == 0 and third.opening_balance == 0
+
+
+def test_one_open_package_per_client_in_database(db):
+    client, _ = make_client(db)
+    make_pkg(db, client)
+    db.add(ServicePackage(client_id=client.id, plan_title="Второй", articles_per_month=1, term_months=1,
+                          started_on=date(2026, 11, 1)))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+
+def test_plan_edit_does_not_rewrite_assigned_package(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, 3, 3, "Старт")
+    pkg, _ = sp.assign(db, client.id, None, plan.id, date(2026, 12, 1), at=date(2026, 12, 16))
+    sp.update_plan(db, plan.id, articles_per_month=30, term_months=12, title="Другое")
+    db.commit()
+    db.refresh(pkg)
+    assert (pkg.plan_title, pkg.articles_per_month, pkg.term_months) == ("Старт", 3, 3)
+    assert sp.month_cap(db, client.id) == (3, "package")
+
+
+def test_assign_validation(db):
+    client, _ = make_client(db)
+    other, _ = make_client(db, "Другой", "petr")
+    plan = plan_of(db)
+    off = plan_of(db, title="Выключен")
+    sp.update_plan(db, off.id, active=False)
+    cases = [
+        (dict(plan_id=uuid.uuid4()), "plan_not_found"),
+        (dict(plan_id=off.id), "plan_inactive"),
+        (dict(plan_id=plan.id, started_on=date(2020, 1, 1)), "bad_start"),
+        (dict(plan_id=plan.id, started_on=date(2030, 1, 1)), "bad_start"),
+        (dict(plan_id=plan.id, started_on="2026-12-01"), "bad_start"),
+    ]
+    for kw, code in cases:
+        kw.setdefault("started_on", date(2026, 12, 1))
+        with pytest.raises(sp.PackageError) as exc:
+            sp.assign(db, client.id, None, at=date(2026, 12, 16), **kw)
+        assert exc.value.code == code, kw
+    with pytest.raises(sp.PackageError) as exc:
+        sp.assign(db, uuid.uuid4(), None, plan.id, date(2026, 12, 1), at=date(2026, 12, 16))
+    assert exc.value.code == "not_found"
+    assert sp.open_package(db, other.id) is None
+
+
+def test_plan_validation(db):
+    for title, apm, term, code in [("", 3, 3, "bad_title"), ("x" * 81, 3, 3, "bad_title"),
+                                   ("a\x00b", 3, 3, "bad_title"), (5, 3, 3, "bad_title"),
+                                   ("T", 0, 3, "bad_articles"), ("T", 61, 3, "bad_articles"),
+                                   ("T", True, 3, "bad_articles"), ("T", 3.5, 3, "bad_articles"),
+                                   ("T", 3, 0, "bad_term"), ("T", 3, 37, "bad_term")]:
+        with pytest.raises(sp.PackageError) as exc:
+            sp.create_plan(db, None, title, apm, term)
+        assert exc.value.code == code, (title, apm, term)
+    sp.create_plan(db, None, "  Старт   плюс ", 30, 3)
+    with pytest.raises(sp.PackageError) as exc:
+        sp.create_plan(db, None, "Старт плюс", 1, 1)
+    assert (exc.value.code, exc.value.status) == ("title_taken", 409)
+
+
+def test_month_cap_sources(db):
+    client, _ = make_client(db)
+    assert sp.month_cap(db, client.id) == (None, "none")
+    client.strategy_month_articles = 4
+    db.commit()
+    assert sp.month_cap(db, client.id) == (4, "manual")
+    make_pkg(db, client, apm=7)
+    assert sp.month_cap(db, client.id) == (7, "package")
+
+
+def test_history_marks_package_month_and_after_term(db):
+    client, _ = make_client(db)
+    make_pkg(db, client)
+    publish(db, client, date(2026, 10, 5))
+    publish(db, client, date(2026, 12, 20))
+    publish(db, client, date(2027, 1, 8))
+    publish(db, client, date(2026, 9, 1))  # до пакета
+    publish(db, client, date(2026, 11, 1), withdrawn=True)
+    h = sp.history(db, client.id)
+    assert h["total"] == 4
+    got = [(i["published_at"][:10], i["month"], i["after_term"], i["package"]) for i in h["items"]]
+    assert got == [("2027-01-08", None, True, "Старт"), ("2026-12-20", 3, False, "Старт"),
+                   ("2026-10-05", 1, False, "Старт"), ("2026-09-01", None, False, None)]
+    assert len(sp.history(db, client.id, limit=2, offset=3)["items"]) == 1
+
+
+# ---- API -------------------------------------------------------------------------------------------------------
+
+
+def boss_of(gw, monkeypatch):
+    return sign_boss(gw, monkeypatch)
+
+
+def test_admin_flow_and_client_view(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    assert web.get("/api/package").json()["package"] is None  # тариф не назначен: null, не ноль
+    assert web.get("/api/admin/tariffs").status_code in (401, 403)
+    r = b.post("/api/admin/tariffs", json={"title": "Пилот", "articles_per_month": 30, "term_months": 3}, headers=H)
+    assert r.status_code == 201, r.text
+    pid = r.json()["plan"]["id"]
+    assert b.post("/api/admin/tariffs", json={"title": "Пилот", "articles_per_month": 1, "term_months": 1},
+                  headers=H).json() == {"error": "title_taken"}
+    assert b.post("/api/admin/tariffs", json={"title": "X", "articles_per_month": "3", "term_months": 1},
+                  headers=H).status_code == 422
+    start = (sp.today() - timedelta(days=40)).isoformat()
+    # клиент назначать не может
+    assert web.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": start},
+                   headers=H).status_code in (401, 403)
+    r = b.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": start}, headers=H)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["package"]["title"] == "Пилот" and body["package"]["articles_per_month"] == 30
+    assert body["totals"]["paid"] == 90 and len(body["months"]) == 3 and body["plans"][0]["id"] == pid
+    mine = web.get("/api/package").json()
+    assert mine["totals"]["paid"] == 90 and mine["months"][0]["paid"] == 30
+    assert "plans" not in mine and "previous" not in mine  # справочник и прежние назначения только админу
+    assert "plan_id" not in mine["package"]
+    assert body["package"]["plan_id"] == pid
+    flat = str(mine).lower()
+    assert "price" not in flat and "цен" not in flat and "руб" not in flat
+    # правка тарифа пакет не меняет
+    assert b.patch("/api/admin/tariffs/%s" % pid, json={"articles_per_month": 5}, headers=H).status_code == 200
+    assert web.get("/api/package").json()["package"]["articles_per_month"] == 30
+    r = b.post("/api/admin/clients/%s/package/end" % cid, headers=H)
+    assert r.status_code == 200 and r.json()["package"] is None and r.json()["previous"][0]["closed_reason"] == "ended"
+    assert b.post("/api/admin/clients/%s/package/end" % cid, headers=H).status_code == 404
+    log = db.scalars(select(PlatformAuditLog.action).where(PlatformAuditLog.action.like("tariff.%")
+                                                          | PlatformAuditLog.action.like("package.%"))).all()
+    assert sorted(log) == ["package.assign", "package.end", "tariff.create", "tariff.update"]
+    detail = " ".join(str(x) for x in db.scalars(select(PlatformAuditLog.detail)).all())
+    assert "Пилот" not in detail
+
+
+def test_assign_bad_input_through_api(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    pid = str(plan_of(db).id)
+    url = "/api/admin/clients/%s/package" % cid
+    for body, status, code in [({"plan_id": pid, "started_on": "01.12.2026"}, 422, "bad_start"),
+                               ({"plan_id": pid, "started_on": "2026-12-1"}, 422, "bad_start"),
+                               ({"plan_id": "x", "started_on": sp.today().isoformat()}, 404, "plan_not_found"),
+                               ({"plan_id": pid, "started_on": sp.today().isoformat(), "extra": 1}, 422, None)]:
+        r = b.put(url, json=body, headers=H)
+        assert r.status_code == status, (body, r.text)
+        if code:
+            assert r.json() == {"error": code}
+    assert b.put("/api/admin/clients/%s/package" % uuid.uuid4(), json={"plan_id": pid,
+                                                                       "started_on": sp.today().isoformat()},
+                 headers=H).status_code == 404
+    assert db.scalar(select(ServicePackage.id)) is None
+
+
+def test_finance_section_closed_for_plain_admin(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    closed = staff_user(gw, db, "4004", "anna", sections=("clients",))
+    for method, path in [("get", "/api/admin/tariffs"), ("post", "/api/admin/tariffs"),
+                         ("get", "/api/admin/clients/%s/package" % cid), ("put", "/api/admin/clients/%s/package" % cid),
+                         ("post", "/api/admin/clients/%s/package/end" % cid)]:
+        r = getattr(closed, method)(path, headers=H, **({"json": {}} if method in ("post", "put") else {}))
+        assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), path
+    granted = staff_user(gw, db, "5005", "oleg", sections=("finance",))
+    assert granted.get("/api/admin/tariffs").status_code == 200
+
+
+def test_clients_see_only_their_own_package(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    other, _ = make_client(db, "Чужой", "petr")
+    make_pkg(db, other, apm=9, term=2)
+    assert web.get("/api/package").json()["package"] is None
+    make_pkg(db, db.get(Client, cid), apm=4, term=2)
+    got = web.get("/api/package").json()
+    assert got["package"]["articles_per_month"] == 4 and got["totals"]["paid"] == 8
+    publish(db, other, sp.today())
+    assert web.get("/api/package/history").json() == {"items": [], "total": 0}
+    anon = TestClient(app, follow_redirects=False)
+    assert anon.get("/api/package").status_code == 401 and anon.get("/api/package/history").status_code == 401
+    assert web.get("/api/package/history?limit=0").status_code == 422
+
+
+def test_strategy_month_cap_comes_from_package(web, db, gw, monkeypatch):
+    from test_strategy_api import admin_import, setup_site, t, topics_body
+
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = boss_of(gw, monkeypatch)
+    assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе"))).status_code == 201
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    v = b.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    assert (v["month_articles"], v["month_articles_source"]) == (5, "manual")
+    pid = str(plan_of(db, 12, 3).id)
+    r = b.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": sp.today().isoformat()},
+              headers=H)
+    assert r.status_code == 201
+    v = b.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    assert (v["month_articles"], v["month_articles_source"]) == (12, "package")
+    s = web.post("/api/strategy", headers=H)
+    assert s.status_code == 201, s.text
+    inputs = {i["name"]: i for i in s.json()["strategy"]["inputs"]}
+    assert inputs["month_articles"]["value"] == 12
+
+
+def test_package_tables_have_no_money_columns(db):
+    cols = db.execute(text("SELECT column_name FROM information_schema.columns "
+                           "WHERE table_name IN ('service_package', 'service_plan')"))
+    assert not {r[0] for r in cols if any(w in r[0] for w in ("price", "amount", "rub", "cost"))}

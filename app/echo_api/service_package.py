@@ -1,0 +1,355 @@
+"""Тарифы и пакет услуги клиента: оплаченный объем статей и учет по месяцам (Issue #601, B14.5, решение 142 предв.).
+
+Что считается и откуда (docs/SERVICE-CABINET.md, docs/CABINET.md «Пакет услуги»):
+- пакет клиента хранит копию условий тарифа на момент назначения (статей в месяц, срок, дата начала по Москве);
+  справочник тарифов прошлые месяцы не переписывает;
+- счетчики по месяцам в базе НЕ хранятся, они считаются здесь по `article` и `publication` при каждом запросе, поэтому
+  не расходятся с фактом. Месяц пакета n это отрезок [start + n-1 мес., start + n мес.), день обрезается по длине
+  месяца; событие попадает в месяц по дате по Москве: подготовлена (`article.created_at`), согласована
+  (`article.approved_at`), опубликована (`publication.published_at`, канал site, статус published; `awaiting` не вышла);
+- решение владельца B14.3: недостающие за месяц статьи переносятся на следующий месяц открыто, остаток на конец срока
+  выпускается после срока без доплаты. Обязательство нарастающим итогом: к концу месяца i должно быть вышло
+  `opening_balance + i * articles_per_month`; недовыполнение месяца = превышение обязательства над вышедшим
+  нарастающим итогом; лишние статьи погашают будущие месяцы;
+- «нет данных» это None, не ноль: месяц, который еще не начался, не имеет счетчиков; причина недовыполнения называется
+  только из фактов базы, неизвестное не выдумывается.
+Деньги в этом модуле не считаются (цен нет); схема finance не используется (доступ к ней только через finance_db).
+"""
+import calendar
+import re
+import uuid
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api.models import Article, Client, Publication, ServicePackage, ServicePlan, now
+from echo_api.site_health import MSK
+
+MAX_OPENING = 2160  # 60 статей в месяц на 36 месяцев: больше остаток быть не может
+START_PAST_DAYS = 400  # дата начала не раньше этого срока назад и не позже START_FUTURE_DAYS вперед (ошибка ввода)
+START_FUTURE_DAYS = 400
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class PackageError(Exception):
+    def __init__(self, code: str, status: int = 422, **extra):
+        super().__init__(code)
+        self.code, self.status, self.extra = code, status, extra
+
+
+def today() -> date:
+    return now().astimezone(MSK).date()
+
+
+def add_months(day: date, months: int) -> date:
+    """День через `months` месяцев; если в нужном месяце такого числа нет, последний день месяца (31 января + 1 = 28/29
+    февраля). Считается от исходного числа, а не по цепочке, поэтому 31 января + 2 месяца это 31 марта."""
+    index = day.year * 12 + day.month - 1 + months
+    year, month = divmod(index, 12)
+    month += 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def month_window(started_on: date, n: int) -> tuple[date, date]:
+    """Месяц пакета n (с 1): первый день и день после последнего."""
+    return add_months(started_on, n - 1), add_months(started_on, n)
+
+
+def local_day(moment: datetime | None) -> date | None:
+    return None if moment is None else moment.astimezone(MSK).date()
+
+
+# ---- справочник тарифов ------------------------------------------------------------------------------------------
+
+
+def _title(value) -> str:
+    if not isinstance(value, str):
+        raise PackageError("bad_title")
+    text = " ".join(value.split())
+    if not 1 <= len(text) <= 80 or _CONTROL.search(text):
+        raise PackageError("bad_title")
+    return text
+
+
+def _int(value, low: int, high: int, code: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise PackageError(code)
+    return value
+
+
+def plan_view(plan: ServicePlan) -> dict:
+    return {"id": str(plan.id), "title": plan.title, "articles_per_month": plan.articles_per_month,
+            "term_months": plan.term_months, "active": plan.active}
+
+
+def plans(db: Session) -> list[dict]:
+    rows = db.scalars(select(ServicePlan).order_by(ServicePlan.active.desc(), ServicePlan.title)).all()
+    return [plan_view(p) for p in rows]
+
+
+def create_plan(db: Session, actor, title, articles_per_month, term_months) -> ServicePlan:
+    text = _title(title)
+    plan = ServicePlan(title=text, articles_per_month=_int(articles_per_month, 1, 60, "bad_articles"),
+                       term_months=_int(term_months, 1, 36, "bad_term"), active=True,
+                       created_by=actor.id if actor else None)
+    if db.scalar(select(ServicePlan.id).where(ServicePlan.title == text)) is not None:
+        raise PackageError("title_taken", 409)
+    db.add(plan)
+    db.flush()
+    return plan
+
+
+def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
+    """Правка тарифа: название, условия, active. Назначенные пакеты не меняются (у них своя копия условий)."""
+    plan = db.get(ServicePlan, plan_id, with_for_update=True)
+    if plan is None:
+        raise PackageError("not_found", 404)
+    if fields.get("title") is not None:
+        text = _title(fields["title"])
+        other = db.scalar(select(ServicePlan.id).where(ServicePlan.title == text, ServicePlan.id != plan.id))
+        if other is not None:
+            raise PackageError("title_taken", 409)
+        plan.title = text
+    if fields.get("articles_per_month") is not None:
+        plan.articles_per_month = _int(fields["articles_per_month"], 1, 60, "bad_articles")
+    if fields.get("term_months") is not None:
+        plan.term_months = _int(fields["term_months"], 1, 36, "bad_term")
+    if fields.get("active") is not None:
+        if not isinstance(fields["active"], bool):
+            raise PackageError("bad_active")
+        plan.active = fields["active"]
+    plan.updated_at = now()
+    db.flush()
+    return plan
+
+
+# ---- пакет клиента -----------------------------------------------------------------------------------------------
+
+
+def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage | None:
+    q = select(ServicePackage).where(ServicePackage.client_id == client_id, ServicePackage.closed_at.is_(None))
+    return db.scalar(q.with_for_update() if lock else q)
+
+
+def month_cap(db: Session, client_id) -> tuple[int | None, str]:
+    """Потолок статей в плане месяца: из открытого пакета, иначе прежний ручной (`client.strategy_month_articles`).
+    Второе значение: источник, `package`, `manual` или `none`. Перенос недостающих потолок не повышает."""
+    pkg = open_package(db, client_id)
+    if pkg is not None:
+        return pkg.articles_per_month, "package"
+    manual = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
+    return manual, "manual" if manual is not None else "none"
+
+
+def work_started_on(db: Session, client_id) -> date | None:
+    """Дата начала работы по открытому пакету (начало периода «с начала работы», #602, #604); нет пакета: None."""
+    pkg = open_package(db, client_id)
+    return pkg.started_on if pkg is not None else None
+
+
+def _facts(db: Session, client_id, since: date) -> dict:
+    """События клиента по статьям с даты `since` (по Москве): три списка дат и состояние очереди сейчас. Статья со
+    снятием из main (withdrawn_at) не считается ни подготовленной, ни вышедшей: ее нет на сайте."""
+    start = datetime.combine(since, datetime.min.time(), tzinfo=MSK)
+    arts = db.execute(select(Article.id, Article.created_at, Article.approved_at, Article.status).where(
+        Article.client_id == client_id, Article.withdrawn_at.is_(None),
+        (Article.created_at >= start) | (Article.approved_at >= start))).all()
+    pubs = db.execute(select(Publication.article_id, Publication.published_at, Publication.status,
+                             Publication.needs_human).join(Article, Article.id == Publication.article_id).where(
+        Publication.client_id == client_id, Publication.channel == "site", Article.withdrawn_at.is_(None))).all()
+    published = [local_day(p.published_at) for p in pubs if p.status == "published" and p.published_at is not None]
+    by_article = {}
+    for p in pubs:
+        by_article.setdefault(p.article_id, []).append(p)
+    pipeline = {"waiting_client": 0, "awaiting_site_merge": 0, "publish_problem": 0, "queued": 0}
+    for a in arts:
+        rows = by_article.get(a.id, [])
+        if any(r.status == "published" for r in rows):
+            continue
+        if a.status == "in_review":
+            pipeline["waiting_client"] += 1
+        elif a.status == "approved":
+            if any(r.status == "awaiting" for r in rows):
+                pipeline["awaiting_site_merge"] += 1
+            elif any(r.status in ("failed", "unknown") or r.needs_human for r in rows):
+                pipeline["publish_problem"] += 1
+            else:
+                pipeline["queued"] += 1
+    return {"prepared": [local_day(a.created_at) for a in arts if a.created_at >= start],
+            "approved": [local_day(a.approved_at) for a in arts
+                         if a.approved_at is not None and a.approved_at >= start],
+            "published": [d for d in published if d >= since], "pipeline": pipeline}
+
+
+def _count(days: list, low: date, high: date | None) -> int:
+    return sum(1 for d in days if d >= low and (high is None or d < high))
+
+
+REASONS = (("waiting_client", "waiting_client_approval"), ("awaiting_site_merge", "waiting_site_merge"),
+           ("publish_problem", "publication_problem"), ("queued", "approved_in_queue"))
+
+
+def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool = False) -> dict:
+    """Учет пакета по месяцам. Нарастающий итог и перенос см. в описании модуля. `at`: «сегодня» для тестов."""
+    at = at or today()
+    facts = _facts(db, pkg.client_id, pkg.started_on)
+    apm, term, opening = pkg.articles_per_month, pkg.term_months, pkg.opening_balance
+    ends_on = add_months(pkg.started_on, term)  # первый день после срока
+    months = []
+    cum_pub = 0
+    carried_in = opening  # перенесено из прошлого месяца (у первого: из прежнего пакета)
+    for n in range(1, term + 1):
+        low, high = month_window(pkg.started_on, n)
+        state = "future" if at < low else ("current" if at < high else "past")
+        row = {"n": n, "from": low.isoformat(), "to": (high - timedelta(days=1)).isoformat(), "state": state,
+               "paid": apm, "carried_in": carried_in, "due": apm + carried_in}
+        if state == "future":
+            row.update(prepared=None, approved=None, published=None, shortfall=None, carried_out=None)
+        else:
+            pub = _count(facts["published"], low, high)
+            cum_pub += pub
+            due_cum = opening + n * apm
+            shortfall = max(0, due_cum - cum_pub)
+            row.update(prepared=_count(facts["prepared"], low, high), approved=_count(facts["approved"], low, high),
+                       published=pub, shortfall=shortfall,
+                       carried_out=shortfall if state == "past" else None)  # текущий месяц еще идет: перенос не итог
+            carried_in = shortfall
+        months.append(row)
+    in_term = _count(facts["published"], pkg.started_on, ends_on)
+    obligation = opening + term * apm
+    after = None
+    if at >= ends_on:
+        left = max(0, obligation - in_term)
+        after = {"from": ends_on.isoformat(), "remaining_at_end": left,
+                 "published_after": _count(facts["published"], ends_on, None),
+                 "remaining": max(0, left - _count(facts["published"], ends_on, None))}
+    owed = max(0, obligation - min(obligation, _count(facts["published"], pkg.started_on, None)))
+    started = at >= pkg.started_on
+    pipe = facts["pipeline"]
+    reasons = [name for key, name in REASONS if pipe[key] > 0] if owed and started else []
+    if owed and started and not reasons and not facts["prepared"]:
+        reasons = ["no_articles_prepared"]
+    return {"package": package_row(pkg, admin), "ends_on": (ends_on - timedelta(days=1)).isoformat(), "months": months,
+            "totals": {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
+                       "published": _count(facts["published"], pkg.started_on, None) if started else None,
+                       "published_in_term": in_term if started else None, "remaining": owed if started else None},
+            "after_term": after, "pipeline": pipe if started else None, "reasons": reasons}
+
+
+def package_row(pkg: ServicePackage, admin: bool = False) -> dict:
+    """Кабинет клиента видит условия и даты; ссылка на справочник (внутренний id) только админ."""
+    row = {"id": str(pkg.id), "title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
+           "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
+           "opening_balance": pkg.opening_balance, "closed": pkg.closed_at is not None,
+           "closed_reason": pkg.closed_reason}
+    if admin:
+        row["plan_id"] = str(pkg.plan_id) if pkg.plan_id else None
+    return row
+
+
+def client_view(db: Session, client_id, admin: bool = False) -> dict:
+    """Ответ клиенту GET /api/package: нет пакета: package null (кабинет пишет «тариф еще не назначен», не ноль)."""
+    pkg = open_package(db, client_id)
+    if pkg is None:
+        return {"package": None, "months": [], "totals": None, "after_term": None, "pipeline": None, "reasons": [],
+                "ends_on": None}
+    return view(db, pkg, admin=admin)
+
+
+def admin_view(db: Session, client_id) -> dict:
+    """Ответ админу: открытый пакет с учетом, прежние пакеты (история назначений), справочник тарифов."""
+    out = client_view(db, client_id, admin=True)
+    closed = db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id,
+                                                     ServicePackage.closed_at.is_not(None))
+                        .order_by(ServicePackage.started_on.desc(), ServicePackage.created_at.desc())).all()
+    out["previous"] = [dict(package_row(p, True), closed_at=p.closed_at.isoformat()) for p in closed]
+    out["plans"] = plans(db)
+    return out
+
+
+def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None) -> int:
+    """Сколько статей пакету еще должно (обязательство минус вышедшее с начала). Нужно при замене пакета."""
+    at = at or today()
+    if at < pkg.started_on:
+        return pkg.opening_balance + pkg.term_months * pkg.articles_per_month
+    done = _count(_facts(db, pkg.client_id, pkg.started_on)["published"], pkg.started_on, None)
+    return max(0, pkg.opening_balance + pkg.term_months * pkg.articles_per_month - done)
+
+
+def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool = True,
+           at: date | None = None) -> tuple[ServicePackage, int]:
+    """Назначить тариф клиенту (админ, раздел finance). Открытый пакет закрывается как replaced; его остаток переносится
+    в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное). Возвращает пакет и
+    перенесенное число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
+    at = at or today()
+    if db.scalar(select(Client.id).where(Client.id == client_id).with_for_update()) is None:
+        raise PackageError("not_found", 404)
+    plan = db.get(ServicePlan, plan_id) if isinstance(plan_id, uuid.UUID) else None
+    if plan is None:
+        raise PackageError("plan_not_found", 404)
+    if not plan.active:
+        raise PackageError("plan_inactive", 409)
+    if not isinstance(started_on, date) or isinstance(started_on, datetime) or not (
+            at - timedelta(days=START_PAST_DAYS) <= started_on <= at + timedelta(days=START_FUTURE_DAYS)):
+        raise PackageError("bad_start")
+    carried = 0
+    old = open_package(db, client_id, lock=True)
+    if old is not None:
+        if carry_over:
+            carried = min(remaining_of(db, old, at), MAX_OPENING)
+        old.closed_at, old.closed_reason = now(), "replaced"
+        db.flush()  # частичный уникальный индекс: старый закрыт до вставки нового
+    pkg = ServicePackage(client_id=client_id, plan_id=plan.id, plan_title=plan.title,
+                         articles_per_month=plan.articles_per_month, term_months=plan.term_months,
+                         started_on=started_on, opening_balance=carried,
+                         created_by=actor.id if actor else None)
+    db.add(pkg)
+    db.flush()
+    return pkg, carried
+
+
+def end(db: Session, client_id) -> ServicePackage:
+    """Снять тариф (закрыть открытый пакет как ended). Остаток не переносится нигде: это решение админа."""
+    pkg = open_package(db, client_id, lock=True)
+    if pkg is None:
+        raise PackageError("no_package", 404)
+    pkg.closed_at, pkg.closed_reason = now(), "ended"
+    db.flush()
+    return pkg
+
+
+def history(db: Session, client_id, limit: int = 50, offset: int = 0) -> dict:
+    """История выполненных работ: вышедшие на сайт статьи (канал site) от новых к старым, с месяцем пакета, в
+    котором статья вышла (по пакету, чей срок покрывает дату; нет пакета на эту дату: None)."""
+    rows = db.execute(
+        select(Article.title, Publication.url, Publication.published_at)
+        .join(Article, Article.id == Publication.article_id)
+        .where(Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published",
+               Publication.published_at.is_not(None), Article.withdrawn_at.is_(None))
+        .order_by(Publication.published_at.desc()).limit(limit).offset(offset)).all()
+    total = db.scalar(select(func.count()).select_from(Publication).join(Article, Article.id == Publication.article_id)
+                      .where(Publication.client_id == client_id, Publication.channel == "site",
+                             Publication.status == "published", Publication.published_at.is_not(None),
+                             Article.withdrawn_at.is_(None))) or 0
+    packages = db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id)
+                          .order_by(ServicePackage.started_on)).all()
+    items = []
+    for title, url, at in rows:
+        day = local_day(at)
+        cover = None
+        for p in packages:
+            # пакет покрывает дату, пока идет его срок и не позже закрытия (замененный не берет дни после замены)
+            last = add_months(p.started_on, p.term_months)
+            closed = local_day(p.closed_at)
+            if p.started_on <= day and (day < last or p.closed_at is None) and (closed is None or day <= closed):
+                cover = p
+        n = None
+        if cover is not None:
+            n = 1
+            while month_window(cover.started_on, n)[1] <= day and n < 10_000:
+                n += 1
+        items.append({"title": title, "url": url, "published_at": at.isoformat(), "package": cover.plan_title if cover
+                      else None, "month": n if cover is not None and n <= cover.term_months else None,
+                      "after_term": bool(cover is not None and n > cover.term_months)})
+    return {"items": items, "total": total}

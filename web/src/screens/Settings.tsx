@@ -14,6 +14,7 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { BlogCard } from "./BlogCard";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
+import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
 import { WordPressAccess } from "./WordPressAccess";
 
@@ -252,6 +253,7 @@ export default function Settings() {
           </Banner>
         )}
       </section>
+      <PackageCard />
       <GoogleCard />
       {me.site?.engine === "wordpress" && <WordPressAccess compact />}
       <DeletionCard />

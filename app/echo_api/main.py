@@ -31,6 +31,7 @@ from echo_api import (
     mfa_routes,
     notify_routes,
     own_sites,
+    package_routes,
     projects_routes,
     publisher_guard_routes,
     publishing_routes,
@@ -147,6 +148,8 @@ app.include_router(admin_leads_routes.router)  # заявки бесплатно
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
+app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
+app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов

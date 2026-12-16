@@ -25,6 +25,7 @@ const view = (over: Partial<AdminStrategyTopics> = {}): AdminStrategyTopics => (
   site: "https://shop.ru",
   topic_set: null,
   month_articles: null,
+  month_articles_source: "none",
   brief_sha: "a".repeat(64),
   review: { version: null, stale: [], topics: [], pages: null },
   ...over,

@@ -6,7 +6,7 @@
 
 - Репозиторий bogdan0dzuba/ech (до 10.12.2026 bogdan0dzuba/echo-ai; переименован, ID 1488787173, сделан публичным по решению владельца), основная ветка main. Старый адрес перенаправляется, но API-прокси облачных сессий его не принимает: использовать новый.
 - SSH-пользователь echo-deploy создан и проверен. Административные разрешения не настроены; не предполагать наличие sudo.
-- В GitHub Actions настроены секреты SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS. Значения не читать, не печатать и не переносить в код.
+- В GitHub Actions настроены секреты SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS. Значения не читать, не печатать и не переносить в код. С решения 139 (Issue #617) ключ `SSH_PRIVATE_KEY` только в секретах окружений `production` и `sysupdate` (docs/DEPLOY-SECURITY.md).
 - Ручная проверка .github/workflows/server-check.yml прошла успешно: https://github.com/bogdan0dzuba/ech/actions/runs/48121280524 (повторный запуск).
 - SSH с обязательной проверкой ключа сервера. Не отключать StrictHostKeyChecking.
 - Доступ root остается у владельца. Пароли и приватные ключи не запрашивать в чате.

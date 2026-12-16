@@ -60,5 +60,20 @@ set_all "$OK"; set_one frontend FAIL; WS=600 run "$A" && fail "постоянн�
 set_all "$OK"; set_one frontend FAIL; s=$(date +%s); WS=600 run "$A" || true; [ $(( $(date +%s) - s )) -lt 10 ] || fail "постоянный сбой API ждет весь срок"
 set_all "$OK"; set_one frontend "seq:FAIL;;FAIL;;$OK"; run "$A" || fail "два сбоя API подряд не пережиты"
 P="[$(cr in_progress null)]"; set_all "$OK"; set_one frontend "seq:FAIL;;FAIL;;FAIL;;FAIL;;$P;;FAIL;;FAIL;;FAIL;;FAIL;;$OK"; run "$A" || fail "счетчик сбоев API не сбрасывается после удачного круга"
+# упавшая проверка: отказ сразу, не по сроку
+set_all "$OK"; set_one frontend "[$(cr completed '"failure"')]"; s=$(date +%s); WS=600 run "$A" && fail "упавшая принята"
+[ $(( $(date +%s) - s )) -lt 8 ] || fail "упавшая проверка ждет срок вместо отказа"
+# порядок в ответе API не важен: решает самая поздняя по started_at
+set_all "$OK"; set_one backend "[$(cr completed '"failure"' github-actions 2026-12-16T11:00:00Z),$(cr completed '"success"' github-actions 2026-12-16T09:00:00Z)]"
+run "$A" && fail "принята старая зеленая при новой упавшей (обратный порядок)"
+set_all "$OK"; set_one backend "[$(cr completed '"success"' github-actions 2026-12-16T11:00:00Z),$(cr completed '"failure"' github-actions 2026-12-16T09:00:00Z)]"
+run "$A" || fail "не принята новая зеленая при старой упавшей"
+# ни одной проверки (коммит без CI): отказ после NONE_GRACE_SECONDS, а не по общему сроку
+rm -rf "$STATE"; mkdir -p "$STATE"; s=$(date +%s); WS=600 NONE_GRACE_SECONDS=1 run "$A" && fail "коммит без проверок принят"
+[ $(( $(date +%s) - s )) -lt 8 ] || fail "коммит без проверок ждет весь срок"
+# часть проверок уже идет: короткий срок «ни одной» не срабатывает
+set_all "[]"; set_one backend "seq:[$(cr in_progress null)];;[$(cr in_progress null)];;$OK"
+for n in frontend "Кабинет в браузере (демо-API)" "Нет содержимого внешних клиентов"; do set_one "$n" "seq:[];;[];;$OK"; done
+NONE_GRACE_SECONDS=0 run "$A" || fail "срок «ни одной» сработал, хотя проверка уже шла"
 GITHUB_REPOSITORY='' run "$A" && fail "без GITHUB_REPOSITORY принято"
 echo "wait-checks: все проверки прошли"

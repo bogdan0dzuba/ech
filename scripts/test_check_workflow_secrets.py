@@ -99,6 +99,22 @@ class T(unittest.TestCase):
         e = errs(GOOD + f"  f:\n    runs-on: x\n    steps:\n      - run: |\n          echo {long}\n          echo ${{{{ secrets.T }}}} {long}\n")
         self.assertTrue(any("задание f" in x for x in e), e)
 
+    def test_case_and_whole_context(self):
+        for form in ("SECRETS.X", "Secrets.X", "toJSON(secrets)", "secrets [ 'X' ]"):
+            e = errs(GOOD.replace("    environment: production\n", "").replace("secrets.SSH_PRIVATE_KEY", form))
+            self.assertTrue(any("без окружения" in x for x in e), (form, e))
+        self.assertEqual(errs(GOOD.replace("secrets.GITHUB_TOKEN", "SECRETS.github_token")), [])
+        e = errs(GOOD + "  g:\n    runs-on: x\n    steps:\n      - run: |\n          echo ${{\tsecrets.T\t}}\n")
+        self.assertTrue(any("задание g" in x for x in e), e)
+
+    def test_main_condition_not_weakened(self):
+        for cond in ("${{ github.ref == 'refs/heads/main' || true }}", "${{ !(github.ref == 'refs/heads/main') }}",
+                     "${{ !github.ref == 'refs/heads/main' }}", "${{ xgithub.ref == 'refs/heads/main' }}"):
+            e = errs(GOOD.replace("${{ github.ref == 'refs/heads/main' }}", cond, 1))
+            self.assertTrue(any("refs/heads/main" in x for x in e), (cond, e))
+        ok = errs(GOOD.replace("${{ github.ref == 'refs/heads/main' }}", "${{ !inputs.r && github.ref == 'refs/heads/main' }}", 1))
+        self.assertEqual(ok, [])
+
     def test_repository_workflows_pass(self):
         root = Path(__file__).resolve().parent.parent / ".github" / "workflows"
         self.assertEqual(c.main(["x", str(root)]), 0)

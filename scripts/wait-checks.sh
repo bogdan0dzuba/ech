@@ -10,11 +10,15 @@ sha=${1:-}
 [ -n "${GITHUB_REPOSITORY:-}" ] || { echo "::error::нет GITHUB_REPOSITORY" >&2; exit 1; }
 REQUIRED=("backend" "frontend" "Кабинет в браузере (демо-API)" "Нет содержимого внешних клиентов")
 wait_s=${WAIT_SECONDS:-2400}
+# если за это время не началась ни одна обязательная проверка (коммит без CI), отказ сразу, а не по общему сроку
+grace_s=${NONE_GRACE_SECONDS:-900}
 delay=${DELAY:-30}
-deadline=$(( $(date +%s) + wait_s ))
+start=$(date +%s)
+deadline=$(( start + wait_s ))
 api_fail=0
 while :; do
   pending=()
+  absent=0
   round_fail=0
   for name in "${REQUIRED[@]}"; do
     if ! out=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs" -f check_name="$name" -f filter=latest -f per_page=100 \
@@ -23,7 +27,8 @@ while :; do
     fi
     case "$out" in
       "completed success") ;;
-      none|"queued "*|"in_progress "*|"waiting "*|"pending "*|"requested "*) pending+=("$name") ;;
+      none) absent=$((absent + 1)); pending+=("$name") ;;
+      "queued "*|"in_progress "*|"waiting "*|"pending "*|"requested "*) pending+=("$name") ;;
       "completed "*) echo "::error::проверка «$name» коммита $sha: ${out#completed }; выкат отклонен" >&2; exit 1 ;;
       *) echo "::error::неожиданный ответ о проверке «$name»: $out" >&2; exit 1 ;;
     esac
@@ -38,6 +43,10 @@ while :; do
   if [ "${#pending[@]}" -eq 0 ]; then
     echo "обязательные проверки $sha прошли: ${REQUIRED[*]}"
     exit 0
+  fi
+  if [ "$round_fail" = 0 ] && [ "$absent" -eq "${#REQUIRED[@]}" ] && [ "$(date +%s)" -ge $(( start + grace_s )) ]; then
+    echo "::error::за ${grace_s} с у коммита $sha не началась ни одна обязательная проверка (CI не запускался?): выкат отклонен" >&2
+    exit 1
   fi
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "::error::за ${wait_s} с не завершились проверки: ${pending[*]}; выкат отклонен" >&2

@@ -18,9 +18,10 @@ from pathlib import Path
 import yaml
 
 PROTECTED = {"production", "sysupdate", "beget", "generation"}
-MAIN_ONLY = re.compile(r"github\.ref\s*==\s*'refs/heads/main'")
+MAIN_ONLY = re.compile(r"(?<![!\w.])github\.ref\s*==\s*'refs/heads/main'")
 EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
-SECRET_REF = re.compile(r"\bsecrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[)")
+# выражения GitHub к регистру нечувствительны; любое упоминание контекста secrets (toJSON(secrets), secrets[...]) считается
+SECRET_REF = re.compile(r"(?<![\w.])secrets\b(?:\s*\.\s*([A-Za-z_][A-Za-z0-9_]*))?", re.IGNORECASE)
 ALLOWED_SECRETS = {"GITHUB_TOKEN"}
 
 
@@ -36,14 +37,36 @@ def _triggers(doc: dict) -> set[str]:
     return set()
 
 
+def _strings(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _strings(v)
+
+
 def _secret_names(obj) -> set[str]:
     # секреты доступны только внутри выражений ${{ ... }}; текст скрипта вроде check_workflow_secrets.py не в счет
-    text = yaml.safe_dump(obj, allow_unicode=True, sort_keys=True, width=10**9)
     names = set()
-    for expr in EXPR.findall(text):
-        for m in SECRET_REF.finditer(expr):
-            names.add(m.group(1) or "[выражение]")
+    for s in _strings(obj):
+        for expr in EXPR.findall(s):
+            for m in SECRET_REF.finditer(expr):
+                names.add(m.group(1).upper() if m.group(1) else "[выражение]")
     return names - ALLOWED_SECRETS
+
+
+def _main_only(cond) -> bool:
+    """Условие задания гарантирует main: проверка ref есть, не под отрицанием и не в альтернативе через ||."""
+    if not isinstance(cond, str):
+        return False
+    c = cond.strip()
+    if c.startswith("${{") and c.endswith("}}"):
+        c = c[3:-2]
+    return bool(MAIN_ONLY.search(c)) and "||" not in c and not re.search(r"!\s*\(", c)
 
 
 def check_workflow(path: Path) -> list[str]:
@@ -83,8 +106,7 @@ def check_workflow(path: Path) -> list[str]:
             if used:
                 errors.append(f"{where}: окружение {env_name!r} не из {sorted(PROTECTED)}")
             continue
-        cond = job.get("if")
-        if not isinstance(cond, str) or not MAIN_ONLY.search(cond):
+        if not _main_only(job.get("if")):
             errors.append(f"{where}: окружение {env_name} без условия if: github.ref == 'refs/heads/main'")
     return errors
 

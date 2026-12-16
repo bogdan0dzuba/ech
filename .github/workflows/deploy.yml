@@ -25,9 +25,7 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+# Очередь только у заданий с сервером (deploy, rollback): ожидание проверок в verify не держит ручной откат (Issue 617)
 
 env:
   SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/runner/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15
@@ -175,6 +173,9 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     timeout-minutes: 40
     env:
       SHA: ${{ needs.build.outputs.sha }}
@@ -214,13 +215,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Повтор того же sha разрешен (перезапуск). Релиз, который main не содержит (выкачен до Issue 617), не мешает выкату.
+          # Повтор того же sha разрешен (перезапуск). Текущий релиз, которого нет в main (выкачен до Issue 617 из ветки или
+          # неизвестен GitHub), не мешает выкату; если он в main, новый коммит обязан быть его потомком.
+          cmp() { gh api "repos/${GITHUB_REPOSITORY}/compare/$1...$2" --jq .status 2>"$RUNNER_TEMP/cmp.err"; }
           if [[ "$PREV" =~ ^[0-9a-f]{40}$ ]] && [ "$PREV" != "$SHA" ]; then
-            st=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${SHA}" --jq .status)
+            if ! st=$(cmp "$PREV" "$SHA"); then
+              if grep -q 'HTTP 404' "$RUNNER_TEMP/cmp.err"; then
+                echo "::warning::текущий релиз $PREV неизвестен GitHub (не из main): продолжаю"; exit 0
+              fi
+              cat "$RUNNER_TEMP/cmp.err" >&2; echo "::error::не удалось сравнить $PREV и $SHA"; exit 1
+            fi
             case "$st" in
               ahead) ;;
               behind) echo "::error::$SHA старше текущего релиза $PREV: выкат назад отклонен (откат: rollback или revert-коммит в main)"; exit 1 ;;
-              diverged) echo "::warning::текущий релиз $PREV не предок $SHA (выкачен не из main): продолжаю" ;;
+              diverged)
+                # PREV в main (вершина main его содержит), но не предок SHA: это выкат в обход истории main, отказ
+                pm=$(cmp "$PREV" "$GITHUB_SHA") || { cat "$RUNNER_TEMP/cmp.err" >&2; echo "::error::не удалось сверить $PREV с main"; exit 1; }
+                case "$pm" in
+                  identical|ahead) echo "::error::текущий релиз $PREV в main, а $SHA не его потомок: выкат отклонен"; exit 1 ;;
+                  *) echo "::warning::текущий релиз $PREV не из main: продолжаю" ;;
+                esac ;;
               *) echo "::error::сравнение $PREV и $SHA вернуло '$st'"; exit 1 ;;
             esac
           fi
@@ -336,6 +350,9 @@ jobs:
     if: ${{ inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

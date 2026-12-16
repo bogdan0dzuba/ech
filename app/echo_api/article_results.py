@@ -176,45 +176,63 @@ def _merge_days(target: dict, days: dict) -> None:
 
 def record_search(db: Session, client_id, subject: str, host: str, got: dict, read_at: datetime, key_of) -> Counter:
     """Записать одно чтение мониторинга запросов по адресам (webmaster_query_analytics_urls). Только полное чтение
-    (complete): иначе отсутствие адреса ничего не доказывает, и ничего не пишется. Прочитанными считаются дни от
-    самого раннего до самого позднего дня ответа, не позже даты чтения (UTC). Для каждого такого дня одной
-    транзакцией: отметка клиента (YandexQaDay: время и возраст чтения, суммы сайта) и строки наших статей
-    (ArticleSearchDay; прежние строки дня заменяются, адрес без строки за прочитанный день строки не получает).
-    День, который в базе уже прочитан позже (параллельный прогон), не трогается. Возвращает счетчики qa_* без
-    значений клиента: возрасты дней, число пересмотренных дней (сумма сайта за день изменилась с прошлого полного
-    чтения) и возраст самого старого из них. Фиксирует транзакцию."""
-    counts = Counter()
+    (complete): иначе отсутствие адреса ничего не доказывает, и ничего не пишется.
+
+    Прочитанным считается окно Яндекса целиком: QA_HISTORY_DAYS дней по дату чтения (UTC) включительно, и при пустом
+    ответе (count=0: у сайта нет показов, честный итог статей no_rows, а не gap; приемка PR 690, С2). Строки с днями
+    вне окна (старше двух недель или позже даты чтения) не пишутся и дни не отмечают (С1: одна старая дата не делает
+    прочитанными нулями дни, которых Яндекс не присылал). Для каждого дня окна одной транзакцией: отметка клиента
+    (YandexQaDay: время и возраст чтения, суммы сайта) и строки наших статей (ArticleSearchDay; прежние строки дня
+    заменяются, адрес без строки за прочитанный день строки не получает). День, который в базе уже прочитан позже
+    (параллельный прогон), не трогается.
+
+    Строка с неверными числами (bad_urls): если это адрес нашей статьи, не пишется ничего (qa_bad_own_row: иначе
+    у статьи были бы ложные «нет строк»); чужая строка в суммы сайта не входит, а пересмотры в таком чтении не
+    считаются (суммы неполные). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
+    (решение 133: число клиентов и исходов), подробности (сколько адресов и статей нашлось) только для закрытого
+    журнала службы. Фиксирует транзакцию."""
+    counts, detail = Counter(), Counter()
     if not got.get("complete"):
         counts["qa_incomplete"] += 1
-        return counts
+        return counts, detail
     read_day = read_at.astimezone(UTC).date()
-    seen = sorted({d for days in got["urls"].values() for d in days})
-    seen = [d for d in seen if d <= read_day.isoformat()]
-    if not seen:
-        counts["qa_no_days"] += 1
-        return counts
-    first = max(date.fromisoformat(seen[0]), read_day - timedelta(days=QA_RETAIN_DAYS))
-    last = date.fromisoformat(seen[-1])
-    covered = [first + timedelta(days=i) for i in range((last - first).days + 1)]
-    totals = {day: [0, 0] for day in covered}
-    by_key = {}
+    window = [read_day - timedelta(days=QA_HISTORY_DAYS - 1 - i) for i in range(QA_HISTORY_DAYS)]
+    inside = {d.isoformat() for d in window}
+    pages = [(pid, url) for pid, url, _day in site_pages(db, client_id) if host and ga.host_of(url) == host]
+    own = {key_of(url) for _, url in pages}
+    bad = got.get("bad_urls") or []
+    if bad:
+        counts["qa_bad_rows"] += 1
+        if any(key_of(url) in own for url in bad):
+            counts["qa_bad_own_row"] += 1
+            return counts, detail
+    totals = {day: [0, 0] for day in window}
+    by_key, outside, oldest = {}, False, None
     for url, days in got["urls"].items():
+        kept = {}
         for day_s, slot in days.items():
+            if day_s not in inside:
+                outside = True
+                continue
             day = date.fromisoformat(day_s)
-            if day in totals:
-                totals[day][0] += slot["impressions"]
-                totals[day][1] += slot["clicks"]
-        _merge_days(by_key.setdefault(key_of(url), {}), days)
+            oldest = day if oldest is None or day < oldest else oldest
+            totals[day][0] += slot["impressions"]
+            totals[day][1] += slot["clicks"]
+            kept[day_s] = slot
+        _merge_days(by_key.setdefault(key_of(url), {}), kept)
+    if outside:
+        counts["qa_out_of_window"] += 1
     existing = {r.day: r for r in db.scalars(select(YandexQaDay).where(
-        YandexQaDay.client_id == client_id, YandexQaDay.day.in_(covered)).with_for_update())}
+        YandexQaDay.client_id == client_id, YandexQaDay.day.in_(window)).with_for_update())}
     write = []
-    for day in covered:
+    for day in window:
         row = existing.get(day)
         if row is not None and row.read_at > read_at:
             continue  # в базе чтение новее
         age = (read_day - day).days
         shows, clicks = totals[day]
-        if row is not None and row.subject == subject and (row.impressions, row.clicks) != (shows, clicks):
+        if (not bad and row is not None and row.subject == subject
+                and (row.impressions, row.clicks) != (shows, clicks)):
             counts["qa_revised_days"] += 1
             counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
         if row is None:
@@ -223,7 +241,6 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
         row.subject, row.read_at, row.read_age = subject[:300], read_at, age
         row.impressions, row.clicks = shows, clicks
         write.append(day)
-    pages = [(pid, url) for pid, url, _day in site_pages(db, client_id) if host and ga.host_of(url) == host]
     if write:
         db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id,
                                                   ArticleSearchDay.day.in_(write)))
@@ -241,17 +258,16 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id, ArticleSearchDay.day < old))
     db.execute(delete(YandexQaDay).where(YandexQaDay.client_id == client_id, YandexQaDay.day < old))
     db.commit()
-    nonzero = [day for day in covered if totals[day][0] > 0]
-    counts["qa_days"] += len(covered)
     counts["qa_days_written"] += len(write)
-    counts["qa_oldest_age"] = (read_day - covered[0]).days
-    counts["qa_newest_age"] = (read_day - covered[-1]).days
+    if oldest is not None:  # длина окна, которое Яндекс реально присылает (вопрос Н2 исследования): ждем 13
+        counts["qa_oldest_age"] = (read_day - oldest).days
+    nonzero = [day for day in window if totals[day][0] > 0]
     if nonzero:
-        counts["qa_newest_nonzero_age"] = (read_day - nonzero[-1]).days
-        counts["qa_nonzero_days"] += len(nonzero)
-    counts["qa_articles"] += len(pages)
-    counts["qa_matched"] += sum(1 for _, url in pages if key_of(url) in by_key)
-    return counts
+        detail["qa_newest_nonzero_age"] = (read_day - nonzero[-1]).days
+    detail["qa_nonzero_days"] += len(nonzero)
+    detail["qa_articles"] += len(pages)
+    detail["qa_matched"] += sum(1 for _, url in pages if key_of(url) in by_key and by_key[key_of(url)])
+    return counts, detail
 
 
 def _yandex_window(db: Session, client_id, pid, subject: str, span_days: tuple[date, date], today: date,

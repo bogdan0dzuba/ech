@@ -373,9 +373,12 @@ class ClientRun:
         return data, (None, None)
 
     def article_search(self) -> None:
-        """Мониторинг запросов по адресам (Issue #608, решение 154): одно полное чтение двух недель, запись дней и
-        решенных отрезков статей. Не site_metric: сбой не трогает числа сайта; 429 и отвергнутый токен останавливают
-        клиента, как у остальных вызовов. Не чаще MIN_GAP (по последнему полному чтению; --force снимает)."""
+        """Мониторинг запросов по адресам (Issue #608, решение 154): одно полное чтение двух недель и запись дней.
+        Отрезки статей решает close_yandex_spans после всех шагов клиента, в том числе после отказа (приемка PR 690,
+        С3). Не site_metric: сбой не трогает числа сайта; 429 и отвергнутый токен останавливают клиента, как у
+        остальных вызовов. Не чаще MIN_GAP (6 часов, по последнему полному чтению; --force снимает). В строку итога
+        идут только исходы и возрасты дней (решение 133), число адресов и найденных статей только в закрытый журнал
+        службы."""
         self.budget.check()
         with self.lock("article_search") as got:
             if not got:
@@ -405,25 +408,43 @@ class ClientRun:
                 self.counts["qa_timeout"] += 1
                 raise
             self.counts["qa_ok" if listing["complete"] else "qa_incomplete_listing"] += 1
-            for key in ("rows", "unique", "dupes", "pages"):
-                self.counts["qa_" + key] += listing[key] or 0
-            self.counts["qa_count"] += listing["count"] or 0
-            self.counts["qa_location_rejected"] += int(bool(listing["location_rejected"]))
-            host = host_of(wm.origin_of(self.host_id) or "")
+            self.counts["qa_dupes_seen"] += int(bool(listing["dupes"]))  # клиентов с повторами между страницами
             try:
                 with self.factory() as db:
-                    got = ar.record_search(db, self.client_id, self.subject, host, listing, started, url_key)
-                with self.factory() as db:
-                    got.update(ar.close_spans(db, self.client_id, self.subject, host, started.astimezone(UTC).date()))
+                    got, detail = ar.record_search(db, self.client_id, self.subject, self._yandex_host(), listing,
+                                                   started, url_key)
             except Exception as e:  # noqa: BLE001 - запись дней не должна отнимать у клиента карту сайта
                 log.error("Вебмастер, мониторинг запросов: запись упала (%s)", type(e).__name__)
                 self.counts["qa_store_error"] += 1
                 return
-            for key, value in got.items():
-                if key.endswith("_age"):  # возраст дня: по клиентам берется наибольший, не сумма
-                    self.counts[key] = max(self.counts[key], value)
-                else:
-                    self.counts[key] += value
+            self._merge(got)
+            # Закрытый журнал службы (в token-health-run не уходит: метка не из белого списка, решение 133)
+            log.info("Вебмастер, мониторинг запросов, подробно: %s", ", ".join(
+                "%s=%d" % kv for kv in sorted({"count": listing["count"] or 0, "unique": listing["unique"],
+                                               "rows": listing["rows"], "pages": listing["pages"],
+                                               "dupes": listing["dupes"], **detail}.items())))
+
+    def _yandex_host(self) -> str:
+        return host_of(wm.origin_of(self.host_id) or "")
+
+    def _merge(self, got: Counter) -> None:
+        for key, value in got.items():
+            if key.endswith("_age"):  # возраст дня: по клиентам берется наибольший, не сумма
+                self.counts[key] = max(self.counts[key], value)
+            else:
+                self.counts[key] += value
+
+    def close_yandex_spans(self) -> None:
+        """Решить отрезки Яндекса по базе (без вызовов Яндекса). Вызывается после шагов клиента всегда, кроме
+        исчерпанного времени клиента: и при отказе чтения (403, bad_response, пропуск по правам), иначе отрезки
+        навсегда оставались бы pending с прошедшей датой готовности (приемка PR 690, С3)."""
+        try:
+            with self.factory() as db:
+                self._merge(ar.close_spans(db, self.client_id, self.subject, self._yandex_host(),
+                                           self.clock().astimezone(UTC).date()))
+        except Exception as e:  # noqa: BLE001 - сбой записи отрезков не отменяет остальные шаги прогона
+            log.error("Вебмастер, отрезки Яндекса: запись упала (%s)", type(e).__name__)
+            self.counts["qa_store_error"] += 1
 
     def sitemap(self) -> None:
         """Прочитать карту, при необходимости отправить в Вебмастер (запись в аккаунт клиента). Не site_metric."""
@@ -556,24 +577,30 @@ class ClientRun:
             self._error(source, code, started)
 
     def run(self) -> None:
-        if self.waiting():
-            self.counts["rate_limit_wait"] += 1
-            return
         try:
-            if not self.rights():
-                return
-            self.stored("indexing", self.indexing)
-            self.stored("search", self.search)
-            self.stored("diagnostics", self.diagnostics)
-            if ar.yandex_enabled():
-                self.article_search()
-            self.sitemap()  # запись в Вебмастер последней: чтение важнее
+            self.steps()
         except Stop as stop:
             self.counts["stopped_" + stop.why] += 1
         except ClientTimeout:  # время клиента вышло: остальное в следующем запуске, сообщение нам шлет token_health
             self.counts["client_timeout"] += 1
+            return
         except ApiError as e:  # токен не получен (Яндекс недоступен): отмечено у источников, дальше не идем
             self.counts["token_" + e.code] += 1
+        if ar.yandex_enabled():
+            self.close_yandex_spans()
+
+    def steps(self) -> None:
+        if self.waiting():
+            self.counts["rate_limit_wait"] += 1
+            return
+        if not self.rights():
+            return
+        self.stored("indexing", self.indexing)
+        self.stored("search", self.search)
+        self.stored("diagnostics", self.diagnostics)
+        if ar.yandex_enabled():
+            self.article_search()
+        self.sitemap()  # запись в Вебмастер последней: чтение важнее
 
 
 def eligible(db: Session, only_slug: str | None = None):

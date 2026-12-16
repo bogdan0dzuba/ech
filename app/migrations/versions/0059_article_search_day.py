@@ -5,12 +5,13 @@
 - article_search_day: показы, клики и позиция адреса нашей статьи за день из того же чтения;
 - article_result: список источников расширен значением yandex_search (отрезки after7 и after28) и две проверки
   для него; прежние строки и прежний код не затронуты.
-Номер 0055 и решение 154 предварительные (после 0054 PR #667); перед слиянием `down_revision` сверяется с головой main
+Номер 0059 и решение 154 назначил координатор (очередь: PR 678 = 0055, 683 = 0056, 680 = 0057, 684 = 0058); пока они не
+влиты, родитель 0054 (голова main), в момент слияния `down_revision` ставится на голову main
 (docs/COORDINATION.md, раздел 6).
 Откат релиза (код без таблиц): строки остаются в базе, прежний код их не читает. Откат миграции (downgrade): таблицы
 дней удаляются, строки article_result источника yandex_search стираются.
 
-Revision ID: 0055
+Revision ID: 0059
 Revises: 0054
 Create Date: 2026-12-16
 """
@@ -19,7 +20,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0055'
+revision: str = '0059'
 down_revision: Union[str, Sequence[str], None] = '0054'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

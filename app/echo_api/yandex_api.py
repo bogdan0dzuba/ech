@@ -61,7 +61,7 @@ QA_PAGE = 100  # адресов в одном ответе: 500 адресов �
 QA_MAX_PAGES = 30  # больше 3000 адресов с показами за две недели: «полного списка нет»
 QA_FIELDS = {"IMPRESSIONS": "impressions", "CLICKS": "clicks", "POSITION": "position"}  # остальные поля не берем
 QA_KNOWN = frozenset((*QA_FIELDS, "CTR", "DEMAND"))  # известные поля ответа; незнакомое поле пропускается
-QA_LOCATION = "WEB_LOCATION"  # только веб-выдача; если Яндекс поле не примет (400), один повтор без него
+QA_LOCATION = "WEB_LOCATION"  # только веб-выдача; 400 = bad_request без повтора: числа другого охвата не смешиваем
 MAX_SITEMAP_URL = 500
 
 
@@ -667,20 +667,19 @@ class YandexApi:
 
         Страницами по QA_PAGE до общего числа строк count, не больше QA_MAX_PAGES. Повтор адреса (порядок строк между
         страницами не задан) не считается дважды. Возвращает {"urls": {адрес: {"YYYY-MM-DD": {"impressions",
-        "clicks", "position"}}}, "count", "unique", "dupes", "rows", "pages", "complete", "location_rejected"}.
-        complete только если уникальных адресов ровно count: иначе отсутствие адреса ничего не доказывает.
+        "clicks", "position"}}}, "bad_urls": [адрес], "count", "unique", "dupes", "rows", "pages", "complete"}.
+        complete только если уникальных адресов ровно count: иначе отсутствие адреса ничего не доказывает. Строка с
+        неверными числами (bad_urls) считается для полноты, но дней не несет: решает вызывающий (record_search).
+        400 (Яндекс не принял тело, например search_location) это bad_request без повтора без поля: числа другого
+        охвата выдачи смешались бы с прежними днями и дали бы ложные пересмотры (приемка PR 690, С4).
         check: функция без аргументов перед каждой страницей (предел времени клиента, collect_budget)."""
         body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": "URL",
                 "search_location": QA_LOCATION}
-        urls, total, rows, dupes, pages, rejected = {}, None, 0, 0, 0, False
+        urls, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
         for _ in range(QA_MAX_PAGES):
             if check is not None:
                 check()
             status, data = self._wm_post(token, host_id, "query-analytics/list", body)
-            if status == 400 and not rejected and pages == 0 and "search_location" in body:
-                rejected = True  # поле не принято: один повтор без него, без фильтра выдачи
-                body.pop("search_location")
-                status, data = self._wm_post(token, host_id, "query-analytics/list", body)
             if status == 400:
                 raise ApiError("bad_request")
             data = self._wm_data(status, data)
@@ -692,21 +691,23 @@ class YandexApi:
             total = count if count is not None else total
             fresh = 0
             for item in items:
-                address, days = _qa_row(item)
+                address, days, broken = _qa_row(item)
                 rows += 1
                 if address in urls:
                     dupes += 1
                     continue
                 urls[address] = days
+                if broken:
+                    bad.add(address)
                 fresh += 1
             if not items or not fresh:
                 break  # пустая страница или ничего нового (offset не работает): дальше не идем
             body["offset"] += len(items)
             if total is not None and len(urls) >= total:
                 break
-        return {"urls": {u: d for u, d in urls.items() if d is not None}, "count": total, "unique": len(urls),
-                "dupes": dupes, "rows": rows, "pages": pages, "complete": total is not None and len(urls) == total,
-                "location_rejected": rejected}
+        return {"urls": {u: d for u, d in urls.items() if d is not None}, "bad_urls": sorted(bad), "count": total,
+                "unique": len(urls), "dupes": dupes, "rows": rows, "pages": pages,
+                "complete": total is not None and len(urls) == total}
 
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
@@ -737,12 +738,19 @@ class YandexApi:
         return counts
 
 
+class _BadRow(Exception):
+    """Числа строки мониторинга запросов неверны: строка считается для полноты списка, дней не несет."""
+
+
 def _qa_row(item):
-    """Строка мониторинга запросов: (адрес, {день: {"impressions", "clicks", "position"}}). Адрес длиннее MAX_URL_LEN
-    считается (для полноты списка), но дней не несет (None). Нарушение формата (не тот тип, повтор показателя за день,
-    отрицательное, бесконечное или нецелое число показов и кликов, у дня нет показов или кликов, кликов больше показов)
-    это bad_response для всего чтения: неверное число хуже «нет данных». Позиция меньше 1 = позиции нет (None).
-    Известные ненужные поля (CTR, DEMAND) и незнакомые поля из заглавных букв пропускаются."""
+    """Строка мониторинга запросов: (адрес, {день: {"impressions", "clicks", "position"}} или None, неверна ли).
+    Неверная форма строки (не тот тип, нет адреса, незнакомая дата) это bad_response для всего чтения: без адреса
+    полноту не посчитать. Неверные числа одного адреса (повтор показателя за день, отрицательное, бесконечное или
+    нецелое число показов и кликов, у дня нет показов или кликов, кликов больше показов) делают неверной только эту
+    строку (третье значение True, дней нет): одна аномальная строка не отнимает у клиента весь сайт (приемка PR 690,
+    С5), а решает, что с ней делать, record_search. Адрес длиннее MAX_URL_LEN считается для полноты, дней не несет.
+    Позиция меньше 1 = позиции нет (None). Известные ненужные поля (CTR, DEMAND) и незнакомые поля из заглавных букв
+    пропускаются."""
     if not isinstance(item, dict):
         raise ApiError("bad_response")
     ind = item.get("text_indicator")
@@ -752,6 +760,14 @@ def _qa_row(item):
     stats = item.get("statistics")
     if not isinstance(stats, list):
         raise ApiError("bad_response")
+    try:
+        days = _qa_days(stats)
+    except _BadRow:
+        return address, None, True
+    return address, (days if len(address) <= MAX_URL_LEN else None), False
+
+
+def _qa_days(stats):
     days = {}
     for point in stats:
         if not isinstance(point, dict):
@@ -759,31 +775,35 @@ def _qa_row(item):
         day, field, value = point.get("date"), point.get("field"), point.get("value")
         if not (isinstance(day, str) and DAY_RE.match(day)) or not isinstance(field, str):
             raise ApiError("bad_response")
+        try:
+            date.fromisoformat(day[:10])
+        except ValueError:
+            raise ApiError("bad_response") from None
         if field not in QA_FIELDS:
             if field in QA_KNOWN or _ERROR_CODE_RE.fullmatch(field):
                 continue  # CTR, DEMAND и новые поля не берем
             raise ApiError("bad_response")
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-            raise ApiError("bad_response")
+            raise _BadRow
         slot = days.setdefault(day[:10], {})
         key = QA_FIELDS[field]
         if key in slot or key == "position" and "_no_position" in slot:
-            raise ApiError("bad_response")
+            raise _BadRow
         if key == "position":
             if value >= 1:  # позиции меньше 1 не бывает (у дня без показов Яндекс может прислать 0): нет позиции
                 slot[key] = float(value)
             else:
                 slot.setdefault("_no_position", True)
         else:
-            if value < 0 or value != int(value):
-                raise ApiError("bad_response")
+            if value < 0 or value != int(value) or value > HISTORY_MAX_VALUE:
+                raise _BadRow
             slot[key] = int(value)
     for slot in days.values():
         slot.pop("_no_position", None)
         if "impressions" not in slot or "clicks" not in slot or slot["clicks"] > slot["impressions"]:
-            raise ApiError("bad_response")  # нет показов или кликов (в примерах есть всегда) или кликов больше
+            raise _BadRow  # нет показов или кликов (в примерах есть всегда) или кликов больше
         slot.setdefault("position", None)
-    return address, (days if len(address) <= MAX_URL_LEN else None)
+    return days
 
 
 def _normalize_verification(data):

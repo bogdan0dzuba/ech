@@ -57,32 +57,51 @@ def api_with(*replies):
 
 
 def test_row_takes_only_impressions_clicks_position_and_keeps_days():
-    url, days = _qa_row(row("https://example.ru/a", stat("2026-12-01", 30, 2, 5.5), stat("2026-12-02", 0, 0, 0.0)))
-    assert url == "https://example.ru/a"
+    url, days, broken = _qa_row(row("https://example.ru/a", stat("2026-12-01", 30, 2, 5.5),
+                                    stat("2026-12-02", 0, 0, 0.0)))
+    assert url == "https://example.ru/a" and not broken
     assert days == {"2026-12-01": {"impressions": 30, "clicks": 2, "position": 5.5},
                     "2026-12-02": {"impressions": 0, "clicks": 0, "position": None}}  # позиция 0 = позиции нет
 
 
 @pytest.mark.parametrize("item", [
     "x", {"text_indicator": {"type": "QUERY", "value": "a"}, "statistics": []},
-    row("https://example.ru/a", stat("2026-12-01", -1, 0)),
-    row("https://example.ru/a", stat("2026-12-01", 1.5, 0)),
-    row("https://example.ru/a", stat("2026-12-01", 3, 5)),  # кликов больше показов
-    row("https://example.ru/a", stat("2026-12-01"), stat("2026-12-01")),  # повтор показателя за день
-    row("https://example.ru/a", [{"date": "2026-12-01", "field": "CLICKS", "value": 1.0}]),  # нет показов
+    {"text_indicator": {"type": "URL", "value": "https://example.ru/a"}, "statistics": "x"},
     row("https://example.ru/a", [{"date": "вчера", "field": "IMPRESSIONS", "value": 1.0}]),
-    row("https://example.ru/a", [{"date": "2026-12-01", "field": "IMPRESSIONS", "value": float("inf")}]),
-    row("https://example.ru/a", [{"date": "2026-12-01", "field": "IMPRESSIONS", "value": True}]),
+    row("https://example.ru/a", [{"date": "2026-13-45", "field": "IMPRESSIONS", "value": 1.0}]),
     row("https://example.ru/a", [{"date": "2026-12-01", "field": "impressions?", "value": 1.0}]),
 ])
-def test_row_format_violation_is_bad_response(item):
+def test_row_shape_violation_is_bad_response(item):
     with pytest.raises(ApiError) as e:
         _qa_row(item)
     assert e.value.code == "bad_response"
 
 
+@pytest.mark.parametrize("stats", [
+    stat("2026-12-01", -1, 0), stat("2026-12-01", 1.5, 0),
+    stat("2026-12-01", 3, 5),  # кликов больше показов
+    stat("2026-12-01") + stat("2026-12-01"),  # повтор показателя за день
+    [{"date": "2026-12-01", "field": "CLICKS", "value": 1.0}],  # нет показов
+    [{"date": "2026-12-01", "field": "IMPRESSIONS", "value": float("inf")}],
+    [{"date": "2026-12-01", "field": "IMPRESSIONS", "value": True}],
+    stat("2026-12-02") + stat("2026-12-01", 10**13, 0),
+])
+def test_bad_numbers_break_only_this_row(stats):
+    """С5 приемки PR 690: неверные числа одного адреса не отнимают у клиента весь сайт."""
+    url, days, broken = _qa_row(row("https://example.ru/a", stats))
+    assert url == "https://example.ru/a" and days is None and broken
+
+
+def test_bad_row_counts_for_completeness_and_is_reported():
+    api, _ = api_with((200, {"count": 2, "text_indicator_to_statistics": [
+        row("https://example.ru/a", stat("2026-12-01")), row("https://example.ru/b", stat("2026-12-01", 3, 5))]}))
+    got = api.webmaster_query_analytics_urls("T", HOST)
+    assert got["complete"] and got["bad_urls"] == ["https://example.ru/b"] and list(got["urls"]) == [
+        "https://example.ru/a"]
+
+
 def test_unknown_upper_case_field_is_skipped_and_long_url_counts_without_days():
-    url, days = _qa_row(row("https://example.ru/a", stat("2026-12-01", extra=[
+    url, days, _ = _qa_row(row("https://example.ru/a", stat("2026-12-01", extra=[
         {"date": "2026-12-01", "field": "NEW_FIELD", "value": 1.0}])))
     assert days["2026-12-01"]["impressions"] == 10
     long = "https://example.ru/" + "a" * 3000
@@ -101,7 +120,7 @@ def test_request_body_path_and_paging_until_count():
                     "search_location": "WEB_LOCATION"}
     assert rec.calls[2][2]["offset"] == QA_PAGE
     assert got["complete"] and got["unique"] == got["count"] == QA_PAGE + 1 and got["pages"] == 2
-    assert got["dupes"] == 0 and not got["location_rejected"]
+    assert got["dupes"] == 0 and got["bad_urls"] == []
 
 
 def test_duplicates_between_pages_do_not_make_the_list_complete():
@@ -118,16 +137,12 @@ def test_missing_count_is_never_complete():
     assert not api.webmaster_query_analytics_urls("T", HOST)["complete"]
 
 
-def test_location_rejected_retries_once_without_it_then_bad_request():
-    api, rec = api_with((400, {"error_code": "ENTITY_VALIDATION_ERROR"}),
-                        (200, {"count": 1, "text_indicator_to_statistics": [row("https://example.ru/a",
-                                                                                stat("2026-12-01"))]}))
-    got = api.webmaster_query_analytics_urls("T", HOST)
-    assert got["location_rejected"] and got["complete"] and "search_location" not in rec.calls[2][2]
-    api, _ = api_with((400, {}), (400, {}))
+def test_rejected_body_is_bad_request_without_retry():
+    """С4 приемки PR 690: без повтора без search_location, числа другого охвата выдачи не смешиваются."""
+    api, rec = api_with((400, {"error_code": "ENTITY_VALIDATION_ERROR"}))
     with pytest.raises(ApiError) as e:
         api.webmaster_query_analytics_urls("T", HOST)
-    assert e.value.code == "bad_request"
+    assert e.value.code == "bad_request" and len(rec.calls) == 2
 
 
 @pytest.mark.parametrize("reply, code", [((403, {"error_code": "ACCESS_FORBIDDEN"}), "forbidden"),
@@ -153,9 +168,9 @@ def test_check_runs_before_every_page():
 READ = datetime(2026, 12, 20, 6, 0, tzinfo=UTC)  # чтение 20.12: две недели 07.12-20.12
 
 
-def listing(urls, complete=True):
-    return {"urls": urls, "count": len(urls), "unique": len(urls), "dupes": 0, "rows": len(urls), "pages": 1,
-            "complete": complete, "location_rejected": False}
+def listing(urls, complete=True, bad=()):
+    return {"urls": urls, "bad_urls": list(bad), "count": len(urls) + len(bad), "unique": len(urls) + len(bad),
+            "dupes": 0, "rows": len(urls) + len(bad), "pages": 1, "complete": complete}
 
 
 def days(first, last, impressions=10, clicks=1, position=3.0):
@@ -172,8 +187,12 @@ def published(db, cid, title, day, url):
 
 
 def record(db, cid, got, at=READ):
+    """Публичные счетчики и подробности вместе (в сборщике они расходятся по разным журналам)."""
     with session_factory()() as s:
-        return ar.record_search(s, cid, SUBJECT, WEBHOST, got, at, wc.url_key)
+        public, detail = ar.record_search(s, cid, SUBJECT, WEBHOST, got, at, wc.url_key)
+    assert not set(public) & set(detail)
+    assert not set(public) & {"qa_articles", "qa_matched", "qa_nonzero_days", "qa_newest_nonzero_age"}
+    return Counter(public) + Counter(detail) or Counter(public)
 
 
 def close(db, cid, today):
@@ -199,22 +218,60 @@ def test_complete_read_records_days_ages_sums_and_only_our_articles(web, db, gw)
     got = record(db, cid, listing({SITE + "/a/": days(date(2026, 12, 7), date(2026, 12, 16), 10, 1),
                                    SITE + "/chuzhaya": days(date(2026, 12, 7), date(2026, 12, 16), 5, 0)}))
     marks = {r.day: r for r in db.scalars(select(YandexQaDay).where(YandexQaDay.client_id == cid))}
-    assert sorted(marks) == [date(2026, 12, 7) + timedelta(days=i) for i in range(10)]
+    assert sorted(marks) == [date(2026, 12, 7) + timedelta(days=i) for i in range(14)]  # окно Яндекса целиком
     assert marks[date(2026, 12, 16)].read_age == 4 and marks[date(2026, 12, 7)].read_age == 13
+    assert marks[date(2026, 12, 20)].read_age == 0 and marks[date(2026, 12, 20)].impressions == 0
     assert (marks[date(2026, 12, 10)].impressions, marks[date(2026, 12, 10)].clicks) == (15, 1)  # весь сайт
     rows = list(db.scalars(select(ArticleSearchDay)))
     assert {r.publication_id for r in rows} == {pid} and len(rows) == 10  # чужие страницы не хранятся
-    assert got["qa_articles"] == 1 and got["qa_matched"] == 1 and got["qa_days"] == 10
-    assert got["qa_oldest_age"] == 13 and got["qa_newest_age"] == 4 and got["qa_newest_nonzero_age"] == 4
+    assert got["qa_articles"] == 1 and got["qa_matched"] == 1 and got["qa_days_written"] == 14
+    assert got["qa_oldest_age"] == 13 and got["qa_newest_nonzero_age"] == 4
 
 
-def test_days_between_first_and_last_count_as_read_even_if_site_had_no_rows(web, db, gw):
+def test_whole_window_counts_as_read_even_if_site_had_no_rows(web, db, gw):
+    """С2 приемки PR 690: полное чтение отмечает все дни окна, и при редких показах, и при пустом ответе."""
     cid, _ = setup_client(web, db, gw)
     record(db, cid, listing({SITE + "/a": {"2026-12-08": {"impressions": 3, "clicks": 0, "position": 2.0},
                                            "2026-12-12": {"impressions": 1, "clicks": 0, "position": 9.0}}}))
     marks = {r.day: r.impressions for r in db.scalars(select(YandexQaDay))}
-    assert marks == {date(2026, 12, 8): 3, date(2026, 12, 9): 0, date(2026, 12, 10): 0, date(2026, 12, 11): 0,
-                     date(2026, 12, 12): 1}
+    want = {date(2026, 12, 7) + timedelta(days=i): 0 for i in range(14)}
+    assert marks == want | {date(2026, 12, 8): 3, date(2026, 12, 12): 1}
+    got = record(db, cid, listing({}), READ + timedelta(days=1))  # count=0: у сайта нет показов
+    db.expire_all()
+    assert got["qa_days_written"] == 14 and "qa_oldest_age" not in got
+    assert max(r.day for r in db.scalars(select(YandexQaDay))) == date(2026, 12, 21)
+
+
+def test_rows_outside_window_do_not_mark_or_erase_days(web, db, gw):
+    """С1 приемки PR 690: одна строка со старой датой не отмечает прочитанными нулями дни вне окна."""
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", date(2026, 11, 20), SITE + "/a")
+    record(db, cid, listing({SITE + "/a": days(date(2026, 11, 20), date(2026, 12, 3))}),
+           datetime(2026, 12, 3, 6, tzinfo=UTC))
+    got = record(db, cid, listing({SITE + "/a": days(date(2026, 12, 7), date(2026, 12, 16)),
+                                   SITE + "/chuzhaya": days(date(2026, 10, 20), date(2026, 10, 20))}))
+    db.expire_all()
+    assert got["qa_out_of_window"] == 1 and got["qa_oldest_age"] == 13
+    assert db.get(YandexQaDay, (cid, date(2026, 10, 20))) is None
+    assert db.get(YandexQaDay, (cid, date(2026, 11, 25))).impressions == 10  # прежнее чтение не тронуто
+    assert db.get(ArticleSearchDay, (pid, date(2026, 11, 25))).impressions == 10
+
+
+def test_daily_reads_with_one_stray_old_row_give_true_after28(web, db, gw, monkeypatch):
+    """С1, сценарий приемки: 10 показов в день, ежедневные чтения, в одном чтении чужая строка за 20.10."""
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    cid, _ = setup_client(web, db, gw)
+    start = date(2026, 11, 1)
+    pid = published(db, cid, "Наша", start, SITE + "/a")
+    for n in range(1, 33):
+        at = datetime(2026, 11, 1, 6, tzinfo=UTC) + timedelta(days=n)
+        urls = {SITE + "/a": days(max(start, at.date() - timedelta(days=13)), at.date() - timedelta(days=1))}
+        if n == 20:
+            urls[SITE + "/chuzhaya"] = days(date(2026, 10, 20), date(2026, 10, 20))
+        record(db, cid, listing(urls), at)
+    close(db, cid, date(2026, 12, 3))
+    res = result(db, pid, "after28")
+    assert res.status == "ok" and res.impressions == 280
 
 
 def test_revision_is_measured_on_site_sums_even_without_our_articles(web, db, gw):
@@ -224,7 +281,23 @@ def test_revision_is_measured_on_site_sums_even_without_our_articles(web, db, gw
     later = days(date(2026, 12, 8), date(2026, 12, 17), 10, 1)
     later["2026-12-12"]["impressions"] = 11  # Яндекс досчитал день возрастом 9 дней (на второе чтение)
     got = record(db, cid, listing({SITE + "/x": later}), READ + timedelta(days=1))
-    assert got["qa_revised_days"] == 1 and got["qa_revised_max_age"] == 9 and got["qa_articles"] == 0
+    # 12.12 пересмотрен в возрасте 9, 17.12 (возраст 4) в первом чтении еще был пуст: так меряется задержка
+    assert got["qa_revised_days"] == 2 and got["qa_revised_max_age"] == 9 and got["qa_articles"] == 0
+
+
+def test_bad_foreign_row_skips_revision_and_bad_own_row_writes_nothing(web, db, gw):
+    """С5: чужая неверная строка не мешает записи (но пересмотр в таком чтении не меряется), своя неверная
+    строка останавливает запись: иначе у статьи были бы ложные «нет строк»."""
+    cid, _ = setup_client(web, db, gw)
+    published(db, cid, "Наша", date(2026, 12, 1), SITE + "/a")
+    record(db, cid, listing({SITE + "/x": days(date(2026, 12, 7), date(2026, 12, 16), 10, 1)}))
+    got = record(db, cid, listing({SITE + "/x": days(date(2026, 12, 8), date(2026, 12, 17), 12, 1)},
+                                  bad=[SITE + "/y"]), READ + timedelta(days=1))
+    assert got["qa_bad_rows"] == 1 and got["qa_days_written"] == 14 and "qa_revised_days" not in got
+    got = record(db, cid, listing({SITE + "/x": days(date(2026, 12, 9), date(2026, 12, 18))},
+                                  bad=[SITE + "/a/"]), READ + timedelta(days=2))
+    assert got["qa_bad_own_row"] == 1 and "qa_days_written" not in got
+    assert db.get(YandexQaDay, (cid, date(2026, 12, 22))) is None
 
 
 def test_older_read_does_not_overwrite_newer(web, db, gw):
@@ -233,7 +306,7 @@ def test_older_read_does_not_overwrite_newer(web, db, gw):
     got = record(db, cid, listing({SITE + "/x": days(date(2026, 12, 7), date(2026, 12, 16), 99)}),
                  READ - timedelta(hours=1))
     assert got["qa_days_written"] == 0
-    assert {r.impressions for r in db.scalars(select(YandexQaDay))} == {10}
+    assert {r.impressions for r in db.scalars(select(YandexQaDay))} == {10, 0}  # 99 из старого чтения нет
 
 
 def test_threshold_unset_writes_no_spans(web, db, gw):
@@ -375,8 +448,11 @@ def test_flag_on_reads_records_and_prints_only_counters(web, db, gw, monkeypatch
     today = now().date()
     api = QaWm(listing({SITE + "/a": days(today - timedelta(days=13), today - timedelta(days=4))}))
     counts = run(gw, api)
-    assert api.names().count("qa") == 1 and counts["qa_ok"] == 1 and counts["qa_days"] == 10
-    assert counts["qa_threshold_unset"] == 1 and counts["qa_count"] == 1
+    assert api.names().count("qa") == 1 and counts["qa_ok"] == 1 and counts["qa_days_written"] == 14
+    assert counts["qa_threshold_unset"] == 1
+    # Д3 приемки PR 690: величины сайта клиента в публичную строку итога не идут (решение 133)
+    assert not set(counts) & {"qa_count", "qa_rows", "qa_unique", "qa_pages", "qa_dupes", "qa_articles",
+                              "qa_matched", "qa_nonzero_days", "qa_newest_nonzero_age"}
     assert db.scalars(select(YandexQaDay).where(YandexQaDay.client_id == cid)).first() is not None
     assert all(k.isascii() and k.replace("_", "").isalpha() for k in counts)  # белый список token-health-run
     counts = run(gw, api)  # второй прогон в течение 6 часов: Яндекс не вызывается
@@ -399,6 +475,21 @@ def test_refusal_is_counted_and_sitemap_still_runs(web, db, gw, monkeypatch):
     counts = run(gw, api)
     assert counts["qa_forbidden"] == 1 and counts["error"] == 0
     assert any(k.startswith("sitemap_") for k in counts)  # отказ мониторинга не мешает карте сайта
+
+
+@pytest.mark.parametrize("fail", [{"qa": ApiError("forbidden")}, {"qa": ApiError("bad_response")},
+                                  {"host_verified": ApiError("forbidden")}])
+def test_refusal_still_decides_spans(web, db, gw, monkeypatch, fail):
+    """С3 приемки PR 690: при отказе чтения или прав отрезки решаются по базе, а не висят pending навсегда."""
+    monkeypatch.setenv(ar.QA_FLAG, "on")
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", now().date() - timedelta(days=40), SITE + "/a")
+    api = QaWm(listing({}))
+    api.fail.update(fail)
+    counts = run(gw, api)
+    assert counts["qa_spans_gap"] == 2
+    assert result(db, pid, "after7").error == "gap" and result(db, pid, "after28").error == "gap"
 
 
 def test_store_error_is_counted_not_raised(web, db, gw, monkeypatch):

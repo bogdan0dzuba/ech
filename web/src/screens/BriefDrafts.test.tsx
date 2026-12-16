@@ -113,6 +113,67 @@ describe("анкета: несохраненные правки (Issue #694)", (
     expect(screen.getByText(/сохранили в другом месте/)).toBeTruthy();
   });
 
+  it("ввод во время сохранения раздела не затирается и остается правкой во вкладке (приемка PR 705, С1)", async () => {
+    let answer: (b: unknown) => void = () => {};
+    const saveBrief = vi.fn().mockImplementation(() => new Promise((r) => (answer = r)));
+    open({}, { saveBrief });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "А " } });
+    fireEvent.change(await field("Факты и ограничения о компании"), { target: { value: "Гарантия 2 года" } });
+    fireEvent.click(section("Тон и правила").querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect(saveBrief).toHaveBeenCalledWith(expect.objectContaining({ tone: "А", facts: "Гарантия 2 года" })));
+    fireEvent.change(await field("Тон текстов"), { target: { value: "А и Б" } });
+    answer({ data: { tone: "А", facts: "Гарантия 2 года" }, updated_at: "2026-12-16T10:00:00Z" });
+    await screen.findByText("Есть несохраненные правки");
+    expect((await field("Тон текстов")).value).toBe("А и Б");
+    expect((await field("Факты и ограничения о компании")).value).toBe("Гарантия 2 года");
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")).toEqual({ tone: { base: "А", value: "А и Б" } }));
+    expect(screen.queryByText(/сохранили в другом месте/)).toBeNull(); // свое же сохранение не чужое
+  });
+
+  it("предупреждение о чужом сохранении держится при каждом открытии, а не одно (приемка PR 705, С2)", async () => {
+    const first = open({ tone: "Было" });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Мое" } });
+    first.unmount();
+    const second = open({ tone: "Чужое" });
+    expect(await screen.findByText(/сохранили в другом месте/)).toBeTruthy();
+    second.unmount();
+    open({ tone: "Чужое" });
+    expect((await field("Тон текстов")).value).toBe("Мое");
+    expect(await screen.findByText(/сохранили в другом месте/)).toBeTruthy();
+    expect(loadSectionDraft("u1|c1", "rules")?.tone.base).toBe("Было");
+  });
+
+  it("сохранение соседнего раздела принесло чужую правку этого раздела: предупреждение сразу, база не переезжает (С2)", async () => {
+    const saveBrief = vi.fn().mockResolvedValue({ data: { tone: "Чужое", topic: "Котлы" }, updated_at: "2026-12-16T10:00:00Z" });
+    open({ tone: "Было" }, { saveBrief });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Мое" } });
+    expect(screen.queryByText(/сохранили в другом месте/)).toBeNull();
+    fireEvent.change(await field("Тематика"), { target: { value: "Котлы" } });
+    fireEvent.click(section("Опыт и источники").querySelector("button.primary") as HTMLButtonElement);
+    expect(await screen.findByText(/сохранили в другом месте/)).toBeTruthy();
+    expect((await field("Тон текстов")).value).toBe("Мое");
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")?.tone).toEqual({ base: "Было", value: "Мое" }));
+  });
+
+  it("контакты (имя, телефон, почта) во вкладке не хранятся (С4)", async () => {
+    const first = open({});
+    fireEvent.change(await field("Телефон"), { target: { value: "+7 900 000-00-00" } });
+    expect(screen.getByText("Есть несохраненные правки")).toBeTruthy();
+    expect(loadSectionDraft("u1|c1", "contact")).toBeNull();
+    expect(sessionStorage.getItem("echo.brief.drafts.v1") ?? "").not.toContain("900");
+    first.unmount();
+    open({});
+    expect((await field("Телефон")).value).toBe("");
+  });
+
+  it("режим поддержки: правки админа во вкладке не хранятся и не восстанавливаются (С3)", async () => {
+    saveSectionDraft("u1|c1", "rules", { tone: { base: "", value: "печатал админ" } });
+    open({}, { me: { ...meOf("u1", "c1"), support: { reason: "x" } } as unknown as Me });
+    expect((await field("Тон текстов")).value).toBe("");
+    fireEvent.change(await field("Тон текстов"), { target: { value: "еще" } });
+    expect(loadSectionDraft("u1|c1", "rules")?.tone.value).toBe("печатал админ");
+  });
+
   it("правки одного проекта не появляются в другом проекте и у другого человека", async () => {
     const first = open({}, { me: meOf("u1", "c1") });
     fireEvent.change(await field("Тон текстов"), { target: { value: "Проект один" } });
@@ -138,6 +199,13 @@ describe("хранилище правок анкеты", () => {
     expect(loadSectionDraft("u|c", "rules", now)).toBeNull();
     sessionStorage.setItem("echo.brief.drafts.v1", "{не json");
     expect(loadSectionDraft("u|c", "rules", now)).toBeNull();
+  });
+
+  it("просроченная запись убирается из вкладки при чтении (С5)", () => {
+    const now = Date.now();
+    saveSectionDraft("u|c", "rules", { tone: { base: "", value: "x" } }, now - 25 * 60 * 60 * 1000);
+    expect(hasBriefDrafts(now)).toBe(false);
+    expect(sessionStorage.getItem("echo.brief.drafts.v1")).toBeNull();
   });
 
   it("вошел другой человек: правки прежнего стерты; выход стирает все", () => {

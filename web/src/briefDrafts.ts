@@ -31,16 +31,25 @@ const entryKey = (owner: string, section: string) => `${owner}|${section}`;
 
 function read(nowMs: number): Store {
   const out: Store = {};
+  let dropped = false;
   try {
     const raw = storage()?.getItem(KEY);
     if (!raw) return out;
     const v = JSON.parse(raw) as unknown;
-    if (typeof v !== "object" || v === null) return out;
+    if (typeof v !== "object" || v === null) {
+      write(out);
+      return out;
+    }
     for (const [k, e] of Object.entries(v as Record<string, unknown>)) {
-      if (typeof e !== "object" || e === null) continue;
+      if (typeof e !== "object" || e === null) {
+        dropped = true;
+        continue;
+      }
       const { at, fields } = e as { at?: unknown; fields?: unknown };
-      if (typeof at !== "number" || nowMs < at || nowMs - at > TTL_MS) continue;
-      if (typeof fields !== "object" || fields === null) continue;
+      if (typeof at !== "number" || nowMs < at || nowMs - at > TTL_MS || typeof fields !== "object" || fields === null) {
+        dropped = true; // старая или испорченная запись: из вкладки ее тоже убираем, а не только не возвращаем
+        continue;
+      }
       const clean: SectionDraft = {};
       for (const [f, d] of Object.entries(fields as Record<string, unknown>)) {
         if (typeof d !== "object" || d === null) continue;
@@ -48,10 +57,13 @@ function read(nowMs: number): Store {
         if (typeof base === "string" && typeof value === "string") clean[f] = { base: base.slice(0, MAX_VALUE), value: value.slice(0, MAX_VALUE) };
       }
       if (Object.keys(clean).length > 0) out[k] = { at, fields: clean };
+      else dropped = true;
     }
   } catch {
-    // испорченная запись: как будто правок нет
+    // испорченная запись: как будто правок нет, и из вкладки ее убираем
+    dropped = true;
   }
+  if (dropped) write(out);
   return out;
 }
 

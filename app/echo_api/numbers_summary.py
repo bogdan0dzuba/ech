@@ -119,11 +119,24 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
         "status": _code(built.get("status"), STATUSES),
         "reason": _code(built.get("reason")),
         # только счет непустых показателей: сами числа в сводку не попадают
-        "values": sum(1 for i in items if i.get("value") is not None or i.get("text") is not None),
+        # у заявок текст «цели не выбраны» или «нет данных» это не значение: он идет отдельным признаком leads=
+        "values": sum(1 for i in items if i.get("value") is not None
+                      or (i.get("text") is not None and i.get("key") != "leads")),
         "total": len(items),
         "data": _date(built.get("observed_at")),
         "period": "%s..%s" % (_date(period.get("from")), _date(period.get("to"))) if period else "-",
     }
+    if key == "goals":
+        # признаки без значений (решение 110): отличаются ли визиты без роботов от визитов с роботами (живая проверка
+        # фильтра роботов, Issue #606) и что с заявками (Issue #603): число есть, цели не выбраны или нет данных
+        stored = (row.data if row is not None else None) or {}
+        stored = stored if isinstance(stored, dict) else {}
+        with_robots, without = stored.get("visits"), stored.get("visits_no_robots")
+        out["robots"] = ("-" if with_robots is None or without is None
+                         else "differ" if with_robots != without else "same")
+        lead = next((i for i in items if i.get("key") == "leads"), None)
+        out["leads"] = ("-" if lead is None else "ok" if lead.get("value") is not None
+                        else "not_chosen" if lead.get("text") == sh.LEADS_NOT_CHOSEN else "no_data")
     if key == "sitemap":
         out["attempt"] = _moment(wm.attempted_at) if wm else "-"
         out["result"] = _code(wm.submit_status, SITEMAP_SENT) if wm else "-"
@@ -175,6 +188,8 @@ def _line(group: str, s: dict) -> str:
         values, s["data"], s["period"], s["attempt"], s["result"])
     if s["key"] == "sitemap":
         tail += " read=%s" % s["read"]
+    if s["key"] == "goals":
+        tail += " robots=%s leads=%s" % (s["robots"], s["leads"])
     return head + tail
 
 

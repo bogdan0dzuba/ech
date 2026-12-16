@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, select, text
 from test_metrika_collect import World, collect, make_client, row  # общие подделки исполнителя
 
 from echo_api import connections as conn_svc
+from echo_api import lead_goals
 from echo_api import metrika_collect as mc
 from echo_api import site_health as sh
 from echo_api.database import session_factory
@@ -53,7 +54,7 @@ def test_huge_numbers_in_totals_are_bad_response_not_overflow():
 def test_huge_integer_with_float_goal_is_bad_response_not_our_error(db, gw, world):
     """Было: код 'error' (наша ошибка) и код выхода 1. Теперь непонятный ответ Метрики: bad_response, числа не
     пишутся, прежних нет."""
-    a = make_client(db, 1, "TOKEN-A", 111)
+    a = make_client(db, 1, "TOKEN-A", 111, picked=[1, 2])
     world.add(111, "TOKEN-A", goals=[1, 2], visits=10, reaches={1: 10**400, 2: 5.0})
     counts = mc.run(session_factory(), gw, world.api())
     assert counts == Counter(bad_response=1) and not mc.failed(counts)
@@ -85,13 +86,14 @@ def test_garbage_numbers_keep_previous_numbers_and_date(db, gw, world, visits, o
 
 
 def test_float_integers_from_metrika_are_accepted_as_integers(db, gw, world):
-    a = make_client(db)
+    a = make_client(db, picked=[1, 2])
     world.add(111, "TOKEN-A", goals=[1, 2], visits=12.0, reaches={1: 3.0, 2: 4.0})
-    assert collect(gw, world, a) == "ok" and row(db, a).data == {"visits": 12, "goal_reaches": 7}
+    assert collect(gw, world, a) == "ok" and row(db, a).data == {
+        "visits": 12, "visits_no_robots": 12, "leads": 7, "leads_set": lead_goals.fingerprint([1, 2])}
 
 
 def test_sum_of_goals_over_limit_is_not_written(db, gw, world):
-    a = make_client(db)
+    a = make_client(db, picked=[1, 2])
     world.add(111, "TOKEN-A", goals=[1, 2], visits=1, reaches={1: 6 * 10**11, 2: 6 * 10**11})
     assert collect(gw, world, a) == "bad_numbers" and row(db, a).error == "bad_response"
 
@@ -377,8 +379,8 @@ def test_retry_after_is_not_waited_and_other_clients_continue(db, gw, world, mon
 
     slept = []
     monkeypatch.setattr(_t, "sleep", lambda s: slept.append(s))
-    make_client(db, 1, "TOKEN-A", 111)
-    make_client(db, 2, "TOKEN-B", 222)
+    make_client(db, 1, "TOKEN-A", 111, picked=[1])
+    make_client(db, 2, "TOKEN-B", 222, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])
     world.add(222, "TOKEN-B", goals=[1])
     world.fail[(111, "goals")] = ApiError("rate_limited", 86400)
@@ -447,12 +449,12 @@ def test_only_get_and_only_metrika_host(db, gw, world):
         return real(method, url, headers, body)
 
     api.request = spy
-    a = make_client(db)
+    a = make_client(db, picked=list(range(1, 20)))
     world.add(111, "TOKEN-A", goals=list(range(1, 46)))
     assert mc.collect_client(session_factory(), gw, api, a) == "ok"
     assert {m for m, _, _ in seen} == {"GET"} and {h for _, h, _ in seen} == {"api-metrika.yandex.net"}
     assert all(b is None for _, _, b in seen)
-    assert len(seen) == 2 + 3  # счетчик, цели и 46 показателей пачками по 20
+    assert len(seen) == 4  # счетчик, цели, отчет (визиты и 19 целей одним запросом) и визиты без роботов
 
 
 def test_logs_have_no_site_url_or_counter_name(db, gw, world, caplog):

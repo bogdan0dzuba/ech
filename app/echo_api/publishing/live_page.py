@@ -1,0 +1,153 @@
+"""Живая проверка адреса статьи (Issue #589, Г2; решение 131, docs/SITE-REPO.md, раздел 6).
+
+Нужна каналу «репозиторий сайта» (после слияния PR) и ручной публикации. Запрос идет через `site_probe.Fetcher`
+(защита от SSRF, пределы размера и времени) и только на хост адреса статьи. Итог:
+- ok: ответ 200 на адрес статьи (переход только на тот же путь со слешем или без), canonical, если есть, равен адресу,
+  `<title>` или `<h1>` содержит заголовок статьи, и в тексте страницы есть фрагмент тела (первый абзац статьи);
+- not_found: 404 или 410 (страницы нет);
+- not_ready: иной ответ или сбой сети: «нет данных», а не «страницы нет»;
+- mismatch: 200, но canonical, заголовок или фрагмент тела не сходятся (чужая страница, пустое тело, ответ 200 на любой путь).
+Без title проверка отвечает только «есть ли страница» (ok или not_found): так шаг «адрес свободен» перед первым PR.
+"""
+import html.parser
+import re
+import unicodedata
+from urllib.parse import urlsplit
+
+from echo_api import site_probe
+
+OK, NOT_FOUND, NOT_READY, MISMATCH = "ok", "not_found", "not_ready", "mismatch"
+LIMIT = 2 * 1024 * 1024
+MIN_FRAGMENT = 40
+MAX_FRAGMENT = 200
+
+
+def norm_text(value: str) -> str:
+    """Регистр, пробелы, ё и неразрывные пробелы не важны; кавычки-«елочки» и обычные кавычки равны."""
+    value = unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е")
+    value = re.sub(r"[«»“”„\"']", '"', value)
+    return " ".join(value.split())
+
+
+def fragment_of(article_html: str) -> str:
+    """Нормализованный текст первого абзаца статьи не короче MIN_FRAGMENT знаков (иначе первые абзацы подряд), до
+    MAX_FRAGMENT знаков; пусто, если текста меньше."""
+    parser = _Text(paragraphs=True)
+    try:
+        parser.feed(article_html or "")
+        parser.close()
+    except (ValueError, AssertionError):
+        return ""
+    acc = ""
+    for para in parser.paragraphs:
+        acc = (acc + " " + para).strip()
+        if len(norm_text(acc)) >= MIN_FRAGMENT:
+            break
+    text = norm_text(acc)
+    if len(text) < MIN_FRAGMENT:
+        return ""
+    return text[:MAX_FRAGMENT].rsplit(" ", 1)[0] if len(text) > MAX_FRAGMENT else text
+
+
+class _Text(html.parser.HTMLParser):
+    """Текст страницы, <title>, первые <h1>, canonical. Скрипты и стили пропускаются."""
+
+    SKIP = {"script", "style", "noscript", "template"}
+    BLOCK = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "tr", "table",
+             "section", "article", "header", "footer", "main", "blockquote", "pre", "hr"}
+
+    def __init__(self, paragraphs: bool = False):
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.h1 = []
+        self.canonical = None
+        self.chunks = []
+        self.paragraphs = []
+        self._para = None
+        self._want_paragraphs = paragraphs
+        self._skip = 0
+        self._in_title = False
+        self._in_h1 = False
+
+    def handle_starttag(self, tag, attrs):
+        data = {k.lower(): (v or "") for k, v in attrs}
+        if tag in self.BLOCK:
+            self.chunks.append(" ")
+        if tag in self.SKIP:
+            self._skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag == "h1":
+            self._in_h1 = True
+            self.h1.append("")
+        elif tag == "link" and "canonical" in data.get("rel", "").lower().split() and self.canonical is None:
+            self.canonical = data.get("href", "")
+        elif tag == "p" and self._want_paragraphs:
+            self._para = ""
+
+    def handle_endtag(self, tag):
+        if tag in self.BLOCK:
+            self.chunks.append(" ")
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag == "h1":
+            self._in_h1 = False
+        elif tag == "p" and self._para is not None:
+            if self._para.strip():
+                self.paragraphs.append(self._para.strip())
+            self._para = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._in_title:
+            self.title += data
+        if self._in_h1 and self.h1:
+            self.h1[-1] += data
+        if self._para is not None:
+            self._para += data
+        self.chunks.append(data)
+
+
+def _same_page(a: str, b: str) -> bool:
+    pa, pb = urlsplit(a or ""), urlsplit(b or "")
+    return (pa.scheme == pb.scheme == "https" and (pa.hostname or "").lower() == (pb.hostname or "").lower()
+            and pa.path.rstrip("/") == pb.path.rstrip("/"))
+
+
+def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None) -> str:
+    """Итог одной проверки. fetcher_factory(allowed_hosts) нужен тестам (поддельный сайт)."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    if urlsplit(url or "").scheme != "https" or not host:
+        return NOT_READY
+    factory = fetcher_factory or (lambda hosts: site_probe.Fetcher(allowed_hosts=hosts))
+    try:
+        response = factory({host}).get(url, LIMIT)
+    except site_probe.ProbeError:
+        return NOT_READY
+    except Exception:  # noqa: BLE001 - любой сбой проверки это «нет данных»
+        return NOT_READY
+    if response.status in (404, 410):
+        return NOT_FOUND
+    if response.status != 200:
+        return NOT_READY
+    if not _same_page(response.url, url):
+        return MISMATCH  # переход увел на другую страницу (например, главную)
+    if not title:
+        return OK
+    parser = _Text()
+    try:
+        parser.feed(response.text)
+        parser.close()
+    except (ValueError, AssertionError):
+        return MISMATCH
+    if parser.canonical is not None and not _same_page(parser.canonical, url):
+        return MISMATCH
+    want = norm_text(title)
+    if not want or not (want in norm_text(parser.title) or any(want in norm_text(h) for h in parser.h1)):
+        return MISMATCH
+    if fragment and fragment not in norm_text("".join(parser.chunks)):
+        return MISMATCH
+    return OK

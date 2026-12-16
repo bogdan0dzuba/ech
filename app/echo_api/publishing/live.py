@@ -3,8 +3,12 @@
 Подключен один канал `site`, у клиента ровно одна площадка за раз:
 1. WordPress (пароль приложения из кабинета, `wp_credentials.load`), если у клиента движок сайта `wordpress` и подключение
    WordPress не отключено (статус `active` или `needs_action`). Пока доступ действует, отдается он, как и раньше.
-2. Иначе блог на поддомене (`blog.blog_channel_for`: включен, владение именем подтверждено, имя согласовано с адресом сайта).
-3. Иначе `None`: у публикатора это счетчик `no_adapter`, строки остаются в очереди.
+2. Иначе репозиторий сайта (решение 131, `repo_access.load`): доступ `active`, формат подтвержден админом и адрес статьи на
+   хосте текущего сайта -> `RepoChannel` (PR со статьей, состояние `awaiting` до слияния). Доступ в `needs_action` или без
+   подтвержденного формата -> `None`: строки ждут и не уходят молча в блог. Явный доступ к репозиторию сильнее движка,
+   определенного пробой (статический сайт проба видит как `unknown`).
+3. Иначе блог на поддомене (`blog.blog_channel_for`: включен, владение именем подтверждено, имя согласовано с адресом сайта).
+4. Иначе `None`: у публикатора это счетчик `no_adapter`, строки остаются в очереди.
 Если у клиента и WordPress, и блог, побеждает WordPress: это подключение по API в сам сайт клиента (решение 43: блог путь для
 сайтов без записи), поведение клиентов WordPress не меняется. Подключение WordPress в статусе `needs_action` (проверка
 доступа не прошла, возможно временно) блог НЕ заменяет: адаптера нет, строки ждут, а не уходят молча в другую площадку;
@@ -19,12 +23,15 @@
 - Пароль и адрес (и имя блога) не попадают в сообщения: исключение адаптера и `repr` доступа их скрывают.
 """
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from echo_api import wp_credentials
+from echo_api import repo_access, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.models import Site
 
+from . import live_page
 from .channels import WordPressChannel
+from .github_repo import GitHubClient, RepoChannel
 from .wordpress import WordPressAdapter
 
 CHANNEL_SITE = "site"
@@ -33,12 +40,15 @@ CHANNEL_SITE = "site"
 class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
-    def __init__(self, marker_secret: bytes, *, adapter_factory=None):
-        """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт)."""
+    def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None):
+        """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт),
+        github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница."""
         if not isinstance(marker_secret, bytes) or not marker_secret:
             raise ValueError("marker_secret: ожидаются bytes из ECHO_MARKER_SECRET")
         self._secret = marker_secret
         self._factory = adapter_factory or (lambda creds: WordPressAdapter(creds, marker_secret=marker_secret))
+        self._gh_transport = github_transport
+        self._live_check = live_check or (lambda url: live_page.check(url))
 
     def get(self, db, client_id, channel):
         if channel != CHANNEL_SITE:
@@ -49,7 +59,35 @@ class LiveSource:
             # подключение WordPress есть: блог его не подменяет (решение 120), даже если движок сайта при новой пробе
             # определился иначе (unknown, другой движок): тогда ждем, а не отправляем на поддомен
             return self._wordpress(db, client_id) if engine == "wordpress" else None
+        repo_state = repo_access.state(db, client_id)
+        if repo_state == "active":
+            return self._repo(db, client_id)
+        if repo_state != "none":  # needs_action, no_format: ждем человека, блог не подставляем
+            return None
         return blog_channel_for(db, client_id)
+
+    def _repo(self, db, client_id):
+        loaded = repo_access.load(db, client_id)
+        if loaded is None:
+            return None
+        bind = db.get_bind()
+        repo = loaded.repo
+
+        def on_access_problem(reason: str) -> None:
+            # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
+            with Session(bind=bind) as own:
+                repo_access.mark_problem(own, client_id, repo, reason)
+
+        try:
+            client = GitHubClient(loaded.token, repo, transport=self._gh_transport)
+        except ValueError:  # токен или имя не того вида: запросов не будет
+            return None
+        try:
+            return RepoChannel(client, loaded.fmt, marker_secret=self._secret, live_check=self._live_check,
+                               on_access_problem=on_access_problem)
+        except ValueError:
+            client.close()
+            return None
 
     def _wordpress(self, db, client_id):
         loaded = wp_credentials.load(db, client_id)
@@ -66,9 +104,10 @@ class LiveSource:
 def site_target(db, client_id) -> dict:
     """Есть ли у клиента площадка для канала `site`, как ее выбирает `LiveSource.get`, но без обращения к сайту и ключей.
 
-    Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress или
-    blog: чем должен быть доступ у этого сайта); reason (None, no_access: доступа и блога нет, needs_attention: проверка доступа
-    WordPress не прошла или он относится к другому адресу, engine_unknown: подключение WordPress есть, а движок сайта не
+    Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress, repo
+    или blog: чем должен быть доступ у этого сайта; repo это PR в репозиторий сайта, решение 131); reason (None, no_access:
+    доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла, формат репозитория не
+    подтвержден или доступ относится к другому адресу, engine_unknown: подключение WordPress есть, а движок сайта не
     определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     engine = site.engine if site is not None else None
@@ -81,6 +120,11 @@ def site_target(db, client_id) -> dict:
         if row.status == "active" and wp_credentials.same_site(row.site_url, site.url):
             return {"ready": True, "kind": "wordpress", "reason": None}
         return {"ready": False, "kind": "wordpress", "reason": "needs_attention"}
+    repo_state = repo_access.state(db, client_id)
+    if repo_state == "active":
+        return {"ready": True, "kind": "repo", "reason": None}
+    if repo_state != "none":  # needs_action или формат не подтвержден: то же, что у LiveSource.get
+        return {"ready": False, "kind": "repo", "reason": "needs_attention"}
     if blog_channel_for(db, client_id) is not None:
         return {"ready": True, "kind": "blog", "reason": None}
     return {"ready": False, "kind": "wordpress" if engine == "wordpress" else "blog", "reason": "no_access"}

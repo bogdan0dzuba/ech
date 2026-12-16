@@ -13,7 +13,7 @@ TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, "
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
-    "wp_credential, publication, article_variant, article, audit_log, deletion_request, brief_export, "
+    "wp_credential, repo_access, publication, article_variant, article, audit_log, deletion_request, brief_export, "
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
     "strategy_topic_veto, strategy, strategy_topic_set, "

@@ -271,7 +271,8 @@ class Site(Base):
     __table_args__ = (
         UniqueConstraint("client_id", name="uq_site_client"),
         UniqueConstraint("id", "client_id", name="uq_site_id_client"),  # ключ правки сайта (0041) и стратегии (#452)
-        CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
+        CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown', 'static')",
+                        name="ck_site_engine"),
         CheckConstraint(
             "wm_state IS NULL OR wm_state IN "
             "('NONE', 'IN_PROGRESS', 'VERIFIED', 'VERIFICATION_FAILED', 'INTERNAL_ERROR')",
@@ -337,6 +338,51 @@ class ClientBlog(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
+
+
+REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
+                "forbidden", "network", "unexpected", "format", "client", "site_changed")
+
+
+class RepoAccess(Base):
+    """Доступ клиента к git-репозиторию сайта (канал «репозиторий сайта», решение 131, docs/SITE-REPO.md): fine-grained
+    token GitHub на один репозиторий, только зашифрованным (crypto.py, TOKEN_ENC_KEY, в AAD клиент, провайдер и
+    репозиторий), и формат файла статьи. Один на клиента. Отключенный доступ хранит только статус и причину: токен,
+    маска и репозиторий стираются."""
+
+    __tablename__ = "repo_access"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_repo_access_client"),
+        CheckConstraint("provider IN ('github')", name="ck_repo_access_provider"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_repo_access_status"),
+        CheckConstraint(
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL) OR "
+            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND repo IS NOT NULL "
+            "AND consented_at IS NOT NULL)",
+            name="ck_repo_access_secret",
+        ),
+        CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in REPO_REASONS),
+                        name="ck_repo_access_reason"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(16), default="github", server_default="github")
+    repo: Mapped[str | None] = mapped_column(String(141), nullable=True)  # owner/name
+    base_branch: Mapped[str | None] = mapped_column(String(100), nullable=True)  # ветка по умолчанию при проверке
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    token_expires_at: Mapped[datetime | None] = _ts(nullable=True)  # из заголовка ответа GitHub; пусто: срока нет
+    format: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    format_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)  # формат проверил админ Echo AI
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    consented_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к GitHub
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class WpCredential(Base):
@@ -785,7 +831,8 @@ class SiteBaselineItem(Base):
 
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
 
-PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
+# awaiting: канал «репозиторий сайта» (решение 131): PR со статьей открыт или слит, страницы на сайте еще нет
+PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown', 'awaiting')"
 CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen')"
 
 
@@ -878,6 +925,8 @@ class Publication(Base):
         # выбор клиентов с работой у публикатора (A-SCALE-01): открытых строк мало, опубликованных много
         Index("ix_publication_open", "client_id", "channel",
               postgresql_where=text("status IN ('pending', 'unknown') AND mode = 'auto'")),
+        # строки, ждущие слияния PR и выхода страницы (решение 131): их проверяет шаг публикатора follow
+        Index("ix_publication_awaiting", "client_id", "channel", postgresql_where=text("status = 'awaiting'")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -920,6 +969,11 @@ class Publication(Base):
     alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     alert_since: Mapped[datetime | None] = _ts(nullable=True)
     alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # канал «репозиторий сайта» (решение 131): раунд PR (растет только по решению человека после закрытого PR)
+    # и blob SHA нашего файла статьи (сравнивается с файлом в ветке по умолчанию после слияния:
+    # правка владельца это owner_edited)
+    repo_round: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    repo_blob_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

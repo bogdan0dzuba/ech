@@ -129,7 +129,8 @@ def site_changed(db: Session, client_id) -> bool:
     """Наша сторона уже могла изменить сайт: есть публикация на сайт, которая идет, дошла или неизвестна."""
     return db.scalar(select(func.count()).select_from(Publication).where(
         Publication.client_id == client_id, Publication.channel == "site",
-        (Publication.status.in_(("published", "publishing", "unknown"))) | (Publication.maybe_posted.is_(True)))) > 0
+        (Publication.status.in_(("published", "publishing", "unknown", "awaiting")))
+        | (Publication.maybe_posted.is_(True)))) > 0
 
 
 def create(db: Session, client_id, user, control_url=None, control_reason=None) -> SiteBaseline:

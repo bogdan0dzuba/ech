@@ -17,6 +17,7 @@ from echo_api import (
     google_oauth,
     mfa,
     projects,
+    repo_access,
     resource_match,
     site_check,
     site_edit,
@@ -427,6 +428,8 @@ def put_site(
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    # доступ к репозиторию сайта и формат статьи тоже относились к прежнему сайту (решение 131)
+    repo_access.on_site_changed(db, cur.client.id, url, cur.user.id)
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
     site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
     if site.url != url:

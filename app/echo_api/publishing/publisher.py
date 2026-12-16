@@ -22,6 +22,12 @@
 0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 86). База восстановлена из копии или перенесена:
    запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
    сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
+2б. Канал «репозиторий сайта» (решение 131, docs/SITE-REPO.md, раздел 5): итог `Published` с `remote_status="awaiting"`
+   (PR открыт или слит, страницы еще нет) переводит строку в `awaiting`, а не в `published`, во всех четырех местах
+   (итог попытки, сверка unknown, сверка перед ручным повтором, сверка окна после восстановления). Адаптер с методом
+   `follow` `published` не получает ни на каком пути, кроме итога живой проверки шага «проверка ожидающих»
+   (`follow_client`): он идет для строк `awaiting` с наступившим сроком, и при паузе, и при запрете после
+   восстановления (только чтение GitHub и сайта), и без доступа (тогда проверяется только адрес).
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
 """
 import sys
@@ -39,7 +45,7 @@ from sqlalchemy.orm import Session, aliased
 from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
 
-from . import restore_guard
+from . import live_page, restore_guard
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -57,6 +63,7 @@ from .base import (
 )
 from .channels import blog_target
 from .content import audit, lock_client
+from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 
 STALE_AFTER = timedelta(minutes=10)
@@ -69,7 +76,7 @@ MAX_ATTEMPTS = 3          # попыток всего на строку до fai
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
 # (человек мог решить «ошибка», а пост вышел); NotSent и явный отказ площадки предел не тратят
-COUNTED = ("publishing", "unknown", "published")  # плюс pending и failed с maybe_posted (см. _used)
+COUNTED = ("publishing", "unknown", "published", "awaiting")  # плюс pending и failed с maybe_posted (см. _used)
 ALERT_LOCK = (96, 1)  # pg_try_advisory_lock на рассылку оповещений: два запуска не шлют одно и то же (приемка PR 420, С1)
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
@@ -78,6 +85,27 @@ MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один з
 MAX_ALERTS_PER_RUN = 20  # отправок оповещений за один запуск (остальные в следующем запуске)
 MAX_ALERT_FAILS_IN_ROW = 3  # неудач подряд: дальше за этот запуск не пробуем (Telegram недоступен)
 MAX_RECONCILE_ERRORS = 6  # сбоев сверки перед повтором подряд (раз в 30 минут) до failed с оповещением
+# проверка ожидающих (awaiting, решение 131): PR открыт, затем слит и ждем выкладку сайта
+FOLLOW_OPEN = timedelta(minutes=30)
+PR_OPEN_ALERT = timedelta(days=7)  # открыт дольше: одно оповещение и needs_human, строка ждет дальше
+PR_OPEN_MAX = timedelta(days=14)  # открыт дольше: failed с оповещением
+LIVE_FAST, LIVE_FAST_FOR = timedelta(minutes=15), timedelta(hours=2)
+LIVE_SLOW = timedelta(hours=1)
+LIVE_ALERT = timedelta(hours=48)  # слит, страницы нет: «возможно, сборка сайта упала», needs_human, проверки раз в 6 часов
+LIVE_RARE = timedelta(hours=6)
+LIVE_MAX = timedelta(days=7)  # слит или без доступа, страницы нет 7 суток: failed
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting")
+AWAITING_ALERTS = {
+    "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
+    "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
+    "pr_closed_unmerged": "владелец сайта закрыл PR без слияния; новый PR только по решению человека",
+    "pr_files_foreign": "в слитом PR кроме статьи есть другие файлы; проверьте, что слито",
+    "merged_not_live_48h": "PR слит 48 часов назад, страницы нет: возможно, сборка сайта упала",
+    "merged_not_live_7d": "PR слит 7 суток назад, страницы так и нет",
+    "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
+    "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
+    "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
+}  # строки awaiting с открытым PR (предел одновременно открытых)
 
 
 def utcnow() -> datetime:
@@ -150,6 +178,15 @@ def _reason(exc: BaseException) -> str:
     return ("%s: %s" % (type(exc).__name__, msg) if msg else type(exc).__name__)[:300]
 
 
+def _awaiting(post) -> bool:
+    return getattr(post, "remote_status", "") == AWAITING
+
+
+def _follows(adapter) -> bool:
+    """Адаптер канала с ожиданием внешнего слияния (решение 131): «вышло» ставит только проверка ожидающих."""
+    return adapter is not None and callable(getattr(adapter, "follow", None))
+
+
 def _run_lock_held(conn) -> bool:
     """Блокировка запуска (pg_try_advisory_lock) еще принадлежит этому соединению. Сбой проверки: считаем, что потеряна."""
     try:
@@ -163,7 +200,7 @@ def _run_lock_held(conn) -> bool:
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
-                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN):
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
         без проверки варианты каналов не публикуются."""
@@ -175,6 +212,7 @@ class Publisher:
         self._secret = secret
         self._clock = clock
         self._page_ok = page_ok
+        self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -222,6 +260,8 @@ class Publisher:
             adapters = {}
             try:
                 adapters = self._adapters(client_id, channels, report)
+                if self._lock_ok(report):  # строки awaiting проверяются и без доступа (только адрес) и при запрете
+                    self.follow_client(client_id, adapters, report)
                 if adapters and self._lock_ok(report):
                     self.reconcile_restored(client_id, adapters, report)
                     self.reconcile_client(client_id, adapters, report)
@@ -269,8 +309,9 @@ class Publisher:
         due = or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now)
         reconcile = and_(Publication.status == "unknown", Publication.needs_human.is_(False), due)
         restored = and_(Publication.status == "pending", Publication.restore_check.is_(True), due)
-        if held:  # запрет после восстановления: захватов нет, только сверка
-            return or_(reconcile, restored)
+        follow = and_(Publication.status == "awaiting", due)  # проверка ожидающих (решение 131): и при паузе, и при запрете
+        if held:  # запрет после восстановления: захватов нет, только сверка и проверка ожидающих
+            return or_(reconcile, restored, follow)
         site_pub = aliased(Publication)  # строка сайта той же статьи: вариант канала ждет ее выхода (шаг 3, _build)
         variant_ready = and_(
             ArticleVariant.approved_sha256.is_not(None), ArticleVariant.approved_sha256 == ArticleVariant.content_sha256,
@@ -282,7 +323,7 @@ class Publisher:
             Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             or_(Publication.channel == "site", variant_ready))  # анонс без согласования варианта работой не считается
-        return or_(reconcile, restored, claimable)
+        return or_(reconcile, restored, follow, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
         """Не больше max_clients_per_run клиентов с работой и каналы этой работы, по кругу по client_id.
@@ -297,7 +338,7 @@ class Publisher:
                  .join(Article, Article.id == Publication.article_id)
                  .join(Client, Client.id == Publication.client_id)
                  .outerjoin(ArticleVariant, ArticleVariant.id == Publication.variant_id)
-                 .where(Publication.status.in_(("pending", "unknown")), Publication.mode == "auto",
+                 .where(Publication.status.in_(("pending", "unknown", "awaiting")), Publication.mode == "auto",
                         self._work_filter(now, held))
                  .group_by(Publication.client_id).order_by(Publication.client_id).limit(self._max_clients))
             if cursor is None:
@@ -389,7 +430,7 @@ class Publisher:
                 self._unknown_needs_human(pub, now, "target_changed_since_attempt", report)
                 continue
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
-                            published_on=now.date().isoformat())
+                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
             try:
                 result = adapter.reconcile(item, attempt_started_at=pub.attempt_started_at, now=now)
             except ReconcileTooEarly:
@@ -407,7 +448,7 @@ class Publisher:
                               last_reason=_reason(e))
                 report.add("reconcile_error" if isinstance(e, ReconcileError) else "reconcile_crash")
                 continue
-            self._apply_reconcile(pub, result, now, report)
+            self._apply_reconcile(pub, result, now, report, adapter)
 
     # ---------- 2а. сверка окна после восстановления ----------
     def reconcile_restored(self, client_id, adapters: dict, report: RunReport) -> None:
@@ -437,7 +478,7 @@ class Publisher:
                 self._restore_to_human(pub, now, since, "restore_window: target_changed_since_attempt", report)
                 continue
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
-                            published_on=now.date().isoformat())
+                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
             try:
                 result = adapter.reconcile(item, attempt_started_at=since, now=now)
             except ReconcileTooEarly:
@@ -453,7 +494,17 @@ class Publisher:
                                       last_reason=("restore_reconcile: " + _reason(e))[:300])
                     report.add("restore_reconcile_error")
                 continue
-            if result.outcome == FOUND and result.post is not None:
+            if result.outcome == FOUND and result.post is not None and _awaiting(result.post):
+                attempt = uuid.uuid4()  # PR найден, страницы может не быть: awaiting, а не ложное «вышло» (решение 131)
+                ok = self._restore_set(pub, now, status="awaiting", external_id=str(result.post.external_id)[:255],
+                                       url=result.post.url[:1000], repo_blob_sha=result.post.revision or None,
+                                       attempt_id=attempt, attempt_started_at=since, restore_check=False,
+                                       needs_human=False, maybe_posted=True, reconcile_after=now,
+                                       reconcile_errors=0, last_reason="restore_awaiting", **raise_alert(attempt, now=now))
+                report.add("restore_awaiting" if ok else "reconcile_stale_row")
+            elif result.outcome == FOUND and result.post is not None and _follows(adapter):
+                self._restore_to_human(pub, now, since, "restore_window: published_without_awaiting", report)
+            elif result.outcome == FOUND and result.post is not None:
                 attempt = uuid.uuid4()
                 ok = self._restore_set(pub, now, status="published", external_id=str(result.post.external_id)[:255],
                                        url=result.post.url[:1000], published_sha256=Publication.attempt_sha256,
@@ -499,8 +550,17 @@ class Publisher:
         if self._set(pub, now, needs_human=True, last_reason=reason[:300], **raise_alert(pub.attempt_id, now=now)):
             report.add("needs_human")
 
-    def _apply_reconcile(self, pub, result, now, report) -> None:
-        if result.outcome == FOUND and result.post is not None:
+    def _apply_reconcile(self, pub, result, now, report, adapter=None) -> None:
+        if result.outcome == FOUND and result.post is not None and _awaiting(result.post):
+            ok = self._set(pub, now, reconcile_errors=0, status="awaiting", external_id=result.post.external_id[:255],
+                           url=result.post.url[:1000], repo_blob_sha=result.post.revision or None, needs_human=False,
+                           reconcile_after=now, last_reason="awaiting_merge")  # оповещение об unknown не снимаем
+            report.add("reconciled_awaiting" if ok else "reconcile_stale_row")
+            if ok:
+                self._audit(pub.client_id, "publication_awaiting", pub.id, now, via="reconcile")
+        elif result.outcome == FOUND and result.post is not None and _follows(adapter):
+            self._unknown_needs_human(pub, now, "published_without_awaiting", report)
+        elif result.outcome == FOUND and result.post is not None:
             ok = self._set(pub, now, reconcile_errors=0, status="published", external_id=result.post.external_id[:255],
                            url=result.post.url[:1000], published_sha256=pub.attempt_sha256, published_at=now,
                            needs_human=False, last_reason="reconciled_found")  # оповещение об unknown не снимаем
@@ -524,6 +584,135 @@ class Publisher:
     def _audit(self, client_id, action, pub_id, now, **detail) -> None:
         with self._sessions() as db, db.begin():
             audit(db, client_id, action, role="system", object_id=pub_id, now=now, **detail)
+
+    # ---------- 2б. проверка ожидающих (awaiting, решение 131) ----------
+    def follow_client(self, client_id, adapters: dict, report: RunReport) -> None:
+        """Строки awaiting с наступившим сроком. С доступом: состояние PR (follow), после слияния проверка файлов PR,
+        живая проверка адреса и сверка версии файла. Без доступа (отключен, истек, needs_action, сменили репозиторий):
+        только живая проверка адреса. Переходы условным UPDATE по status = awaiting и попытке строки."""
+        now = self._clock()
+        with self._sessions() as db:
+            rows = db.execute(
+                select(Publication, Article)
+                .join(Article, Article.id == Publication.article_id)
+                .where(Publication.client_id == client_id, Publication.status == "awaiting",
+                       Publication.mode == "auto",
+                       or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now))
+            ).all()
+        for pub, art in rows:
+            if not self._lock_ok(report):
+                return
+            adapter = adapters.get(pub.channel)
+            if adapter is not None and (not _follows(adapter) or (pub.target and pub.target != fit_target(adapter.target()))):
+                adapter = None  # другая площадка или сменили репозиторий: только адрес, PR этого доступа не наш
+            item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title, body=art.html,
+                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
+            try:
+                if adapter is None:
+                    self._follow_address_only(pub, art, now, report)
+                else:
+                    self._follow_one(pub, art, adapter, item, now, report)
+            except Exception as e:  # сбой одной строки не останавливает остальные
+                report.add("follow_crash:" + type(e).__name__)
+
+    def _set_awaiting(self, pub, now, **values) -> bool:
+        with self._sessions() as db, db.begin():
+            return bool(db.execute(
+                update(Publication).where(Publication.id == pub.id, Publication.attempt_id == pub.attempt_id,
+                                          Publication.status == "awaiting")
+                .values(updated_at=now, **values)).rowcount)
+
+    def _awaiting_to(self, pub, now, report, status: str, reason: str, **values) -> None:
+        alert = status == "failed" or values.get("needs_human")
+        if alert:
+            values.update(raise_alert(pub.attempt_id, now=now))
+        ok = self._set_awaiting(pub, now, status=status, last_reason=reason[:300], **values)
+        report.add(("awaiting_" + reason if status == "awaiting" else status + "_from_awaiting") if ok
+                   else "follow_stale_row")
+        if ok and status != "awaiting":
+            self._audit(pub.client_id, "publication_" + status, pub.id, now, reason=reason[:300], via="follow")
+
+    def _live_ok(self, pub, title: str, fragment: str) -> str:
+        try:
+            return self._live(pub.url or "", title, fragment)
+        except Exception:  # проверка не удалась: «нет данных»
+            return live_page.NOT_READY
+
+    def _follow_address_only(self, pub, art, now, report) -> None:
+        live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        if live == live_page.OK:  # версию файла без доступа не сверить: вышла, но не подтверждено, что согласованная
+            self._awaiting_to(pub, now, report, "published", "version_unchecked", published_at=now,
+                              published_sha256=None, needs_human=False, reconcile_after=None)
+            return
+        if pub.attempt_started_at is not None and now - pub.attempt_started_at >= LIVE_MAX:
+            self._awaiting_to(pub, now, report, "failed", "awaiting_no_access_7d", needs_human=True, maybe_posted=True)
+            return
+        self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, last_reason="awaiting_no_access")
+        report.add("follow_no_access")
+
+    def _follow_one(self, pub, art, adapter, item, now, report) -> None:
+        try:
+            fr = adapter.follow(item, pub.external_id or "")
+        except Exception as e:  # сеть, права, чужой PR под номером: строка остается, долго не выходит: человек
+            errors = (pub.reconcile_errors or 0) + 1
+            values = dict(reconcile_errors=errors, reconcile_after=now + RECONCILE_BACKOFF)
+            if errors >= MAX_RECONCILE_ERRORS and not pub.needs_human:
+                values.update(needs_human=True, **raise_alert(pub.attempt_id, now=now),
+                              last_reason=("follow_failing: " + _reason(e))[:300])
+            self._set_awaiting(pub, now, **values)
+            report.add("follow_error")
+            return
+        started = pub.attempt_started_at or now
+        if fr.state == PR_CLOSED:  # владелец сайта отказал; новый PR только по решению человека (новый раунд)
+            self._awaiting_to(pub, now, report, "failed", "pr_closed_unmerged", needs_human=True, maybe_posted=False)
+            return
+        if fr.state != PR_MERGED:
+            age = now - started
+            if age >= PR_OPEN_MAX:
+                self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
+            elif age >= PR_OPEN_ALERT and not pub.needs_human:
+                self._awaiting_to(pub, now, report, "awaiting", "pr_open_7d", needs_human=True,
+                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+            else:
+                self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
+                                   last_reason="pr_open_7d" if pub.needs_human else "awaiting_merge")
+                report.add("follow_open")
+            return
+        if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек
+            if not pub.needs_human:
+                self._awaiting_to(pub, now, report, "awaiting", "pr_files_foreign", needs_human=True,
+                                  reconcile_after=now + LIVE_RARE)
+            else:
+                self._set_awaiting(pub, now, reconcile_after=now + LIVE_RARE)
+            return
+        # сначала версия файла: владелец мог поправить заголовок или первый абзац в PR, тогда страницу сверяем с тем,
+        # что слито (заголовок и фрагмент из файла в ветке сайта), а не с нашим текстом (иначе ложное «не вышло»)
+        own = bool(pub.repo_blob_sha) and fr.base_blob == pub.repo_blob_sha
+        if own:
+            live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        else:
+            live = self._live_ok(pub, fr.base_title, fr.base_fragment)
+        if live == live_page.OK:
+            if own:
+                self._awaiting_to(pub, now, report, "published", "published", published_at=now,
+                                  published_sha256=pub.attempt_sha256, needs_human=False, reconcile_after=None,
+                                  reconcile_errors=0)
+            else:  # владелец поправил файл в PR: вышла не согласованная версия, так и пишем
+                self._awaiting_to(pub, now, report, "published", "owner_edited", published_at=now,
+                                  published_sha256=None, needs_human=True, reconcile_after=None, reconcile_errors=0)
+            return
+        merged = fr.merged_at or started
+        since = now - merged
+        if since >= LIVE_MAX:
+            self._awaiting_to(pub, now, report, "failed", "merged_not_live_7d", needs_human=True, maybe_posted=True)
+        elif since >= LIVE_ALERT and not pub.needs_human:
+            self._awaiting_to(pub, now, report, "awaiting", "merged_not_live_48h", needs_human=True,
+                              reconcile_after=now + LIVE_RARE, reconcile_errors=0)
+        else:
+            step = LIVE_FAST if since < LIVE_FAST_FOR else (LIVE_RARE if pub.needs_human else LIVE_SLOW)
+            self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
+                               last_reason=pub.last_reason if pub.needs_human else "merged_waiting_live")
+            report.add("follow_merged_waiting")
 
     # ---------- 3. захват ----------
     def claim(self, client_id, adapters: dict, report: RunReport) -> Claimed | None:
@@ -566,6 +755,10 @@ class Publisher:
                     report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
                     continue
                 adapter = adapters[pub.channel]
+                max_open = getattr(adapter, "max_open", None)
+                if max_open is not None and self._open_prs(db, client_id, pub.channel) >= max_open:
+                    report.add("open_pr_limit")  # у владельца сайта уже есть открытые PR: строка ждет (решение 131)
+                    break
                 target = fit_target(adapter.target())  # без обрезки: длинная площадка идет хешем (A-WP-01)
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
@@ -594,6 +787,12 @@ class Publisher:
             return None
 
     @staticmethod
+    def _open_prs(db: Session, client_id, channel: str) -> int:
+        return db.scalar(select(func.count()).select_from(Publication).where(
+            Publication.client_id == client_id, Publication.channel == channel, Publication.status == "awaiting",
+            Publication.last_reason.in_(OPEN_REASONS)))
+
+    @staticmethod
     def _used(db: Session, client_id, channel: str, now: datetime) -> int:
         return db.scalar(select(func.count()).select_from(Publication).where(
             Publication.client_id == client_id, Publication.channel == channel,
@@ -607,7 +806,8 @@ class Publisher:
             if sha256_text(art.html) != art.html_sha256:  # текст в базе изменен мимо импорта: это не согласованная версия
                 return "html_hash_mismatch"
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
-                            published_on=published_on, content_sha256=art.html_sha256), art.html_sha256
+                            published_on=published_on, content_sha256=art.html_sha256,
+                            description=art.meta_description or "", repo_round=pub.repo_round or 0), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -687,6 +887,14 @@ class Publisher:
                          attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first: " + _reason(e))
             report.add("reconcile_first_error")
             return "pending"
+        if result.outcome == FOUND and result.post is not None and _awaiting(result.post):
+            return self._outcome(c, "awaiting", report, external_id=str(result.post.external_id)[:255],
+                                 url=result.post.url[:1000], repo_blob_sha=result.post.revision or None,
+                                 last_reason="awaiting_merge", reconcile_first=False, maybe_posted=True,
+                                 reconcile_after=self._clock(), attempt_started_at=c.prev_attempt_started_at)
+        if result.outcome == FOUND and result.post is not None and _follows(adapter):
+            return self._outcome(c, "unknown", report, last_reason="published_without_awaiting", needs_human=True,
+                                 attempt_started_at=c.prev_attempt_started_at)
         if result.outcome == FOUND and result.post is not None:
             return self._outcome(c, "published", report, external_id=str(result.post.external_id)[:255],
                                  url=result.post.url[:1000], published_sha256=c.prev_attempt_sha256 or c.sha256,
@@ -738,6 +946,12 @@ class Publisher:
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         if not getattr(post, "url", ""):
             return self._outcome(c, "unknown", report, last_reason="published_without_url")
+        if _awaiting(post):  # PR открыт: страницы еще нет, «вышло» ставит только проверка ожидающих (решение 131)
+            return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+                                 repo_blob_sha=post.revision or None, last_reason="awaiting_merge",
+                                 reconcile_first=False, maybe_posted=True, reconcile_after=self._clock() + FOLLOW_OPEN)
+        if _follows(adapter):  # защита по умолчанию: адаптер с follow «вышло» сам не дает
+            return self._outcome(c, "unknown", report, last_reason="published_without_awaiting", needs_human=True)
         return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
@@ -760,7 +974,7 @@ class Publisher:
                                   % (c.item.key, values.get("url", "")))
             return "late"
         report.add(status)
-        if status in ("published", "failed", "unknown"):
+        if status in ("published", "failed", "unknown", "awaiting"):
             self._audit(c.client_id, "publication_" + status, c.publication_id, self._clock(),
                         reason=values.get("last_reason", ""))
         return status
@@ -818,7 +1032,9 @@ class Publisher:
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
              tries) in rows:
-            if status == "unknown":
+            if status == "awaiting" or reason in AWAITING_ALERTS:
+                what = AWAITING_ALERTS.get(reason, "ждет слияния PR в репозитории сайта")
+            elif status == "unknown":
                 what = "результат неизвестен, пост мог выйти; повтор только после сверки или решения человека"
             elif status == "failed":
                 what = "не опубликовано, повтор только вручную"

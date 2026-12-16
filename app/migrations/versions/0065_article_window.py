@@ -3,11 +3,11 @@
 Только расширяющая: две новые таблицы, существующие не меняются; прежний код (откат релиза) их не читает и не пишет.
 Откат (downgrade) удаляет обе таблицы: снимки пересоберутся следующим сбором из Search Console и Метрики.
 
-Номер 0065 назначил координатор 16.12.2026 (0063 у PR #683, 0064 у PR #680). Родитель пока 0063 (голова main), после
-влития соседей ставится голова main, при слиянии сверить: голова одна (docs/COORDINATION.md, раздел 6).
+Номер 0065 назначил координатор 16.12.2026 (0063 у PR #683, 0064 у PR #680). Родитель 0064: голова main
+после влития #683 и #680; голова одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0065
-Revises: 0063
+Revises: 0064
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0065'
-down_revision: Union[str, Sequence[str], None] = '0063'
+down_revision: Union[str, Sequence[str], None] = '0064'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

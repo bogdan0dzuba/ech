@@ -141,6 +141,10 @@ jobs:
           (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
+      - name: Установить age (шифрование акта удаления, Issue 627)
+        # акт исполнения удаления шифруется age ключом владельца (app/echo_api/client_delete.py); на сервере age ставит
+        # ops/launch-setup.sh, тесты test_client_delete.py шифруют и расшифровывают настоящим age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
       - name: Установить зависимости
         run: python -m pip install --require-hashes -r requirements.lock
       - name: Проверить код

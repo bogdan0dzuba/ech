@@ -6,10 +6,13 @@
 
 Админ (/api/admin/deletion-requests): список видит раздел «clients»; решение (одобрить, отклонить) только super_admin со
 свежим входом: удаление данных клиентов разрешает владелец платформы (AGENTS.md). Одобрение это только отметка: данные
-остаются на месте до отдельного шага исполнения по разрешению владельца по каждой заявке (исполнения в этом коде нет).
+остаются на месте до отдельного шага исполнения по разрешению владельца по каждой заявке (python -m
+echo_api.client_delete, Issue #627). С включенным флагом исполнения (ECHO_CLIENT_DELETE_APPLY=1, по умолчанию
+выключен) одобрение сразу отзывает внешние доступы клиента (deletion_revoke, docs/DATA-DELETION.md, раздел 5.1).
 В ответах нет логинов, почт и ключей людей: название клиента (может совпадать с именем человека, как в списке
 клиентов), даты, статус, краткая пометка админа.
 """
+import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
@@ -24,7 +27,9 @@ from sqlalchemy.orm import Session
 from echo_api import access, mfa
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.api_routes import Current, current
+from echo_api.client_delete import execution_enabled
 from echo_api.database import get_db
+from echo_api.deletion_revoke import Gateways, revoke_all
 from echo_api.models import AuditLog, BriefExport, Client, DeletionRequest, now
 from echo_api.service_hold import DECISION_DAY, RESPONSE_WORKING_DAYS, due_on, processes, reason_for
 
@@ -35,6 +40,7 @@ STATUSES = ("new", "approved", "done", "declined", "withdrawn")
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_NOTE = 500
 MAX_REQUESTS_PER_DAY = 3  # подач в сутки на клиента: цикл «подать, отозвать» не плодит строки и записи журнала
+log = logging.getLogger(__name__)
 
 
 def overdue(row: DeletionRequest, today: date | None = None) -> bool:
@@ -192,7 +198,10 @@ def admin_view(row: DeletionRequest, client_name: str | None, today: date, copie
             "decision_due_on": (created + timedelta(days=DECISION_DAY)).isoformat() if active else None,
             "hold": hold,
             "decided_at": row.decided_at.isoformat() if row.decided_at else None, "note": row.note,
-            "brief_copies": (copies or {}).get(row.client_ref, 0)}
+            "brief_copies": (copies or {}).get(row.client_ref, 0),
+            # исполнение (Issue #627): итог отзыва доступов только кодами, без токенов и адресов
+            "revoked_at": row.revoked_at.isoformat() if row.revoked_at else None, "revoke_state": row.revoke_state,
+            "executed_at": row.executed_at.isoformat() if row.executed_at else None}
 
 
 @admin_router.get("/deletion-requests")
@@ -224,7 +233,7 @@ class DecisionIn(BaseModel):
     note: StrictStr = Field("", max_length=1000)
 
 
-def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: str | None) -> JSONResponse:
+def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: str | None) -> DeletionRequest:
     try:
         rid = uuid.UUID(request_id)
     except ValueError:
@@ -243,34 +252,51 @@ def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: s
     db.add(AuditLog(client_id=row.client_id, actor_user_id=admin.user.id, actor_role="admin",
                     action=f"deletion.{new_status}", object_id=str(row.id), detail={}))
     db.commit()
-    return _decided_reply(db, row)
+    return row
 
 
 def _decided_reply(db: Session, row: DeletionRequest) -> JSONResponse:
+    db.refresh(row)
     name, status = db.execute(select(Client.name, Client.status).where(Client.id == row.client_id)).one()
     return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref]), status),
                         headers=NO_STORE)
 
 
+def get_revoke_gateways() -> Gateways:
+    """Внешние вызовы отзыва доступов; в тестах подменяются зависимостью FastAPI."""
+    return Gateways()
+
+
 @admin_router.post("/deletion-requests/{request_id}/approve")
 def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_super_fresh),
-            db: Session = Depends(get_db)):
-    """Одобрение: заявка признана обоснованной. Ничего не удаляет; исполнение отдельным шагом по разрешению."""
-    return _decide(db, admin, request_id, "approved", clean_note(body.note, required=False))
+            db: Session = Depends(get_db), gateways: Gateways = Depends(get_revoke_gateways)):
+    """Одобрение: заявка признана обоснованной. Ничего не удаляет; исполнение отдельным шагом по разрешению.
+    С включенным флагом исполнения сразу отзывает внешние доступы клиента (раздел 5.1, шаг 1): отзыв необратим и
+    допустим, пока super_admin только владелец. Сбой отзыва не отменяет одобрение: отзыв повторяет команда
+    `python -m echo_api.client_delete revoke` до сухого прогона."""
+    row = _decide(db, admin, request_id, "approved", clean_note(body.note, required=False))
+    rid = row.id
+    if execution_enabled():
+        try:
+            revoke_all(db, rid, gateways)
+        except Exception as e:  # noqa: BLE001 - одобрение зафиксировано; итог отзыва пуст, повтор командой revoke
+            db.rollback()
+            log.warning("deletion revoke %s failed: %s", rid, type(e).__name__)
+    return _decided_reply(db, db.get(DeletionRequest, rid))
 
 
 @admin_router.post("/deletion-requests/{request_id}/decline")
 def decline(request_id: str, body: DecisionIn, admin: Admin = Depends(require_super_fresh),
             db: Session = Depends(get_db)):
     """Отказ с обязательной причиной: ее видит клиент."""
-    return _decide(db, admin, request_id, "declined", clean_note(body.note, required=True))
+    return _decided_reply(db, _decide(db, admin, request_id, "declined", clean_note(body.note, required=True)))
 
 
 @admin_router.post("/deletion-requests/{request_id}/reopen")
 def reopen(request_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
     """Возврат одобренной заявки в рассмотрение (docs/DATA-DELETION.md, раздел 4.2): снимает остановку
     `deletion_approved`, пока исполнения не было. Только суперадмин со свежим входом; в журнале платформы и в журнале
-    клиента. Отозванные при одобрении доступы не возвращаются (отзыва в этом коде еще нет, PR 2): клиент подключает их
+    клиента. Отозванные при одобрении доступы не возвращаются (revoke_state остается историей): клиент подключает их
     заново. Срок ответа считается от подачи, поэтому давняя заявка сразу снова `deletion_overdue`."""
     try:
         rid = uuid.UUID(request_id)

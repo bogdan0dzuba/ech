@@ -147,7 +147,16 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
-              ("/api/admin/clients/{client_id}/generation-input", "GET")}
+              ("/api/admin/clients/{client_id}/generation-input", "GET"),
+              # панель контрольных вопросов к нейросетям (Issue #658, решение 142), раздел «clients»
+              ("/api/admin/clients/{client_id}/ai-panel", "GET"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft", "POST"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft", "DELETE"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions", "POST"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
+              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

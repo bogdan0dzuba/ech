@@ -312,6 +312,8 @@ ISOLATION = {
     "wp_credential": ROUTE, "client_blog": ROUTE, "brief": ROUTE, "brief_export": ADMIN, "article": ROUTE,
     "article_variant": ROUTE + " (карточка статьи)", "publication": ROUTE + " (вышедшие, ручная публикация)",
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
+    "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
+    "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
@@ -326,6 +328,8 @@ ISOLATION = {
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
+    # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
+    "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит

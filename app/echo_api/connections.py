@@ -65,6 +65,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
             .values(webmaster_host_id=None, wm_state=None, wm_method=None, wm_uin=None, wm_fail_reason=None,
                     wm_checked_at=None)
         )
+        # и запросы Вебмастера, прочитанные прежним аккаунтом (Issue #679, приемка PR 699, С7)
+        from echo_api import webmaster_queries
+
+        webmaster_queries.erase(db, client_id)
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
@@ -295,7 +299,10 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     Google (Issue #502): в той же транзакции стираются данные Google проекта (erase_google_data), даже если
     подключения уже нет или оно отозвано (остаток данных, повторное отключение). Сначала UPDATE строки подключения:
     он берет ее блокировку, а сборщик чисел Google пишет под той же блокировкой (google_metrics.guard) и после
-    отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него."""
+    отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него.
+
+    Яндекс (Issue #679): стираются популярные запросы Вебмастера (wm_query) и их следы в версиях стратегии
+    (webmaster_queries.erase); числа «Здоровья сайта» остаются, как раньше (итоги по сайту без запросов)."""
     result = db.execute(
         update(Connection)
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
@@ -306,6 +313,12 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     )
     if provider == GOOGLE:
         erase_google_data(db, client_id)
+    else:
+        # популярные запросы Вебмастера (Issue #679) стираются при отключении Яндекса; сборщик пишет снимок под
+        # блокировкой строки подключения (webmaster_queries.record), поэтому после отзыва снимок не появится
+        from echo_api import webmaster_queries  # site_health -> connections: импорт на месте, без цикла
+
+        webmaster_queries.erase(db, client_id)
     db.commit()
     return result.rowcount == 1
 

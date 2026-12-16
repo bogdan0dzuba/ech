@@ -83,10 +83,10 @@ describe("вышедшие материалы", () => {
       show(list, { google: "ok", min_age_days: 14, items: [item()] });
       expect(await screen.findByText("Результаты")).toBeTruthy();
       expect(screen.getByText(/Яндекс:/).parentElement!.textContent).toMatch(/в поиске \(проверено 15\.12\.2026\)/);
-      expect(screen.getByText(/показы 1 200 · клики 36 · CTR 3,00% · позиция 9,4/)).toBeTruthy();
+      expect(screen.getByText(/показы 1 200 · клики 36 · доля кликов 3,00% · средняя позиция 9,4/)).toBeTruthy();
       expect(screen.getAllByText("Google не вернул данных за этот период")).toHaveLength(2);
       expect(screen.getByText(/Ждем окончательных данных, будут с 21\.12\.2026/)).toBeTruthy();
-      expect(screen.getByText(/Источник чисел: Google Search Console, получено 12\.12\.2026/)).toBeTruthy();
+      expect(screen.getByText(/Числа из Google Search Console, получены 12\.12\.2026/)).toBeTruthy();
       expect(screen.getByText(/Это наблюдение, а не вывод о причине/)).toBeTruthy();
       // ноябрьское обновление Google (10-24.11.2026) попадает в период статьи
       expect(screen.getByText(/Ноябрьское обновление основного алгоритма Google/)).toBeTruthy();

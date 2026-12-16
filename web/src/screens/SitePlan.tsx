@@ -5,7 +5,7 @@ import type { PlanCoverage, PlanItem, SitePlanState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
-import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
+import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, sentence } from "../ui/kit";
 import { planErrorText, PRIORITY, ROLE, stopText, whereText } from "./sitePlan";
 
 const POLL_MS = 5000;
@@ -78,7 +78,7 @@ function Plan({ state }: { state: SitePlanState }) {
       )}
       {plan.status === "no_data" ? (
         <Banner kind="warn">
-          Сайт проверить не удалось: {plan.reason ?? "причина неизвестна"}. Это не значит, что с сайтом все в порядке или все плохо: данных нет.
+          Сайт проверить не удалось. {plan.reason ? `${sentence(plan.reason)} ` : ""}Данных нет: это не оценка сайта.
         </Banner>
       ) : (
         <>

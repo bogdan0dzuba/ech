@@ -20,6 +20,11 @@ import {
   type FinCategoryPatch,
   type LabelInput,
   type LedgerFilters,
+  type AdminBaseline,
+  type AdminClientBaseline,
+  type BaselineItem,
+  type BaselineListState,
+  type BaselineSource,
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
@@ -37,6 +42,7 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -81,6 +87,13 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type AdminAttention,
+  type AdminAttentionArticle,
+  type AdminAttentionPublication,
+  type AttentionAction,
+  type AttentionChannel,
+  type AttentionOutcome,
+  type AttentionPublicationStatus,
   type AdminDeletion,
   type AdminDeletionList,
   type HoldProcess,
@@ -637,6 +650,80 @@ export function normalizeAuditConsent(raw: unknown): AuditConsent {
     can_edit: r.can_edit === true,
   };
 }
+const BASELINE_LIST_STATES: BaselineListState[] = ["no_site", "late", "none", "draft", "sealed"];
+/** Неизвестное или пустое состояние среза читается как «нет данных» (unknown), а не как «не нужен»: стоп держит сервер. */
+export function normalizeClientBaseline(raw: unknown): AdminClientBaseline {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const state = BASELINE_LIST_STATES.includes(o.state as BaselineListState) ? (o.state as BaselineListState) : "unknown";
+  return { state, waiting: countOr0(o.waiting) };
+}
+
+const BASELINE_SOURCES: BaselineSource[] = ["indexing", "search", "goals", "speed"];
+const strMap = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) if (typeof x === "string") out[k] = x;
+  return out;
+};
+
+export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
+  const r = asObj(raw);
+  if (r.state !== "none" && r.state !== "draft" && r.state !== "sealed") throw new ApiRequestError("bad_response", 502);
+  const hints: AdminBaseline["hints"] = {};
+  const rh = r.hints && typeof r.hints === "object" ? (r.hints as Record<string, unknown>) : {};
+  for (const s of BASELINE_SOURCES) {
+    if (!rh[s] || typeof rh[s] !== "object") continue;
+    const h = rh[s] as Record<string, unknown>;
+    hints[s] = { title: str(h.title, s), origin: str(h.origin), origin_title: str(h.origin_title), subject: strOrNull(h.subject), record_subject: str(h.record_subject), suggest: strOrNull(h.suggest), metrics: strMap(h.metrics) };
+  }
+  const control = r.control && typeof r.control === "object" ? (r.control as Record<string, unknown>) : {};
+  const items = Array.isArray(r.items) ? r.items : [];
+  return {
+    state: r.state,
+    site_url_now: strOrNull(r.site_url_now),
+    changed: r.changed === true,
+    gate: strOrNull(r.gate),
+    missing: (Array.isArray(r.missing) ? r.missing : []).filter((x): x is BaselineSource => BASELINE_SOURCES.includes(x as BaselineSource)),
+    all_unavailable: r.all_unavailable === true,
+    late: r.late === true,
+    sealed_at: strOrNull(r.sealed_at),
+    created_at: strOrNull(r.created_at),
+    control: { url: strOrNull(control.url), reason: strOrNull(control.reason) },
+    other_site_baselines: countOr0(r.other_site_baselines),
+    waiting: countOr0(r.waiting),
+    items: items
+      .map((x) => asObj(x))
+      .filter((o) => BASELINE_SOURCES.includes(o.source as BaselineSource))
+      .map((o): BaselineItem => {
+        const data: Record<string, number | null> = {};
+        if (o.data && typeof o.data === "object") {
+          for (const [k, v] of Object.entries(o.data)) data[k] = typeof v === "number" && Number.isFinite(v) ? v : null;
+        }
+        return {
+          id: str(o.id),
+          source: o.source as BaselineSource,
+          origin: str(o.origin),
+          status: o.status === "ok" ? "ok" : "unavailable",
+          reason: strOrNull(o.reason),
+          subject: str(o.subject),
+          region: strOrNull(o.region),
+          query: strOrNull(o.query),
+          device: strOrNull(o.device),
+          method: str(o.method),
+          target_version: strOrNull(o.target_version),
+          data: o.data && typeof o.data === "object" ? data : null,
+          period_from: strOrNull(o.period_from),
+          period_to: strOrNull(o.period_to),
+          captured_at: str(o.captured_at),
+          recorded_at: str(o.recorded_at),
+        };
+      }),
+    hints,
+    reasons: strMap(r.reasons),
+    control_reasons: strMap(r.control_reasons),
+    result: r.result,
+  };
+}
+
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
@@ -657,6 +744,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
         yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+        baseline: normalizeClientBaseline(o.baseline),
         publishing_paused: o.publishing_paused
           ? {
               at: str(asObj(o.publishing_paused).at),
@@ -891,6 +979,77 @@ export function normalizeAdminDeletionList(raw: unknown): AdminDeletionList {
     response_working_days: countOr0(r.response_working_days),
     can_decide: r.can_decide === true,
     items: Array.isArray(r.items) ? r.items.map(normalizeAdminDeletion) : [],
+  };
+}
+
+const ATTENTION_CHANNELS: readonly AttentionChannel[] = ["site", "tg", "max", "vk", "ok", "dzen"];
+const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "failed", "awaiting"];
+const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
+
+/** Строка «Ждет решения»: неизвестный канал или статус отбрасывает всю строку, неизвестные действия по одному. */
+function normalizeAttentionPublication(raw: unknown): AdminAttentionPublication | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (!ATTENTION_CHANNELS.includes(r.channel as AttentionChannel) || !ATTENTION_STATUSES.includes(r.status as AttentionPublicationStatus)) return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    site_url: strOrNull(r.site_url),
+    article_id: str(r.article_id),
+    article_slug: str(r.article_slug),
+    title: str(r.title),
+    channel: r.channel as AttentionChannel,
+    status: r.status as AttentionPublicationStatus,
+    reason: str(r.reason),
+    needs_human: r.needs_human === true,
+    maybe_posted: r.maybe_posted === true,
+    attempts: countOr0(r.attempts),
+    attempt_started_at: strOrNull(r.attempt_started_at),
+    updated_at: str(r.updated_at),
+    url: strOrNull(r.url),
+    actions: Array.isArray(r.actions) ? r.actions.filter((a): a is AttentionAction => ATTENTION_ACTIONS.includes(a as AttentionAction)) : [],
+  };
+}
+
+function normalizeAttentionArticle(raw: unknown): AdminAttentionArticle | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (r.status !== "revision_requested" && r.status !== "rejected") return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    slug: str(r.slug),
+    title: str(r.title),
+    status: r.status,
+    comment: str(r.comment),
+    comment_pii: Array.isArray(r.comment_pii) ? r.comment_pii.filter((x): x is string => typeof x === "string") : [],
+    content_sha256: str(r.content_sha256),
+    updated_at: str(r.updated_at),
+  };
+}
+
+export function normalizeAdminAttention(raw: unknown): AdminAttention {
+  const r = asObj(raw);
+  const c = asObj(r.counts);
+  const nonNull = <T,>(x: T | null): x is T => x !== null;
+  return {
+    publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
+    articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    counts: {
+      unknown: countOr0(c.unknown),
+      unknown_needs_human: countOr0(c.unknown_needs_human),
+      failed: countOr0(c.failed),
+      awaiting_needs_human: countOr0(c.awaiting_needs_human),
+      revision_requested: countOr0(c.revision_requested),
+      rejected: countOr0(c.rejected),
+    },
+    limit: countOr0(r.limit),
   };
 }
 
@@ -1256,6 +1415,28 @@ export function normalizePackageHistory(raw: unknown): { items: PackageHistoryIt
   return { items, total: intOr0(r.total) };
 }
 
+export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQueries {
+  const r = asObj(raw);
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const rows = (Array.isArray(r.rows) ? r.rows : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
+    .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
+  const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    period_from: strOrNull(r.period_from),
+    period_to: strOrNull(r.period_to),
+    fetched_at: strOrNull(r.fetched_at),
+    stale: r.stale === true,
+    total: num(r.total),
+    dropped_pii: num(r.dropped_pii) ?? 0,
+    enabled: r.enabled === true,
+    rows,
+  };
+}
+
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
   const r = asObj(raw);
   const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
@@ -1550,6 +1731,24 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
+    listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),
+    decidePublication: async (clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/decision`, {
+          outcome,
+          ...(url ? { url } : {}),
+          ...(confirmed ? { confirmed: true } : {}),
+        }),
+      );
+      return { status: str(r.status) };
+    },
+    retryPublication: async (clientId: string, publicationId: string, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
+      );
+      return { status: str(r.status) };
+    },
+    downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
       normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
     decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>
@@ -1749,8 +1948,28 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`)),
+    startClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline`, {})),
+    captureClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/capture`, {})),
+    addClientBaselineNoData: async (clientId: string, source: BaselineSource, origin: string, subject: string, reason: string) =>
+      normalizeAdminBaseline(
+        await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/items`, {
+          source,
+          origin,
+          subject,
+          reason,
+          status: "unavailable",
+          method: "manual",
+          captured_at: new Date().toISOString(),
+        }),
+      ),
+    setClientBaselineControl: async (clientId: string, body: { control_url: string } | { control_reason: string }) =>
+      normalizeAdminBaseline(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/control`, body)),
+    sealClientBaseline: async (clientId: string) => normalizeAdminBaseline(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/baseline/seal`)),
     getClientStrategyTopics: async (clientId: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
+    getClientWebmasterQueries: async (clientId: string) =>
+      normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

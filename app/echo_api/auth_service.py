@@ -267,6 +267,8 @@ MERGE_RULES = {
     "article_variant": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
+    "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
+    "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
@@ -292,6 +294,8 @@ MERGE_RULES = {
     # индекс страниц сайта для стратегии (Issue #624): заново наполняет следующий запуск плана оптимизации
     "site_index": DROP,
     "site_index_page": DROP,
+    # популярные запросы Вебмастера (Issue #679): снимок соберет заново сборщик; уходит вместе с подключением Яндекса
+    "wm_query": DROP,
     "notify_link_code": DROP,
 }
 

@@ -5,6 +5,7 @@ import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
+import Attention from "./Attention";
 import AiKeys from "./AiKeys";
 import Audit from "./Audit";
 import Clients from "./Clients";
@@ -149,6 +150,14 @@ export default function AdminApp() {
         element={
           <Gate section="clients">
             <Clients />
+          </Gate>
+        }
+      />
+      <Route
+        path="attention"
+        element={
+          <Gate section="clients">
+            <Attention />
           </Gate>
         }
       />

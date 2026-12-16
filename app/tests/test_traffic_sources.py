@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from helpers import ORIGIN, sign_in
+from sqlalchemy import exc as sa_exc
 from sqlalchemy import func, select
 from test_metrika_collect import World, make_client
 
@@ -134,7 +135,8 @@ def test_table_url_and_parsing():
     q = parse_qs(urlsplit(seen[0][1]).query)
     assert q == {"ids": ["7"], "dimensions": ["ym:s:date,ym:s:lastTrafficSource,ym:s:referer"],
                  "metrics": ["ym:s:visits,ym:s:goal5reaches"], "date1": ["2026-12-01"], "date2": ["2026-12-02"],
-                 "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "filters": ["ym:s:isRobot=='No'"]}
+                 "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "include_undefined": ["true"],
+                 "filters": ["ym:s:isRobot=='No'"]}
     assert seen[0][0] == "GET"
 
 
@@ -305,15 +307,114 @@ def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, 
     else:
         monkeypatch.setattr(ts, "MAX_PAGES", 2)
         c["table_page"] = 1
-    assert collect(gw, world, cid) == "ok"  # итоги goals записаны, разрез отдельно
+    detail = {"mismatch": "totals_mismatch", "sampled": "sampled", "bad_day": "bad_day",
+              "out_of_range": "day_out_of_range", "fraction": "fraction", "too_many": "too_many_rows",
+              "no_totals": "no_totals", "no_visits": "no_visits"}[change]
+    # итоги goals записаны, разрез отдельно; причина видна в счетчике сборщика и в состоянии (Issue #759)
+    assert collect(gw, world, cid) == "sources_" + detail
     state = db.get(SiteTrafficState, cid)
     db.refresh(state)
-    assert (state.status, state.error) == ("error", "bad_response") and state.fetched_at is not None
+    assert (state.status, state.error) == ("error", "bad_response:" + detail) and state.fetched_at is not None
+    assert not metrika_collect.failed(Counter({"sources_" + detail: 1}))  # данные Метрики, не наша ошибка
     after = report(db, cid)
     assert after["status"] == "error" and after["reason"] == "bad_response"
     assert after["rows"] == before["rows"]  # прежние дни на месте, частичных чисел нет
     assert sh.build(db, cid)["sources"]  # «Здоровье сайта» не задето
     assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+
+
+def test_rows_without_referer_need_include_undefined(db, gw, world):
+    """Метрика без include_undefined не присылает строки с неопределенной группировкой (прямые заходы без ссылающейся
+    страницы), а итог отчета их содержит: сумма строк не сходится (Issue #759). Запрос просит такие строки."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS), drop_undefined=True)
+    assert collect(gw, world, cid) == "ok"
+    assert table_calls(world)[0][2]["include_undefined"] == "true"
+    assert db.get(SiteTrafficState, cid).error is None
+    # без параметра тот же ответ Метрики не принимается, и причина видна
+    api = world.api()
+    got = api.metrika_table("TOKEN-A", 111, ts.DIMENSIONS, ["ym:s:visits"], last_day(), last_day(),
+                            filters="ym:s:isRobot=='No'", include_undefined=False)
+    assert got["totals"][0] > sum(r["values"][0] for r in got["rows"])
+
+
+@pytest.mark.parametrize("status,detail", [(400, "http_bad_request"), (418, "http_other"), (422, "http_other")])
+def test_http_status_of_report_is_recorded_as_detail(db, gw, world, status, detail):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = (status, {"errors": [{"message": "SECRET-TEXT-9"}]})
+    assert collect(gw, world, cid) == "sources_" + detail
+    assert db.get(SiteTrafficState, cid).error == "bad_response:" + detail
+    assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+    out = "\n".join(numbers_summary.run())
+    assert "sources=error:" + detail + " " in out and "SECRET-TEXT" not in out
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("error", "bad_response")  # экран и API видят только основной код
+
+
+def test_report_of_wrong_shape_is_recorded_as_shape(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = (200, {"data": "x", "total_rows": 1})
+    assert collect(gw, world, cid) == "sources_shape"
+    assert db.get(SiteTrafficState, cid).error == "bad_response:shape"
+
+
+@pytest.mark.parametrize("raised,detail", [
+    (sa_exc.IntegrityError("INSERT SECRET-SQL", {}, Exception("secret")), "db_integrity"),
+    (sa_exc.DataError("INSERT SECRET-SQL", {}, Exception("secret")), "db_data"),
+    (sa_exc.OperationalError("INSERT SECRET-SQL", {}, Exception("secret")), "db_other"),
+    (KeyError("secret"), "internal"),
+])
+def test_our_exception_is_recorded_by_class_only(db, gw, world, monkeypatch, raised, detail):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+
+    def boom(*a, **k):
+        raise raised
+
+    monkeypatch.setattr(ts, "save", boom)
+    assert collect(gw, world, cid) == "sources_error"
+    assert db.get(SiteTrafficState, cid).error == "error:" + detail
+    out = "\n".join(numbers_summary.run())
+    assert "sources=error:" + detail + " " in out and "SECRET" not in out.upper().replace("SECRETS", "")
+
+
+def test_detail_codes_are_closed_short_and_fit_counter_keys():
+    import re
+
+    assert not set(ts.DETAILS) & sh.ERROR_CODES  # подробность не путается с основным кодом
+    for d in ts.DETAILS:
+        assert re.fullmatch(r"[a-z_]{1,28}", d), d  # ключ счетчика token-health-run: a-z и _ (ops: [a-z_]{1,40})
+        assert len("sources_" + d) <= 40
+        for code in ("bad_response", "error"):
+            assert len(ts.pack(code, d)) <= 32  # колонка error: String(32)
+    assert set(ts.SOURCE_DETAILS) == {c for c in re.findall(r'SourceError\("([a-z_]+)"\)',
+                                                           open(ts.__file__, encoding="utf-8").read())}
+
+
+def test_pack_unpack_keep_only_closed_values():
+    assert ts.pack("bad_response", "totals_mismatch") == "bad_response:totals_mismatch"
+    assert ts.pack("rate_limited", None) == "rate_limited"
+    assert ts.pack("strange", "totals_mismatch") == "error:totals_mismatch"  # код вне списка становится error
+    assert ts.pack("bad_response", "free text") == "bad_response"  # подробность вне списка отбрасывается
+    assert ts.unpack("bad_response:totals_mismatch") == ("bad_response", "totals_mismatch")
+    assert ts.unpack("timeout") == ("timeout", None)
+    assert ts.unpack("SECRET:SECRET") == ("error", None) and ts.unpack("bad_response:SECRET") == ("bad_response", None)
+    assert ts.unpack(None) == (None, None)
+
+
+def test_numbers_prints_stored_garbage_as_closed_code(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    state.status, state.error = "error", "weird://x.example/?a=1"
+    db.commit()
+    assert "sources=error:error " in _goals_line() and "x.example" not in _goals_line()
+    state.error = "rate_limited"
+    db.commit()
+    assert "sources=error:rate_limited " in _goals_line()
 
 
 def test_pages_are_read_until_total_rows(db, gw, world):
@@ -329,7 +430,7 @@ def test_yandex_failure_of_slices_is_recorded_with_closed_code(db, gw, world):
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1])
     world.fail[(111, "table")] = ApiError("rate_limited", 120)
-    assert collect(gw, world, cid) == "ok"
+    assert collect(gw, world, cid) == "sources_rate_limited"
     state = db.get(SiteTrafficState, cid)
     assert (state.status, state.error, state.fetched_at) == ("error", "rate_limited", None)
     body = report(db, cid)
@@ -347,7 +448,7 @@ def test_slices_timeout_keeps_goals_and_records_timeout(db, gw, world):
     slow_world(world, clock, 100)
     # счетчик, цели, отчет, визиты без роботов (4 запроса по 100 с) укладываются, отчет с группировками уже нет
     out = metrika_collect.collect_client(session_factory(), gw, world.api(), cid, cb.Budget(350, clock=clock))
-    assert out == "ok" and not table_calls(world)
+    assert out == "sources_timeout" and not table_calls(world)
     assert db.get(SiteTrafficState, cid).error == "timeout"
 
 
@@ -361,7 +462,7 @@ def test_our_error_in_slices_fails_the_run_but_keeps_goals(db, gw, world, monkey
     monkeypatch.setattr(ts, "save", boom)
     assert collect(gw, world, cid) == "sources_error"
     assert metrika_collect.failed(Counter(sources_error=1))
-    assert db.get(SiteTrafficState, cid).error == "error"
+    assert db.get(SiteTrafficState, cid).error == "error:internal"  # класс RuntimeError, текст не пишется
     assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
 
 
@@ -468,7 +569,7 @@ def test_values_and_addresses_are_not_logged(db, gw, world, caplog):
         ("referral", "https://secret-partner.example/page", 987654, {1: 4321})]))
     world.counters[111]["table_totals"] = [1.0, 1.0]
     with caplog.at_level(logging.DEBUG):
-        assert collect(gw, world, cid) == "ok"
+        assert collect(gw, world, cid) == "sources_totals_mismatch"
     text = caplog.text
     assert "987654" not in text and "4321" not in text and "secret-partner" not in text and "TOKEN-A" not in text
 
@@ -506,8 +607,8 @@ def test_numbers_summary_flags_without_values(db, gw, world):
     assert collect(gw, world, cid) == "ok"
     assert "sources=differ" in _goals_line()  # группировки потеряли визиты: видно без чисел
     world.fail[(111, "table")] = ApiError("unavailable")
-    assert collect(gw, world, cid) == "ok"
-    assert "sources=error" in _goals_line()
+    assert collect(gw, world, cid) == "sources_yandex_unavailable"
+    assert "sources=error:yandex_unavailable " in _goals_line()  # причина без значений (Issue #759)
     make_client(db, 2, token="TOKEN-B", counter=222)  # клиент без сбора разреза
     assert "sources=- unknown=- ai_ads=-" in _goals_lines()[1]
 
@@ -591,4 +692,4 @@ def test_our_request_errors_in_slices_fail_the_run(db, gw, world, code):
     world.add(111, "TOKEN-A", goals=[1])
     world.fail[(111, "table")] = ApiError(code)
     assert collect(gw, world, cid) == "sources_error"
-    assert db.get(SiteTrafficState, cid).error == "error"
+    assert db.get(SiteTrafficState, cid).error == "error:" + code  # наш запрос: error, подробность это код ApiError

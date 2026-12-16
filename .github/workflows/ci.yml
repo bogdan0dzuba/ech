@@ -138,10 +138,9 @@ jobs:
         if: matrix.part == 1
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths test_deploy_auto_gate)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
-          scripts/test-deploy-auto-gate.sh
       - name: Установить age (шифрование акта удаления, Issue 627)
         # акт исполнения удаления шифруется age ключом владельца (app/echo_api/client_delete.py); на сервере age ставит
         # ops/launch-setup.sh, тесты test_client_delete.py шифруют и расшифровывают настоящим age
@@ -231,16 +230,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # HEAD^1: у PR вершина main (проверяется слияние refs/pull/N/merge), у push в main прежний коммит main
+          # на pull_request это коммит слияния PR с main: первый родитель (HEAD^1) это main, с ним сверяется номер решения
           fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
       - name: Тесты и проверка документов
-        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218). Пропуск номера только
-        # предупреждение (У2), а решение, которое есть в базе и пропало здесь, ошибка (потеря при слиянии, PR 727)
+        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218);
+        # номер нового решения равен номеру PR (Issue #635, docs/COORDINATION.md, раздел 6)
+        env:
+          ECHO_PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          ECHO_DOCS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           node --test scripts/check-docs.test.mjs
+          # решение из базы (HEAD^1: у PR вершина main, у push в main прежний коммит), пропавшее здесь, ошибка (PR 727)
           git show HEAD^1:docs/DECISIONS.md > "$RUNNER_TEMP/base-decisions.md"
           node scripts/check-docs.mjs --base-decisions "$RUNNER_TEMP/base-decisions.md"
   # Доставка блога клиента на поддомене (Issue #323): scripts/blog-deliver.sh с настоящим генератором и заглушками ssh, curl, DNS.

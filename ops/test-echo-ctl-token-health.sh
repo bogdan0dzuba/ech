@@ -68,6 +68,8 @@ done
 # причина сбоя разреза по источнику визита (Issue #759): счетчик sources_<код> из a-z и _ проходит белый список; ключ с цифрой нет (поэтому в кодах цифр нет)
 JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, ok=0, sources_totals_less=2'; run >/dev/null
 grep -qxF 'token-health-run: итог metrika (числа): clients=2, ok=0, sources_totals_less=2' "$T/log" || fail "счетчик причины сбоя разреза не напечатан: $(cat "$T/log")"
+JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, ok=2, rest_direct=2, rest_organic=1'; run >/dev/null
+grep -qxF 'token-health-run: итог metrika (числа): clients=2, ok=2, rest_direct=2, rest_organic=1' "$T/log" || fail "счетчики остатка rest_<источник> не напечатаны: $(cat "$T/log")"
 JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, sources_http_400=2'; run >/dev/null
 grep -qF 'итог metrika (числа): ' "$T/log" && fail "ключ с цифрой прошел белый список"
 JOURNAL=$'итог: ok=1\nитог webmaster (числа): клиентов нет'; run >/dev/null

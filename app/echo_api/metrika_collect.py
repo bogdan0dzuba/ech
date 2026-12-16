@@ -177,7 +177,8 @@ def _fail(db: Session, client_id, subject: str, code: str, started: datetime) ->
         db.rollback()  # отброшенная запись оставляет сессию в транзакции
 
 
-def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = None) -> str:
+def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = None,
+                    notes: Counter | None = None) -> str:
     started = now()  # начало прогона: после захвата блокировки, поэтому не раньше конца предыдущего
     with factory() as db:
         site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -219,9 +220,12 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 return "superseded"
             # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
             # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
-            sliced, why = ts.refresh(db, api, token, client_id, counter, last.date(),
-                                     picked if numbers["leads"] is not None else (), started, budget)
+            sliced, why, rest = ts.refresh(db, api, token, client_id, counter, last.date(),
+                                           picked if numbers["leads"] is not None else (), started, budget)
             if sliced == "ok":
+                if notes is not None:
+                    for source in rest:  # источники, где визиты «без страницы» взяты остатком основы (Issue #759)
+                        notes["rest_" + source] += 1
                 return "ok"
             # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
             # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)
@@ -251,7 +255,8 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             return "error"
 
 
-def collect_client(factory, gateway, api, client_id, budget: Budget | None = None) -> str:
+def collect_client(factory, gateway, api, client_id, budget: Budget | None = None,
+                   notes: Counter | None = None) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
@@ -259,13 +264,15 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
     sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
     код сбоя, например sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
+    notes: счетчик, в который сбор добавляет служебные пометки (rest_<источник>: у клиента визиты без ссылающейся
+    страницы взяты остатком основы этого источника), не исходы клиента.
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"
-        return _collect_locked(factory, gateway, api, client_id, budget)
+        return _collect_locked(factory, gateway, api, client_id, budget, notes)
 
 
 def due_clients(factory) -> list:
@@ -298,7 +305,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
             counts["not_collected"] = len(ids) - n
             break
         try:
-            outcome = collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop))
+            outcome = collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop), counts)
         except crypto.KeyUnavailable:
             counts["key_unavailable"] += 1
             log.error("ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")

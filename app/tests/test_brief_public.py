@@ -108,6 +108,7 @@ def test_pii_ordinary_text_clean(text):
     ("pass Qwerty2024!", "секрет"),
     ("admin / Qwerty123", "секрет"),
     ("Личный канал telegram.me/sergey_1985", "ссылка на аккаунт"),
+    ("Личный канал https://t.me/s/sergey_1985", "ссылка на аккаунт"),
 ])
 def test_pii_second_wave_found(text, kind):
     assert kind in pii.kinds(text)
@@ -132,6 +133,11 @@ def test_pii_second_wave_found(text, kind):
     "Канал компании t.me/acmekotly и страница vk.com/acmekotly",
     "Менеджер Яндекс Директа настроит рекламу",
     "Основатель Школы Котлов рассказывает о монтаже",
+    "Котел Navien с bypass DN20",
+    "Встроенный bypass 3/4\" и Encompass 2024 года",
+    "Компания родилась 1 февраля 2010 года",
+    "Менеджер Проектов Компании отвечает за сроки",
+    "Директор Магазина Строитель принимает заявки",
 ])
 def test_pii_second_wave_ordinary_text_clean(text):
     assert pii.kinds(text) == [], pii.kinds(text)

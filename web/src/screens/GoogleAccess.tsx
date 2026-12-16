@@ -12,9 +12,9 @@ import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_RE
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
-import { guideUrl } from "../guides";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
+import { GoogleSetup } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
@@ -569,7 +569,7 @@ export function GoogleStep({
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет. Search Console по желанию: можно подключить позже.</>}
-            noFit={<>В Search Console на этом аккаунте нет сайта этого домена: добавьте и подтвердите его там (<Link to={guideUrl("google-search-console-verify")}>как это сделать</Link>) или подключите позже. Search Console по желанию, остальные шаги от нее не зависят.</>}
+            noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
@@ -592,7 +592,7 @@ export function GoogleStep({
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
             none={<>В GA4 на этом аккаунте Google ресурсов нет. GA4 по желанию: можно подключить позже.</>}
-            noFit={<>В аккаунте нет ресурса GA4 для этого сайта: установите GA4 на сайт (<Link to={guideUrl("google-ga4-create")}>как это сделать</Link>) или подключите без аналитики позже. GA4 по желанию, остальные шаги от него не зависят.</>}
+            noFit={<>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
@@ -610,6 +610,7 @@ export function GoogleStep({
             clearing={clearing === "ga4"}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start()} />}
+          {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} onCheck={retry} />}
           {(data.search_console.status === "error" || data.analytics.status === "error") && (
             <div className="row">
               <button className="btn" onClick={retry}>

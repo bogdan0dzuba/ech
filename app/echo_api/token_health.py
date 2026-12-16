@@ -541,7 +541,26 @@ def _main() -> int:
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
-    return 1 if _collect_numbers(session_factory, started, counts) or failed else 0
+    numbers_failed = _collect_numbers(session_factory, started, counts)
+    gate_failed = _index_gate(session_factory)
+    return 1 if numbers_failed or gate_failed or failed else 0
+
+
+def _index_gate(session_factory) -> bool:
+    """Калитка выпуска по индексации (Issue #609, решение 147) после сборщиков: те же данные Вебмастера, без
+    вызовов Яндекса. Считает только клиентов с включенной калиткой (по умолчанию выключено). True = сбой."""
+    from echo_api import index_gate
+
+    try:
+        gcounts = index_gate.run(session_factory())
+    except Exception as e:  # noqa: BLE001 - расчет не должен ронять проверку подключений и сборщики
+        log.error("Калитка индексации упала: %s", type(e).__name__)
+        alerts.send("Echo AI, расчет калитки индексации упал (%s): смотрите журнал echo-token-health. Выпуск статей "
+                    "калитка не останавливает." % type(e).__name__)
+        return True
+    print("итог калитки индексации: " + (", ".join("%s=%d" % kv for kv in sorted(gcounts.items()))
+                                         or "нет клиентов"))
+    return index_gate.failed(gcounts)
 
 
 def _day() -> int:

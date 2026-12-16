@@ -27,6 +27,14 @@ GSC = {"impressions": 1200, "clicks": 60, "ctr": 0.05, "avg_position": 8.437}
 GA4 = {"sessions": 300, "users": 250}
 GEN = {"impressions": 90, "clicks": 4, "ctr": 0.0444}  # генеративный поиск: доля, позиции нет
 
+@pytest.fixture(autouse=True)
+def _index_gate_stub(monkeypatch):
+    """Калитка индексации (Issue #609) идет в token_health после сборщиков и читает базу; здесь фабрика сессий
+    подменена, поэтому шаг калитки подменен пустым итогом (его проверяет tests/test_index_gate.py)."""
+    from collections import Counter as _Counter
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: _Counter())
+
+
 
 class FakeGoogle:
     def __init__(self):

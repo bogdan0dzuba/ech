@@ -1115,6 +1115,10 @@ class Publisher:
                    "Очередь сверяется с площадками; снять запрет может только человек после проверки по docs/BACKUP.md "
                    "(раздел «Публикатор после восстановления»)."
                    % (g.hold_reason, g.window_from.isoformat() if g.window_from else "нет данных"))
+        if g.hold_reason == "run_gap":  # Issue #622: чаще всего это простой, а не откат; порядок снятия тот же
+            message += (" Причина run_gap: последний запуск публикатора был больше часа назад или в будущем. Это откат "
+                        "снимка сервера, восстановление поверх той же базы или простой (таймер выключали, API "
+                        "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md.")
         if not self._safe_notify(message):
             report.add("alert_failed")
             print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)

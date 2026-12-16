@@ -603,7 +603,7 @@ def test_published_list_marks_blog_rows(owner, db):
 
 
 def _imported_after_hold(db):
-    """Снятие запрета только после полного импорта, начатого после включения (Issue #622, решение 146 предв.)."""
+    """Снятие запрета только после полного импорта, начатого после включения (Issue #622, решение 155 предв.)."""
     st = restore_guard.state(db)
     restore_guard.record_import(db, "release", sha="a" * 40, commit_time=None, missing=0, rc=0,
                                 started_at=st.hold_since, finished_at=st.hold_since)

@@ -83,15 +83,11 @@ export default function Home() {
   const required = steps.filter((s) => !s.optional);
   const left = required.filter((s) => s.state === "todo" || s.state === "attention").length;
   const unknown = required.filter((s) => s.state === "unknown").length;
-  const optionalOpen = steps.filter((s) => s.optional && (s.state === "todo" || s.state === "attention")).length;
-  const optionalNote = optionalOpen > 0 ? ` Подключений по желанию осталось: ${optionalOpen}, для начала работы они не нужны.` : "";
-  // Пропуск Google один на два шага (Search Console и GA4), считаем его один раз, как блок «Подключения» ниже.
-  const skippedSteps = new Set(steps.filter((s) => s.state === "skipped").map((s) => (s.id === "search_console" || s.id === "ga4" ? "google" : s.id))).size;
   return (
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={`${left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все обязательные шаги запуска пройдены."}${optionalNote}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
+        sub={left > 0 ? `Осталось шагов до запуска: ${left}.` : unknown > 0 ? `Нет данных по шагам: ${unknown}.` : "Все обязательные шаги запуска пройдены."}
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">
@@ -155,7 +151,7 @@ export default function Home() {
           <h2 id="conn-h">Подключения</h2>
         </div>
         <p className="small muted">
-          Подключайте в любом порядке: пропущенное можно подключить позже. Подключено {sum.connected} из {sum.total}
+          Подключено {sum.connected} из {sum.total}
           {sum.skipped ? `, пропущено: ${sum.skipped}` : ""}.
         </p>
         {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}

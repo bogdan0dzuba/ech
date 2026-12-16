@@ -628,7 +628,11 @@ def test_a5_02_release_refused_until_reimport_and_no_second_post(db):
     with pytest.raises(rg.GuardError, match="статьи релиза.*ech-content"):
         rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
     db.rollback()
-    imported(db, hold_since - timedelta(seconds=1))  # импорт, начатый до включения запрета, не засчитывается
+    for source in ("release", "ext"):  # импорт, начатый до включения запрета и законченный после, не засчитывается
+        rg.record_import(db, source, sha="a" * 40, commit_time=1765000000 if source == "ext" else None, missing=0,
+                         rc=0, started_at=hold_since - timedelta(seconds=1),
+                         finished_at=hold_since + timedelta(minutes=1))
+    db.commit()
     with pytest.raises(rg.GuardError, match="импорт"):
         rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
     db.rollback()
@@ -716,6 +720,7 @@ def test_a5_03_run_gap_holds_like_restore(db, capsys):
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "restore_hold yes reason=run_gap" in out and "restore_missing_imports release,ext" in out
+    assert any("Причина run_gap" in a and "простой" in a for a in alerts), "оповещение объясняет причину"
 
 
 def test_a5_03_last_run_in_future_holds_with_fallback_window(db):
@@ -732,3 +737,30 @@ def test_a5_03_last_run_in_future_holds_with_fallback_window(db):
     publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
     g = guard(db)
     assert g.hold_reason == "run_gap" and g.window_from == clock() - rg.FALLBACK_WINDOW
+
+
+def test_release_records_this_db_so_manual_hold_does_not_repeat(db):
+    """Приемка «сломай» PR 697, С1: база восстановлена в новую (чужое опознание), таймер выключен, запрет включен
+    вручную, импорт сделан, запрет снят. Выгрузка блогов после снятия открыта, первый запуск публикатора второго
+    запрета не включает; разрыв считается от снятия."""
+    from echo_api import blog as b
+
+    clock = FakeClock(T0)
+    plat, alerts = Platform(), Alerts()
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'copy-of-another-db:1', last_run_at = :t"),
+               {"t": T0 - timedelta(days=2)})
+    db.commit()
+    assert rg.publish_block(db) == "db_identity_changed"
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+    db.commit()
+    clock.advance(minutes=30)
+    imported(db, clock())
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    g = guard(db)
+    assert g.db_identity == rg.db_identity(db) and g.last_run_at == clock()
+    assert rg.publish_block(db) is None and b.export_all(db) == {"schema": 2, "items": []}
+    clock.advance(minutes=40)
+    report = publisher(site(plat), clock, alerts, run_gap=rg.RUN_GAP).run_once()
+    assert "restore_hold" not in report.counts and guard(db).hold_since is None, "второго запрета нет"
+

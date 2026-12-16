@@ -22,7 +22,7 @@
 
 `import-release` с переменной окружения ECHO_IMPORT_SOURCE=release|ext (ее ставит echo-ctl; у ext еще
 ECHO_IMPORT_COMMIT_TIME, время коммита ech-content) после полного прохода (код 0 или 3) пишет отметку импорта в базу
-(`content_import_mark`, Issue #622, решение 146 предв.): по ней снятие запрета проверяет повторный импорт, а доставка
+(`content_import_mark`, Issue #622, решение 155 предв.): по ней снятие запрета проверяет повторный импорт, а доставка
 ech-content решает, импортировать ли вершину. Без переменной отметки нет (ручной запуск, проба).
 `import-mark ext`: строка отметки для echo-ctl content-ext-prepare: `content-ext=<sha> ct=<время> missing=<N> rc=<0|3>`
 или `content-ext=нет`.

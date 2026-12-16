@@ -25,7 +25,7 @@ class FakeResolver:
 
     def __init__(self, a=(IP,), aaaa=(), cname=False, txt=None, caa=(), down=False, cname_to=None):
         self.a, self.aaaa, self.cname, self.txt, self.caa, self.down = list(a), list(aaaa), cname, txt, list(caa), down
-        self.cname_to = cname_to  # цель CNAME имени блога (путь «одна запись», решение 129)
+        self.cname_to = cname_to  # цель CNAME имени блога (путь «одна запись», решение 128)
         self.asked = []
 
     def lookup(self, name, rtype):
@@ -552,7 +552,7 @@ def test_server_ip_override_only_valid_ipv4(monkeypatch):
     assert b.resolvers() == d.DEFAULT_RESOLVERS
 
 
-# ---- путь CNAME: одна запись вместо двух (Issue #497, решение 129) ----
+# ---- путь CNAME: одна запись вместо двух (Issue #497, решение 128) ----
 
 
 def token_of(web):
@@ -570,6 +570,12 @@ def test_records_show_cname_only_when_flag_on(web, db, gw, dns, monkeypatch):
     assert v["records"]["cname"] == {"type": "CNAME", "name": HOST, "value": token + ".b.echo-ai.tech."}
     assert len(token) == 32 and set(token) <= set("0123456789abcdef")  # 128 бит
     assert v["records"]["a"]["value"] == IP and v["records"]["txt"]["name"] == "_echo-blog." + HOST  # запасной путь на месте
+    # подтвержденному через CNAME запись остается видна и при выключенном флаге: кабинет не просит у него две записи
+    dns.cname_to = d.cname_target(token)
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["method"] == "cname"
+    monkeypatch.delenv("ECHO_BLOG_CNAME")
+    v = web.get("/api/blog").json()
+    assert v["primary_records"] == "a_txt" and v["records"]["cname"]["value"] == token + ".b.echo-ai.tech."
 
 
 def test_cname_confirms_ownership_with_one_record(web, db, gw, dns):

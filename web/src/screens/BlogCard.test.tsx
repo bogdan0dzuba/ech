@@ -132,7 +132,7 @@ const withCname: BlogView = {
   records: { cname: { type: "CNAME", name: "blog.a.ru", value: TOKEN + ".b.echo-ai.tech." }, ...saved.records! },
 };
 
-describe("Блог одной записью (решение 129)", () => {
+describe("Блог одной записью (решение 128)", () => {
   it("основной путь: в таблице одна запись, две записи только в блоке для специалиста", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue(withCname) });
     expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
@@ -175,12 +175,20 @@ describe("Блог одной записью (решение 129)", () => {
     }
   });
 
+  it("основной путь выключили, а блог подтвержден записью cname: карточка не просит две записи", async () => {
+    const off: BlogView = { ...withCname, state: "ready", primary_records: "a_txt", ownership: { verified: true, verified_at: "2026-12-16T10:00:00+00:00", method: "cname" } };
+    await open({ getBlog: vi.fn().mockResolvedValue(off) });
+    expect(await screen.findByText(TOKEN + ".b.echo-ai.tech.")).toBeTruthy();
+    expect(document.querySelector("section table")!.querySelectorAll("tbody tr")).toHaveLength(1);
+  });
+
   it("неполадки нашей стороны говорят «ничего менять не нужно»", async () => {
-    const bad: BlogView = { ...withCname, dns: { status: "problem", problems: ["cname_target_missing", "target_caa_blocks"], checked_at: "2026-12-16T10:00:00+00:00" } };
+    const bad: BlogView = { ...withCname, dns: { status: "problem", problems: ["cname_target_missing", "cname_target_wrong", "target_caa_blocks"], checked_at: "2026-12-16T10:00:00+00:00" } };
     await open({ getBlog: vi.fn().mockResolvedValue(bad) });
     expect(await screen.findByText(/адрес еще не готов/)).toBeTruthy();
+    expect(screen.getByText(/указывает на другой адрес/)).toBeTruthy();
     expect(screen.getByText(/не готов выпуск защищенного соединения/)).toBeTruthy();
-    expect(screen.getAllByText(/Ничего менять не нужно/)).toHaveLength(2);
+    expect(screen.getAllByText(/Ничего менять не нужно/)).toHaveLength(3);
   });
 
   it("разбор ответа: основной путь только при записи cname, путь подтверждения только из известных", () => {

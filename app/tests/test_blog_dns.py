@@ -372,7 +372,7 @@ def test_overlong_name_is_dns_error_not_crash():
     assert all(isinstance(x, d.DnsError) and x.code == "bad_name" for x in got.values())
 
 
-# ---- путь CNAME (Issue #497, решение 129) ----
+# ---- путь CNAME (Issue #497, решение 128) ----
 
 TARGET = d.cname_target(TOKEN)
 OTHER_TARGET = d.cname_target("c" * 32)
@@ -500,7 +500,13 @@ def test_cname_to_our_zone_without_address_is_our_side_problem_not_clients():
     r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET)]}))
     res = d.check_dns(HOST, IP, TOKEN, r)
     assert res.ownership is True and res.problems == ["cname_target_missing"]
+    # подстановочная запись нашей зоны ведет не на наш адрес (адрес сервера сменили, зону нет): тоже наша сторона
     r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET), rr_a("10.9.9.9")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["cname_target_wrong"]
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET), rr_a(IP), rr_a("10.9.9.9")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["cname_target_wrong"]
+    # без CNAME неверный адрес остается ошибкой клиента
+    r, _ = resolver(good_table() | {(None, HOST, "A"): [rr_a("10.9.9.9")]})
     assert d.check_dns(HOST, IP, TOKEN, r).problems == ["a_wrong"]
 
 

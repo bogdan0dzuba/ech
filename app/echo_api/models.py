@@ -326,7 +326,7 @@ class ClientBlog(Base):
     indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     verify_token: Mapped[str] = mapped_column(String(32))
     verified_at: Mapped[datetime | None] = _ts(nullable=True)
-    # путь подтверждения (txt или cname); пусто у подтвержденных до решения 129
+    # путь подтверждения (txt или cname); пусто у подтвержденных до решения 128
     verify_method: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)

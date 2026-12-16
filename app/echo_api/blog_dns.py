@@ -3,7 +3,7 @@
 Модуль самостоятельный: его запускает и сервер (кабинет), и Actions перед привязкой имени
 (`python3 -I app/echo_api/blog_dns.py check --host blog.example.ru --ip 159.194.252.11`).
 
-Что проверяется для имени блога `host` (два пути, решение 129; первый основной, второй запасной и для уже подключенных):
+Что проверяется для имени блога `host` (два пути, решение 128; первый основной, второй запасной и для уже подключенных):
 - путь CNAME: одна запись `host CNAME <токен>.b.echo-ai.tech.`; владение значит, что цель CNAME равна
   `<токен клиента>.b.echo-ai.tech` буква в букву (ни один ответивший резолвер не показал другую цель), адрес нашему
   серверу дает подстановочная запись `*.b.echo-ai.tech A <адрес>` в нашей зоне;
@@ -370,7 +370,8 @@ def check_dns(host, ip, token, resolver):
             # CNAME наш, а адреса нет: подстановочной записи нашей зоны нет, это не вина клиента
             problems.add("cname_target_missing" if state == "ok" else "a_missing")
         elif addrs != {ip}:
-            problems.add("a_wrong")
+            # CNAME наш, а подстановочная запись нашей зоны ведет не на наш адрес: сменился адрес сервера, а зона нет
+            problems.add("cname_target_wrong" if state == "ok" else "a_wrong")
     for a in aaaa_res:
         if _cname_state(a.records, host, allowed) == "other":
             problems.add("cname_present")

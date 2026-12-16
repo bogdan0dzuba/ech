@@ -24,6 +24,7 @@ const PROBLEM: Record<string, string> = {
   aaaa_present: "У адреса блога есть лишняя запись, из-за нее защищенное соединение не выпустится. Удалите ее (для специалиста: запись AAAA, адрес IPv6) или напишите нам, если без нее нельзя.",
   cname_present: "У адреса блога есть другая запись, ее нужно удалить: вместо нее нужно то, что в таблице (для специалиста: запись CNAME на другое имя).",
   cname_target_missing: "Ваша запись добавлена верно, но с нашей стороны адрес еще не готов. Ничего менять не нужно: напишите нам, мы исправим.",
+  cname_target_wrong: "Ваша запись добавлена верно, но наше имя пока указывает на другой адрес. Ничего менять не нужно: напишите нам, мы исправим.",
   target_caa_blocks: "С нашей стороны пока не готов выпуск защищенного соединения. Ничего менять не нужно: напишите нам, мы исправим.",
   caa_blocks: "Ваш домен не разрешает выпуск защищенного соединения для блога. Разрешите это там, где управляется домен, или напишите нам (для специалиста: записи CAA должны разрешать letsencrypt.org).",
 };
@@ -51,10 +52,11 @@ function RecordRow({ rec }: { rec: { type: string; name: string; value: string }
 function wantedRows(view: BlogView) {
   const rec = view.records;
   if (!rec) return { rows: [] as BlogRecord[], spare: false };
-  const cname = view.primary_records === "cname" ? rec.cname : undefined;
-  // Уже подтвержденному блогу показываем то, чем он подтвержден: путь запоминается при проверке, у старых (null) это A и TXT
-  const useCname = cname && (view.ownership.verified ? view.ownership.method === "cname" : true);
-  return useCname ? { rows: [cname], spare: !view.ownership.verified } : { rows: [rec.a, rec.txt], spare: false };
+  const cname = rec.cname;
+  // Уже подтвержденному блогу показываем то, чем он подтвержден (путь запоминается при проверке, у старых блогов null: A и TXT),
+  // независимо от того, включен ли основной путь для новых.
+  if (view.ownership.verified) return cname && view.ownership.method === "cname" ? { rows: [cname], spare: false } : { rows: [rec.a, rec.txt], spare: false };
+  return view.primary_records === "cname" && cname ? { rows: [cname], spare: true } : { rows: [rec.a, rec.txt], spare: false };
 }
 
 /**

@@ -49,7 +49,7 @@ def server_ip() -> str:
 
 
 def cname_enabled() -> bool:
-    """Показывать клиенту основной путь «одна запись CNAME» (решение 129). Выключено, пока в нашей зоне нет
+    """Показывать клиенту основной путь «одна запись CNAME» (решение 128). Выключено, пока в нашей зоне нет
     подстановочной записи `*.b.echo-ai.tech` и ее не проверили вживую: без нее запись клиента не получит адрес.
     Проверка DNS принимает CNAME независимо от флага, флаг меняет только то, что показывает кабинет."""
     return os.getenv("ECHO_BLOG_CNAME", "").strip().lower() in ("1", "true", "yes", "on")
@@ -259,7 +259,8 @@ def records(blog: ClientBlog) -> dict:
         "txt": {"type": "TXT", "name": blog_dns.OWNERSHIP_PREFIX + blog.host,
                 "value": blog_dns.OWNERSHIP_VALUE + blog.verify_token},
     }
-    if cname_enabled():
+    # подтвержденному через CNAME запись остается видна и при выключенном флаге
+    if cname_enabled() or blog.verify_method == "cname":
         out = {"cname": {"type": "CNAME", "name": blog.host, "value": blog_dns.cname_target(blog.verify_token) + "."},
                **out}
     return out

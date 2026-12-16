@@ -11,6 +11,7 @@ from echo_api import (
     admin_audit_routes,
     admin_baseline_routes,
     admin_leads_routes,
+    admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
     api_routes,
@@ -141,6 +142,7 @@ app.include_router(audit_routes.router)  # /public/audit без входа: ли
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 

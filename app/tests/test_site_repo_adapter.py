@@ -1,0 +1,438 @@
+"""Канал «репозиторий сайта» без базы (решение 131, docs/SITE-REPO.md): формат Astro, адаптер на поддельном GitHub,
+живая проверка страницы. Требования раздела 13 и Issue #589 закреплены тестами здесь и в test_site_repo_publisher.py."""
+from datetime import UTC, datetime
+
+import pytest
+from fake_github import REPO, TOKEN, FakeGitHub
+
+from echo_api.publishing import live_page
+from echo_api.publishing.base import AMBIGUOUS, FOUND, NOT_FOUND, NotSent, Outgoing, Rejected, Unknown
+from echo_api.publishing.github_repo import (
+    PR_CLOSED,
+    PR_MERGED,
+    PR_OPEN,
+    AccessProblem,
+    GitHubClient,
+    RepoChannel,
+    blob_sha,
+    branch_for,
+    check_access,
+    mark_for,
+    repo_target,
+    token_expiration,
+    valid_repo,
+)
+from echo_api.publishing.repo_format import FormatError, RepoFormat, inert_body
+
+SECRET = b"s" * 32
+SITE = "https://acme.example"
+RAW = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md", "url": SITE + "/blog/{slug}/",
+       "fields": {"title": "title", "description": "description", "date": "pubDate"}}
+PATH = "src/content/blog/kak-vybrat.md"
+NOW = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+
+
+def fmt(**kw):
+    return RepoFormat.parse({**RAW, **kw}, SITE)
+
+
+def item(slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", body="<p>Первый абзац статьи про кухни "
+         "и размеры, длиннее сорока знаков.</p>\n\n<p>Второй</p>", key="echo-k1", repo_round=0):
+    return Outgoing(key=key, channel="site", slug=slug, title=title, body=body, published_on="2026-12-10",
+                    description="Описание", repo_round=repo_round)
+
+
+class Live:
+    """Поддельная проверка адреса: результат по url, вызовы записываются."""
+
+    def __init__(self, result=live_page.NOT_FOUND):
+        self.result, self.urls = result, []
+
+    def __call__(self, url):
+        self.urls.append(url)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def channel(gh, live=None, secret=SECRET, problems=None, **kw):
+    client = GitHubClient(TOKEN, REPO, transport=gh.transport())
+    on = (lambda reason: problems.append(reason)) if problems is not None else None
+    return RepoChannel(client, fmt(**kw), marker_secret=secret, live_check=live or Live(), on_access_problem=on)
+
+
+# ---------- формат ----------
+
+@pytest.mark.parametrize("change,code", [
+    ({"generator": "hugo"}, "format_generator"),
+    ({"dir": "../etc"}, "format_dir"),
+    ({"dir": ".github/workflows"}, "format_dir"),
+    ({"file": "{slug}.mdx"}, "format_file"),
+    ({"url": "https://other.example/blog/{slug}/"}, "format_url"),
+    ({"url": SITE + "/blog/x{slug}/"}, "format_url"),
+    ({"url": "http://acme.example/blog/{slug}/"}, "format_url"),
+    ({"url": SITE + "/blog/{slug}/?a=1"}, "format_url"),
+    ({"fields": {"description": "d"}}, "format_fields"),
+    ({"fields": {"title": "t", "date": "t"}}, "format_fields"),
+    ({"extra": 1}, "format_keys"),
+])
+def test_format_is_strict(change, code):
+    with pytest.raises(FormatError) as e:
+        fmt(**change)
+    assert e.value.code == code
+
+
+def test_format_roundtrip_and_read_back():
+    f = fmt()
+    data = f.render(slug="kak-vybrat", title='Он сказал "да" \\ ok', description="", when=NOW,
+                    html="<p>Абзац</p>\n\n\n<p>Два</p>")
+    text = data.decode()
+    assert text.startswith('---\ntitle: "Он сказал \\"да\\" \\\\ ok"\npubDate: "2026-12-10"\n---\n')
+    assert "description" not in text  # пустое описание не пишется
+    assert "\n\n<p>" in text and "<p>Абзац</p>\n<p>Два</p>" in text  # тело без пустых строк (HTML-блок не рвется)
+    assert f.read_back(data) == ('Он сказал "да" \\ ok', "\n<p>Абзац</p>\n<p>Два</p>\n")
+    assert f.path("kak-vybrat") == PATH and f.page_url("kak-vybrat") == SITE + "/blog/kak-vybrat/"
+    assert f.read_back(b"---\ntitle: 'It''s new' \n---\n<p>x</p>\n")[0] == "It's new"
+    assert f.read_back(b"---\ntitle: plain text # note\n---\n")[0] == "plain text"
+    assert f.read_back(b"---\ntitle: |\n  multi\n---\n")[0] == ""
+
+
+def test_inert_body_keeps_pre_text():
+    assert inert_body("<p>a</p>\n\n<p>b</p>\n<pre>x\n\ny</pre>") == "<p>a</p>\n<p>b</p>\n<pre>x&#10;\ny</pre>"
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "a\x85b", "a b", "﻿a"])
+def test_control_chars_rejected(bad):
+    with pytest.raises(FormatError):
+        fmt().render(slug="s", title=bad, description="", when=NOW, html="<p>x</p>")
+
+
+def test_too_big_rejected():
+    with pytest.raises(FormatError):
+        fmt().render(slug="s", title="t", description="", when=NOW, html="<p>%s</p>" % ("x" * (1024 * 1024)))
+
+
+def test_repo_names_and_target():
+    assert valid_repo("acme-web/site") and not valid_repo("acme/..") and not valid_repo("acme/x.git")
+    assert not valid_repo("a/b/c") and not valid_repo("acme")
+    assert repo_target("Acme-Web/Site", "src/content/blog") == "repo:github:acme-web/site/src/content/blog"
+    assert branch_for("s", 0) == "echo/s" and branch_for("s", 2) == "echo/s-r2"
+    assert mark_for(SECRET, "k", 0) != mark_for(SECRET, "k", 1) != mark_for(b"t" * 32, "k", 1)
+    assert len(mark_for(SECRET, "k", 0)) == 32
+
+
+def test_token_never_in_repr():
+    gh = FakeGitHub()
+    client = GitHubClient(TOKEN, REPO, transport=gh.transport())
+    assert TOKEN not in repr(client) and TOKEN not in repr(channel(gh))
+    with pytest.raises(ValueError):
+        GitHubClient("ghp_classic", REPO)
+
+
+def test_token_expiration_header():
+    assert token_expiration({"github-authentication-token-expiration": "2027-12-16 10:00:00 +0300"}) == \
+        datetime(2027, 12, 16, 7, 0, tzinfo=UTC)
+    assert token_expiration({}) is None
+
+
+def test_check_access_reads_only():
+    gh = FakeGitHub()
+    report = check_access(GitHubClient(TOKEN, REPO, transport=gh.transport()), "src/content/blog")
+    assert report.problem is None and report.base_branch == "main"
+    assert gh.writes() == []
+    gh.archived = True
+    assert check_access(GitHubClient(TOKEN, REPO, transport=gh.transport()), "").problem == "archived"
+    gh.fail.append(("GET", r"/repos/acme-web/site$", 401))
+    assert check_access(GitHubClient(TOKEN, REPO, transport=gh.transport()), "").problem == "token_invalid"
+
+
+# ---------- публикация ----------
+
+def test_publish_opens_one_pr_with_mark_and_retry_finds_it():
+    gh, live = FakeGitHub(), Live()
+    ch = channel(gh, live)
+    res = ch.publish(item())
+    assert res.remote_status == "awaiting" and res.external_id == "1" and res.url == SITE + "/blog/kak-vybrat/"
+    pr = gh.prs[1]
+    assert pr["head"] == "echo/kak-vybrat" and pr["base"] == "main"
+    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    assert res.revision == blob_sha(data)
+    mark = mark_for(SECRET, "echo-k1", 0)
+    assert "Echo-Mark: " + mark in gh.branches["echo/kak-vybrat"]["commits"][0]["message"]
+    assert "echo-k1" not in pr["body"] and "Echo-Mark: " + mark in pr["body"]
+    assert live.urls == [SITE + "/blog/kak-vybrat/"]
+    writes = len(gh.writes())
+    again = ch.publish(item())  # повтор после обрыва: тот же PR, ни одной записи
+    assert again.external_id == "1" and again.revision == res.revision
+    assert len(gh.writes()) == writes and len(gh.prs) == 1
+    assert gh.branches["main"]["files"] == {}  # в ветку по умолчанию ничего не пишется
+
+
+def test_address_taken_rejects_and_unanswered_site_waits():
+    gh = FakeGitHub()
+    with pytest.raises(Rejected) as e:
+        channel(gh, Live(live_page.OK)).publish(item())
+    assert "slug_taken" in str(e.value) and "200" in str(e.value)
+    with pytest.raises(NotSent) as e:
+        channel(gh, Live(live_page.NOT_READY)).publish(item())
+    assert not isinstance(e.value, Rejected) and e.value.retry_after == 15 * 60
+    with pytest.raises(NotSent):
+        channel(gh, Live(RuntimeError("dns"))).publish(item())
+    assert gh.writes() == []  # адрес не проверен: ветка не создается
+
+
+def test_address_checked_only_before_branch_exists():
+    gh, live = FakeGitHub(), Live()
+    gh.fail.append(("POST", r"/pulls$", 500))  # первая попытка оборвалась на создании PR
+    with pytest.raises(Unknown):
+        channel(gh, live).publish(item())
+    gh.fail.clear()
+    live.result = live_page.OK  # страница уже появилась (например, выкладка): своя ветка есть, адрес не перепроверяется
+    assert channel(gh, live).publish(item()).external_id == "1"
+    assert len(live.urls) == 1
+
+
+def test_foreign_file_in_base_is_slug_taken():
+    gh = FakeGitHub()
+    gh.foreign_file("src/content/blog/kak-vybrat.mdx", b"---\ntitle: x\n---\n")
+    with pytest.raises(Rejected) as e:
+        channel(gh).publish(item())
+    assert "slug_taken" in str(e.value)
+    gh2 = FakeGitHub()
+    gh2.foreign_file(PATH, b"---\ntitle: x\n---\n")
+    with pytest.raises(Rejected):
+        channel(gh2).publish(item())
+
+
+def test_foreign_commit_in_round_branch_is_conflict_and_nothing_written():
+    gh = FakeGitHub()
+    gh.branches["echo/kak-vybrat"] = {"head": "f" * 40, "files": {}, "commits": []}
+    gh.foreign_file("README.md", b"x", branch="echo/kak-vybrat")
+    before = len(gh.writes())
+    with pytest.raises(Rejected) as e:
+        channel(gh).publish(item())
+    assert "branch_conflict" in str(e.value) and len(gh.writes()) == before and not gh.prs
+
+
+def test_secret_change_makes_old_branch_foreign():
+    """Issue #589, п. 5: после смены ECHO_MARKER_SECRET метка прошлой попытки не распознается."""
+    gh = FakeGitHub()
+    gh.fail.append(("POST", r"/pulls$", 500))
+    with pytest.raises(Unknown):
+        channel(gh).publish(item())
+    gh.fail.clear()
+    with pytest.raises(Rejected) as e:
+        channel(gh, secret=b"n" * 32).publish(item())
+    assert "branch_conflict" in str(e.value)
+
+
+def test_access_errors_mark_access_problem():
+    for status, reason in ((401, "token_invalid"), (403, "forbidden"), (301, "repo_moved")):
+        gh, problems = FakeGitHub(), []
+        gh.fail.append(("PUT", r"/contents/", status))
+        with pytest.raises(AccessProblem) as e:
+            channel(gh, problems=problems).publish(item())
+        assert e.value.reason == reason and problems == [reason]
+        assert TOKEN not in str(e.value)
+
+
+def test_renamed_repo_is_repo_moved():
+    gh, problems = FakeGitHub(), []
+    gh.full_name = "acme-web/new-site"
+    with pytest.raises(AccessProblem):
+        channel(gh, problems=problems).publish(item())
+    assert problems == ["repo_moved"]
+
+
+def test_rate_limit_is_notsent_with_pause():
+    gh = FakeGitHub()
+    gh.fail.append(("GET", r"/pulls$", 429))
+    with pytest.raises(NotSent) as e:
+        channel(gh).publish(item())
+    assert not isinstance(e.value, Rejected)
+
+
+def test_closed_pr_is_rejected_and_new_round_uses_new_branch():
+    gh = FakeGitHub()
+    ch = channel(gh)
+    ch.publish(item())
+    gh.close(1)
+    with pytest.raises(Rejected) as e:
+        ch.publish(item())
+    assert "pr_closed" in str(e.value)
+    res = ch.publish(item(repo_round=1))
+    assert res.external_id == "2" and gh.prs[2]["head"] == "echo/kak-vybrat-r1"
+
+
+# ---------- сверка и слежение ----------
+
+def test_reconcile_finds_own_pr_or_reports_nothing():
+    gh = FakeGitHub()
+    ch = channel(gh)
+    assert ch.reconcile(item(), attempt_started_at=NOW, now=NOW).outcome == NOT_FOUND
+    ch.publish(item())
+    r = ch.reconcile(item(), attempt_started_at=NOW, now=NOW)
+    assert r.outcome == FOUND and r.post.external_id == "1" and r.post.remote_status == "awaiting"
+    gh.close(1)
+    assert ch.reconcile(item(), attempt_started_at=NOW, now=NOW).outcome == AMBIGUOUS
+    assert all(m == "GET" for m, _ in gh.calls[-6:])
+
+
+def test_merged_pr_found_in_base_when_branch_deleted():
+    """Автоудаление веток после слияния: свой слитый PR находится по истории пути и метке."""
+    gh = FakeGitHub()
+    ch = channel(gh)
+    first = ch.publish(item())
+    gh.merge(1)
+    del gh.branches["echo/kak-vybrat"]
+    gh.prs[1]["head"] = "deleted"
+    res = ch.publish(item())
+    assert res.external_id == "1" and res.revision == first.revision and len(gh.prs) == 1
+
+
+def test_follow_states_and_blob():
+    gh = FakeGitHub()
+    ch = channel(gh)
+    res = ch.publish(item())
+    assert ch.follow(item(), "1").state == PR_OPEN
+    gh.merge(1)
+    fr = ch.follow(item(), "1")
+    assert fr.state == PR_MERGED and fr.files_ok and fr.base_blob == res.revision
+    assert fr.base_title == "Как выбрать кухню: таблица размеров"
+    assert fr.base_fragment and fr.base_fragment in live_page.norm_text("Первый абзац статьи про кухни и размеры, "
+                                                                        "длиннее сорока знаков.")
+
+
+def test_follow_reads_title_from_merged_file_after_owner_edit():
+    """Issue #589, п. 1: владелец поправил заголовок в PR, проверка страницы идет по слитому файлу."""
+    gh = FakeGitHub()
+    ch = channel(gh)
+    res = ch.publish(item())
+    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    gh.owner_edit(1, PATH, data.replace("Как выбрать кухню".encode(), "Кухня: как выбрать".encode(), 1))
+    gh.merge(1)
+    fr = ch.follow(item(), "1")
+    assert fr.base_blob != res.revision and fr.base_title.startswith("Кухня: как выбрать") and fr.files_ok
+
+
+def test_follow_flags_foreign_files_and_other_branch():
+    gh = FakeGitHub()
+    ch = channel(gh)
+    ch.publish(item())
+    gh.foreign_file(".github/workflows/x.yml", b"x", branch="echo/kak-vybrat")
+    gh.merge(1)
+    assert ch.follow(item(), "1").files_ok is False
+    gh.prs[2] = {"number": 2, "head": "feature", "base": "main", "state": "closed", "merged_at": "2026-12-10T00:00:00Z",
+                 "commits": []}
+    gh.branches["feature"] = {"head": "e" * 40, "files": {}, "commits": []}
+    from echo_api.publishing.base import ReconcileError
+    with pytest.raises(ReconcileError):
+        ch.follow(item(), "2")
+    with pytest.raises(ReconcileError):
+        ch.follow(item(), "0")
+    assert ch.follow(item(), "1").state == PR_MERGED and PR_CLOSED == "closed"
+
+
+# ---------- живая проверка ----------
+
+class Resp:
+    def __init__(self, status, text="", url=""):
+        self.status, self.text, self.url = status, text, url
+
+
+class Fetch:
+    def __init__(self, resp):
+        self.resp = resp
+
+    def get(self, url, limit):
+        if isinstance(self.resp, Exception):
+            raise self.resp
+        if not self.resp.url:
+            self.resp.url = url
+        return self.resp
+
+
+def run_check(resp, url=SITE + "/blog/a/", title="", fragment=""):
+    return live_page.check(url, title, fragment, fetcher_factory=lambda hosts: Fetch(resp))
+
+
+def test_live_page_results():
+    page = ('<html><head><title>Как выбрать кухню | Acme</title><link rel="canonical" href="%s/blog/a/"></head>'
+            "<body><h1>Как выбрать кухню</h1><p>Первый абзац статьи про кухни и размеры, длиннее сорока знаков.</p>"
+            "</body></html>" % SITE)
+    frag = live_page.fragment_of("<p>Первый абзац статьи про кухни и размеры, длиннее сорока знаков.</p>")
+    assert run_check(Resp(404)) == live_page.NOT_FOUND
+    assert run_check(Resp(503)) == live_page.NOT_READY
+    assert run_check(Resp(200, page)) == live_page.OK
+    assert run_check(Resp(200, page), title="Как выбрать кухню", fragment=frag) == live_page.OK
+    assert run_check(Resp(200, page), title="Другая статья") == live_page.MISMATCH
+    assert run_check(Resp(200, page), title="Как выбрать кухню", fragment="совсем другой текст " * 3) == \
+        live_page.MISMATCH
+    assert run_check(Resp(200, page, url=SITE + "/"), title="Как выбрать кухню") == live_page.MISMATCH
+    assert run_check(Resp(200, page), url="http://acme.example/blog/a/") == live_page.NOT_READY
+
+
+# ---------- приемка «сломай» PR 596: живые мутации и желательные правки ----------
+
+def test_copied_mark_with_foreign_file_in_round_branch_is_conflict():
+    """M4: метка видна в сообщении коммита и копируется соавтором: защита это только проверка файлов ветки."""
+    gh = FakeGitHub()
+    mark = mark_for(SECRET, "echo-k1", 0)
+    gh.commit("echo/kak-vybrat", ".github/workflows/x.yml", b"x", "правка\n\nEcho-Mark: " + mark)
+    with pytest.raises(Rejected) as e:
+        channel(gh).publish(item())
+    assert "branch_conflict" in str(e.value) and not gh.prs
+
+
+def test_own_pr_with_extra_file_under_copied_mark_is_conflict():
+    """M5: PR из ветки раунда с нашей меткой, но с лишним файлом, не считается нашим."""
+    gh = FakeGitHub()
+    ch = channel(gh)
+    ch.publish(item())
+    mark = mark_for(SECRET, "echo-k1", 0)
+    gh.commit("echo/kak-vybrat", "src/pages/evil.astro", b"x", "еще\n\nEcho-Mark: " + mark)
+    with pytest.raises(Rejected) as e:
+        ch.publish(item())
+    assert "branch_conflict" in str(e.value)
+    assert ch.reconcile(item(), attempt_started_at=NOW, now=NOW).outcome == AMBIGUOUS
+
+
+def test_redirect_to_other_page_is_named():
+    """Ж4: сайт уводит неизвестный адрес на главную."""
+    gh = FakeGitHub()
+    with pytest.raises(Rejected) as e:
+        channel(gh, Live(live_page.MISMATCH)).publish(item())
+    assert "slug_taken" in str(e.value) and "перенаправляет" in str(e.value)
+
+
+@pytest.mark.parametrize("slug", ["kak-vybrat\n", "../x", "Kak", "a/b"])
+def test_bad_slug_never_reaches_github(slug):
+    """Ж3: из slug строятся путь и ветка."""
+    gh = FakeGitHub()
+    bad = item()
+    object.__setattr__(bad, "slug", slug)
+    with pytest.raises(Rejected):
+        channel(gh).publish(bad)
+    assert gh.calls == []
+
+
+def test_client_never_follows_redirects_or_proxy_env():
+    """M19: авторизация не уходит по переадресации и не подменяется переменными окружения."""
+    client = GitHubClient(TOKEN, REPO, transport=FakeGitHub().transport())
+    assert client._http.follow_redirects is False and client._http._trust_env is False
+
+
+def test_canonical_to_other_page_is_mismatch():
+    """M36."""
+    page = ('<html><head><title>Как выбрать кухню</title><link rel="canonical" href="%s/"></head>'
+            "<body><h1>Как выбрать кухню</h1></body></html>" % SITE)
+    assert run_check(Resp(200, page), title="Как выбрать кухню") == live_page.MISMATCH
+
+
+def test_line_break_in_first_paragraph_matches_page():
+    """Ж1: жесткий перенос <br> на странице дает пробел, фрагмент тоже."""
+    html = "<p>Первая строка абзаца про кухни<br>вторая строка абзаца, всего больше сорока знаков</p>"
+    frag = live_page.fragment_of(html)
+    page = "<html><head><title>Кухни</title></head><body><h1>Кухни</h1>%s</body></html>" % html
+    assert "кухни вторая" in frag
+    assert run_check(Resp(200, page), title="Кухни", fragment=frag) == live_page.OK

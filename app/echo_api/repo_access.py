@@ -1,0 +1,365 @@
+"""Доступ клиента к git-репозиторию сайта (канал «репозиторий сайта», решение 131, docs/SITE-REPO.md, раздел 2).
+
+Правила решения 76 перенесены без ослаблений:
+- принимается только fine-grained token GitHub (`github_pat_...`) и репозиторий `owner/name` (или ссылка на github.com);
+- сохраняется только доступ, проверка которого чтением прошла (репозиторий виден и не архивный, каталог статей и PR
+  читаются), иначе в базе ничего не меняется; сохраняет только владелец клиента с согласием;
+- токен шифруется TOKEN_ENC_KEY (crypto.py), в AAD клиент, провайдер и репозиторий: шифртекст не читается
+  в чужой строке,
+  подмена репозитория в базе не отправит токен в другой репозиторий; перешифровка `rewrap_all`, проверка копии
+  `backup_check` (вид `repo_token`);
+- смена хоста сайта в кабинете стирает доступ (`on_site_changed`, reason site_changed);
+- отключение стирает токен, маску и репозиторий у нас и затем отзывает токен в GitHub (best effort);
+- обращения к GitHub из кабинета не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_PARALLEL на процесс;
+- токен не попадает в журналы, ответы API, журнал действий и исключения.
+"""
+import re
+import threading
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import crypto
+from echo_api.models import AuditLog, RepoAccess, Site, now
+from echo_api.publishing import github_repo as gh
+from echo_api.publishing.repo_format import FormatError, RepoFormat
+
+PROVIDER = "github"
+CHECK_INTERVAL = 10
+MAX_PARALLEL = 4
+_SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
+# проблемы, после которых доступ не годится до действия клиента (статус needs_action)
+PERMANENT = frozenset({"token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
+                       "forbidden", "repo_moved"})
+URL_REPO = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
+
+
+class InputError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class Busy(Exception):
+    """Слоты проверок заняты: 503 busy, к GitHub не обращались."""
+
+
+def normalize_repo(raw: str) -> str:
+    """`owner/name` или ссылка `https://github.com/owner/name` (без userinfo, порта, запроса).
+    Иное: InputError("repo")."""
+    value = (raw or "").strip()
+    if value.lower().startswith(("https://", "http://")):
+        parts = urlsplit(value)
+        if parts.scheme != "https" or (parts.hostname or "").lower() not in ("github.com", "www.github.com") \
+                or parts.username or parts.password or parts.port or parts.query or parts.fragment:
+            raise InputError("repo")
+        m = URL_REPO.match(parts.path)
+        if not m:
+            raise InputError("repo")
+        value = "%s/%s" % (m.group(1), m.group(2))
+    if not gh.valid_repo(value):
+        raise InputError("repo")
+    return value
+
+
+def normalize_token(raw: str) -> str:
+    value = (raw or "").strip()
+    if not gh.TOKEN_RE.match(value):
+        raise InputError("not_fine_grained")
+    return value
+
+
+def _aad_field(repo: str) -> str:
+    return "token|%s" % repo.lower()
+
+
+def _encrypt(client_id, repo: str, token: str) -> bytes:
+    return crypto.encrypt(token, client_id, PROVIDER, _aad_field(repo))
+
+
+def _decrypt(row: RepoAccess) -> str:
+    return crypto.decrypt(row.token_enc, row.client_id, PROVIDER, _aad_field(row.repo))
+
+
+def get(db: Session, client_id, lock: bool = False) -> RepoAccess | None:
+    query = select(RepoAccess).where(RepoAccess.client_id == client_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def site_of(db: Session, client_id) -> Site | None:
+    return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
+def _host(url: str) -> str:
+    parts = urlsplit(url or "")
+    return (parts.hostname or "").lower() if parts.scheme == "https" else ""
+
+
+def _audit(db: Session, client_id, user_id, action: str, role: str = "client", **detail) -> None:
+    """Журнал клиента: без токена и маски."""
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
+
+
+def allow_call(db: Session, client_id) -> bool:
+    """Одно обращение к GitHub из кабинета в CHECK_INTERVAL секунд на клиента.
+    Строки нет: создается пустая (revoked)."""
+    if get(db, client_id) is None:
+        try:
+            with db.begin_nested():
+                db.add(RepoAccess(client_id=client_id, status="revoked"))
+        except IntegrityError:
+            pass
+    result = db.execute(
+        update(RepoAccess)
+        .where(RepoAccess.client_id == client_id,
+               (RepoAccess.last_check_at.is_(None))
+               | (RepoAccess.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)))
+        .values(last_check_at=func.now()))
+    db.commit()
+    return result.rowcount == 1
+
+
+class Checker:
+    """Проверка чтением. Тесты подменяют transport (поддельный GitHub)."""
+
+    def __init__(self, transport=None):
+        self._transport = transport
+
+    def check(self, token: str, repo: str, directory: str | None) -> gh.AccessReport:
+        if not _SLOTS.acquire(blocking=False):
+            raise Busy()
+        try:
+            client = gh.GitHubClient(token, repo, transport=self._transport, budget=25.0)
+            try:
+                return gh.check_access(client, directory or "")
+            finally:
+                client.close()
+        finally:
+            _SLOTS.release()
+
+    def revoke(self, token: str) -> bool:
+        return gh.revoke_token(token, transport=self._transport)
+
+
+def get_checker() -> Checker:
+    return Checker()
+
+
+class ConnectError(Exception):
+    def __init__(self, code: str, status: int = 422):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def _directory(row: RepoAccess | None, repo: str) -> str | None:
+    if row is None or row.repo is None or row.repo.lower() != repo.lower() or not isinstance(row.format, dict):
+        return None
+    d = row.format.get("dir")
+    return d if isinstance(d, str) else None
+
+
+def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
+            limit: bool = True) -> RepoAccess:
+    """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
+    Формат статьи сохраняется, только если репозиторий тот же (иначе его заново подтверждает админ)."""
+    if not consent:
+        raise ConnectError("consent_required")
+    try:
+        repo, token = normalize_repo(repo_raw), normalize_token(token_raw)
+    except InputError as e:
+        raise ConnectError(e.code) from None
+    site = site_of(db, client_id)
+    if site is None or not _host(site.url):
+        raise ConnectError("no_site")
+    if limit and not allow_call(db, client_id):
+        raise ConnectError("rate_limited", 429)
+    directory = _directory(get(db, client_id), repo)
+    try:
+        report = checker.check(token, repo, directory)
+    except Busy:
+        raise ConnectError("busy", 503) from None
+    if report.problem is not None:
+        raise ConnectError(report.problem)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if site is None or not _host(site.url):
+        db.rollback()
+        raise ConnectError("site_changed", 409)
+    row = get(db, client_id, lock=True)
+    if row is None:
+        row = RepoAccess(client_id=client_id, status="revoked")
+        db.add(row)
+    replaced = row.status != "revoked"
+    same_repo = row.repo is not None and row.repo.lower() == repo.lower()
+    row.repo = repo
+    row.base_branch = report.base_branch
+    row.token_enc = _encrypt(client_id, repo, token)
+    row.token_last4 = token[-4:]
+    row.token_expires_at = report.expires_at
+    if not same_repo:
+        row.format, row.format_confirmed_at = None, None
+    row.status, row.reason = "active", None
+    row.created_by = user_id
+    row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
+    row.revoked_at = None
+    _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
+           expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
+    db.commit()
+    return row
+
+
+def set_format(db: Session, client_id, raw, admin_user_id) -> RepoAccess:
+    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет."""
+    site = site_of(db, client_id)
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("no_access", 409)
+    fmt = RepoFormat.parse(raw, site.url if site else "")
+    row.format = fmt.to_json()
+    row.format_confirmed_at = row.updated_at = now()
+    _audit(db, client_id, admin_user_id, "repo.format", role="admin", dir=fmt.dir, file=fmt.file)
+    db.commit()
+    return row
+
+
+def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
+    """Публикатор получил отказ доступа (токен, права, перенос репозитория): needs_action, если в строке
+    тот же репозиторий."""
+    if reason not in PERMANENT:
+        return False
+    done = db.execute(update(RepoAccess).where(RepoAccess.client_id == client_id, RepoAccess.status == "active",
+                                               func.lower(RepoAccess.repo) == repo.lower())
+                      .values(status="needs_action", reason=reason, updated_at=now())).rowcount
+    if done:
+        _audit(db, client_id, None, "repo.needs_action", role="system", reason=reason)
+    db.commit()
+    return bool(done)
+
+
+def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | None:
+    """Стереть доступ у нас. Возвращает токен до стирания (для отзыва в GitHub) или None. Нечитаемый токен стирается."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        return None
+    try:
+        token = _decrypt(row)
+    except crypto.KeyUnavailable:
+        db.rollback()
+        raise
+    except crypto.CryptoError:
+        token = None
+    _erase(db, row, reason)
+    _audit(db, client_id, user_id, "repo.disconnect", reason=reason)
+    db.commit()
+    return token
+
+
+def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
+    """Отключение клиентом: стереть у нас, затем отозвать токен в GitHub (необратимо, GitHub уведомит
+    владельца токена)."""
+    token = revoke(db, client_id, user_id)
+    if token is None:
+        return {"disconnected": False, "remote_revoked": False}
+    try:
+        remote = bool(checker.revoke(token))
+    except Exception:  # noqa: BLE001 - у нас уже стерто; клиент удалит токен в GitHub сам
+        remote = False
+    _audit(db, client_id, user_id, "repo.remote_revoke", remote_revoked=remote)
+    db.commit()
+    return {"disconnected": True, "remote_revoked": remote}
+
+
+def _erase(db: Session, row: RepoAccess, reason: str) -> None:
+    db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
+        status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
+        base_branch=None, revoked_at=now(), updated_at=now()))
+
+
+def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
+    """Хост сайта в кабинете изменился: доступ и формат относятся к прежнему сайту и стираются.
+    Вызывается до сохранения нового адреса и без commit, как у WordPress: сайт и стирание в одной транзакции."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        return False
+    site = site_of(db, client_id)
+    new = _host(new_site_url)
+    fmt_host = _host(row.format.get("url", "")) if isinstance(row.format, dict) else ""
+    if new and site is not None and new == _host(site.url) and (not fmt_host or fmt_host == new):
+        return False
+    _erase(db, row, "site_changed")
+    db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(format=None, format_confirmed_at=None))
+    _audit(db, client_id, user_id, "repo.disconnect", reason="site_changed")
+    return True
+
+
+@dataclass(frozen=True)
+class Loaded:
+    token: str
+    repo: str
+    fmt: RepoFormat
+
+
+def state(db: Session, client_id) -> str:
+    """none (нет доступа), active, needs_action, no_format (доступ есть, формат не подтвержден или не к этому сайту)."""
+    row = get(db, client_id)
+    if row is None or row.status == "revoked":
+        return "none"
+    if row.status != "active":
+        return "needs_action"
+    site = site_of(db, client_id)
+    try:
+        if site is None or not row.format_confirmed_at:
+            return "no_format"
+        RepoFormat.parse(row.format, site.url)
+    except FormatError:
+        return "no_format"
+    return "active"
+
+
+def load(db: Session, client_id) -> Loaded | None:
+    """Для публикатора: действующий доступ с подтвержденным форматом, адрес статьи на хосте текущего сайта.
+    Иначе None. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
+    if state(db, client_id) != "active":
+        return None
+    row = get(db, client_id)
+    site = site_of(db, client_id)
+    fmt = RepoFormat.parse(row.format, site.url)
+    return Loaded(_decrypt(row), row.repo, fmt)
+
+
+def rewrap_all(db: Session) -> tuple[int, int]:
+    """После смены TOKEN_ENC_KEY: перешифровать токены новым ключом."""
+    done = unreadable = 0
+    for row in db.scalars(select(RepoAccess).where(RepoAccess.token_enc.is_not(None)).with_for_update()):
+        field = _aad_field(row.repo)
+        try:
+            if crypto.needs_rewrap(row.token_enc, row.client_id, PROVIDER, field):
+                row.token_enc = crypto.encrypt(_decrypt(row), row.client_id, PROVIDER, field)
+                done += 1
+        except crypto.KeyUnavailable:
+            db.rollback()
+            raise
+        except crypto.CryptoError:
+            unreadable += 1
+    db.commit()
+    return done, unreadable
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def view(row: RepoAccess | None, client_state: str) -> dict:
+    """Для кабинета: без токена, только маска."""
+    if row is None or row.status == "revoked":
+        return {"status": "none", "reason": row.reason if row is not None else None}
+    return {"status": client_state, "reason": row.reason, "repo": row.repo, "token_mask": "…" + (row.token_last4 or ""),
+            "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
+            "format": row.format if row.format_confirmed_at else None}

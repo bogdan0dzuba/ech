@@ -85,6 +85,7 @@ class Published:
     external_id: str
     url: str
     remote_status: str  # статус поста на площадке (publish, future, trash, ...)
+    revision: str = ""  # канал «репозиторий сайта»: blob SHA нашего файла статьи (решение 131), иначе пусто
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,8 @@ class Outgoing:
     published_on: str    # ГГГГ-ММ-ДД (Тильде нужна дата записи)
     article_url: str = ""  # канал: адрес статьи на сайте без меток
     content_sha256: str = ""  # sha256 согласованного текста body (hex); Тильда сверяет его с sha256(html) перед входом в браузер
+    description: str = ""  # описание статьи (meta_description): канал «репозиторий сайта» пишет его во frontmatter
+    repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
 
     def __post_init__(self):
         if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):

@@ -558,8 +558,35 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     await api.getBrief();
     await api.endSupport();
     await api.logout();
-    expect(f.mock.calls.map((c) => (c as [string])[0])).toEqual(["https://api.test/api/brief", "https://api.test/api/support/end", "https://api.test/auth/logout"]);
+    await api.linkYandex().catch(() => undefined); // свой аккаунт: в поддержке решает сервер
+    expect(f.mock.calls.map((c) => (c as [string])[0])).toEqual([
+      "https://api.test/api/brief",
+      "https://api.test/api/support/end",
+      "https://api.test/auth/logout",
+      "https://api.test/api/account/yandex/link",
+    ]);
     setTabView(null);
+  });
+
+  it("проект вкладки снят (404 project_not_found), /api/me еще не ответил: запись кабинета не уходит без заголовка (приемка PR 700, Н1)", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    setTabView({ client: "p1", support: false });
+    setActiveProject(null);
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed", status: 409 });
+    expect(f).not.toHaveBeenCalled();
+    expect(cb).toHaveBeenCalledTimes(1);
+    await api.getBrief(); // чтение уходит: сервер назовет проект, сверка ответа сработает
+    await api.createProject({ name: "Новый", site_url: "new.example" }).catch(() => undefined); // проекту вкладки не нужен
+    expect(f.mock.calls.map((c) => (c as [string])[0])).toEqual(["https://api.test/api/brief", "https://api.test/api/projects"]);
+    setActiveProject("p1");
+    await api.saveBrief({} as never).catch(() => undefined);
+    expect(f).toHaveBeenCalledTimes(3);
+    off();
+    setTabView(null);
+    setActiveProject(null);
   });
 
   it("me(project) читает кабинет с явным проектом, не трогая проект вкладки", async () => {

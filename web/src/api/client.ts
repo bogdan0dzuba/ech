@@ -1410,12 +1410,34 @@ const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Ответы, после которых вкладка перечитывает /api/me (A10-01, Issue #623): проект запроса не тот, что на экране. */
 const CHANGED_CODES = new Set(["project_mismatch", "project_required"]);
 
+/** Маршруты без кабинета проекта: выход из поддержки, свой аккаунт (сервер сам решает, что можно в поддержке). */
+const ACCOUNT_PATHS = ["/api/support/", "/api/account/"];
+/** И еще маршруты, которым проект вкладки не нужен: список и создание проектов, админка. */
+const PROJECT_FREE_PATHS = [...ACCOUNT_PATHS, "/api/projects", "/api/admin/"];
+const under = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
+
 /**
- * В режиме поддержки вкладка ничего не меняет в кабинете клиента: изменяющий запрос кабинета не уходит на сервер.
- * Выход из аккаунта (/auth) и из режима поддержки (/api/support) остаются.
+ * Изменяющий запрос кабинета, который вкладка не отправляет (A10-01, Issue #623):
+ * - support_read_only: вкладка в режиме поддержки, кабинет клиента только для просмотра (выход из режима, из аккаунта
+ *   и маршруты своего аккаунта /api/account остаются: их в поддержке разрешает или отклоняет сервер);
+ * - project_changed: вкладка показывает кабинет проекта, а проекта вкладки нет (его сняли после 404 project_not_found,
+ *   /api/me еще не ответил). Без заголовка сервер записал бы данные экрана в оставшийся проект (приемка PR 700, Н1).
  */
-function blockedInSupport(method: string, path: string): boolean {
-  return WRITE_METHODS.has(method) && tabView()?.support === true && path.startsWith("/api/") && !path.startsWith("/api/support/");
+function blockedWrite(method: string, path: string, project: string | null): "support_read_only" | "project_changed" | null {
+  if (!WRITE_METHODS.has(method) || !path.startsWith("/api/")) return null;
+  const view = tabView();
+  if (!view) return null;
+  if (view.support) return under(path, ACCOUNT_PATHS) ? null : "support_read_only";
+  if (!project && !under(path, PROJECT_FREE_PATHS)) return "project_changed";
+  return null;
+}
+
+function refuse(code: "support_read_only" | "project_changed"): never {
+  if (code === "project_changed") {
+    emitProjectChanged();
+    throw new ApiRequestError(code, 409);
+  }
+  throw new ApiRequestError(code, 403);
 }
 
 /**
@@ -1434,8 +1456,9 @@ function servedElsewhere(res: Response, path: string): boolean {
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
     let res: Response;
-    if (blockedInSupport(method, path)) throw new ApiRequestError("support_read_only", 403);
     const project = opts.project ?? activeProject();
+    const refused = blockedWrite(method, path, project);
+    if (refused) refuse(refused);
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
@@ -1486,8 +1509,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
   async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
     let res: Response;
-    if (blockedInSupport(method, path)) throw new ApiRequestError("support_read_only", 403);
     const project = activeProject();
+    const refused = blockedWrite(method, path, project);
+    if (refused) refuse(refused);
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,

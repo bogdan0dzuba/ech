@@ -3,6 +3,7 @@
 Режим поддержки общий на весь браузер (cookie), проект вкладки живет в заголовке X-Echo-Project. Сервер не подменяет
 проект вкладки клиентом поддержки, не пишет без проекта вкладки там, где выбор неоднозначен, и называет в каждом
 ответе кабинета клиента, по которому выполнен запрос (X-Echo-Client, X-Echo-Support)."""
+import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
@@ -166,3 +167,39 @@ def test_client_header_is_exposed_to_cabinet_and_absent_elsewhere(web, db, gw, m
     assert r.headers["X-Echo-Client"] == own
     for path in ("/api/projects", "/api/admin/clients"):
         assert "X-Echo-Client" not in admin.get(path, headers=H).headers, path
+
+
+def _two_projects(web):
+    """Клиент ivan с двумя проектами: первый с подключением Яндекса, второй новый. Возвращает (первый, второй)."""
+    sign_in(web)
+    one = web.get("/api/me").json()["client"]["id"]
+    r = web.post("/api/projects", json={"name": "Второй", "url": "second.example"}, headers=H)
+    assert r.status_code == 201, r.text
+    return one, r.json()["id"]
+
+
+def _admin_one_project(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web.get("/api/me").json()["client"]["id"], None
+
+
+@pytest.mark.parametrize("who", ["two_projects", "admin"])
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/api/publishing/pause", {"reason": "Проверка"}),
+    ("DELETE", "/api/connections/yandex", None),
+])
+def test_project_required_for_every_write_method(web, db, gw, monkeypatch, who, method, path, body):
+    """Правило 400 project_required касается всех изменяющих методов (POST, PUT, PATCH, DELETE), а не только PUT:
+    пауза публикаций и отключение Яндекса без проекта вкладки ничего не меняют (приемка PR 700, С1)."""
+    one, two = _two_projects(web) if who == "two_projects" else _admin_one_project(web, monkeypatch)
+    before = {p: (web.get("/api/publishing", headers=tab(p)).json(),
+                  web.get("/api/me", headers=tab(p)).json()["connections"]) for p in (one, two) if p}
+    r = web.request(method, path, json=body, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "project_required"})
+    after = {p: (web.get("/api/publishing", headers=tab(p)).json(),
+                 web.get("/api/me", headers=tab(p)).json()["connections"]) for p in (one, two) if p}
+    assert after == before
+    # тот же запрос с проектом вкладки выполняется: отказ из-за заголовка, а не из-за маршрута
+    r = web.request(method, path, json=body, headers=tab(one))
+    assert r.status_code in (200, 204), r.text

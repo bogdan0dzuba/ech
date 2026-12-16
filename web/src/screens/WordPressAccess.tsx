@@ -6,6 +6,9 @@ import { useMe } from "../auth/session";
 import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { wordpressAiTask } from "../setupTasks";
+import { CopyForAi } from "./CopyForAi";
+import { StepHead } from "./SetupSteps";
 
 type Load = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: Access };
 
@@ -38,14 +41,17 @@ function pathOf(siteUrl: string | null): string {
 
 /**
  * Блок «Доступ к сайту на WordPress»: основной путь кнопка «Разрешить доступ на сайте» (встроенная страница WordPress,
- * пароль приходит на сервер и в кабинет не попадает), запасной ручной ввод. Доступ хранится у нас в зашифрованном виде.
+ * пароль приходит на сервер и в кабинет не попадает), запасной ручной ввод. До подключения два шага «как в панели»
+ * (пользователь «Автор», кнопка) и «Скопировать для ИИ»: задание готовит сайт и заводит «Автора», но паролей не создает
+ * и не принимает (setupTasks.wordpressAiTask, Issue #670). Доступ хранится у нас в зашифрованном виде.
  * Владелец подключает, проверяет, заменяет и отключает; остальные участники видят только статус.
  * Пароль ручного ввода живет в состоянии формы только до отправки: после нее поле очищается всегда, пароль никуда больше не пишется.
  * Возврат с сайта: ?wordpress=<ok или код ошибки> показывается один раз и убирается из адреса.
  */
-export function WordPressAccess({ compact = false }: { compact?: boolean }) {
+export function WordPressAccess() {
   const api = useApi();
   const me = useMe();
+  const siteUrl = me.site?.url ?? null;
   const owner = isOwner(me);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [username, setUsername] = useState("");
@@ -183,13 +189,6 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
 
       {data && (
         <>
-          {!compact && !live && (
-            <p className="small muted">
-              Нажмите кнопку: откроется страница вашего сайта. Войдите в WordPress под пользователем с ролью «Автор» и подтвердите доступ. Мы сохраним его в зашифрованном виде, отключить можно в любой момент.
-              Администратора и «Редактора» кабинет не примет: они могут вставлять на сайт любой код.
-            </p>
-          )}
-
           {live && (
             <dl className="stack small" style={{ margin: 0 }}>
               <div><dt className="muted">Сайт</dt><dd style={{ margin: 0 }}>{data.site_url ?? "нет данных"}</dd></div>
@@ -250,30 +249,45 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
 
           {owner && !live && !confirm && (
             <div className="stack">
-              <details>
-                <summary>WordPress стоит не в корне сайта?</summary>
-                <div className="field">
-                  <label htmlFor="wp-path-auth">Подкаталог, например /blog</label>
-                  <input id="wp-path-auth" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
-                </div>
-              </details>
-              <div className="row">
-                <button className="btn primary" onClick={() => void authorize(path.trim())} disabled={busy}>
-                  {busy ? "Открываем сайт…" : "Разрешить доступ на сайте"}
-                </button>
-                {!formOpen && (
-                  <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setReturned(null); }} disabled={busy}>
-                    Не получилось? Подключить вручную
-                  </button>
-                )}
-              </div>
+              {siteUrl && <CopyForAi text={wordpressAiTask(siteUrl)}>Подготовит сайт и заведет пользователя «Автор». Паролей в задании нет, пароль приложения создаете вы.</CopyForAi>}
+              <ol className="steps">
+                <li className="step" data-step="wp-author">
+                  <StepHead n={1}>Заведите пользователя с ролью «Автор»</StepHead>
+                  <p className="small" style={{ margin: 0 }}>
+                    В админке WordPress: «Пользователи», добавить нового, роль «Автор». Администратора и «Редактора» кабинет не примет: они могут вставлять на сайт любой код.
+                  </p>
+                </li>
+                <li className="step" data-step="wp-allow">
+                  <StepHead n={2}>Разрешите доступ</StepHead>
+                  <p className="small" style={{ margin: 0 }}>
+                    Откроется ваш сайт: войдите под «Автором» и подтвердите. Мы сохраним доступ в зашифрованном виде, отключить можно в любой момент.
+                  </p>
+                  <details>
+                    <summary>WordPress стоит не в корне сайта?</summary>
+                    <div className="field">
+                      <label htmlFor="wp-path-auth">Подкаталог, например /blog</label>
+                      <input id="wp-path-auth" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
+                    </div>
+                  </details>
+                  <div className="row">
+                    <button className="btn primary" onClick={() => void authorize(path.trim())} disabled={busy}>
+                      {busy ? "Открываем сайт…" : "Разрешить доступ на сайте"}
+                    </button>
+                    {!formOpen && (
+                      <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setReturned(null); }} disabled={busy}>
+                        Не получилось? Подключить вручную
+                      </button>
+                    )}
+                  </div>
+                </li>
+              </ol>
             </div>
           )}
 
           {showForm && (
             <form className="stack" onSubmit={(e) => void submit(e)} autoComplete="off" aria-label="Пароль приложения WordPress">
               <p className="small muted">
-                Заведите отдельного пользователя с ролью «Автор», создайте в его профиле пароль приложения (раздел Application Passwords) и введите логин и пароль ниже. Основной пароль сюда не вводите.
+                Заведите отдельного пользователя с ролью «Автор», создайте в его профиле пароль приложения (раздел Application Passwords) и введите логин и пароль ниже. Основной пароль сюда не вводите. Пароль приложения создавайте сами, не через ИИ или помощника: его видит тот, кто создает.
               </p>
               <div className="field">
                 <label htmlFor="wp-user">Логин WordPress</label>

@@ -1009,6 +1009,69 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
+  baseline: AdminClientBaseline;
+}
+/** no_site: адреса нет; sealed: срез текущего адреса запечатан (и после первой статьи); late: не запечатан, а сайт уже менялся нашей стороной, срез «до» снять поздно, стоп не ставится; none, draft: срез не снят или не запечатан; unknown: ответ без состояния. */
+export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
+export interface AdminClientBaseline {
+  state: BaselineListState;
+  /** Строки сайта с согласованной статьей, которые можно выпускать сейчас (публикатором или вручную), но держит срез (0, если срез не мешает). */
+  waiting: number;
+}
+export type BaselineSource = "indexing" | "search" | "goals" | "speed";
+export interface BaselineItem {
+  id: string;
+  source: BaselineSource;
+  origin: string;
+  status: "ok" | "unavailable";
+  reason: string | null;
+  subject: string;
+  region: string | null;
+  query: string | null;
+  device: string | null;
+  method: string;
+  target_version: string | null;
+  data: Record<string, number | null> | null;
+  period_from: string | null;
+  period_to: string | null;
+  captured_at: string;
+  recorded_at: string;
+}
+export interface BaselineHint {
+  title: string;
+  origin: string;
+  origin_title: string;
+  /** Объект, выбранный в кабинете (сайт Вебмастера, счетчик, адрес); null: не выбран. */
+  subject: string | null;
+  /** С каким объектом записывать «нет данных». */
+  record_subject: string;
+  /** Предложенная причина «нет данных»; выбирает человек (решение 85). */
+  suggest: string | null;
+  /** Подписи чисел источника из каталога «Здоровья сайта». */
+  metrics: Record<string, string>;
+}
+/** Исходный срез клиента в админке (GET /api/admin/clients/{id}/baseline, решение 85, Issue #625). */
+export interface AdminBaseline {
+  state: "none" | "draft" | "sealed";
+  site_url_now: string | null;
+  changed: boolean;
+  /** null: публикация на сайт может идти; baseline_missing или baseline_unsealed: первая статья стоит. */
+  gate: string | null;
+  missing: BaselineSource[];
+  all_unavailable: boolean;
+  late: boolean;
+  sealed_at: string | null;
+  created_at: string | null;
+  control: { url: string | null; reason: string | null };
+  other_site_baselines: number;
+  waiting: number;
+  items: BaselineItem[];
+  hints: Partial<Record<BaselineSource, BaselineHint>>;
+  reasons: Record<string, string>;
+  control_reasons: Record<string, string>;
+  /** Итог последнего действия: у capture {источник: added или код пропуска}. */
+  result?: unknown;
 }
 export interface PublishingState {
   site: { url: string; engine: string } | null;
@@ -1074,6 +1137,59 @@ export interface AdminDeletionList {
   /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль и свежий вход). */
   can_decide: boolean;
   items: AdminDeletion[];
+}
+
+/** Канал публикации в списке «Ждет решения» (закрытый список сервера). */
+export type AttentionChannel = "site" | "tg" | "max" | "vk" | "ok" | "dzen";
+export type AttentionPublicationStatus = "unknown" | "failed" | "awaiting";
+export type AttentionAction = "published" | "not_published" | "failed" | "retry" | "retry_confirmed";
+export type AttentionOutcome = "published" | "not_published" | "failed";
+
+/** Публикация, которая ждет решения человека (Issue #621, решение 150). */
+export interface AdminAttentionPublication {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  site_url: string | null;
+  article_id: string;
+  article_slug: string;
+  title: string;
+  channel: AttentionChannel;
+  status: AttentionPublicationStatus;
+  /** Код причины от публикатора, может содержать подробности: показывается как есть. */
+  reason: string;
+  needs_human: boolean;
+  maybe_posted: boolean;
+  attempts: number;
+  attempt_started_at: string | null;
+  updated_at: string;
+  /** Известный публикатору адрес (PR репозитория сайта или пост). */
+  url: string | null;
+  actions: AttentionAction[];
+}
+
+/** Статья, которую клиент вернул на правки или отклонил. */
+export interface AdminAttentionArticle {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  slug: string;
+  title: string;
+  status: "revision_requested" | "rejected";
+  comment: string;
+  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  comment_pii: string[];
+  content_sha256: string;
+  updated_at: string;
+}
+
+export interface AdminAttention {
+  publications: AdminAttentionPublication[];
+  articles: AdminAttentionArticle[];
+  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number };
+  limit: number;
 }
 
 export interface AdminClientList {
@@ -1725,6 +1841,18 @@ export interface Api {
   withdrawDeletion(): Promise<DeletionState>;
   /** GET /api/admin/deletion-requests (раздел clients). */
   listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
+  /** GET /api/admin/publications/attention (раздел clients): публикации, исход которых неясен или не вышел, и статьи на правках и отказах клиента. */
+  listAttention(): Promise<AdminAttention>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
+   * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
+   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
+   */
+  decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
+  retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */
+  downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
   /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин со свежим входом): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
@@ -1896,6 +2024,18 @@ export interface Api {
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
+  getClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline: начать срез (черновик) текущего адреса сайта. 409 exists, already_changed, site_missing. */
+  startClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/capture: копия свежих чисел «Здоровья сайта»; result по источнику added или причина пропуска. */
+  captureClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/items: запись «нет данных» с причиной из закрытого списка. */
+  addClientBaselineNoData(clientId: string, source: BaselineSource, origin: string, subject: string, reason: string): Promise<AdminBaseline>;
+  /** PUT .../baseline/control: контрольная страница того же сайта либо причина ее отсутствия. */
+  setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline>;
+  /** POST .../baseline/seal: печать; после нее срез неизменен. 409 incomplete, control_missing, already_changed. */
+  sealClientBaseline(clientId: string): Promise<AdminBaseline>;
   /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */

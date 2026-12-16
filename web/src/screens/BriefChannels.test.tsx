@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, BriefPublic } from "../api/types";
@@ -46,5 +46,23 @@ describe("форма брифа: каналы публикации", () => {
     const section = screen.getByRole("region", { name: "Каналы публикации" });
     fireEvent.click(section.querySelector("button.primary") as HTMLButtonElement);
     await waitFor(() => expect(save).toHaveBeenCalledWith({ channels: "" }));
+  });
+});
+
+describe("форма брифа: пометка раздела (E2E #558)", () => {
+  it("ни разу не сохраненный раздел помечен «Не заполнено», а не «Сохранено»", async () => {
+    open("tg");
+    const about = await screen.findByRole("region", { name: "О компании" });
+    expect(within(about).getByText("Не заполнено")).toBeTruthy();
+    expect(within(about).queryByText("Сохранено")).toBeNull();
+    const channels = screen.getByRole("region", { name: "Каналы публикации" });
+    expect(within(channels).getByText("Сохранено")).toBeTruthy();
+  });
+
+  it("пустые каналы это выбор «только сайт», а не пропуск", async () => {
+    open("");
+    const channels = await screen.findByRole("region", { name: "Каналы публикации" });
+    expect(within(channels).getByText("Только сайт")).toBeTruthy();
+    expect(within(channels).queryByText("Не заполнено")).toBeNull();
   });
 });

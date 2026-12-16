@@ -84,6 +84,8 @@ class _Text(html.parser.HTMLParser):
             self.canonical = data.get("href", "")
         elif tag == "p" and self._want_paragraphs:
             self._para = ""
+        elif tag == "br" and self._para is not None:
+            self._para += " "  # на странице между строками пробел (br в BLOCK): иначе ложное расхождение фрагмента
 
     def handle_endtag(self, tag):
         if tag in self.BLOCK:

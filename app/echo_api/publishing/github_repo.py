@@ -33,6 +33,7 @@ from . import live_page
 from .base import (
     AMBIGUOUS,
     FOUND,
+    MAX_SLUG,
     NOT_FOUND,
     NotSent,
     Outgoing,
@@ -61,6 +62,7 @@ MOVED = (301, 302, 307, 308)
 # живая проверка адреса до первого PR раунда: только «страницы нет» разрешает занять адрес
 LIVE_FREE = "not_found"
 LIVE_UNKNOWN = "not_ready"
+LIVE_REDIRECT = "mismatch"
 
 
 def valid_repo(repo: str) -> bool:
@@ -307,6 +309,8 @@ class RepoChannel:
     def publish(self, item: Outgoing) -> Published:
         if item.channel != "site":
             raise Rejected("repo: канал не site")
+        if not _slug_ok(item.slug):  # из slug строятся путь и ветка: только латиница, цифры и дефисы
+            raise Rejected("repo: slug")
         try:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
                                     when=_day(item.published_on), html=item.body)
@@ -416,6 +420,9 @@ class RepoChannel:
             return
         if result == LIVE_UNKNOWN:  # сайт не ответил или ответил не 200 и не 404: не занято и не свободно, ждем
             raise NotSent("repo: адрес статьи не проверен (сайт не ответил)", retry_after=ADDRESS_RETRY)
+        if result == LIVE_REDIRECT:  # без заголовка mismatch значит только переход на другую страницу
+            raise Rejected("repo: slug_taken (адрес перенаправляет на другую страницу, например главную: сайт не "
+                           "отвечает 404 на несуществующий адрес)")
         # 200 по адресу новой статьи: там уже есть страница или сайт отвечает 200 на любой адрес (тогда живая проверка
         # «нет страницы» у него невозможна); решает человек, оповещение называет причину
         raise Rejected("repo: slug_taken (адрес уже отвечает 200: страница есть или сайт отвечает 200 на любой адрес)")
@@ -571,6 +578,8 @@ class RepoChannel:
         ReconcileError (строка остается, решает счетчик сбоев)."""
         if not re.fullmatch(r"[1-9][0-9]{0,9}", external_id or ""):
             raise ReconcileError("repo: номер PR в строке не годится")
+        if not _slug_ok(item.slug):
+            raise ReconcileError("repo: slug")
         path = self._fmt.path(item.slug)
         self._gh.restart_budget()
         try:
@@ -630,6 +639,10 @@ class RepoChannel:
         if r.status >= 500:
             raise _Transport(sent=True)
         raise Rejected("repo: GitHub %d (%s)" % (r.status, where))
+
+
+def _slug_ok(slug: str) -> bool:
+    return isinstance(slug, str) and len(slug) <= MAX_SLUG and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) is not None
 
 
 def _segments(ref: str) -> str:

@@ -370,3 +370,69 @@ def test_live_page_results():
         live_page.MISMATCH
     assert run_check(Resp(200, page, url=SITE + "/"), title="Как выбрать кухню") == live_page.MISMATCH
     assert run_check(Resp(200, page), url="http://acme.example/blog/a/") == live_page.NOT_READY
+
+
+# ---------- приемка «сломай» PR 596: живые мутации и желательные правки ----------
+
+def test_copied_mark_with_foreign_file_in_round_branch_is_conflict():
+    """M4: метка видна в сообщении коммита и копируется соавтором: защита это только проверка файлов ветки."""
+    gh = FakeGitHub()
+    mark = mark_for(SECRET, "echo-k1", 0)
+    gh.commit("echo/kak-vybrat", ".github/workflows/x.yml", b"x", "правка\n\nEcho-Mark: " + mark)
+    with pytest.raises(Rejected) as e:
+        channel(gh).publish(item())
+    assert "branch_conflict" in str(e.value) and not gh.prs
+
+
+def test_own_pr_with_extra_file_under_copied_mark_is_conflict():
+    """M5: PR из ветки раунда с нашей меткой, но с лишним файлом, не считается нашим."""
+    gh = FakeGitHub()
+    ch = channel(gh)
+    ch.publish(item())
+    mark = mark_for(SECRET, "echo-k1", 0)
+    gh.commit("echo/kak-vybrat", "src/pages/evil.astro", b"x", "еще\n\nEcho-Mark: " + mark)
+    with pytest.raises(Rejected) as e:
+        ch.publish(item())
+    assert "branch_conflict" in str(e.value)
+    assert ch.reconcile(item(), attempt_started_at=NOW, now=NOW).outcome == AMBIGUOUS
+
+
+def test_redirect_to_other_page_is_named():
+    """Ж4: сайт уводит неизвестный адрес на главную."""
+    gh = FakeGitHub()
+    with pytest.raises(Rejected) as e:
+        channel(gh, Live(live_page.MISMATCH)).publish(item())
+    assert "slug_taken" in str(e.value) and "перенаправляет" in str(e.value)
+
+
+@pytest.mark.parametrize("slug", ["kak-vybrat\n", "../x", "Kak", "a/b"])
+def test_bad_slug_never_reaches_github(slug):
+    """Ж3: из slug строятся путь и ветка."""
+    gh = FakeGitHub()
+    bad = item()
+    object.__setattr__(bad, "slug", slug)
+    with pytest.raises(Rejected):
+        channel(gh).publish(bad)
+    assert gh.calls == []
+
+
+def test_client_never_follows_redirects_or_proxy_env():
+    """M19: авторизация не уходит по переадресации и не подменяется переменными окружения."""
+    client = GitHubClient(TOKEN, REPO, transport=FakeGitHub().transport())
+    assert client._http.follow_redirects is False and client._http._trust_env is False
+
+
+def test_canonical_to_other_page_is_mismatch():
+    """M36."""
+    page = ('<html><head><title>Как выбрать кухню</title><link rel="canonical" href="%s/"></head>'
+            "<body><h1>Как выбрать кухню</h1></body></html>" % SITE)
+    assert run_check(Resp(200, page), title="Как выбрать кухню") == live_page.MISMATCH
+
+
+def test_line_break_in_first_paragraph_matches_page():
+    """Ж1: жесткий перенос <br> на странице дает пробел, фрагмент тоже."""
+    html = "<p>Первая строка абзаца про кухни<br>вторая строка абзаца, всего больше сорока знаков</p>"
+    frag = live_page.fragment_of(html)
+    page = "<html><head><title>Кухни</title></head><body><h1>Кухни</h1>%s</body></html>" % html
+    assert "кухни вторая" in frag
+    assert run_check(Resp(200, page), title="Кухни", fragment=frag) == live_page.OK

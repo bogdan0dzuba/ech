@@ -33,6 +33,7 @@ class FakeGitHub:
         self.commit_pulls = {}  # sha коммита -> [номера PR]
         self.prs = {}  # номер -> PR
         self.fail = []  # (метод, регулярное выражение пути, код): ответ без обращения к состоянию
+        self.fail_after = []  # то же, но запрос исполняется, а ответ заменяется (GitHub принял, ответ потерян)
         self.calls = []
         self.expiration = None
 
@@ -56,6 +57,13 @@ class FakeGitHub:
     # ---------- действия владельца сайта ----------
     def foreign_file(self, path, data: bytes, branch=None, message="правка владельца"):
         self._commit(branch or self.default, path, data, message)
+
+    def commit(self, branch, path, data: bytes, message):
+        """Коммит в ветку (создается от ветки по умолчанию, если ее нет): соавтор с копией метки и т.п."""
+        if branch not in self.branches:
+            main = self.branches[self.default]
+            self.branches[branch] = {"head": main["head"], "files": dict(main["files"]), "commits": []}
+        return self._commit(branch, path, data, message)
 
     def owner_edit(self, number, path, data: bytes):
         """Владелец поправил файл в PR своим коммитом (без метки)."""
@@ -91,6 +99,14 @@ class FakeGitHub:
 
     # ---------- обработчик ----------
     def handle(self, request: httpx.Request) -> httpx.Response:
+        response = self._handle(request)
+        path = unquote(request.url.raw_path.decode().split("?")[0])
+        for m, rx, code in self.fail_after:
+            if m == request.method and re.search(rx, path):
+                return httpx.Response(code, json={"message": "lost"})
+        return response
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
         method = request.method
         path = request.url.raw_path.decode().split("?")[0]
         self.calls.append((method, path))

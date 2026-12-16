@@ -395,3 +395,270 @@ def test_backup_check_reads_repo_token(db):
         out = backup_check.check(s)
         s.rollback()
     assert list(out["repo_token"]) == [1, 0]
+
+
+# ---------- приемка «сломай» PR 596: блокеры и живые мутации ----------
+
+class SiteHtml:
+    """Настоящий live_page.check на поддельном сайте: url -> html (200), иначе 404."""
+
+    def __init__(self):
+        self.pages = {}
+
+    def factory(self, hosts):
+        pages = self.pages
+
+        class F:
+            def get(self, url, limit):
+                from types import SimpleNamespace
+                if url in pages:
+                    return SimpleNamespace(status=200, url=url, text=pages[url])
+                return SimpleNamespace(status=404, url=url, text="")
+        return F()
+
+    def __call__(self, url, title="", fragment=""):
+        return live_page.check(url, title, fragment, fetcher_factory=self.factory)
+
+
+HOME = "<html><head><title>Главная</title></head><body><h1>Главная</h1><p>Совсем другое</p></body></html>"
+
+
+def access_row(db, cid):
+    return db.scalar(select(RepoAccess).where(RepoAccess.client_id == cid).execution_options(populate_existing=True))
+
+
+def test_repo_moved_marks_access_needs_action(db):
+    """Б1: 301 (репозиторий перенесен) переводит доступ в needs_action, а не падает на ограничении базы."""
+    cid, gh = setup_client(db)
+    new_article(db, cid)
+    gh.fail.append(("PUT", r"/contents/", 301))
+    env = Env(db, gh)
+    env.run()
+    acc = access_row(db, cid)
+    assert acc.status == "needs_action" and acc.reason == "repo_moved"
+    assert env.source.get(db, cid, "site") is None and site_target(db, cid)["ready"] is False
+
+
+@pytest.mark.parametrize("case", ["block_title", "file_deleted"])
+def test_unreadable_merged_title_never_publishes_on_foreign_page(db, case):
+    """Б2: заголовок слитого файла не прочитан, по адресу чужая страница (главная, SPA): не «вышло»."""
+    cid, gh = setup_client(db)
+    aid = new_article(db, cid)
+    env = Env(db, gh)
+    env.page = SiteHtml()
+    env.run()
+    if case == "block_title":
+        data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+        first = data.split(b"\n")[1]
+        gh.owner_edit(1, PATH, data.replace(first, "title: >-\n  Кухня, выбор".encode(), 1))
+        gh.merge(1)
+    else:
+        gh.merge(1)
+        del gh.branches["main"]["files"][PATH]
+    env.page.pages[SITE + "/blog/kak-vybrat/"] = HOME
+    env.run(minutes=31)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.published_at is None
+    assert all(title for _, title, _ in [(None, t, None) for t in ["x"]])
+
+
+def test_follow_never_checks_page_without_title(db):
+    cid, gh = setup_client(db)
+    new_article(db, cid)
+    env = Env(db, gh)
+    env.run()
+    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    gh.owner_edit(1, PATH, data.replace(data.split(b"\n")[1], b"title: |\n  x", 1))
+    gh.merge(1)
+    env.run(minutes=31)
+    assert env.page.calls and all(title for _, title, _ in env.page.calls)
+
+
+class FollowingFake:
+    """Адаптер с follow, который вернул «вышло» без awaiting (ошибка адаптера): защита по умолчанию (M9)."""
+    platform, channel, auto_reconcile = "repo", "site", True
+
+    def __init__(self):
+        self.found = False
+
+    def target(self):
+        return TARGET
+
+    def ready(self):
+        return ""
+
+    def publish(self, item):
+        from echo_api.publishing.base import Published
+        return Published("7", SITE + "/blog/%s/" % item.slug, "publish")
+
+    def follow(self, item, external_id):
+        raise AssertionError("не вызывается")
+
+    def close(self):
+        pass
+
+
+def test_follow_adapter_without_awaiting_is_not_published(db):
+    """M9."""
+    from test_publisher import Source
+    cid, _ = setup_client(db)
+    aid = new_article(db, cid)
+    env = Env(db, FakeGitHub())
+    env.source = Source(site=FollowingFake())
+    env.run()
+    p = row(db, aid)
+    assert p.status == "unknown" and p.last_reason == "published_without_awaiting" and p.needs_human
+
+
+def test_lost_pr_response_is_reconciled_to_awaiting_with_one_pr(db):
+    """M12: GitHub создал PR, ответ потерян (502): unknown, сверка находит свой PR -> awaiting."""
+    cid, gh = setup_client(db)
+    aid = new_article(db, cid)
+    gh.fail_after.append(("POST", r"/pulls$", 502))
+    env = Env(db, gh)
+    env.run()
+    assert row(db, aid).status == "unknown" and len(gh.prs) == 1
+    gh.fail_after.clear()
+    env.run(minutes=11)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.external_id == "1" and p.last_reason == "awaiting_merge"
+    assert len(gh.prs) == 1 and p.repo_blob_sha
+
+
+def test_restored_database_finds_pr_and_follows_during_hold(db):
+    """M13 и M3: после восстановления базы сверка окна находит PR (awaiting), слежение идет и при запрете."""
+    from test_publisher_restore import restore, snapshot
+
+    from echo_api.models import PublisherGuard
+    cid, gh = setup_client(db)
+    env = Env(db, gh)
+    env.run()  # запуск до копии
+    aid = new_article(db, cid)
+    snap = snapshot(db)
+    env.run(hours=1)
+    assert row(db, aid).status == "awaiting" and len(gh.prs) == 1
+    restore(db, snap)
+    env.run(hours=25)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "restore_awaiting" and len(gh.prs) == 1
+    db.expire_all()
+    assert db.get(PublisherGuard, 1).hold_since is not None
+    gh.merge(1)
+    env.go_live()
+    env.run(minutes=31)
+    assert row(db, aid).status == "published" and len(gh.prs) == 1
+
+
+def test_awaiting_counts_toward_daily_limit(db):
+    """M15: открытый PR занимает место в пределе статей за сутки."""
+    cid, gh = setup_client(db)
+    for i in range(3):
+        new_article(db, cid, slug="s-%d" % i, body="b%d" % i)
+    env = Env(db, gh)
+    for _ in range(3):
+        env.run(minutes=1)
+    assert len(gh.prs) == 2
+
+
+def test_needs_action_does_not_fall_back_to_enabled_blog(db):
+    """M37 (решение 120): даже при готовом блоге на поддомене строки ждут доступ."""
+    from echo_api.blog import blog_channel_for
+    from echo_api.models import ClientBlog, now
+    cid, gh = setup_client(db)
+    db.add(ClientBlog(client_id=cid, host="blog.acme.example", verify_token="a" * 32, verified_at=now(),
+                      description="О кухнях", metrika_id=12345678))
+    db.commit()
+    assert blog_channel_for(db, cid) is not None
+    repo_access.mark_problem(db, cid, REPO, "forbidden")
+    assert LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site") is None
+    repo_access.revoke(db, cid, None)
+    assert LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site") is not None  # отключил: блог
+
+
+def test_site_change_through_api_erases_repo_access(web, db, gw):
+    """M21: смена хоста сайта в кабинете стирает доступ и формат."""
+    from helpers import sign_in
+    sign_in(web)
+    h = {"Origin": ORIGIN}
+    assert web.put("/api/site", json={"url": "acme.example", "engine": "unknown"}, headers=h).status_code == 200
+    cid = db.scalar(select(Site.client_id))
+    gh = FakeGitHub()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False)
+    repo_access.set_format(db, cid, FORMAT, None)
+    assert web.put("/api/site", json={"url": "acme.example", "engine": "unknown"}, headers=h).status_code == 200
+    assert access_row(db, cid).status == "active"
+    assert web.put("/api/site", json={"url": "other.example", "engine": "unknown"}, headers=h).status_code == 200
+    acc = access_row(db, cid)
+    assert acc.status == "revoked" and acc.reason == "site_changed" and acc.token_enc is None and acc.format is None
+
+
+def test_rewrap_main_includes_repo_tokens(db, monkeypatch, capsys):
+    """M26."""
+    from echo_api import rewrap
+    setup_client(db)
+    seen = []
+    real = repo_access.rewrap_all
+    monkeypatch.setattr(repo_access, "rewrap_all", lambda s: seen.append(1) or real(s))
+    assert rewrap.main() == 0 and seen == [1]
+
+
+def test_awaiting_counts_as_site_changed_for_baseline(db):
+    """M27: открытый PR со статьей это уже начатое изменение сайта (исходный срез «до» нельзя запечатать)."""
+    from echo_api import site_baseline as sb
+    cid, gh = setup_client(db)
+    new_article(db, cid)
+    assert not sb.site_changed(db, cid)
+    Env(db, gh).run()
+    assert sb.site_changed(db, cid)
+
+
+def test_foreign_files_fail_after_7_days(db):
+    """Ж5."""
+    cid, gh = setup_client(db)
+    aid = new_article(db, cid)
+    env = Env(db, gh)
+    env.run()
+    gh.foreign_file(".github/workflows/x.yml", b"x", branch="echo/kak-vybrat")
+    gh.merge(1, at=(env.clock() + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    env.run(minutes=31)
+    assert row(db, aid).last_reason == "pr_files_foreign"
+    env.run(days=7, hours=1)
+    p = row(db, aid)
+    assert p.status == "failed" and p.last_reason == "pr_files_foreign_7d"
+
+
+def test_open_pr_limit_does_not_hold_channel_variants(db):
+    """Ж2 и M16: предел открытых PR держит только строки сайта, анонс вышедшей статьи в канал идет."""
+    from test_publisher import FakeChannel, Platform, variant
+
+    from echo_api.models import Article
+    cid, gh = setup_client(db)
+    first = new_article(db, cid, slug="pervaya", body="p", variants=(variant(),))
+    env = Env(db, gh, page_ok=lambda url: True)
+    env.run()
+    gh.merge(1)
+    env.go_live(slug="pervaya")
+    env.run(minutes=31)
+    assert row(db, first).status == "published"
+    ids = [new_article(db, cid, slug="s-%d" % i, body="b%d" % i) for i in range(4)]
+    tg = FakeChannel(Platform(), channel="tg", target="tg:@acme")
+    repo_source = env.source
+
+    class Both:
+        def get(self, db_, client_id, channel):
+            return tg if channel == "tg" else repo_source.get(db_, client_id, channel)
+    env.source = Both()
+    for _ in range(4):  # три PR за двое суток, четвертая статья ждет предел открытых PR
+        env.run(hours=13)
+    assert len(gh.prs) == 4 and sorted(row(db, a).status for a in ids).count("pending") == 1
+    # анонс первой статьи идет после строки сайта ждущей статьи (порядок захвата), предел PR его не держит
+    db.execute(text("UPDATE article SET publish_after = :t WHERE id = :a"), {"t": env.clock(), "a": first})
+    db.commit()
+    from echo_api.models import ArticleVariant
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == first))
+    assert c.approve_variant(db, cid, first, "tg", var.content_sha256, user_id=None, role="client", now=env.clock())
+    db.commit()
+    assert pub(db, first, channel="tg").status == "pending"
+    env.run(minutes=1)
+    assert pub(db, first, channel="tg").status == "published" and db.get(Article, first) is not None

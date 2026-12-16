@@ -341,7 +341,7 @@ class ClientBlog(Base):
 
 
 REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
-                "forbidden", "network", "unexpected", "format", "client", "site_changed")
+                "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved")
 
 
 class RepoAccess(Base):

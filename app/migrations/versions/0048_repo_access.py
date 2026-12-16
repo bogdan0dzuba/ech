@@ -31,7 +31,7 @@ NEW_PUB = "status IN ('pending', 'publishing', 'published', 'failed', 'unknown',
 OLD_ENGINE = "engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')"
 NEW_ENGINE = "engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown', 'static')"
 REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable", "forbidden",
-           "network", "unexpected", "format", "client", "site_changed")
+           "network", "unexpected", "format", "client", "site_changed", "repo_moved")
 
 
 def upgrade() -> None:

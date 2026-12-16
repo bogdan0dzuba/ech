@@ -100,6 +100,7 @@ AWAITING_ALERTS = {
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
     "pr_closed_unmerged": "владелец сайта закрыл PR без слияния; новый PR только по решению человека",
     "pr_files_foreign": "в слитом PR кроме статьи есть другие файлы; проверьте, что слито",
+    "pr_files_foreign_7d": "в слитом PR кроме статьи другие файлы, за 7 суток никто не решил: строка остановлена",
     "merged_not_live_48h": "PR слит 48 часов назад, страницы нет: возможно, сборка сайта упала",
     "merged_not_live_7d": "PR слит 7 суток назад, страницы так и нет",
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
@@ -679,7 +680,10 @@ class Publisher:
                 report.add("follow_open")
             return
         if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек
-            if not pub.needs_human:
+            if now - (fr.merged_at or pub.attempt_started_at or now) >= LIVE_MAX:  # человек не решил за 7 суток
+                self._awaiting_to(pub, now, report, "failed", "pr_files_foreign_7d", needs_human=True,
+                                  maybe_posted=True)
+            elif not pub.needs_human:
                 self._awaiting_to(pub, now, report, "awaiting", "pr_files_foreign", needs_human=True,
                                   reconcile_after=now + LIVE_RARE)
             else:
@@ -688,7 +692,9 @@ class Publisher:
         # сначала версия файла: владелец мог поправить заголовок или первый абзац в PR, тогда страницу сверяем с тем,
         # что слито (заголовок и фрагмент из файла в ветке сайта), а не с нашим текстом (иначе ложное «не вышло»)
         own = bool(pub.repo_blob_sha) and fr.base_blob == pub.repo_blob_sha
-        if own:
+        # заголовок слитого файла не прочитан (блочный YAML, файл удален или перенесен): сверяем со своим. Проверка
+        # без заголовка отвечает «вышло» на любую 200 (главная, SPA), поэтому пустым заголовком не проверяем никогда
+        if own or not fr.base_title:
             live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
         else:
             live = self._live_ok(pub, fr.base_title, fr.base_fragment)
@@ -757,8 +763,9 @@ class Publisher:
                 adapter = adapters[pub.channel]
                 max_open = getattr(adapter, "max_open", None)
                 if max_open is not None and self._open_prs(db, client_id, pub.channel) >= max_open:
-                    report.add("open_pr_limit")  # у владельца сайта уже есть открытые PR: строка ждет (решение 131)
-                    break
+                    # у владельца сайта уже есть открытые PR: строка ждет (решение 131); другие каналы клиента идут
+                    report.add("open_pr_limit")
+                    continue
                 target = fit_target(adapter.target())  # без обрезки: длинная площадка идет хешем (A-WP-01)
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)

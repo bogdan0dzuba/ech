@@ -268,7 +268,7 @@ def test_same_hash_reimport_does_nothing_and_no_second_publication(db):
     assert db.get(Article, aid, populate_existing=True).status == "approved"
 
 
-@pytest.mark.parametrize("status", ["publishing", "unknown", "published"])
+@pytest.mark.parametrize("status", ["publishing", "unknown", "published", "awaiting"])  # awaiting: PR открыт (131)
 def test_new_hash_refused_when_publication_started(db, status):
     cid = make_client(db)
     aid = new_article(db, cid)

@@ -45,6 +45,60 @@ def workflow_files():
     return sorted([*d.glob("*.yml"), *d.glob("*.yaml")])
 
 
+PURE_FORBIDDEN_TOP = frozenset({
+    "urllib", "urllib3", "http", "httpx", "requests", "aiohttp", "socket", "ssl", "subprocess", "smtplib", "ftplib",
+    "telnetlib", "sqlalchemy", "psycopg", "psycopg2", "asyncpg", "sqlite3", "importlib", "ctypes", "pickle", "shelve",
+})
+PURE_FORBIDDEN_OS = frozenset({"system", "popen", "environ", "getenv", "putenv", "exec", "execv", "spawn", "fork", "kill"})
+
+
+def impure_names(source, allowed_local):
+    """Что нарушает чистоту модуля среднего уровня (ast): импорт чего-либо из echo_api кроме allowed_local (по всем формам
+    import, from, относительные, в функциях и под if), сеть, база, процессы, importlib, `__import__`, os.system/environ."""
+    import ast
+    hits = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                parts = a.name.split(".")
+                if parts[0] in PURE_FORBIDDEN_TOP:
+                    hits.append(a.name)
+                elif parts[0] == "echo_api" and not (len(parts) > 1 and parts[1] in allowed_local):
+                    hits.append(a.name)
+        elif isinstance(node, ast.ImportFrom):
+            parts = (node.module or "").split(".") if node.module else []
+            if node.level == 0 and parts and parts[0] in PURE_FORBIDDEN_TOP:
+                hits.append(node.module)
+            elif node.level == 0 and parts and parts[0] == "os":
+                hits.extend("os." + a.name for a in node.names if a.name in PURE_FORBIDDEN_OS)
+            elif (node.level > 0 or (parts and parts[0] == "echo_api")):
+                rest = parts[1:] if (node.level == 0) else parts
+                if rest:
+                    if rest[0] not in allowed_local:
+                        hits.append(".".join(rest))
+                else:
+                    hits.extend(a.name for a in node.names if a.name not in allowed_local)
+        elif isinstance(node, ast.Attribute):
+            root = node
+            chain = [node.attr]
+            while isinstance(root.value, ast.Attribute):
+                root = root.value
+                chain.append(root.attr)
+            if isinstance(root.value, ast.Name):
+                chain.append(root.value.id)
+                chain.reverse()
+                if chain[0] == "echo_api" and len(chain) > 1 and chain[1] not in allowed_local:
+                    hits.append(".".join(chain[:2]))
+                elif chain[0] == "os" and len(chain) > 1 and chain[1] in PURE_FORBIDDEN_OS:
+                    hits.append("os." + chain[1])
+        elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            if name in ("__import__", "import_module"):
+                hits.append(name)
+    return sorted(set(hits))
+
+
 class FakeApi:
     """Поддельный API: ответы по путям; все вызовы записываются."""
 
@@ -165,6 +219,19 @@ class LevelTest(unittest.TestCase):
                      "Уровень приемки: легкий (не средний)"):
             self.assertEqual(g.body_level(body), "полный", body)
         self.assertEqual(g.body_level(None), "полный")
+
+    def test_body_level_reads_only_the_block(self):
+        gl = g.body_level
+        # фраза в середине строки обычного текста блоком не считается (С1 приемки PR 780)
+        self.assertEqual(gl("Что сделано: в блоке «Уровень приемки» одно слово уровня.\n\n## Уровень приемки\nСредний: расчеты"), "средний")
+        self.assertEqual(gl("раздел «Уровень приемки» в шаблон:\nлегкий для текстов\n\n## Уровень приемки\nПолный\n"), "полный")
+        self.assertEqual(gl("Текст про уровень приемки: легкий\n"), "полный")  # блока нет
+        # заголовки с разметкой
+        for head in ("## Уровень приемки", "**Уровень приемки**", "> Уровень приемки", "- Уровень приемки", "  `Уровень приемки`"):
+            self.assertEqual(gl(head + ":\nлегкий"), "легкий", head)
+        # два блока с разным уровнем: полный; с одинаковым: он же
+        self.assertEqual(gl("## Уровень приемки\nЛегкий\n\nУровень приемки: полный"), "полный")
+        self.assertEqual(gl("## Уровень приемки\nЛегкий\n\nУровень приемки: легкий"), "легкий")
 
     def test_floor_by_paths(self):
         f = g.floor_level
@@ -486,29 +553,41 @@ class ReviewRoundTest(unittest.TestCase):
             self.assertEqual(g.path_floor(p), "полный", p)
         self.assertIn("docs/EMAIL.md", g.FULL_FILES)
 
-    FORBIDDEN_IMPORT = (r"database|models|connections|ai_keys|mfa|wp_credentials|repo_access|blog_dns|urllib|httpx|requests|"
-                        r"socket|subprocess|smtplib")
-    BAD_IMPORT = re.compile(
-        r"^\s*(?:from\s+(?:echo_api\s*\.\s*|\.+\s*)?(?:%s)\b"          # from echo_api.database import x, from .models import y
-        r"|import\s+(?:[\w.]+\s*,\s*)*(?:echo_api\s*\.\s*)?(?:%s)\b"      # import urllib.request, import echo_api.models
-        r"|from\s+(?:echo_api|\.+)\s+import\s+(?:\([^)#]*?|[^#\n(]*?)\b(?:%s)\b)"     # from echo_api import blog_dns, from . import x, models
-        % (FORBIDDEN_IMPORT, FORBIDDEN_IMPORT, FORBIDDEN_IMPORT), re.MULTILINE)
-
     def test_listed_medium_modules_are_pure(self):
-        # модуль списка не импортирует базу, модели, секреты, сеть (§1а: «никогда» для данных клиента и внешних вызовов)
+        # модуль списка не импортирует ничего из echo_api, кроме модулей того же списка, и не ходит в сеть, базу, процессы,
+        # переменные окружения (§1а: «никогда» для данных клиента, секретов и внешних вызовов); разбор через ast
         for m in sorted(g.MEDIUM_APP_MODULES):
             text = (ROOT / "app" / "echo_api" / (m + ".py")).read_text(encoding="utf-8")
-            self.assertIsNone(self.BAD_IMPORT.search(text), m)
+            self.assertEqual(impure_names(text, g.MEDIUM_APP_MODULES), [], m)
 
-    def test_pure_import_pattern_catches_package_forms(self):
-        for bad in ("import urllib.request\n", "from .database import x\n", "from echo_api import blog_dns\n",
-                    "from echo_api.database import Session\n", "import echo_api.models\n", "    from echo_api import util, mfa\n",
-                    "from . import models\n", "from echo_api import (\n    util, repo_access)\n", "import os, subprocess\n",
-                    "from urllib.request import urlopen\n", "from echo_api import ( models,\n"):
-            self.assertIsNotNone(self.BAD_IMPORT.search(bad), bad)
-        for good in ("import re\n", "from echo_api import util\n", "from .text import norm\n", "import json, os\n",
-                     "# import urllib\n", "x = 'from echo_api import models'\n", "from echo_api.rewrap_helpers import x\n"):
-            self.assertIsNone(self.BAD_IMPORT.search(good), good)
+    def test_pure_check_catches_all_import_forms(self):
+        allowed = frozenset({"query_norm"})
+        bad = (
+            "import urllib.request\n", "import urllib3\n", "from .database import x\n", "from . import models\n",
+            "from echo_api import blog_dns\n", "from echo_api.database import Session\n", "import echo_api.models\n",
+            "def f():\n    from echo_api import util, mfa\n", "from echo_api import (\n    query_norm,  # helpers\n    models,\n)\n",
+            "import os as _os, subprocess\n", "import re; import subprocess\n", "from echo_api import(models)\n",
+            "from echo_api import \\\n    models\n", "if TYPE_CHECKING: from echo_api.models import X\n",
+            "try: import requests\nexcept ImportError: pass\n", "from urllib.request import urlopen\n",
+            "from http import client\n", "import echo_api\nx = echo_api.models.User\n",
+            "import importlib\nimportlib.import_module('echo_api.models')\n", "__import__('os')\n",
+            "from importlib import import_module\nimport_module('x')\n", "import os\nos.system('x')\n",
+            "import os\nv = os.environ['K']\n", "import os\nv = os.getenv('K')\n", "from os import environ\n",
+            "from echo_api.finance import x\n", "from echo_api import publishing\n", "import sqlalchemy\n", "import psycopg\n",
+            "from .config import settings\n", "import echo_api.notify.bot\n", "from echo_api import config\n",
+            "def f():\n    import socket\n",
+        )
+        for src in bad:
+            self.assertNotEqual(impure_names(src, allowed), [], src)
+        good = (
+            "import re\n", "import json, os\n", "from echo_api import query_norm\n", "from .query_norm import norm\n",
+            "from . import query_norm\n", "from echo_api.query_norm import norm\n", "from dataclasses import dataclass\n",
+            "# import urllib\n", 'x = "from echo_api import models"\n',
+            '"""\nfrom echo_api import models\nimport requests\n"""\nimport re\n', "import os.path\nx = os.path.join('a')\n",
+            "from typing import TYPE_CHECKING\nimport unicodedata\n",
+        )
+        for src in good:
+            self.assertEqual(impure_names(src, allowed), [], src)
 
     def test_allowlist_mechanism(self):
         # список пуст; если модуль внесен, средний у него и у тестов прямо в app/tests, но не у вложенных и соседних имен

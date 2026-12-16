@@ -33,7 +33,7 @@ def request(db, status="new", created=CREATED, name=SECRET_NAME):
     cid = make_client(db, slug="c-" + uuid.uuid4().hex[:8])
     db.get(Client, cid).name = name
     row = DeletionRequest(client_id=cid, client_ref=str(cid), status=status, created_at=created,
-                          executed_at=created if status == "done" else None)  # done только с датой (миграция 0055)
+                          executed_at=created if status == "done" else None)  # done только с датой (миграция 0057)
     db.add(row)
     db.commit()
     return row

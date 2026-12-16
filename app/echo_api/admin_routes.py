@@ -383,9 +383,8 @@ def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = 
     Прежний чат получает сообщение об отключении: тихо отключить оповещения (решение 112) нельзя."""
     from echo_api import alerts
 
-    old = notify_team.chat_id(db)
     row = notify_bot.get_row(db)
-    notify_team.unlink(db, admin.user)
+    _, old = notify_team.unlink_returning(db, admin.user)
     db.commit()
     if old is not None and row is not None:
         try:

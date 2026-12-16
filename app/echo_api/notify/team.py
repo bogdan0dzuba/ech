@@ -140,16 +140,22 @@ def chat_id(db: Session) -> Optional[int]:
 
 def unlink(db: Session, actor=None) -> bool:
     """Отвязать чат и погасить непогашенный код. False: ничего не было."""
+    return unlink_returning(db, actor)[0]
+
+
+def unlink_returning(db: Session, actor=None) -> tuple[bool, Optional[int]]:
+    """unlink и id прежнего чата, прочитанный под той же блокировкой (одновременное погашение кода не разминется)."""
     _lock(db)
     row = _row(db)
     if row is None:
-        return False
-    had = row.tg_chat_id is not None or row.code_sha256 is not None
+        return False, None
+    previous = row.tg_chat_id
+    had = previous is not None or row.code_sha256 is not None
     db.delete(row)
     if had:
         _audit(db, actor, "team_alert.unlink")
     db.flush()
-    return had
+    return had, previous
 
 
 def view(db: Session, env_chat: bool) -> dict:

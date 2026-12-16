@@ -324,6 +324,14 @@ ISOLATION = {
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
+    # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
+    # админка, замеры пишет служба замеров (#661)
+    "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,
+    "ai_panel_question": ROUTE + " (чтение, предложение замены); правка: " + ADMIN,
+    "ai_brand_alias": ADMIN + "; " + WORKER,
+    "ai_probe_run": WORKER + " (служба замеров), в кабинете через панель по client_id",
+    "ai_probe_answer": WORKER + " (служба замеров), в кабинете через замер по client_id",
+    "ai_probe_spend": WORKER + " (служба замеров), в кабинете не показывается",
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",

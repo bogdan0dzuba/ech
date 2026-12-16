@@ -280,9 +280,13 @@ class Ctx:
         self.conn, self.gconn = _connections(db, client_id)
         self.health = {s["key"]: s for s in sh.build(db, client_id)["sources"]}
         self._traffic = None
-        self.incomplete = []  # источники, у которых в неделе не хватает дней или числа
+        # Неполнота, сбои и коды Google копятся отдельно: общие части их не читают (решение 110, правило частей Google)
+        self.incomplete = []  # источники Яндекса и общие, у которых в неделе не хватает дней или числа
         self.no_numbers = []  # подключенные источники без числа недели
-        self.errors = []  # части, которые не собрались по нашей ошибке
+        self.errors = []  # общие части, которые не собрались по нашей ошибке
+        self.g_incomplete = []  # то же для источников Google
+        self.g_no_numbers = []
+        self.g_errors = []  # части Google (`*_google`), не собравшиеся по нашей ошибке
         self._summaries = {}
 
     def gate(self, key: str):
@@ -321,10 +325,10 @@ def _source_numbers(ctx: Ctx, key: str) -> dict:
     whole = all(v is not None for v in counted.values())
     some = any(v is not None for v in counted.values())
     if cur["days_missing"] or cur["days_empty"] or not whole:
-        ctx.incomplete.append(key)
+        (ctx.g_incomplete if key in GOOGLE_SOURCES else ctx.incomplete).append(key)
     status = "ok" if whole and not cur["days_missing"] and not cur["days_empty"] else "partial" if some else "no_data"
     if status == "no_data":
-        ctx.no_numbers.append(key)
+        (ctx.g_no_numbers if key in GOOGLE_SOURCES else ctx.no_numbers).append(key)
     reason = None
     if status != "ok":
         reason = "days_missing" if cur["days_missing"] else "days_without_numbers" if cur["days_empty"] else "no_numbers"
@@ -617,8 +621,11 @@ def part_notes(ctx: Ctx, google: bool) -> dict:
             visits = _google_visits(ctx)
             if clicks and visits and (clicks > 2 * visits or visits > 2 * clicks):
                 codes.append("google_vs_metrika")
+        if ctx.g_incomplete:
+            codes.append("incomplete")
         return {"status": "ok" if codes else "no_data",
-                "body": {"notes": [{"code": c, "text": NOTES[c]} for c in codes]}}
+                "body": {"incomplete_sources": sorted(set(ctx.g_incomplete)),
+                         "notes": [{"code": c, "text": NOTES[c]} for c in codes]}}
     codes.append("recalculated")
     if ctx.health.get("goals", {}).get("status") not in (None, "not_connected", "no_data"):
         codes.append("metrika")
@@ -646,15 +653,18 @@ def _google_visits(ctx: Ctx) -> int | None:
 
 # ---------- сборка недели ----------
 
-def _code_of(ctx: Ctx) -> int:
+def _code_of(ctx: Ctx, google: bool = False) -> int:
     """Код метода К5: 0 все собрано и свежо, 2 данные есть, но источник устарел или неполный, 1 источник не собран или
-    сбой, 3 нет доступа (нужно действие клиента). Старший код выигрывает: 3, затем 1, затем 2."""
-    statuses = [s.get("status") for s in ctx.health.values()]
+    сбой, 3 нет доступа (нужно действие клиента). Старший код выигрывает: 3, затем 1, затем 2. Код общей шапки не
+    читает источники Google (их код в header_google): поддержка видит общий код, а отключение Google его не меняет."""
+    statuses = [s.get("status") for k, s in ctx.health.items() if (k in sh.GOOGLE_KEYS) == google]
+    errors, no_numbers, incomplete = ((ctx.g_errors, ctx.g_no_numbers, ctx.g_incomplete) if google
+                                      else (ctx.errors, ctx.no_numbers, ctx.incomplete))
     if "action_required" in statuses:
         return 3
-    if "error" in statuses or ctx.errors or ctx.no_numbers:
+    if "error" in statuses or errors or no_numbers:
         return 1
-    if "stale" in statuses or ctx.incomplete:
+    if "stale" in statuses or incomplete:
         return 2
     return 0
 
@@ -686,21 +696,30 @@ def build_parts(ctx: Ctx) -> dict:
         except Exception as e:  # noqa: BLE001 - одна часть не должна отменять отчет; значения в журнал не пишем
             savepoint.rollback()
             log.error("недельный отчет: часть %s не собрана (%s)", name, type(e).__name__)
-            ctx.errors.append(name)
+            (ctx.g_errors if name.endswith("_google") else ctx.errors).append(name)
             parts[name] = {"status": "no_data", "body": {"reason": "internal"}}
     # header и header_google собираются последними: их код зависит от неполных источников и сбоев частей
     parts["header"]["body"]["code"] = _code_of(ctx)
     parts["header"]["body"]["failed_parts"] = sorted(ctx.errors)
+    parts["header_google"]["body"]["code"] = _code_of(ctx, True)
+    parts["header_google"]["body"]["failed_parts"] = sorted(ctx.g_errors)
     return parts
 
 
 def _rows(ctx: Ctx, parts: dict) -> list[dict]:
-    data_as_of = ctx.db.scalar(select(func.max(SiteMetricHistory.day)).where(
-        SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.grain == md.GRAIN,
-        SiteMetricHistory.day <= ctx.end))
+    """Строки частей. «Данные на» общих частей считается без источников Google, у частей Google только по ним: дата
+    дня Google это данные Google (решение 110), поддержка ее не видит, отключение Google ее стирает."""
+    def last_day(google: bool):
+        mine = SiteMetricHistory.source.in_(GOOGLE_SOURCES)
+        return ctx.db.scalar(select(func.max(SiteMetricHistory.day)).where(
+            SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.grain == md.GRAIN,
+            SiteMetricHistory.day <= ctx.end, mine if google else ~mine))
+
+    as_of = {False: last_day(False), True: last_day(True)}
     return [{"client_id": ctx.client_id, "week_start": ctx.week, "part": name, "google": name.endswith("_google"),
              "status": p["status"], "body": p["body"], "rules_version": RULES_VERSION, "built_at": ctx.built_at,
-             "data_as_of": data_as_of, "late": ctx.late} for name, p in parts.items()]
+             "data_as_of": as_of[name.endswith("_google")], "late": ctx.late}
+            for name, p in parts.items()]
 
 
 def _cleanup(db: Session, client_id, today: date) -> None:

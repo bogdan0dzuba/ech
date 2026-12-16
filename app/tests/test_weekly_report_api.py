@@ -86,7 +86,7 @@ def test_google_numbers_live_only_in_google_parts(db, both):
     assert {n for n, r in rows.items() if r.google} == GOOGLE_PARTS
     # сравнение кликов Google с визитами Метрики (70 против 28) читает данные Google: оговорка в части Google
     codes = [n["code"] for n in rows["notes_google"].body["notes"]]
-    assert codes == ["anonymized", "pacific", "google_vs_metrika"]
+    assert codes == ["anonymized", "pacific", "google_vs_metrika", "incomplete"]  # GA4 выбран, чисел еще нет
     assert "google_vs_metrika" not in json.dumps(rows["notes"].body)
 
 
@@ -485,3 +485,54 @@ def test_erase_client_data_removes_report_parts(db, full):
     db.execute(text("DELETE FROM client WHERE id = :c"), {"c": full})
     db.commit()
     assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0  # ON DELETE CASCADE
+
+
+# ---- общие части не несут следов Google (решение 110, правило частей Google) ------------------------------------------
+
+def general_text(rows):
+    return json.dumps([(r.body, r.data_as_of.isoformat() if r.data_as_of else None) for r in rows.values()
+                       if not r.google], default=str)
+
+
+def test_google_gap_leaves_no_trace_in_general_parts(db, both):
+    """Нет воскресенья только у Google: общие части, код шапки и «данные на» остаются как без Google."""
+    db.execute(text("DELETE FROM site_metric_history WHERE source = 'google_search' AND day = '2026-12-27'"))
+    db.commit()
+    build(both)
+    rows = parts_of(db, both)
+    assert not any(k in general_text(rows) for k in ("google_search", "google_genai", "google_traffic", "Search Console"))
+    assert rows["notes"].body["incomplete_sources"] == [] and "incomplete" not in [
+        n["code"] for n in rows["notes"].body["notes"]]
+    assert rows["header"].body["code"] != 1 and rows["header"].body["failed_parts"] == []
+    # у Google неполнота и свой код К5
+    assert "google_search" in rows["notes_google"].body["incomplete_sources"]
+    assert "incomplete" in [n["code"] for n in rows["notes_google"].body["notes"]]
+    assert rows["header_google"].body["code"] in (1, 2)
+    # такой же отчет без Google: общие части совпадают побайтно (кроме времени сборки)
+    web_like = general_text(rows)
+    assert conns.revoke(db, both, provider=conns.GOOGLE) is True
+    db.commit()
+    assert general_text(parts_of(db, both)) == web_like
+
+
+def test_data_as_of_of_general_parts_ignores_google_days(db, both):
+    db.execute(text("DELETE FROM site_metric_history WHERE source IN ('search', 'goals') "
+                    "AND day IN ('2026-12-26', '2026-12-27')"))
+    db.commit()
+    build(both)
+    rows = parts_of(db, both)
+    assert {r.data_as_of for n, r in rows.items() if not r.google} == {date(2026, 12, 25)}
+    assert {r.data_as_of for r in rows.values() if r.google} == {date(2026, 12, 27)}
+
+
+def test_google_part_failure_is_not_counted_in_general_code(db, both, monkeypatch):
+    def boom(ctx, keys):
+        raise RuntimeError("x")
+
+    real = wr.part_start
+    monkeypatch.setattr(wr, "part_start", lambda ctx, keys: boom(ctx, keys) if keys == wr.GOOGLE_SOURCES
+                        else real(ctx, keys))
+    build(both)
+    rows = parts_of(db, both)
+    assert rows["header"].body["failed_parts"] == [] and rows["header_google"].body["failed_parts"] == ["start_google"]
+    assert rows["header_google"].body["code"] == 1 and rows["header"].body["code"] != 1

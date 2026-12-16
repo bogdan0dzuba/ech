@@ -24,7 +24,7 @@ from echo_api import crypto
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, now
 from echo_api.notify import bot as bot_mod
-from echo_api.notify import digest, link
+from echo_api.notify import digest, link, team
 from echo_api.publishing.content import audit as client_audit
 
 MAX_BODY = 64 * 1024
@@ -38,6 +38,9 @@ TEXT_STOP_OTHER_TOPIC = ("В этой теме сводок нет. Сводки
 TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
+TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации, входы админов. "
+                "Отключить можно в админке: Telegram-бот.")
+TEXT_TEAM_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Подключить оповещения»."
 TEXT_STOPPED = "Сводки в этот чат остановлены. Включить снова можно новым кодом из кабинета"
 TEXT_NOTHING = "К этому чату ничего не привязано."
 FREQUENCY_LABELS = {"daily1": "раз в день", "daily2": "два раза в день", "daily3": "три раза в день",
@@ -263,6 +266,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str:
+    if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 161)
+        return TEXT_TEAM_OK if team.redeem(db, code, chat_id, chat_type) else TEXT_TEAM_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")

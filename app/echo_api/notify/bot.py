@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import crypto
 from echo_api.models import PlatformAuditLog, PlatformSecret, now
+from echo_api.notify import team
 from echo_api.telegram_publisher import OK, REJECTED, TOKEN_RE, TelegramApi, TelegramConfig, redact
 
 KIND = "telegram_notify"
@@ -131,6 +132,8 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
         row = PlatformSecret(id=uuid.uuid4(), kind=KIND, name=ROW_NAME, base_url=BASE_URL, is_primary=True,
                              created_by=actor.id)
         db.add(row)
+    if row.model and row.model != "@" + username:  # другой бот: личный чат или группа с прежним ботом ему не подходит
+        team.unlink(db, actor)
     row.model = "@" + username
     row.updated_by, row.updated_at = actor.id, now()
     row.status, row.check_error, row.checked_at = "unchecked", None, None
@@ -171,6 +174,7 @@ def remove(db: Session, actor, transport=None) -> bool:
     except crypto.CryptoError:
         pass
     _audit(db, actor, "notify_bot.remove", row.id, bot=row.model, webhook_deleted=deleted)
+    team.unlink(db, actor)  # без бота оповещения команды не уходят: привязка не нужна
     db.delete(row)
     db.commit()
     return True

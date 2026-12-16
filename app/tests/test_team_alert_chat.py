@@ -1,0 +1,192 @@
+"""Оповещения команды: чат привязывается кодом из админки, без ручного TELEGRAM_ALERT_CHAT_ID (решение 161)."""
+import logging
+
+import pytest
+from helpers import sign_in
+from notify_support import BOT, HEADERS, TOKEN, channel_post, group_msg, post_update, private_msg, web_user
+from sqlalchemy import select, text
+
+from echo_api import admin_routes, alerts
+from echo_api.main import app
+from echo_api.models import NotifyChat, TeamAlertChat
+
+URL = "/api/admin/telegram-bot/team-chat"
+BOT_URL = "/api/admin/telegram-bot"
+
+
+@pytest.fixture
+def admin(web, gw, monkeypatch, tg):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    monkeypatch.delenv("TELEGRAM_ALERT_CHAT_ID", raising=False)
+    sign_in(web)
+    app.dependency_overrides[admin_routes.get_notify_transport] = lambda: tg.transport
+    return web
+
+
+def code_of(link: str) -> str:
+    return link.split("=", 1)[1]
+
+
+def issue(admin):
+    r = admin.post(URL + "/code", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def link_chat(admin, tg, uid=1, chat_id=555):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["link"])
+    reply = post_update(admin, private_msg(uid, "/start " + code, chat_id=chat_id))
+    return code, reply
+
+
+def test_state_is_off_by_default(admin):
+    assert admin.get(URL).json() == {"linked": False, "chat_type": None, "linked_at": None, "code_pending": False,
+                                     "code_expires_at": None, "env_fallback": False}
+
+
+def test_code_needs_bot_and_super_admin_with_fresh_login(admin, db, gw):
+    assert admin.post(URL + "/code", headers=HEADERS).json() == {"error": "not_configured"}
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    other = web_user(gw, "2002", "petr")
+    assert other.post(URL + "/code", headers=HEADERS).status_code in (401, 403)
+    assert other.get(URL).json() == {"error": "admin_only"}
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '11 minutes'"))
+    db.commit()
+    for method in ("post", "delete"):
+        suffix = "/code" if method == "post" else ""
+        r = getattr(admin, method)(URL + suffix, headers=HEADERS)
+        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert admin.post(URL + "/test", headers=HEADERS).status_code == 403
+    assert admin.get(URL).status_code == 200  # смотреть можно без свежего входа
+
+
+def test_link_by_code_stores_chat_and_hides_it(admin, db, tg):
+    code, reply = link_chat(admin, tg, chat_id=987654)
+    answer = reply.json()
+    assert answer["method"] == "sendMessage" and answer["chat_id"] == 987654 and "Готово" in answer["text"]
+    row = db.get(TeamAlertChat, "team")
+    assert row.tg_chat_id == 987654 and row.chat_type == "private" and row.code_sha256 is None
+    state = admin.get(URL)
+    assert state.json()["linked"] is True and state.json()["chat_type"] == "private"
+    assert "987654" not in state.text and code not in state.text
+    audit = db.execute(text("SELECT string_agg(a::text, ' ') FROM platform_audit_log a")).scalar_one()
+    assert "team_alert.code" in audit and "team_alert.linked" in audit
+    assert code not in audit and "987654" not in audit and TOKEN not in audit
+
+
+def test_code_is_single_use_and_expires(admin, db, tg):
+    code, _ = link_chat(admin, tg, uid=1, chat_id=1)
+    again = post_update(admin, private_msg(2, "/start " + code, chat_id=2)).json()
+    assert "не подошел" in again["text"] and db.get(TeamAlertChat, "team").tg_chat_id == 1
+    code2 = code_of(issue(admin)["link"])
+    db.execute(text("UPDATE team_alert_chat SET code_expires_at = now() - interval '1 second'"))
+    db.commit()
+    assert "не подошел" in post_update(admin, private_msg(3, "/start " + code2, chat_id=3)).json()["text"]
+    assert db.get(TeamAlertChat, "team").tg_chat_id == 1  # прежняя привязка не тронута
+    assert admin.get(URL).json()["code_pending"] is False
+
+
+def test_new_code_replaces_old_and_rebinds(admin, db, tg):
+    first, _ = link_chat(admin, tg, uid=1, chat_id=10)
+    old = code_of(issue(admin)["link"])
+    new = code_of(issue(admin)["link"])
+    assert "не подошел" in post_update(admin, private_msg(2, "/start " + old, chat_id=20)).json()["text"]
+    assert "Готово" in post_update(admin, private_msg(3, "/start " + new, chat_id=30)).json()["text"]
+    assert db.get(TeamAlertChat, "team").tg_chat_id == 30
+
+
+def test_group_and_wrong_shapes(admin, db, tg):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["group_link"])
+    assert code.startswith("team-") and admin.post(URL + "/code", headers=HEADERS).status_code == 200
+    code = code_of(issue(admin)["group_link"])
+    # канал: бот не отвечает и код не гасится
+    assert post_update(admin, channel_post(1, "/start " + code)).json() == {"ok": True}
+    assert db.get(TeamAlertChat, "team").tg_chat_id is None
+    # укороченный и чужой код
+    assert "не подошел" in post_update(admin, private_msg(2, "/start team-abc", chat_id=5)).json()["text"]
+    assert "не подошел" in post_update(admin, private_msg(3, "/start team-" + "A" * 22, chat_id=5)).json()["text"]
+    reply = post_update(admin, group_msg(4, "/start@%s %s" % (BOT, code), chat_id=-777)).json()
+    assert "Готово" in reply["text"] and db.get(TeamAlertChat, "team").chat_type == "group"
+
+
+def test_team_code_does_not_touch_client_codes(admin, db, tg):
+    from notify_support import make_client
+
+    client, _ = make_client(db)
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(1, "/start " + code, chat_id=44))
+    assert db.scalar(select(text("count(*)")).select_from(NotifyChat)) == 0
+
+
+def test_alerts_use_linked_chat_then_env(admin, db, tg, monkeypatch):
+    link_chat(admin, tg, chat_id=987654)
+    from echo_api.notify import bot as bot_mod
+
+    row = bot_mod.get_row(db)
+    real = bot_mod.api_for(row, tg.transport)
+    tg.calls.clear()
+    assert alerts.send("проверка", api_provider=lambda: real) is True
+    assert tg.sent()[-1]["chat_id"] == "987654" and tg.sent()[-1]["text"] == "проверка"
+    admin.delete(URL, headers=HEADERS)
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123456")
+    tg.calls.clear()
+    assert alerts.send("через окружение", api_provider=lambda: real) is True
+    assert tg.sent()[-1]["chat_id"] == "-100123456"
+
+
+def test_alerts_without_any_chat_log_and_return_false(admin, db, tg, caplog, monkeypatch):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    caplog.set_level(logging.WARNING)
+    assert alerts.send("нет чата", api_provider=lambda: None) is False
+    assert "чат не привязан" in caplog.text
+
+
+def test_test_button_sends_through_alert_path_and_unlink_restores_env(admin, db, tg, monkeypatch):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"error": "not_linked"}
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(1, "/start " + code, chat_id=321))
+    tg.calls.clear()
+    r = admin.post(URL + "/test", headers=HEADERS)
+    assert r.json() == {"sent": True} and tg.sent()[0]["chat_id"] == "321"
+    assert TOKEN not in r.text
+    assert admin.delete(URL, headers=HEADERS).json() == {"linked": False}
+    assert admin.get(URL).json()["linked"] is False and db.get(TeamAlertChat, "team") is None
+    assert admin.delete(URL, headers=HEADERS).json() == {"linked": False}  # повтор безопасен
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"error": "not_linked"}
+
+
+def test_env_fallback_is_reported(admin, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100999")
+    state = admin.get(URL).json()
+    assert state["env_fallback"] is True and "-100999" not in str(state)
+
+
+def test_other_bot_or_removal_unlinks(admin, db, tg):
+    link_chat(admin, tg, chat_id=11)
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)  # тот же бот: привязка живет
+    assert db.get(TeamAlertChat, "team").tg_chat_id == 11
+    tg.on("getMe", (200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": "other_notify_bot"}}))
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)  # другой бот: старый чат ему не подходит
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team") is None
+    link_chat(admin, tg, uid=50, chat_id=12)
+    assert admin.delete(BOT_URL, headers=HEADERS).status_code == 200
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team") is None
+
+
+def test_table_is_minimal_and_check_constraints(db):
+    from sqlalchemy.exc import IntegrityError
+
+    db.add(TeamAlertChat(name="team", tg_chat_id=5, chat_type=None))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+    db.add(TeamAlertChat(name="other"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()

@@ -6,6 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
+import { safeHttps } from "./ManualPublishing";
 import { DECISION, fmtNumber, generationText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -24,7 +25,8 @@ function Demand({ t }: { t: StrategyTopic }) {
   );
 }
 
-function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Act }) {
+/** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам». */
+function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean }) {
   const api = useApi();
   const p = PRIORITY[t.priority];
   const d = DECISION[t.decision];
@@ -35,6 +37,7 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
         <div className="small muted">{t.intent_text}</div>
       </td>
       <td className="small">{t.asset ?? <span className="muted">нет</span>}</td>
+      {!compact && (
       <td className="small">
         {t.nearest ? (
           <>
@@ -52,14 +55,30 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
           <span className="muted">не нашли</span>
         )}
       </td>
+      )}
+      {!compact && (
       <td className="small">
         <Demand t={t} />
       </td>
+      )}
       <td>
         <Badge tone={d.tone}>{d.label}</Badge>
         {t.review?.applied && <div className="small">Решение Echo AI</div>}
         <div className="small muted">{t.decision_reason}</div>
+        {/* В коротком плане колонки своей страницы нет: какую страницу обновим, называем здесь, чтобы план не согласовывали вслепую. */}
+        {compact && t.decision === "update" && t.nearest && (
+          <div className="small" data-nearest="1">
+            {safeHttps(t.nearest.url) ? (
+              <a href={safeHttps(t.nearest.url) ?? undefined} target="_blank" rel="noopener noreferrer">
+                {t.nearest.title ?? t.nearest.url}
+              </a>
+            ) : (
+              <>{t.nearest.title ?? t.nearest.url ?? (t.nearest.slug ? `статья ${t.nearest.slug}` : "без заголовка")}</>
+            )}
+          </div>
+        )}
       </td>
+      {!compact && (
       <td>
         <Badge tone={p.tone}>{p.label}</Badge>
         <ul className="small muted" style={{ margin: "4px 0 0", paddingLeft: 16 }}>
@@ -68,6 +87,7 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
           ))}
         </ul>
       </td>
+      )}
       <td>
         {t.vetoed_now ? (
           <>
@@ -91,7 +111,7 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
   );
 }
 
-function TopicTable({ topics, owner, act, label }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string }) {
+function TopicTable({ topics, owner, act, label, compact = false }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean }) {
   return (
     <div className="table-wrap">
       <table className="t" aria-label={label}>
@@ -99,16 +119,16 @@ function TopicTable({ topics, owner, act, label }: { topics: StrategyTopic[]; ow
           <tr>
             <th>Что ищут люди и зачем</th>
             <th>Чем статья будет полезна</th>
-            <th>Похожая страница на вашем сайте</th>
-            <th>Сколько ищут</th>
+            {!compact && <th>Похожая страница на вашем сайте</th>}
+            {!compact && <th>Сколько ищут</th>}
             <th>Что предлагаем</th>
-            <th>Насколько важно и почему</th>
+            {!compact && <th>Насколько важно и почему</th>}
             <th />
           </tr>
         </thead>
         <tbody>
           {topics.map((t) => (
-            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} />
+            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} compact={compact} />
           ))}
         </tbody>
       </table>
@@ -131,8 +151,9 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
           После сборки версии {s.version}: {staleText(data.stale)}. Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.
         </Banner>
       )}
-      <section className="card stack" data-testid="goals">
-        <h3>Цели и текущее состояние</h3>
+      <details className="card" data-testid="goals">
+        <summary>Цели и текущее состояние</summary>
+        <div className="stack" style={{ marginTop: 12 }}>
         <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
           {Object.entries(r.goals).map(([k, g]) => (
             <li key={k}>
@@ -158,7 +179,8 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
             </li>
           ))}
         </ul>
-      </section>
+        </div>
+      </details>
       <section className="card stack" data-testid="site-actions">
         <h3>Что сделать на сайте до статей</h3>
         {r.site_actions.status !== "ok" ? (
@@ -190,9 +212,9 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
               {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
             </p>
             <p className="small muted">
-              Это темы статей на ближайший месяц. Проверьте, что они про ваши услуги: лишнюю тему можно убрать кнопкой «Отклонить» в конце строки, остальное согласуйте кнопкой под таблицей. Каждую статью вы увидите в разделе «Статьи» и решите сами: без вашего согласия ничего не публикуется. На телефоне таблицу можно листать вбок.
+              Лишнюю тему уберите кнопкой «Отклонить», остальное согласуйте кнопкой под таблицей. Каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
             </p>
-            <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" />
+            <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" compact />
           </>
         )}
         {s.approved ? (
@@ -229,8 +251,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
         </div>
       </details>
       <p className="small muted">
-        Версия {s.version} от {fmtDate(s.built_at)}. Набор тем:{" "}
-        {r.topic_set ? `${r.topic_set.count}, загружен ${fmtDate(r.topic_set.imported_at)}` : "не загружен"}. {r.note}
+        Версия {s.version} от {fmtDate(s.built_at)}. {r.note}
       </p>
     </div>
   );
@@ -276,7 +297,6 @@ export default function Strategy() {
     <>
       <PageHead
         title="Стратегия продвижения"
-        sub="Что продвигаем, по каким запросам, в каком порядке и какими статьями в ближайший месяц. Без обещаний позиций и трафика."
       />
       {view.status === "loading" && <LoadingBlock rows={4} />}
       {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
@@ -297,8 +317,7 @@ export default function Strategy() {
           ) : (
             <div className="card stack">
               <p className="small">
-                Сайт: <strong>{data.site}</strong>. Набор тем:{" "}
-                {data.topic_set ? `${data.topic_set.count}, загружен ${fmtDate(data.topic_set.imported_at)}` : "еще не загружен (его готовит команда Echo AI)"}.
+                Сайт: <strong>{data.site}</strong>.{data.topic_set ? "" : " Темы готовит команда Echo AI."}
               </p>
               {!owner && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
               {owner && (
@@ -311,7 +330,7 @@ export default function Strategy() {
             </div>
           )}
           {data.site !== null && !data.strategy && (
-            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию»: мы сведем анкету, данные сервисов, план оптимизации и набор тем.</EmptyState>
+            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
           )}
           <Body data={data} owner={owner} act={act} />
         </div>

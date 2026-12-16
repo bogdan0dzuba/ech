@@ -63,7 +63,7 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     const r = await screen.findByRole("radio", { name: /Сайт ВентПром/ });
     expect((r as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByText(/Чужой сайт/)).toBeNull();
-    expect(screen.getByText(/нажмите «Все верно»/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Все верно" })).toBeTruthy();
     expect(api.saveSite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null }));

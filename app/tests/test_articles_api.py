@@ -91,7 +91,7 @@ def test_list_and_detail_shape(owner, db):
     items = web.get(URL).json()
     assert items == [{"id": str(aid), "slug": "kak-vybrat", "title": "Как выбрать кухню: таблица размеров",
                       "status": "in_review", "publish_at": None, "updated_at": items[0]["updated_at"],
-                      "publish_target": None}]
+                      "publish_target": None, "site_state": None}]
     d = web.get(f"{URL}/{aid}").json()
     assert d["blocks"] == [
         {"type": "h2", "text": "Размеры"},

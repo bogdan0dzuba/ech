@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, alerts
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
-from echo_api.database import Base
+from echo_api.database import Base, session_factory
 from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
@@ -24,6 +24,8 @@ from echo_api.models import (
     UserSession,
     now,
 )
+from echo_api.source_limit import KNOWN_MAX
+from echo_api.source_limit import sessions as known_sessions
 
 TOUCH_EVERY = timedelta(hours=1)
 ABSOLUTE_SESSION_DAYS = 90  # скользящее продление не дольше этого срока от создания сессии
@@ -359,6 +361,7 @@ def _drop_account(db: Session, user: AppUser):
     Согласия не теряются: факт согласия переносит вызывающий код."""
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
     db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    known_sessions.forget_user(user.id)
     for cid in clients:
         db.execute(delete(Client).where(Client.id == cid))
     db.delete(user)
@@ -453,6 +456,8 @@ def create_session(db: Session, user: AppUser, settings: Settings) -> str:
         )
     )
     db.commit()
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=settings.session_days * 86400)
     return raw
 
 
@@ -466,22 +471,50 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
         return None
     sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
     if sess is None:
+        known_sessions.forget(raw)
         return None
     current = now()
     hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
     if _aware(sess.expires_at) <= current or hard_limit <= current:
         db.delete(sess)
         db.commit()
+        known_sessions.forget(raw)
         return None
     user = db.get(AppUser, sess.user_id)
     if user is None or user.disabled_at is not None:
+        known_sessions.forget(raw)
         return None
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
         sess.expires_at = min(current + timedelta(days=settings.session_days), hard_limit)
         db.commit()
+    # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит, а сверяет cookie с
+    # набором живых сессий; срок записи равен сроку сессии
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=max(1.0, (min(_aware(sess.expires_at), hard_limit) - current).total_seconds()))
     return user, sess, touched
+
+
+def load_sessions(limit: int = KNOWN_MAX) -> int:
+    """Занести в набор `source_limit.sessions` все живые сессии (при запуске службы; Issue #715): не просроченные, не
+    старше абсолютного срока, у не отключенных людей. Берутся самые свежие по последнему запросу, не больше limit.
+    Возвращает число записей. Ничего не продлевает и не удаляет."""
+    current = now()
+    with session_factory()() as db:
+        rows = db.execute(
+            select(UserSession.token_hash, UserSession.expires_at, UserSession.created_at, UserSession.user_id,
+                   AppUser.platform_role)
+            .join(AppUser, AppUser.id == UserSession.user_id)
+            .where(UserSession.expires_at > current,
+                   UserSession.created_at > current - timedelta(days=ABSOLUTE_SESSION_DAYS),
+                   AppUser.disabled_at.is_(None))
+            .order_by(UserSession.last_seen_at.desc()).limit(limit)).all()
+    for token_hash, expires_at, created_at, user_id, role in reversed(rows):  # самые свежие в конец набора
+        left = min(_aware(expires_at), _aware(created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)) - current
+        known_sessions.mark_hash(bytes(token_hash), admin=role in ("admin", "super_admin"), user_id=user_id,
+                                 ttl=max(1.0, left.total_seconds()))
+    return len(rows)
 
 
 def seconds_left(sess: UserSession) -> int:
@@ -493,6 +526,7 @@ def end_session(db: Session, raw: str | None):
     if raw:
         db.execute(delete(UserSession).where(UserSession.token_hash == hash_token(raw)))
         db.commit()
+        known_sessions.forget(raw)
 
 
 def client_for_user(db: Session, user: AppUser, requested=None):

@@ -148,6 +148,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Разрешить доступ на сайте" }).waitFor(); // блок грузит состояние доступа
     check(await page.getByRole("button", { name: "Разрешить доступ на сайте" }).isVisible(), "главная кнопка «Разрешить доступ на сайте» на шаге");
     check((await page.getByRole("button", { name: "Проверить и сохранить" }).count()) === 0, "ручная форма сначала скрыта");
+    await noOverflow("шаг доступа WordPress");
     await page.getByRole("button", { name: /Подключить вручную/ }).click();
     await page.getByRole("button", { name: "Проверить и сохранить" }).waitFor();
     check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "ручная форма доступа WordPress открывается запасной ссылкой");
@@ -307,13 +308,13 @@ export const scenarios = {
     await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("closed.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
-    await page.getByText(/Сайт проверить не удалось: Сайт не отвечает или закрыт/).waitFor();
+    await page.getByText(/Сайт проверить не удалось\. Сайт не отвечает или закрыт/).waitFor();
     check((await page.getByRole("radio").count()) === 5, "движок не определен: вопрос про него остается");
     await shot("18-connect-no-data");
     await page.getByRole("radio", { name: "WordPress" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
-    await page.getByText(/Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта/).waitFor();
+    await page.getByText(/Ниже счетчики, подходящие к адресу сайта/).waitFor();
     check((await page.getByRole("link", { name: /Что делать|Как создать/ }).count()) === 0, "нет данных: инструкция не навязывается");
     check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "без выбора счетчика дальше нельзя");
     await noOverflow("нет данных");
@@ -474,6 +475,7 @@ export const scenarios = {
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор", { exact: true }).count()) === 0, "у облачных полей нет метки на каждом поле");
     check(await page.getByText(/Все поля, кроме контактов, читает ИИ-автор/).isVisible(), "облачные поля названы в подзаголовке");
+    check((await page.getByText("Сохранено", { exact: true }).count()) === 0, "у пустых разделов нет метки «Сохранено» (Issue #569)");
     await noOverflow("бриф");
     await noYo("бриф");
     await shot("10-brief");
@@ -485,6 +487,7 @@ export const scenarios = {
     await page.locator("#f-regions").fill("Челябинск");
     await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
     await page.getByText("Сохранено: О компании").waitFor();
+    check(await page.getByText("Сохранено", { exact: true }).first().isVisible(), "у сохраненного раздела метка «Сохранено»");
     await page.reload();
     await page.locator("#f-company").waitFor();
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
@@ -922,7 +925,7 @@ export const scenarios = {
     check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет обещаний позиций и трафика");
     // Результаты по статье (Issue #453): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
     await page.getByText("Результаты", { exact: true }).first().waitFor();
-    check(await page.getByText(/Источник чисел: Google Search Console/).first().isVisible(), "у результатов назван источник");
+    check(await page.getByText(/Числа из Google Search Console/).first().isVisible(), "у результатов назван источник");
     check(await page.getByText(/Это наблюдение, а не вывод о причине/).first().isVisible(), "результаты поданы как наблюдение");
     check(await page.getByText(/Яндекс:.*в поиске/).first().isVisible(), "состояние страницы в поиске Яндекса показано");
     await noOverflow("вышедшие материалы");
@@ -1195,10 +1198,13 @@ export const scenarios = {
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");
     await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
-    const probe = page.getByRole("article", { name: "Проверка сайта" });
-    await probe.waitFor();
-    check(await probe.getByText(/Адрес сайта не указан/).isVisible(), "без сайта причина названа");
-    check(await probe.getByRole("link", { name: /Подключения/ }).isVisible(), "ссылка на подключения");
+    // Issue #569: без сайта одна карточка «Нет данных» вместо девяти одинаковых блоков
+    const setup = page.getByRole("region", { name: "Нет данных" });
+    await setup.waitFor();
+    check(await setup.getByText(/не указан адрес сайта/).isVisible(), "без сайта причина названа");
+    check(await setup.getByRole("link", { name: /Подключения/ }).isVisible(), "ссылка на подключения");
+    check((await page.getByRole("article", { name: "Проверка сайта" }).count()) === 0, "блоки без сайта собраны в одну карточку");
+    check((await page.getByRole("link", { name: "Открыть «Подключения»" }).count()) === 1, "одна ссылка на подключения");
     check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Нет данных").first().isVisible()), "подключение показано независимо от сайта");
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
@@ -1212,12 +1218,14 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
     await go("/health");
     await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    // Issue #569: источники без доступа собраны в одну карточку с причиной и ссылкой
+    const setup = page.getByRole("region", { name: "Нет данных" });
+    await setup.waitFor();
+    check(await setup.getByText(/Яндекс не подключен/).isVisible(), "причина «Яндекс не подключен»");
+    check(await setup.getByRole("link", { name: /Подключения/ }).isVisible(), "ссылка на подключения");
     for (const name of ["Подключение Яндекса", "Права на сайт в Вебмастере", "Индексация статей", "Показы и клики в Яндексе", "Цели и визиты"]) {
-      const card = page.getByRole("article", { name });
-      await card.waitFor();
-      check(await card.getByText("Яндекс не подключен").first().isVisible(), `${name}: статус «Яндекс не подключен»`);
-      check((await card.getByText(/1[\s\u00a0]200|480/).count()) === 0, `${name}: чисел нет`);
-      check(await card.getByRole("link", { name: /Подключения/ }).first().isVisible(), `${name}: ссылка на подключения`);
+      check(await setup.getByText(name, { exact: false }).isVisible(), `${name}: назван в карточке`);
+      check((await page.getByRole("article", { name }).count()) === 0, `${name}: чисел нет, отдельного блока нет`);
     }
     const speed = page.getByRole("article", { name: "Скорость главной страницы" });
     check((await speed.getByText("Яндекс не подключен").count()) === 0, "скорость от Яндекса не зависит");

@@ -14,6 +14,7 @@ import { domainOf } from "../guides-template";
 import { ApiRequestError } from "../api/types";
 import { CopyForAi } from "./CopyForAi";
 import { DnsRecordCard } from "./DnsRecordCard";
+import { StepHead } from "./SetupSteps";
 
 const STATE: Record<BlogView["state"], { label: string; tone?: "ok" | "warn" | "crit" }> = {
   not_configured: { label: "Не подключен" },
@@ -31,11 +32,11 @@ const PROBLEM: Record<string, string> = {
   caa_blocks: "Ваш домен не разрешает выпуск защищенного соединения для блога. Разрешите это там, где управляется домен, или напишите нам (для специалиста: записи CAA должны разрешать letsencrypt.org).",
 };
 
-/** Ошибки сохранения, которые относятся к имени поддомена: показываются у поля. */
+/** Ошибки сохранения, которые относятся к адресу блога: показываются у поля. */
 const HOST_ERRORS = new Set(["bad_host", "host_not_subdomain", "host_reserved", "host_taken"]);
 
 const ISSUE: Record<string, string> = {
-  site_mismatch: "Адрес сайта изменили, и это имя больше не его поддомен. Верните адрес сайта или выберите новое имя поддомена.",
+  site_mismatch: "Адрес сайта изменили, и адрес блога больше ему не подходит. Верните адрес сайта или задайте другой адрес блога.",
   no_site: "Адрес сайта не сохранен. Сохраните его на первом шаге.",
 };
 
@@ -50,17 +51,6 @@ function wantedRows(view: BlogView) {
   return view.primary_records === "cname" && cname ? { rows: [cname], spare: true } : { rows: [rec.a, rec.txt], spare: false };
 }
 
-function StepHead({ n, children }: { n: number; children: string }) {
-  return (
-    <div className="step-head">
-      <span className="step-num" aria-hidden="true">
-        {n}
-      </span>
-      <b>{children}</b>
-    </div>
-  );
-}
-
 /**
  * Три шага с записями домена (Issue #669): где открыть, что добавить (поля как в панели, короткое и полное имя, состояние
  * у каждой записи), как проверить и что делать, если не вышло. Сверху блок «Скопировать для ИИ» с тем же содержимым
@@ -72,6 +62,8 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
   const rows = guideRecords(wanted.rows, zone);
   const spare = wanted.spare && view.records ? guideRecords([view.records.a, view.records.txt], zone) : null;
   const cloudflare = access.kind === "provider" && access.provider === "cloudflare";
+  // Провайдер неизвестен или Cloudflare: включенный прокси выглядит как «чужой адрес» и «лишняя запись», подсказываем его выключить.
+  const proxyMaybe = access.kind !== "provider" || cloudflare;
   const states = rows.map((r) => rowState(view, r.key));
   const found = states.filter((s) => s === "found").length;
   const ready = view.state === "ready";
@@ -98,7 +90,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
       <li className="step">
         <StepHead n={2}>{n === 1 ? "Добавьте запись" : `Добавьте ${plural(n, "запись", "записи", "записей")}`}</StepHead>
         {rows.map((r, i) => (
-          <DnsRecordCard key={r.key} rec={r} n={i + 1} total={n} zone={zone} state={states[i]} hint={rowHint(states[i], r, zone, view.dns.problems)} cloudflare={cloudflare} />
+          <DnsRecordCard key={r.key} rec={r} n={i + 1} total={n} zone={zone} state={states[i]} hint={rowHint(states[i], r, zone, view.dns.problems, proxyMaybe)} cloudflare={cloudflare} />
         ))}
         <p className="xs muted" style={{ margin: 0 }}>
           Остальные записи домена не трогайте.

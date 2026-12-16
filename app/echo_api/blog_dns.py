@@ -3,12 +3,18 @@
 Модуль самостоятельный: его запускает и сервер (кабинет), и Actions перед привязкой имени
 (`python3 -I app/echo_api/blog_dns.py check --host blog.example.ru --ip 159.194.252.11`).
 
-Что проверяется для имени блога `host`:
-- владение: TXT `_echo-blog.<host>` со значением `echo-blog-verify=<токен клиента>` (токен выдан кабинетом);
-- адрес: у `host` только A на адрес нашего сервера; AAAA и CNAME любого вида сорвут выпуск сертификата или уведут
-  посетителей на чужой адрес, поэтому это проблема, а не «лишнее»;
-- CAA: ближайший набор CAA вверх от `host` (сам host, его родитель и так до домена из двух меток) обязан разрешать
-  letsencrypt.org, иначе Caddy не получит сертификат.
+Что проверяется для имени блога `host` (два пути, решение 129; первый основной, второй запасной и для уже подключенных):
+- путь CNAME: одна запись `host CNAME <токен>.b.echo-ai.tech.`; владение значит, что цель CNAME равна
+  `<токен клиента>.b.echo-ai.tech` буква в букву (ни один ответивший резолвер не показал другую цель), адрес нашему
+  серверу дает подстановочная запись `*.b.echo-ai.tech A <адрес>` в нашей зоне;
+- путь A и TXT: TXT `_echo-blog.<host>` со значением `echo-blog-verify=<токен клиента>` (токен выдан кабинетом) и у
+  `host` только A на адрес нашего сервера;
+- адрес: AAAA и CNAME любого другого вида сорвут выпуск сертификата или уведут посетителей на чужой адрес, поэтому это
+  проблема, а не «лишнее». Единственный допустимый CNAME это одна ступень на цель в нашей зоне (у кабинета ровно своя
+  цель);
+- CAA по RFC 8659, раздел 3: у имени с CNAME смотрятся CAA самой цели, а если их нет, родительские имена `host`
+  (родительские имена цели не смотрятся); без CNAME ближайший набор CAA вверх от `host` (сам host, его родитель и так до
+  домена из двух меток). Набор обязан разрешать letsencrypt.org, иначе Caddy не получит сертификат.
 
 Вопросы идут напрямую к открытым рекурсивным резолверам (1.1.1.1 и 8.8.8.8 по умолчанию), а не к резолверу сервера:
 так проверка не зависит от локального кэша. Ответ резолвера, в котором нет нашего вопроса, не тот идентификатор или
@@ -17,6 +23,7 @@
 import argparse
 import json
 import random
+import re
 import socket
 import struct
 import sys
@@ -27,6 +34,8 @@ TYPES = {"A": 1, "NS": 2, "CNAME": 5, "TXT": 16, "AAAA": 28, "CAA": 257}
 _TYPE_NAMES = {v: k for k, v in TYPES.items()}
 OWNERSHIP_PREFIX = "_echo-blog."
 OWNERSHIP_VALUE = "echo-blog-verify="
+CNAME_ZONE = "b.echo-ai.tech"  # зона целей CNAME: в ней подстановочная запись `*` на адрес сервера
+_TARGET_LABEL = re.compile(r"^[a-z0-9]{1,63}$")
 ACME_CA = "letsencrypt.org"
 MAX_NAME = 253
 _MAX_JUMPS = 16
@@ -45,6 +54,7 @@ class DnsError(Exception):
 class Record:
     rtype: str  # A, NS, AAAA, CNAME, TXT, CAA
     value: object  # A/AAAA: адрес строкой; NS и CNAME: имя; TXT: строка; CAA: (флаги, тег, значение)
+    owner: str = field(default="", compare=False)  # чье имя запись (у разобранного ответа всегда есть)
 
 
 @dataclass(frozen=True)
@@ -135,7 +145,7 @@ def parse_response(data, qid, name, rtype):
         raise DnsError("bad_reply")
     records = []
     for _ in range(an):
-        _owner, pos = _read_name(data, pos)
+        owner, pos = _read_name(data, pos)
         if pos + 10 > len(data):
             raise DnsError("bad_reply")
         t, cls, _ttl, rdlen = struct.unpack(">HHIH", data[pos:pos + 10])
@@ -147,7 +157,7 @@ def parse_response(data, qid, name, rtype):
         kind = _TYPE_NAMES.get(t)
         if cls != 1 or kind is None:
             continue  # чужие типы (RRSIG и др.) не нужны
-        records.append(Record(kind, _parse_rdata(kind, data, rdata_at, rdata)))
+        records.append(Record(kind, _parse_rdata(kind, data, rdata_at, rdata), owner))
     return Answer(rcode, tuple(records))
 
 
@@ -242,9 +252,11 @@ class Resolver:
 @dataclass
 class DnsCheck:
     """ownership: True (токен найден), False (резолверы ответили, токена нет), None (нет данных).
+    method: путь подтверждения при ownership True.
     problems: коды проблем с адресом, CNAME, AAAA и CAA; None, если ответов для проверки адреса не было."""
 
     ownership: bool | None = None
+    method: str | None = None  # чем подтверждено владение: "txt" или "cname" (None, если не подтверждено)
     problems: list | None = None
     detail: dict = field(default_factory=dict)
 
@@ -276,46 +288,112 @@ def parent_names(host):
     return [".".join(labels[i:]) for i in range(len(labels) - 1)]
 
 
+def cname_target(token):
+    """Цель CNAME клиента: `<токен>.b.echo-ai.tech` (токен 128 бит строчными шестнадцатеричными, метка 32 знака)."""
+    return "%s.%s" % (token, CNAME_ZONE)
+
+
+def is_zone_target(value):
+    """Цель одна метка внутри нашей зоны (проверка перед доставкой, где токена нет)."""
+    label, _, rest = str(value).partition(".")
+    return rest == CNAME_ZONE and bool(_TARGET_LABEL.match(label))
+
+
+def _cname_state(records, host, allowed):
+    """None: в ответе нет CNAME. "ok": ровно одна запись CNAME имени host на допустимую цель.
+    "other": другая цель, цепочка из нескольких ступеней или запись чужого имени."""
+    cnames = [r for r in records if r.rtype == "CNAME"]
+    if not cnames:
+        return None
+    if len(cnames) == 1 and cnames[0].owner in ("", host) and allowed(cnames[0].value):
+        return "ok"
+    return "other"
+
+
+def _ownership(host, token, resolver):
+    """(владение, путь). Владение True: токен найден (TXT или CNAME), False: резолверы ответили на оба вопроса и токена
+    нет, None: нет данных. Путь "txt" или "cname" только при True; TXT смотрится первым, при его совпадении CNAME
+    не спрашивается.
+
+    CNAME принимается только как точное совпадение цели с токеном этого клиента; если хоть один ответивший резолвер
+    показал другую цель, запись не засчитывается (запись другого клиента, чужая цепочка или устаревший кэш)."""
+    txt = _answers(resolver.lookup(OWNERSHIP_PREFIX + host, "TXT"))
+    want = OWNERSHIP_VALUE + token
+    if any(r.rtype == "TXT" and r.value.strip() == want for a in txt for r in a.records):
+        return True, "txt"
+    cname = _answers(resolver.lookup(host, "CNAME"))
+    target = cname_target(token)
+    seen = [r.value for a in cname for r in a.records if r.rtype == "CNAME" and r.owner in ("", host)]
+    if target in seen and all(v == target for v in seen):
+        return True, "cname"
+    return (False if txt and cname else None), None
+
+
+def _caa_walk(resolver, names):
+    """Первый непустой набор CAA среди names по порядку: (известно, набор найден, набор не разрешает letsencrypt.org).
+    Известно False, если на вопрос об очередном имени не ответил ни один резолвер."""
+    for name in names:
+        got = _answers(resolver.lookup(name, "CAA"))
+        if not got:
+            return False, False, False
+        found = [r.value for a in got for r in a.records if r.rtype == "CAA"]
+        if found:
+            return True, True, not caa_allows(found)
+    return True, False, False
+
+
 def check_dns(host, ip, token, resolver):
-    """Проверка по правилам модуля. token=None: владение не проверяется (проверка перед привязкой имени в Actions)."""
+    """Проверка по правилам модуля. token=None: владение не проверяется, а CNAME допускается на любую цель нашей зоны
+    (проверка перед привязкой имени в Actions, где токена нет: владение уже подтвердил кабинет)."""
     res = DnsCheck()
-    # владение
     if token is not None:
-        answers = _answers(resolver.lookup(OWNERSHIP_PREFIX + host, "TXT"))
-        if answers:
-            want = OWNERSHIP_VALUE + token
-            res.ownership = any(r.rtype == "TXT" and r.value.strip() == want for a in answers for r in a.records)
+        own = cname_target(token)
+        allowed = lambda v: v == own  # noqa: E731 - у кабинета допустима только цель этого клиента
+        res.ownership, res.method = _ownership(host, token, resolver)
+    else:
+        allowed = is_zone_target
     # адрес: A и CNAME одним вопросом (резолвер сам идет по CNAME и отдает всю цепочку), AAAA отдельно
     a_res = _answers(resolver.lookup(host, "A"))
     aaaa_res = _answers(resolver.lookup(host, "AAAA"))
     if not a_res or not aaaa_res:
         return res
     problems = set()
+    target = None  # цель CNAME, если имя блога направлено нашей записью
     for a in a_res:
         addrs = {r.value for r in a.records if r.rtype == "A"}
-        if any(r.rtype == "CNAME" for r in a.records):
+        state = _cname_state(a.records, host, allowed)
+        if state == "other":
             problems.add("cname_present")
+        elif state == "ok":
+            target = next(r.value for r in a.records if r.rtype == "CNAME")
         if not addrs:
-            problems.add("a_missing")
+            # CNAME наш, а адреса нет: подстановочной записи нашей зоны нет, это не вина клиента
+            problems.add("cname_target_missing" if state == "ok" else "a_missing")
         elif addrs != {ip}:
             problems.add("a_wrong")
     for a in aaaa_res:
-        if any(r.rtype == "CNAME" for r in a.records):
+        if _cname_state(a.records, host, allowed) == "other":
             problems.add("cname_present")
         if any(r.rtype == "AAAA" for r in a.records):
             problems.add("aaaa_present")
-    # CAA: первый непустой набор вверх по дереву; недоступность запроса = нет данных о CAA (проверка адреса остается)
-    caa_known = True
-    for name in parent_names(host):
-        got = _answers(resolver.lookup(name, "CAA"))
-        if not got:
-            caa_known = False
-            break
-        found = [r.value for a in got for r in a.records if r.rtype == "CAA"]
-        if found:
-            if not caa_allows(found):
+    # CAA (RFC 8659, раздел 3): у имени с CNAME сначала CAA цели, при пустом наборе родители имени host (родители
+    # цели не смотрятся); у имени без CNAME первый непустой набор вверх от host. Недоступность запроса = нет данных
+    # о CAA (проверка адреса остается).
+    names = parent_names(host)
+    if target is not None:
+        caa_known, found, blocked = _caa_walk(resolver, [target])
+        if caa_known and found:
+            if blocked:
+                problems.add("target_caa_blocks")
+        elif caa_known:
+            # у цели набора CAA нет: вопрос идет к родителям имени host (сам host со своим CNAME набора иметь не может)
+            caa_known, _found, blocked = _caa_walk(resolver, names[1:])
+            if caa_known and blocked:
                 problems.add("caa_blocks")
-            break
+    else:
+        caa_known, _found, blocked = _caa_walk(resolver, names)
+        if caa_known and blocked:
+            problems.add("caa_blocks")
     res.detail["caa_checked"] = caa_known
     if not caa_known:
         return res  # адрес проверен, CAA нет данных: общий итог «нет данных», а не «все в порядке»

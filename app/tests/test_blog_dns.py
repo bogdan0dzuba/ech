@@ -370,3 +370,191 @@ def test_overlong_name_is_dns_error_not_crash():
     r, _ = resolver({})
     got = r.lookup(("a" * 60 + ".") * 4 + "example.ru", "A")
     assert all(isinstance(x, d.DnsError) and x.code == "bad_name" for x in got.values())
+
+
+# ---- путь CNAME (Issue #497, решение 129) ----
+
+TARGET = d.cname_target(TOKEN)
+OTHER_TARGET = d.cname_target("c" * 32)
+SERVERS = ("1.1.1.1", "8.8.8.8")
+
+
+def cname_table(extra=None):
+    """У клиента одна запись: host CNAME <токен>.b.echo-ai.tech; в нашей зоне подстановочный A; TXT нет."""
+    t = {
+        (None, HOST, "CNAME"): [rr_cname(TARGET)],
+        (None, HOST, "A"): [rr_cname(TARGET), rr_a(IP)],
+        (None, HOST, "AAAA"): [rr_cname(TARGET)],
+        (None, TARGET, "CAA"): [],
+        (None, "example.ru", "CAA"): [],
+    }
+    t.update(extra or {})
+    return t
+
+
+def reply_owned(qid, name, rtype, records):
+    """Ответ, где у каждой записи свое имя-владелец: (владелец, тип, rdata)."""
+    out = struct.pack(">HHHHHH", qid, 0x8180, 1, len(records), 0, 0)
+    out += name_bytes(name) + struct.pack(">HH", d.TYPES[rtype], 1)
+    for owner, t, rdata in records:
+        out += name_bytes(owner) + struct.pack(">HHIH", t, 1, 60, len(rdata)) + rdata
+    return out
+
+
+def test_cname_target_shape_and_zone_check():
+    assert d.cname_target(TOKEN) == "a" * 32 + ".b.echo-ai.tech"
+    assert len(d.cname_target("f" * 32).split(".")[0]) == 32  # метка не длиннее 63 знаков
+    for good in ("abc123.b.echo-ai.tech", TARGET):
+        assert d.is_zone_target(good)
+    for bad in ("b.echo-ai.tech", ".b.echo-ai.tech", "x.y.b.echo-ai.tech", "x.b.echo-ai.tech.evil.com", "evil.com",
+                "x_y.b.echo-ai.tech", "x-y.b.echo-ai.tech", "x.echo-ai.tech", "", "a" * 64 + ".b.echo-ai.tech"):
+        assert not d.is_zone_target(bad), bad
+
+
+def test_parsed_records_carry_owner_and_owner_is_ignored_in_equality():
+    q = 0x2222
+    a = d.parse_response(reply_owned(q, HOST, "A", [(HOST, 5, name_bytes(TARGET)), (TARGET, 1, rr_a(IP)[1])]), q, HOST, "A")
+    assert [(r.rtype, r.owner) for r in a.records] == [("CNAME", HOST), ("A", TARGET)]
+    assert d.Record("A", IP) == d.Record("A", IP, "other.example")  # владелец не мешает сравнению в тестах
+
+
+def test_cname_is_the_main_path_all_good():
+    r, net = resolver(cname_table())
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert (res.ownership, res.problems, res.status) == (True, [], "ok")
+    # CAA по RFC 8659: сначала цель CNAME, у host своего набора CAA быть не может, родители host только при пустом наборе цели
+    assert {c[1] for c in net.calls if c[2] == "CAA"} == {TARGET, "example.ru"}
+
+
+def test_cname_ownership_needs_exact_target_of_this_client():
+    for target in (OTHER_TARGET, "a" * 32 + ".b.echo-ai.tech.evil.com", "a" * 31 + ".b.echo-ai.tech", TARGET + "x"):
+        r, _ = resolver(cname_table({(None, HOST, "CNAME"): [rr_cname(target)], (None, HOST, "A"): [rr_cname(target), rr_a(IP)]}))
+        res = d.check_dns(HOST, IP, TOKEN, r)
+        assert res.ownership is False, target
+        assert "cname_present" in res.problems, target  # чужая цель не годится и как адрес
+
+
+def test_cname_ownership_with_any_resolver_showing_another_target_is_not_accepted():
+    t = cname_table()
+    t[("8.8.8.8", HOST, "CNAME")] = [rr_cname(OTHER_TARGET)]
+    r, _ = resolver(t)
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is False
+    # один резолвер еще не видит запись, другой видит: подтверждается
+    t = cname_table()
+    t[("8.8.8.8", HOST, "CNAME")] = []
+    r, _ = resolver(t)
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is True
+
+
+def test_cname_record_of_a_foreign_owner_in_answer_is_not_ownership():
+    q_owner = "evil.example.org"
+
+    def foreign(qid):
+        return reply_owned(qid, HOST, "CNAME", [(q_owner, 5, name_bytes(TARGET))])
+
+    r, _ = resolver(cname_table({(None, HOST, "CNAME"): foreign}))
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is False
+
+
+def test_ownership_none_when_cname_question_unanswered():
+    t = {k: v for k, v in cname_table().items() if k[2] != "CNAME"}
+    t.update({(s, HOST, "CNAME"): TimeoutError("t") for s in SERVERS})
+    r, _ = resolver(t)
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert res.ownership is None  # TXT ответили «нет», но про CNAME данных нет: это не «записи нет»
+    # оба вопроса без ответа
+    t.update({(s, TXT_HOST, "TXT"): TimeoutError("t") for s in SERVERS})
+    r, _ = resolver(t)
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is None
+
+
+def test_txt_still_confirms_without_asking_cname():
+    r, net = resolver(good_table())
+    assert d.check_dns(HOST, IP, TOKEN, r).ownership is True
+    assert not [c for c in net.calls if c[2] == "CNAME"]
+
+
+def test_txt_confirms_but_foreign_cname_stays_a_problem():
+    t = good_table() | {(None, HOST, "A"): [rr_cname(OTHER_TARGET), rr_a(IP)]}
+    r, _ = resolver(t)
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert res.ownership is True and res.problems == ["cname_present"]
+
+
+def test_cname_chains_and_foreign_owner_in_address_answer_are_problems():
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET), rr_cname("x.example.org"), rr_a(IP)]}))
+    assert "cname_present" in d.check_dns(HOST, IP, TOKEN, r).problems
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET), rr_cname(TARGET), rr_a(IP)]}))
+    assert "cname_present" in d.check_dns(HOST, IP, TOKEN, r).problems  # две записи вместо одной
+
+    def foreign(qid):
+        return reply_owned(qid, HOST, "A", [("evil.example.org", 5, name_bytes(TARGET)), (TARGET, 1, rr_a(IP)[1])])
+
+    r, _ = resolver(cname_table({(None, HOST, "A"): foreign}))
+    assert "cname_present" in d.check_dns(HOST, IP, TOKEN, r).problems
+    r, _ = resolver(cname_table({(None, HOST, "AAAA"): [rr_cname("x.example.org")]}))
+    assert "cname_present" in d.check_dns(HOST, IP, TOKEN, r).problems
+
+
+def test_cname_to_our_zone_without_address_is_our_side_problem_not_clients():
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET)]}))
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert res.ownership is True and res.problems == ["cname_target_missing"]
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(TARGET), rr_a("10.9.9.9")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["a_wrong"]
+
+
+def test_cname_target_with_aaaa_is_a_problem():
+    r, _ = resolver(cname_table({(None, HOST, "AAAA"): [rr_cname(TARGET), rr_aaaa("2001:db8::7")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["aaaa_present"]
+
+
+def test_cname_caa_follows_rfc8659_target_first_and_parents_of_target_never():
+    asked = lambda net: {c[1] for c in net.calls if c[2] == "CAA"}  # noqa: E731
+    # набор у цели разрешает: родители host не смотрятся, даже если они запрещают
+    r, net = resolver(cname_table({(None, TARGET, "CAA"): [rr_caa("issue", "letsencrypt.org")],
+                                     (None, "example.ru", "CAA"): [rr_caa("issue", "digicert.com")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == []
+    assert asked(net) == {TARGET}
+    # набор у цели запрещает: проблема нашей стороны, не клиента
+    r, _ = resolver(cname_table({(None, TARGET, "CAA"): [rr_caa("issue", "digicert.com")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["target_caa_blocks"]
+    # у цели набора нет: решают родители имени host
+    r, net = resolver(cname_table({(None, "example.ru", "CAA"): [rr_caa("issue", "digicert.com")]}))
+    assert d.check_dns(HOST, IP, TOKEN, r).problems == ["caa_blocks"]
+    assert asked(net) == {TARGET, "example.ru"}
+    # родители цели (b.echo-ai.tech, echo-ai.tech) не спрашиваются ни при каких ответах
+    assert not {n for n in asked(net) if n.endswith("echo-ai.tech") and n != TARGET}
+
+
+def test_cname_caa_unanswered_is_no_data_not_ok():
+    t = {k: v for k, v in cname_table().items() if k[2] != "CAA" or k[1] != TARGET}
+    t.update({(s, TARGET, "CAA"): TimeoutError("t") for s in SERVERS})
+    r, _ = resolver(t)
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert res.status is None and res.problems is None and res.ownership is True
+
+
+def test_delivery_check_without_token_accepts_one_hop_into_our_zone_only():
+    r, net = resolver(cname_table())
+    res = d.check_dns(HOST, IP, None, r)
+    assert (res.ownership, res.problems) == (None, [])
+    assert not [c for c in net.calls if c[2] in ("TXT", "CNAME")]  # владение при доставке не спрашивается
+    r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(OTHER_TARGET), rr_a(IP)],
+                                   (None, OTHER_TARGET, "CAA"): []}))
+    assert d.check_dns(HOST, IP, None, r).problems == []  # любая цель нашей зоны: владение уже подтверждено кабинетом
+    for target in ("evil.example.org", "x.y.b.echo-ai.tech", "b.echo-ai.tech", "x.echo-ai.tech"):
+        r, _ = resolver(cname_table({(None, HOST, "A"): [rr_cname(target), rr_a(IP)]}))
+        assert "cname_present" in d.check_dns(HOST, IP, None, r).problems, target
+
+
+def test_cli_accepts_client_with_cname_and_refuses_foreign_cname(monkeypatch, capsys):
+    """blog-deliver.sh спрашивает без токена: одна запись CNAME в нашу зону проходит, чужая цель нет (код 1)."""
+    for table, code, status in [
+        (cname_table(), 0, "ok"),
+        (cname_table({(None, HOST, "A"): [rr_cname("evil.example.org"), rr_a(IP)]}), 1, "problem"),
+    ]:
+        r, _ = resolver(table)
+        monkeypatch.setattr(d, "Resolver", lambda servers, r=r: r)
+        assert d._main(["check", "--host", HOST, "--ip", IP]) == code
+        assert json.loads(capsys.readouterr().out)["status"] == status

@@ -1,0 +1,71 @@
+name: Разведка движка lida-ai.ru (одноразово)
+
+# Тред «Изучить движок Лиды»: только чтение открытых адресов, около 12 обычных GET с паузой, без входа и перебора.
+# Временный файл: удаляется следующим коммитом ветки.
+on:
+  push:
+    branches: [claude/project-thread-kgwj77]
+    paths: ['.github/workflows/site-recon-lida.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  recon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: DNS
+        run: |
+          for n in lida-ai.ru www.lida-ai.ru blog.lida-ai.ru; do
+            for t in A AAAA CNAME NS; do echo "$n $t: $(dig +short $n $t @1.1.1.1 | tr '\n' ' ')"; done
+          done
+          echo "SOA: $(dig +short lida-ai.ru SOA @1.1.1.1)"
+          echo "TXT names: $(dig +short lida-ai.ru TXT @1.1.1.1 | cut -c1-40 | tr '\n' ' ')"
+          for ip in $(dig +short lida-ai.ru A @1.1.1.1); do
+            rev=$(echo $ip | awk -F. '{print $4"."$3"."$2"."$1}')
+            echo "ASN $ip: $(dig +short $rev.origin.asn.cymru.com TXT)"
+            asn=$(dig +short $rev.origin.asn.cymru.com TXT | tr -d '"' | awk '{print $1}')
+            echo "AS name: $(dig +short AS$asn.asn.cymru.com TXT)"
+            echo "PTR: $(dig +short -x $ip)"
+          done
+      - name: Проба продукта (site_probe, discover=True)
+        working-directory: app
+        run: |
+          python3 -I -c "
+          import sys, json; sys.path.insert(0, '.')
+          from echo_api import site_probe
+          r = site_probe.probe('https://lida-ai.ru/', discover=True)
+          print(json.dumps(r, ensure_ascii=False, indent=1)[:12000])
+          "
+      - name: Заголовки и признаки
+        run: |
+          UA='EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
+          mkdir -p /tmp/r && cd /tmp/r
+          curl -sS -m 20 -A "$UA" -D h.txt -o i.html https://lida-ai.ru/ || true
+          echo '--- headers /'; grep -iv '^set-cookie' h.txt; grep -i '^set-cookie' h.txt | sed 's/=.*//' 
+          echo "--- size $(wc -c < i.html)"
+          echo '--- head (meta, link, script src)'
+          grep -oiE '<meta[^>]+>' i.html | head -40
+          grep -oiE '<(script|link)[^>]+(src|href)="[^"]+"' i.html | sed -E 's/.*(src|href)="([^"]+)".*/\2/' | head -60
+          echo '--- markers'
+          for m in __NEXT_DATA__ _next/ __NUXT__ _nuxt/ data-reactroot id=\"root\" id=\"app\" vite gatsby astro- svelte wp-content tilda bitrix wix webflow readymag creatium flexbe lpgenerator nethouse ukit taplink "data-v-" "ng-version" "x-powered-by" django laravel csrf "type=\"module\""; do
+            c=$(grep -oiF "$m" i.html | wc -l); [ "$c" -gt 0 ] && echo "$m: $c"
+          done
+          echo '--- a href (internal, first 80)'
+          grep -oiE '<a[^>]+href="[^"]+"' i.html | sed -E 's/.*href="([^"]+)".*/\1/' | sort -u | head -80
+          echo '--- text sample'
+          sed -e 's/<script[^>]*>.*<\/script>//g' i.html | sed -e 's/<[^>]*>/ /g' | tr -s ' \n' | head -c 1500; echo
+      - name: robots, sitemap, типовые адреса (только код ответа)
+        run: |
+          UA='EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
+          echo '--- robots.txt'; curl -sS -m 15 -A "$UA" https://lida-ai.ru/robots.txt | head -40
+          sleep 2
+          echo '--- sitemap.xml'; curl -sS -m 15 -A "$UA" https://lida-ai.ru/sitemap.xml | head -c 3000; echo
+          for p in /wp-json/ /bitrix/ /admin /blog /blog/ /articles /rss.xml /feed /api/ /manifest.json /favicon.ico; do
+            sleep 2
+            echo "$p -> $(curl -sS -m 15 -A "$UA" -o /dev/null -w '%{http_code} %{content_type} %{redirect_url}' https://lida-ai.ru$p)"
+          done

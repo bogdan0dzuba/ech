@@ -23,8 +23,9 @@ HOST = "blog.example.ru"
 class FakeResolver:
     """lookup(имя, тип) -> {"fake": Answer или DnsError}. По умолчанию все записи на месте."""
 
-    def __init__(self, a=(IP,), aaaa=(), cname=False, txt=None, caa=(), down=False):
+    def __init__(self, a=(IP,), aaaa=(), cname=False, txt=None, caa=(), down=False, cname_to=None):
         self.a, self.aaaa, self.cname, self.txt, self.caa, self.down = list(a), list(aaaa), cname, txt, list(caa), down
+        self.cname_to = cname_to  # цель CNAME имени блога (путь «одна запись», решение 129)
         self.asked = []
 
     def lookup(self, name, rtype):
@@ -32,10 +33,15 @@ class FakeResolver:
         if self.down:
             return {"fake": d.DnsError("network")}
         recs = []
-        if rtype == "A":
-            recs = ([d.Record("CNAME", "target.example.org")] if self.cname else []) + [d.Record("A", x) for x in self.a]
+        if rtype == "CNAME":
+            recs = [d.Record("CNAME", self.cname_to, HOST)] if self.cname_to and name == HOST else []
+        elif rtype == "A":
+            head = [d.Record("CNAME", self.cname_to, HOST)] if self.cname_to else (
+                [d.Record("CNAME", "target.example.org", HOST)] if self.cname else [])
+            recs = head + [d.Record("A", x, self.cname_to or HOST) for x in self.a]
         elif rtype == "AAAA":
-            recs = [d.Record("AAAA", x) for x in self.aaaa]
+            recs = [d.Record("CNAME", self.cname_to, HOST)] if self.cname_to else []
+            recs += [d.Record("AAAA", x) for x in self.aaaa]
         elif rtype == "TXT" and name.startswith(d.OWNERSHIP_PREFIX):
             recs = [d.Record("TXT", x) for x in (self.txt or [])]
         elif rtype == "CAA" and name == HOST:
@@ -111,7 +117,7 @@ def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
     assert v["records"]["a"] == {"type": "A", "name": HOST, "value": IP}
     assert v["records"]["txt"]["name"] == "_echo-blog." + HOST and v["records"]["txt"]["value"].startswith("echo-blog-verify=")
     assert len(v["records"]["txt"]["value"]) == len("echo-blog-verify=") + 32
-    assert v["ownership"] == {"verified": False, "verified_at": None}
+    assert v["ownership"] == {"verified": False, "verified_at": None, "method": None}
     assert v["dns"] == {"status": None, "problems": [], "checked_at": None}  # проверок не было: «нет данных»
     assert v["metrika_id"] == "12345678" and v["description"] == "Статьи о вентиляции" and v["issues"] == []
     assert web.get("/api/blog").json() == v
@@ -544,3 +550,176 @@ def test_server_ip_override_only_valid_ipv4(monkeypatch):
     assert b.resolvers() == ("9.9.9.9", "1.0.0.1")
     monkeypatch.setenv("ECHO_DNS_RESOLVERS", "nonsense")
     assert b.resolvers() == d.DEFAULT_RESOLVERS
+
+
+# ---- путь CNAME: одна запись вместо двух (Issue #497, решение 129) ----
+
+
+def token_of(web):
+    return txt_of(web).split("=", 1)[1]
+
+
+def test_records_show_cname_only_when_flag_on(web, db, gw, dns, monkeypatch):
+    ready(web)
+    v = put(web).json()
+    assert v["primary_records"] == "a_txt" and "cname" not in v["records"]  # флаг выключен: прежний вид
+    monkeypatch.setenv("ECHO_BLOG_CNAME", "1")
+    v = web.get("/api/blog").json()
+    token = v["records"]["txt"]["value"].split("=", 1)[1]
+    assert v["primary_records"] == "cname"
+    assert v["records"]["cname"] == {"type": "CNAME", "name": HOST, "value": token + ".b.echo-ai.tech."}
+    assert len(token) == 32 and set(token) <= set("0123456789abcdef")  # 128 бит
+    assert v["records"]["a"]["value"] == IP and v["records"]["txt"]["name"] == "_echo-blog." + HOST  # запасной путь на месте
+    # подтвержденному через CNAME запись остается видна и при выключенном флаге: кабинет не просит у него две записи
+    dns.cname_to = d.cname_target(token)
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["method"] == "cname"
+    monkeypatch.delenv("ECHO_BLOG_CNAME")
+    v = web.get("/api/blog").json()
+    assert v["primary_records"] == "a_txt" and v["records"]["cname"]["value"] == token + ".b.echo-ai.tech."
+
+
+def test_cname_confirms_ownership_with_one_record(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.cname_to = d.cname_target(token_of(web))
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["state"] == "ready" and v["ownership"]["verified"] is True and v["ownership"]["method"] == "cname"
+    assert row(db).verify_method == "cname"
+    assert v["dns"]["status"] == "ok" and v["dns"]["problems"] == []
+    assert [x.action for x in db.scalars(select(AuditLog).where(AuditLog.action == "blog_verified"))] == ["blog_verified"]
+    # без подстановочной записи в нашей зоне запись клиента имя подтверждает, но адрес не готов, и это видно
+    reset_limit(db)
+    dns.a = []
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["dns"]["status"] == "problem" and v["dns"]["problems"] == ["cname_target_missing"]
+    assert v["ownership"]["verified"] is True  # подтверждение владения повторно не оценивается
+
+
+def test_cname_to_another_clients_token_does_not_verify(web, db, gw, dns):
+    """Чужой аккаунт с тем же именем: запись указывает на токен другого клиента, подтверждения нет."""
+    ready(web)
+    other = second_client(gw, db, url="example.ru")
+    assert other.put("/api/blog", json={"host": HOST}, headers=H).status_code == 200
+    assert put(web).status_code == 200
+    foreign = d.cname_target(other.get("/api/blog").json()["records"]["txt"]["value"].split("=", 1)[1])
+    assert foreign != d.cname_target(token_of(web))
+    dns.cname_to = foreign
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["state"] == "unverified" and v["ownership"]["verified"] is False
+    assert "cname_present" in v["dns"]["problems"]
+    assert row(db).verified_at is None
+
+
+def test_abandoned_cname_of_previous_client_gives_nothing_to_next_client(web, db, gw, dns):
+    """Клиент выключил блог и оставил запись; новый клиент того же имени получает свой токен и не подтверждается."""
+    ready(web)
+    put(web)
+    old = d.cname_target(token_of(web))
+    dns.cname_to = old
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "ready"
+    assert web.delete("/api/blog", headers=H).json()["state"] == "disabled"  # имя освобождено, запись осталась
+    other = second_client(gw, db, url="example.ru")
+    assert other.put("/api/blog", json={"host": HOST}, headers=H).status_code == 200
+    v = other.post("/api/blog/check", headers=H).json()
+    assert v["state"] == "unverified" and v["ownership"]["verified"] is False
+    assert db.scalars(select(ClientBlog).where(ClientBlog.verified_at.is_not(None))).all() == []
+    # прежний клиент возвращается: повторное включение выдает новый токен, оставленная запись больше не доказательство
+    assert put(web).status_code == 200
+    assert d.cname_target(token_of(web)) != old
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "unverified"
+    dns.cname_to = d.cname_target(token_of(web))
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "ready"
+
+
+def test_new_host_gets_new_token_and_old_cname_stops_working(web, db, gw, dns):
+    ready(web)
+    put(web)
+    old = d.cname_target(token_of(web))
+    put(web, "news")  # смена имени: новая пара «клиент, имя», новый токен
+    assert d.cname_target(token_of(web)) != old
+    dns.cname_to = old
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["verified"] is False
+
+
+def test_verify_method_follows_the_record_that_proved_it_and_resets(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["ownership"]["method"] == "txt" and row(db).verify_method == "txt"
+    assert web.delete("/api/blog", headers=H).json()["ownership"] == {"verified": False, "verified_at": None, "method": None}
+    assert row(db).verify_method is None
+    put(web)
+    dns.txt, dns.cname_to = None, d.cname_target(token_of(web))
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["method"] == "cname"
+    put(web, "news")  # смена имени снимает подтверждение вместе с путем
+    assert row(db).verify_method is None and row(db).verified_at is None
+
+
+def test_verify_method_check_constraint(db):
+    from sqlalchemy.exc import IntegrityError
+
+    c = Client(id=uuid.uuid4(), name="c", slug="cm")
+    db.add(c)
+    db.flush()
+    db.add(ClientBlog(client_id=c.id, host=HOST, verify_token="a" * 32, verify_method="dns"))
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+def test_check_result_is_not_written_if_host_changed_during_dns_queries(web, db, gw, dns):
+    """Гонка: пока идут запросы DNS, клиент меняет имя (новый токен). Доказательство для старого имени не подтверждает новое."""
+    from sqlalchemy.orm import Session
+
+    ready(web)
+    put(web)
+    old_token = token_of(web)
+    blog = row(db)
+
+    class Racing(FakeResolver):
+        def lookup(self, name, rtype):
+            if not getattr(self, "raced", False):
+                self.raced = True
+                with Session(bind=db.get_bind()) as other:  # второй запрос того же клиента: новое имя, новый токен
+                    other.execute(text("UPDATE client_blog SET host = 'news.example.ru', verify_token = :t, "
+                                       "verified_at = NULL"), {"t": "9" * 32})
+                    other.commit()
+            return super().lookup(name, rtype)
+
+    resolver = Racing(cname_to=d.cname_target(old_token))
+    b.run_check(db, blog, resolver, None)
+    db.commit()
+    after = row(db)
+    assert after.host == "news.example.ru" and after.verified_at is None and after.verify_method is None
+    # выключили блог во время проверки: тоже ничего не подтверждается
+    after.verify_token, after.host = old_token, HOST
+    db.commit()
+
+    class Disabling(FakeResolver):
+        def lookup(self, name, rtype):
+            if not getattr(self, "raced", False):
+                self.raced = True
+                with Session(bind=db.get_bind()) as other:
+                    other.execute(text("UPDATE client_blog SET enabled = false"))
+                    other.commit()
+            return super().lookup(name, rtype)
+
+    b.run_check(db, row(db), Disabling(cname_to=d.cname_target(old_token)), None)
+    db.commit()
+    assert row(db).verified_at is None
+
+
+def test_reenable_after_disable_issues_new_token(web, db, gw, dns):
+    ready(web)
+    put(web)
+    first = token_of(web)
+    web.delete("/api/blog", headers=H)
+    put(web)
+    assert token_of(web) != first
+    second = token_of(web)
+    put(web, description="x")  # обычная правка включенного блога токен не меняет
+    assert token_of(web) == second

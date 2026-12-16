@@ -157,20 +157,23 @@ def test_other_clients_content_does_not_block(web, db, gw, monkeypatch):
     assert rename(admin, cid, "lida").status_code == 200
 
 
-def test_own_client_echo_ai_is_locked(web, db, gw, monkeypatch):
+@pytest.mark.parametrize("public", ["echo-ai", "pub-x"])
+def test_public_repo_client_is_locked(web, db, gw, monkeypatch, public):
+    """Запрет по правилу публичного репозитория, а не по «нашему» клиенту: любой slug из PUBLIC_REPO_CLIENTS
+    (решения 83 и 99, Issue #440). Вход владельца клиента echo-ai сам не создает."""
+    monkeypatch.setattr(client_slug, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "pub-x"}))
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     monkeypatch.setenv("ECHO_OWNER_YANDEX_LOGIN", "ivan")
     sign_in(web)
-    own = db.scalar(select(Client).where(Client.slug == "echo-ai"))
-    if own is None:  # владелец платформы заведен как обычный клиент: делаем нашего клиента вручную
-        own = db.scalar(select(Client))
-        own.slug = "echo-ai"
-        db.commit()
+    assert db.scalar(select(Client).where(Client.slug == "echo-ai")) is None
+    own = db.scalar(select(Client))
+    own.slug = public
+    db.commit()
     r = rename(web, str(own.id), "echo-site")
-    assert (r.status_code, r.json()) == (409, {"error": "slug_locked_own"})
+    assert (r.status_code, r.json()) == (409, {"error": "slug_public_repo"})
     listed = {i["id"]: i for i in web.get("/api/admin/clients").json()["items"]}
-    assert listed[str(own.id)]["slug_locked"] == "slug_locked_own"
-    assert slug_of(db, own.id) == "echo-ai"
+    assert listed[str(own.id)]["slug_locked"] == "slug_public_repo"
+    assert slug_of(db, own.id) == public
 
 
 def test_roles_fresh_login_and_unknown_client(web, db, gw, monkeypatch):

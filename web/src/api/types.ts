@@ -926,7 +926,8 @@ export interface WebmasterStatus {
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
-export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks";
+/** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
   name: string;
@@ -942,8 +943,11 @@ export interface BlogView {
   description: string;
   metrika_id: string | null;
   indexable: boolean;
-  records: { a: BlogRecord; txt: BlogRecord } | null;
-  ownership: { verified: boolean; verified_at: string | null };
+  /** cname есть только при включенном основном пути «одна запись» (primary_records = "cname"); a и txt это запасной путь. */
+  records: { cname?: BlogRecord; a: BlogRecord; txt: BlogRecord } | null;
+  primary_records: "cname" | "a_txt";
+  /** method: чем подтверждено владение; null у подтвержденных до решения 129 (там записи A и TXT). */
+  ownership: { verified: boolean; verified_at: string | null; method: "txt" | "cname" | null };
   dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
   issues: string[];
 }
@@ -960,7 +964,7 @@ export interface AdminClient {
   name: string;
   /** Имя папки статей content/<slug>/ (Issue #457). */
   slug: string;
-  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, наш сайт). */
+  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, публичный репозиторий). */
   slug_locked: string | null;
   site_url: string | null;
   created_at: string;
@@ -1478,7 +1482,9 @@ export interface StrategyResult {
 }
 export interface StrategyState {
   site: string | null;
-  strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult } | null;
+  strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
+    /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
+    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null } | null;
   versions: { version: number; built_at: string | null; approved_at: string | null }[];
   topic_set: { source: string; count: number; imported_at: string | null } | null;
   vetoes: { key: string; query: string; reason: string | null; rejected_at: string | null }[];
@@ -1782,7 +1788,7 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
-  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_locked_own. */
+  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_public_repo. */
   renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;

@@ -11,7 +11,7 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
-function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
+export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
   const [state, setState] = useState<Loadable<T>>({ status: "loading" });
   const [n, setN] = useState(0);
   const alive = useRef(true);

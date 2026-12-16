@@ -1,0 +1,154 @@
+// Потеря входа: ошибка входа не пропадает (Issue #573), истекший сеанс не теряет молча место и сообщает о себе (Issue #575).
+// Экран входа настоящий (Login), маршруты как в App.tsx.
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { emitUnauthorized } from "../api/events";
+import type { Api, Me } from "../api/types";
+import Login from "../screens/Login";
+import { clearReturn } from "./returnTo";
+import { RequireAuth, SessionProvider, useSession } from "./session";
+
+const me: Me = {
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "К", slug: "k" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site: null,
+};
+
+function Where() {
+  const l = useLocation();
+  return <output aria-label="адрес">{l.pathname + l.search}</output>;
+}
+function Home() {
+  const { logout } = useSession();
+  return <button onClick={() => void logout().catch(() => {})}>выйти</button>;
+}
+
+function setup(path: string, api: Partial<Api>) {
+  const full = { authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false }), ...api };
+  render(
+    <ApiProvider api={full as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Where />
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route element={<RequireAuth />}>
+              <Route index element={<Home />} />
+              <Route path="brief" element={<p>анкета</p>} />
+              <Route path="articles/:id" element={<p>статья</p>} />
+              <Route path="admin/team" element={<p>команда</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+}
+const where = () => screen.getByLabelText("адрес").textContent;
+
+beforeEach(() => {
+  sessionStorage.clear();
+  clearReturn();
+});
+
+describe("ошибка входа после Яндекса не теряется (#573)", () => {
+  it.each([
+    ["denied", /Вы не дали доступ в Яндексе/],
+    ["signup_closed", /Регистрация сейчас закрыта/],
+    ["disabled", /аккаунт отключен/],
+    ["oauth_failed", /Вход через Яндекс сейчас не сработал/],
+  ])("сервер вернул на «/?auth_error=%s»: на экране входа видна причина", async (code, text) => {
+    setup(`/?auth_error=${code}`, { me: vi.fn().mockResolvedValue(null) });
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(where()).toBe(`/login?auth_error=${code}`);
+  });
+
+  it("незнакомый код показывается как есть, лишние параметры и длинное значение не переносятся", async () => {
+    setup(`/?auth_error=${"x".repeat(200)}&redirect=https://evil.example&utm=1`, { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByText(/Не удалось войти \(код: x+\)/);
+    expect(where()).toBe(`/login?auth_error=${"x".repeat(64)}`);
+  });
+
+  it("без ошибки вход открывается без строки запроса и без плашки", async () => {
+    setup("/", { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(where()).toBe("/login");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Сеанс закончился/)).toBeNull();
+  });
+});
+
+describe("истекший сеанс (#575)", () => {
+  it("401 посреди работы: экран входа говорит «Сеанс закончился», после входа возврат на тот же экран", async () => {
+    let logged = true;
+    const meFn = vi.fn().mockImplementation(async () => (logged ? me : null));
+    setup("/brief", { me: meFn });
+    await screen.findByText("анкета");
+    logged = false;
+    emitUnauthorized();
+    expect(await screen.findByText(/Сеанс закончился. Войдите снова/)).toBeTruthy();
+    expect(screen.getByText(/не успели сохранить, не сохранилось/)).toBeTruthy();
+    expect(where()).toBe("/login");
+    expect(JSON.parse(sessionStorage.getItem("echo.returnTo") ?? "{}").path).toBe("/brief");
+  });
+
+  it("после повторного входа на «/» открывается экран, где был человек, один раз", async () => {
+    sessionStorage.setItem("echo.returnTo", JSON.stringify({ path: "/articles/7", at: Date.now(), drafts: {} }));
+    setup("/", { me: vi.fn().mockResolvedValue(me) });
+    expect(await screen.findByText("статья")).toBeTruthy();
+    expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
+  });
+
+  it("страница открыта без входа: после входа человек попадает на нее, а не на «Обзор»", async () => {
+    setup("/articles/7", { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(JSON.parse(sessionStorage.getItem("echo.returnTo") ?? "{}").path).toBe("/articles/7");
+    expect(screen.queryByText(/Сеанс закончился/)).toBeNull(); // пришел без входа: не «закончился»
+  });
+
+  it("свой выход ничего не запоминает и не пишет «Сеанс закончился»", async () => {
+    setup("/", { me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined) });
+    await userEvent.click(await screen.findByText("выйти"));
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(screen.queryByText(/Сеанс закончился/)).toBeNull();
+    expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
+  });
+
+  it("выход с внутренней страницы не возвращает на нее при следующем входе", async () => {
+    // выход с «/brief»: страница меняется на вход, запись возврата не появляется
+    function Out() {
+      const { logout } = useSession();
+      return <button onClick={() => void logout().catch(() => {})}>выйти отсюда</button>;
+    }
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined), authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false }) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/brief"]}>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route element={<RequireAuth />}>
+                <Route path="brief" element={<Out />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await userEvent.click(await screen.findByText("выйти отсюда"));
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    await waitFor(() => expect(sessionStorage.getItem("echo.returnTo")).toBeNull());
+  });
+
+  it("экран входа и «/» не запоминаются как место возврата", async () => {
+    setup("/", { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
+  });
+});

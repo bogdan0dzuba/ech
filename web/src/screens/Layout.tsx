@@ -9,6 +9,7 @@ import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
 import { googleReconnectNotice } from "../google";
+import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
@@ -334,7 +335,12 @@ export default function Layout() {
               <b>{project}</b>
             </span>
           </div>
-          {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
+          <div className="row">
+            {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
+            <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)}>
+              Нужна помощь
+            </Link>
+          </div>
         </div>
         <div className="content">
           {mfaGate ? (

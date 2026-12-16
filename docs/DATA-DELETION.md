@@ -111,7 +111,7 @@
 | Конец срока | | уничтожить по истечении срока группы И (В2) отдельным плановым шагом, с актом |
 
 ### К. Служебные таблицы без данных клиента
-`admin_access`, `platform_secret`, `platform_setting`, `publisher_guard`, `finance.fin_account`, `finance.fin_balance_check`, `finance.fin_category`, `audit_hit` (HMAC адреса, сутки), `oauth_nonce`, `notify_tg_update`: правило «не данные клиента» в `DELETION_RULES`, чтобы тест видел решение, а не пропуск. Ссылки на `app_user` в них (`granted_by`, `created_by`, `updated_by`, `released_by`) обнуляются уже имеющимся `SET NULL` при удалении человека.
+`admin_access`, `platform_secret`, `team_alert_chat` (чат оповещений команды, решение 162), `platform_setting`, `publisher_guard`, `finance.fin_account`, `finance.fin_balance_check`, `finance.fin_category`, `audit_hit` (HMAC адреса, сутки), `oauth_nonce`, `notify_tg_update`: правило «не данные клиента» в `DELETION_RULES`, чтобы тест видел решение, а не пропуск. Ссылки на `app_user` в них (`granted_by`, `created_by`, `updated_by`, `released_by`) обнуляются уже имеющимся `SET NULL` при удалении человека.
 
 ### Л. Резервные копии
 | Где | Что в них | Срок сейчас |

@@ -5,6 +5,7 @@ import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeys";
 import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBot";
+import TeamAlert from "./TeamAlert";
 import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
@@ -302,6 +303,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
           </form>
         </section>
       )}
+      {b.configured && <TeamAlert canEdit={canEdit} onReauth={() => setReauth(true)} />}
       {!canEdit && !b.configured && <Banner kind="info">Токен вводит суперадмин. Пока бот не настроен, клиенты не смогут привязать чат.</Banner>}
     </div>
   );

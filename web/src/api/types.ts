@@ -1612,6 +1612,72 @@ export interface AiQuestionAnswers {
 }
 
 /**
+ * GET /api/ai-bots (Issue #611, docs/AI-BOTS.md): заходы роботов ИИ на статьи блога на нашем поддомене. Визит робота не
+ * цитирование и не рекомендация. Состояния без чисел (no_blog, blog_not_live, no_collector, unknown) это «нет данных», не ноль.
+ * Адресов и строк агента в ответе нет. В режиме поддержки 403.
+ */
+export type AiBotsState = "ok" | "no_blog" | "blog_not_live" | "no_collector" | "unknown";
+export interface AiBotClass {
+  class: string;
+  label: string;
+  hits: number;
+  confirmed: number;
+}
+export interface AiBotFamily {
+  family: string;
+  publisher: string;
+  class: string;
+  hits: number;
+}
+export interface AiBots {
+  state: AiBotsState;
+  days: number;
+  since: string | null;
+  until: string | null;
+  host: string | null;
+  /** Служба подсчета писала не позже 30 минут назад. null: состояние службы не пришло. */
+  fresh: boolean | null;
+  flushed_at: string | null;
+  classes: AiBotClass[];
+  families: AiBotFamily[];
+  /** Заходы, не прошедшие проверку адреса: в числа не входят. */
+  fake_hits: number;
+  top_paths: { path: string; hits: number }[];
+}
+
+/**
+ * GET /api/site/traffic-sources (Issue #613, решение 149): переходы людей из нейросетей по ссылке из ответа (Метрика, без
+ * роботов). Из ответа берем только нужное блоку «Люди из нейросетей». Нет данных = null, не ноль.
+ * В режиме поддержки 403 (маршрута нет в списке разрешенных).
+ */
+export type TrafficLeads = "ok" | "not_chosen" | "no_data";
+export interface TrafficAiRow {
+  key: string;
+  label: string;
+  visits: number;
+  /** null: заявки не посчитаны (цели не выбраны или нет данных). */
+  leads: number | null;
+  /** Визиты и заявки прежнего окна; null: прежнего окна нет. */
+  previous: { visits: number; leads: number | null } | null;
+}
+export interface TrafficAi {
+  status: HealthStatus;
+  reason: string | null;
+  days: number;
+  period: { from: string; to: string } | null;
+  previous_period: { from: string; to: string } | null;
+  data_from: string | null;
+  fetched_at: string | null;
+  leads: TrafficLeads | null;
+  leads_text: string | null;
+  /** Группа «нейросети» целиком; null: окно без чисел. */
+  total: TrafficAiRow | null;
+  /** По системам, только с переходами в одном из двух окон. */
+  systems: TrafficAiRow[];
+  notes: string[];
+}
+
+/**
  * План оптимизации сайта (GET и POST /api/site/plan, Issue #364): что исправить, где, почему, насколько срочно и кто может.
  * Сайт только читается. Нет данных = status no_data у проверки с причиной, не «в порядке» и не ноль.
  */
@@ -1961,6 +2027,10 @@ export interface Api {
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
   getAiAnswers(key: string): Promise<AiQuestionAnswers>;
+  /** GET /api/ai-bots: заходы роботов ИИ на статьи блога на нашем поддомене за 30 дней. В режиме поддержки 403. */
+  getAiBots(): Promise<AiBots>;
+  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). В режиме поддержки 403. */
+  getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */

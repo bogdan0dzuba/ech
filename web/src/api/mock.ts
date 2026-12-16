@@ -87,7 +87,9 @@ import {
   type LeadGoalsList,
   type SiteHealth,
   type AiQuestionAnswers,
+  type AiBots,
   type AiResults,
+  type TrafficAi,
   type OptimizationPlan,
   type SiteEditItem,
   type SiteEditProposal,
@@ -1054,6 +1056,61 @@ function aiDemoResults(scenario: MockScenario): AiResults {
     })),
   };
 }
+/** Демо-заходы роботов ИИ (Issue #611): числа выдуманы, как весь демо-кабинет. Нет блога у нас: «нет данных», не ноль. */
+function aiBotsDemo(scenario: MockScenario): AiBots {
+  const base: AiBots = { state: "unknown", days: 30, since: "2026-11-17", until: "2026-12-16", host: null, fresh: null, flushed_at: null, classes: [], families: [], fake_hits: 0, top_paths: [] };
+  if (scenario === "fresh" || scenario === "empty") return { ...base, state: "no_blog" };
+  if (scenario === "expired") return { ...base, state: "blog_not_live", host: "ventprom.b.echo-ai.tech" };
+  if (scenario === "failing") return { ...base, state: "no_collector", host: "ventprom.b.echo-ai.tech" };
+  return {
+    ...base,
+    state: "ok",
+    host: "ventprom.b.echo-ai.tech",
+    fresh: true,
+    flushed_at: "2026-12-16T20:00:00+00:00",
+    classes: [
+      { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
+    ],
+    families: [
+      { family: "Googlebot", publisher: "Google", class: "search", hits: 120 },
+      { family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 41 },
+      { family: "OAI-SearchBot", publisher: "OpenAI", class: "ai_search", hits: 18 },
+      { family: "ChatGPT-User", publisher: "OpenAI", class: "ai_user", hits: 3 },
+    ],
+    fake_hits: 2,
+    top_paths: [
+      { path: "/montazh-ventilyacii-ofisa/", hits: 14 },
+      { path: "/raschet-vozduhoobmena/", hits: 9 },
+    ],
+  };
+}
+
+/** Демо-переходы людей из нейросетей (Issue #613). Нет данных = null и причина, не ноль. */
+function trafficAiDemo(scenario: MockScenario): TrafficAi {
+  const none: TrafficAi = { status: "no_data", reason: null, days: 28, period: null, previous_period: null, data_from: null, fetched_at: null, leads: null, leads_text: null, total: null, systems: [], notes: [] };
+  if (scenario === "fresh") return { ...none, status: "not_connected" };
+  if (scenario === "empty") return { ...none, reason: "counter_not_selected" };
+  if (scenario === "failing") return { ...none, status: "error", reason: "yandex_unavailable" };
+  if (scenario === "expired") return { ...none, status: "action_required", reason: "refresh_rejected" };
+  return {
+    ...none,
+    status: "ok",
+    period: { from: "2026-11-19", to: "2026-12-16" },
+    previous_period: { from: "2026-10-22", to: "2026-11-18" },
+    fetched_at: "2026-12-16T06:00:00+00:00",
+    leads: "ok",
+    total: { key: "ai", label: "Нейросети (переход по ссылке из ответа)", visits: 37, leads: 3, previous: { visits: 22, leads: 1 } },
+    systems: [
+      { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
+      { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
+    ],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек."],
+  };
+}
+
 function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
   const q = aiDemoResults(scenario).questions.find((x) => x.key === key);
   if (!q) throw new ApiRequestError("question_not_found", 404);
@@ -1892,6 +1949,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return aiDemoAnswers(state.scenario, key);
+    },
+    async getAiBots(): Promise<AiBots> {
+      need();
+      await delay(120);
+      return aiBotsDemo(state.scenario);
+    },
+    async getTrafficAi(): Promise<TrafficAi> {
+      need();
+      await delay(120);
+      return trafficAiDemo(state.scenario);
     },
     getSitePlan: readSitePlan,
     runSitePlan: startSitePlan,

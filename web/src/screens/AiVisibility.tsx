@@ -1,16 +1,19 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AiQuestionRow, AiResults, AiSystemRow } from "../api/types";
+import type { AiBots, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficAiRow } from "../api/types";
 import { useMe } from "../auth/session";
 import { errorText } from "../errors";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { flagText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle } from "./aiVisibility";
+import { BOTS_STATE_TEXT, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
 import { SourceCard } from "./SiteHealth";
+import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
 
 /**
  * Раздел «Нейросети» (Issue #610, B14.14, решение 159). Слои видимости в ИИ отдельно, ни один не складывается с другим
  * (docs/AI-VISIBILITY.md): генеративный поиск Google из Search Console и контрольные вопросы к нейросетям.
- * Люди из нейросетей (#613) и роботы на статьях (#611) добавятся своими блоками после их сборщиков.
+ * Люди из нейросетей (#613, переходы по ссылке из ответа, Метрика) и роботы на статьях (#611, журнал нашего Caddy) своими
+ * блоками, тоже отдельно: переход человека и визит робота не цитирование и не рекомендация.
  */
 export default function AiVisibility() {
   const me = useMe();
@@ -20,6 +23,8 @@ export default function AiVisibility() {
       <div className="stack-lg">
         <GoogleGenai />
         <Probes support={!!me.support} />
+        <People support={!!me.support} />
+        <Robots support={!!me.support} />
       </div>
     </>
   );
@@ -224,5 +229,206 @@ function Answers({ qkey }: { qkey: string }) {
         </div>
       ))}
     </div>
+  );
+}
+
+const nf = new Intl.NumberFormat("ru-RU");
+
+function People({ support }: { support: boolean }) {
+  return (
+    <section className="stack" aria-labelledby="ai-people">
+      <h2 id="ai-people">Люди из нейросетей</h2>
+      {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <PeopleData />}
+    </section>
+  );
+}
+
+function PeopleData() {
+  const api = useApi();
+  const res = useAsync(() => api.getTrafficAi(), [api]);
+  if (res.status === "loading") return <LoadingBlock rows={3} />;
+  if (res.status === "error") return <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />;
+  const d = res.data;
+  const st = HEALTH_STATUS[d.status];
+  const why = trafficReasonText(d);
+  return (
+    <div className="card stack" data-block="people" data-status={d.status}>
+      <p className="small muted">
+        Сколько людей пришло на сайт по ссылке из ответа нейросети, по данным Яндекс Метрики, без роботов. Считаем только переходы, у которых видно, с какого сайта пришел человек.
+      </p>
+      {d.status !== "ok" && <Badge tone={st.tone}>{st.label}</Badge>}
+      {why && <p className="small">{why}</p>}
+      {!d.total && !why && <p className="small muted">Нет данных: чисел за период пока нет.</p>}
+      {d.total && <PeopleNumbers d={d} total={d.total} />}
+      {needsConnectLink({ status: d.status, reason: d.reason }) && (
+        <div>
+          <Link className="btn sm" to="/connect">
+            Открыть «Подключения»
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
+  const leadsOk = d.leads === "ok" && total.leads !== null;
+  return (
+    <>
+      <p className="small muted">
+        {d.period ? `Период: ${fmtDate(d.period.from)} - ${fmtDate(d.period.to)} (${d.days} дн.). ` : ""}
+        {d.fetched_at ? `Данные получены ${fmtDate(d.fetched_at)}.` : ""}
+      </p>
+      {d.data_from && <p className="small muted">Визиты в счетчике есть с {fmtDate(d.data_from)}: за более ранние дни периода данных нет.</p>}
+      {total.visits === 0 && d.status === "ok" && !d.reason ? (
+        <p className="small">За период переходов из нейросетей по ссылке не было. Это не значит, что нейросети о вас не знают: ответ может называть вас без ссылки.</p>
+      ) : (
+        <dl className="health-items">
+          <div className="health-item">
+            <dt className="small muted">Переходов из нейросетей</dt>
+            <dd>{nf.format(total.visits)}</dd>
+          </div>
+          {total.previous && d.previous_period && (
+            <div className="health-item">
+              <dt className="small muted">Прежний период ({fmtDate(d.previous_period.from)} - {fmtDate(d.previous_period.to)})</dt>
+              <dd>{nf.format(total.previous.visits)}</dd>
+            </div>
+          )}
+          <div className="health-item">
+            <dt className="small muted">Заявок после таких переходов</dt>
+            <dd>{leadsOk ? nf.format(total.leads as number) : "нет данных"}</dd>
+          </div>
+        </dl>
+      )}
+      {!leadsOk && d.leads_text && <p className="small muted">{d.leads_text}.</p>}
+      {d.systems.length > 0 && total.visits > 0 && (
+        <table className="t">
+          <thead>
+            <tr>
+              <th>Нейросеть</th>
+              <th className="r">Переходов</th>
+              {leadsOk && <th className="r">Заявок</th>}
+              {d.previous_period && <th className="r">Прежний период</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {d.systems.map((r) => (
+              <tr key={r.key} data-system={r.key}>
+                <td>{r.label}</td>
+                <td className="r">{nf.format(r.visits)}</td>
+                {leadsOk && <td className="r">{r.leads === null ? "нет данных" : nf.format(r.leads)}</td>}
+                {d.previous_period && <td className="r">{r.previous ? nf.format(r.previous.visits) : "нет данных"}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="small muted">Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</p>
+      {d.notes.length > 0 && (
+        <details className="small">
+          <summary>Как считаем</summary>
+          <ul>
+            {d.notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+function Robots({ support }: { support: boolean }) {
+  return (
+    <section className="stack" aria-labelledby="ai-robots">
+      <h2 id="ai-robots">Роботы на ваших статьях</h2>
+      {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <RobotsData />}
+    </section>
+  );
+}
+
+function RobotsData() {
+  const api = useApi();
+  const res = useAsync(() => api.getAiBots(), [api]);
+  if (res.status === "loading") return <LoadingBlock rows={3} />;
+  if (res.status === "error") return <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />;
+  const b = res.data;
+  return (
+    <div className="card stack" data-block="robots" data-state={b.state}>
+      <p className="small muted">
+        Заходили ли роботы нейросетей читать статьи вашего блога. Визит робота не цитирование и не рекомендация: робот прочитал страницу, но это не значит, что нейросеть покажет или посоветует вас. Считаем только блог на нашем поддомене.
+      </p>
+      {b.state === "ok" ? <RobotsNumbers b={b} /> : <p className="small">{BOTS_STATE_TEXT[b.state]}</p>}
+    </div>
+  );
+}
+
+function RobotsNumbers({ b }: { b: AiBots }) {
+  const { ai, search } = botsTotals(b);
+  const shown = b.families.filter((f) => f.hits > 0);
+  return (
+    <>
+      <p className="small muted">
+        {b.host ? `Блог ${b.host}. ` : ""}
+        {b.since && b.until ? `Период: ${fmtDate(b.since)} - ${fmtDate(b.until)} (${b.days} дн.). ` : ""}
+        {b.fresh === false ? "Подсчет давно не обновлялся: последние заходы могут быть еще не видны." : ""}
+      </p>
+      {ai + search === 0 ? (
+        <p className="small">За период заходов роботов пока нет.</p>
+      ) : (
+        <>
+          {ai === 0 && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
+          <table className="t">
+            <thead>
+              <tr>
+                <th>Кто заходил</th>
+                <th className="r">Заходов</th>
+                <th className="r">Из них проверено</th>
+              </tr>
+            </thead>
+            <tbody>
+              {b.classes
+                .filter((c) => c.hits > 0)
+                .map((c) => (
+                  <tr key={c.class} data-class={c.class}>
+                    <td>{c.label}</td>
+                    <td className="r">{nf.format(c.hits)}</td>
+                    <td className="r">{nf.format(c.confirmed)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+          <p className="small muted">
+            Проверено значит, что адрес входит в список, который публикует владелец робота. У части роботов такого списка нет, поэтому остальные заходы не проверить. Числа показывают минимум: пока подсчет не работал, заходы не записывались.
+          </p>
+        </>
+      )}
+      {b.fake_hits > 0 && <p className="small">Еще {hitsText(b.fake_hits)} выдавали себя за робота, но пришли с чужих адресов. В числа выше они не входят.</p>}
+      {shown.length > 0 && (
+        <details className="small">
+          <summary>По роботам</summary>
+          <ul>
+            {shown.map((f) => (
+              <li key={f.family}>
+                {f.family}
+                {f.publisher ? ` (${f.publisher})` : ""}: {hitsText(f.hits)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {b.top_paths.length > 0 && (
+        <details className="small">
+          <summary>Какие страницы читали роботы нейросетей</summary>
+          <ul>
+            {b.top_paths.map((p) => (
+              <li key={p.path}>
+                {p.path}: {hitsText(p.hits)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }

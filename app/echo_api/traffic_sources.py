@@ -372,6 +372,32 @@ def _line(key: str, label: str, cur: dict, prev: dict | None) -> dict:
     return out
 
 
+def rows_by_day(db: Session, client_id, subject: str, first: date, last: date) -> dict:
+    """Строки дней first..last счетчика subject: {день: {группа или «ai:система»: {visits, leads, leads_set}}}. День без
+    итоговой строки (bucket = total) не собран и в результат не входит. Одно чтение для вкладки «Источники и заявки»
+    и недельного отчета (#719): суммы окон и правила «нет данных» у них общие (`window_sums`)."""
+    stored = db.scalars(select(SiteTrafficDay).where(
+        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject,
+        SiteTrafficDay.day >= first, SiteTrafficDay.day <= last)).all()
+    by_day = defaultdict(dict)
+    for r in stored:
+        cell = {"visits": r.visits, "leads": r.leads, "leads_set": r.leads_set}
+        if r.bucket != "ai":
+            by_day[r.day][r.bucket] = cell
+            continue
+        by_day[r.day]["ai:" + r.system] = cell  # система ИИ отдельно и в сумме группы «нейросети»
+        group = by_day[r.day].setdefault("ai", {"visits": 0, "leads": None, "leads_set": r.leads_set})
+        group["visits"] += r.visits
+        if r.leads is not None:
+            group["leads"] = (group["leads"] or 0) + r.leads
+    return {d: v for d, v in by_day.items() if "total" in v}  # день без итога не собран
+
+
+def window_sums(rows: dict, first: date, last: date, fp: int | None) -> dict | None:
+    """Суммы окна first..last по группам или None, если в окне есть несобранный день (см. `_window`)."""
+    return _window(rows, first, last, fp)
+
+
 def report(db: Session, client_id, days: int = 28) -> dict:
     """Ответ GET /api/site/traffic-sources: визиты и заявки по группам источника за окно days (28 или 90) и прежнее
     окно той же длины целиком. Только чтение."""
@@ -400,22 +426,7 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     first = last - timedelta(days=days - 1)
     prev_last = first - timedelta(days=1)
     prev_first = prev_last - timedelta(days=days - 1)
-    # строки только двух окон: остальные дни (до HISTORY_DAYS) ответу не нужны
-    stored = db.scalars(select(SiteTrafficDay).where(
-        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject,
-        SiteTrafficDay.day >= prev_first, SiteTrafficDay.day <= last)).all()
-    by_day = defaultdict(dict)
-    for r in stored:
-        cell = {"visits": r.visits, "leads": r.leads, "leads_set": r.leads_set}
-        if r.bucket != "ai":
-            by_day[r.day][r.bucket] = cell
-            continue
-        by_day[r.day]["ai:" + r.system] = cell  # система ИИ отдельно и в сумме группы «нейросети»
-        group = by_day[r.day].setdefault("ai", {"visits": 0, "leads": None, "leads_set": r.leads_set})
-        group["visits"] += r.visits
-        if r.leads is not None:
-            group["leads"] = (group["leads"] or 0) + r.leads
-    by_day = {d: v for d, v in by_day.items() if "total" in v}  # день без итога не собран
+    by_day = rows_by_day(db, client_id, subject, prev_first, last)  # строки только двух окон, остальные дни не нужны
     cur = _window(by_day, first, last, fp)
     body["period"] = {"from": first.isoformat(), "to": last.isoformat()}
     if cur is None:

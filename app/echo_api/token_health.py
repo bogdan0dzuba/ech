@@ -530,6 +530,7 @@ def _main() -> int:
     from echo_api.yandex_api import YandexApi
 
     started = time.monotonic()
+    _weekly_report(session_factory)  # запасная точка сборки недельного отчета (Issue #719), первым шагом
     try:
         counts = run(session_factory(), YandexGateway(), YandexApi(), google=(g.GoogleGateway(), GoogleApi()))
     except Exception as e:  # база недоступна и т. п.: без этого прогон падал бы молча
@@ -544,6 +545,26 @@ def _main() -> int:
     numbers_failed = _collect_numbers(session_factory, started, counts)
     gate_failed = _index_gate(session_factory)
     return 1 if numbers_failed or gate_failed or failed else 0
+
+
+WEEKLY_REPORT_LIMIT = 60  # секунд на запасную сборку недельного отчета: только чтение базы
+
+
+def _weekly_report(session_factory) -> None:
+    """Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): запасная точка на случай выключенного
+    echo-notify.timer (откат сводок по runbook), тогда отчет собирается на следующее утро. Первым шагом, а не последним:
+    последний шаг под общим пределом сборщиков (METRICS_DEADLINE, решение 124) мог бы не успеть. Идемпотентно: неделю,
+    собранную из notify run, второй раз не собирает. Сбой не меняет итог проверки подключений; об ошибке сборки
+    оповещает сам запуск (alert_errors, раз в сутки, со slug и кодом)."""
+    from echo_api import weekly_report
+
+    try:
+        counts = weekly_report.safe_run(session_factory(), alerts.send, alert_errors=True,
+                                        deadline=time.monotonic() + WEEKLY_REPORT_LIMIT)
+    except Exception as e:  # noqa: BLE001 - база недоступна: проверка подключений скажет об этом сама
+        log.error("Недельный отчет: запуск не удался (%s)", type(e).__name__)
+        return
+    print("итог недельного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
 
 
 def _index_gate(session_factory) -> bool:

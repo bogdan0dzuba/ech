@@ -135,6 +135,9 @@ jobs:
         run: |
           mkdir -p release-api/api
           cp -r app/echo_api app/migrations app/alembic.ini app/requirements.lock release-api/api/
+          # справочник обновлений поиска для недельного отчета (Issue #719): записи читает echo_api/search_updates.py
+          mkdir -p release-api/api/echo_api/assets
+          cp -r content/echo-ai/updates/records release-api/api/echo_api/assets/updates_records
           find release-api -name __pycache__ -type d -prune -exec rm -rf {} +
           python -m pip download --only-binary=:all: --require-hashes --no-deps -r app/requirements.lock -d release-api/api/wheelhouse
           test -n "$(ls release-api/api/wheelhouse)"

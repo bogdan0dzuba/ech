@@ -1,0 +1,487 @@
+"""Недельный отчет: Google, API, режим «поддержка», сбои сборки, команды и стык с рассылкой (Issue #719, решение 166 предв.)."""
+import json
+import pathlib
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import func, select, text
+from test_metrika_collect import FAR
+from test_support_mode import go as support_go
+from test_support_mode import setup_two
+from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
+    COUNTER,
+    HOST,
+    NOW,
+    SEARCH,
+    W0,
+    W_1,
+    build,
+    cid,
+    clock,
+    full,
+    goals,
+    parts_of,
+    put_traffic,
+    seed,
+    source_of,
+)
+
+from echo_api import connections as conns
+from echo_api import google_oauth as go
+from echo_api import search_updates
+from echo_api import site_health as sh
+from echo_api import weekly_report as wr
+from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
+from echo_api.main import app
+from echo_api.models import (
+    Client,
+    PlatformAuditLog,
+    Site,
+    SiteMetricHistory,
+    WeeklyReportPart,
+)
+from echo_api.notify import sender
+
+H = {"Origin": ORIGIN}
+GSC = "sc-domain:site1.example.ru"
+GOOGLE_PARTS = {"header_google", "summary_google", "start_google", "notes_google"}
+TODAY = date(2026, 12, 30)
+
+
+def connect_google(db, cid):
+    conns.save_tokens(db, cid, None, "", y.Tokens("G-ACCESS", "G-REFRESH", FAR, " ".join(go.SCOPES)),
+                      provider=conns.GOOGLE)
+    db.execute(text("UPDATE site SET gsc_site_url = :u, ga4_property_id = '222' WHERE client_id = :c"),
+               {"u": GSC, "c": cid})
+    db.commit()
+
+
+def google_days(db, cid, clicks, visits=None):
+    """Числа Google по дням с 7 по 29 декабря и сессии из поиска Google в визитах Метрики не меняются."""
+    seed(db, cid, "google_search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: {"impressions": 1000, "clicks": clicks, "avg_position": 7.0}, subject=GSC)
+
+
+@pytest.fixture
+def both(db, full):
+    """Клиент с числами Яндекса, Метрики, источников визитов и подключенным Google."""
+    put_traffic(db, full, date(2026, 12, 14), date(2026, 12, 27), {"search_yandex": 6, "search_google": 4})
+    connect_google(db, full)
+    google_days(db, full, 10)
+    return full
+
+
+# ---- Google: отдельные части, стирание, режим «поддержка» -------------------------------------------------------
+
+def test_google_numbers_live_only_in_google_parts(db, both):
+    assert build(both) == "built"
+    rows = parts_of(db, both)
+    g = source_of(rows, "summary_google", "google_search")
+    assert g["status"] == "ok" and g["week"]["values"]["clicks"] == 70
+    assert "google_search" not in json.dumps([r.body for n, r in rows.items() if not r.google])
+    assert {n for n, r in rows.items() if r.google} == GOOGLE_PARTS
+    # сравнение кликов Google с визитами Метрики (70 против 28) читает данные Google: оговорка в части Google
+    codes = [n["code"] for n in rows["notes_google"].body["notes"]]
+    assert codes == ["anonymized", "pacific", "google_vs_metrika"]
+    assert "google_vs_metrika" not in json.dumps(rows["notes"].body)
+
+
+def test_google_disconnect_erases_google_parts_and_keeps_the_rest(db, both):
+    build(both)
+    build(both, W_1, late=True)
+    before = {n for n in parts_of(db, both)}
+    assert GOOGLE_PARTS <= before
+    assert conns.revoke(db, both, provider=conns.GOOGLE) is True
+    db.commit()
+    for week in (W0, W_1):
+        left = set(parts_of(db, both, week))
+        assert left == before - GOOGLE_PARTS  # части Яндекса и общие остаются, Google стерт со всех недель
+    assert "google_vs_metrika" not in json.dumps([r.body for r in parts_of(db, both).values()])
+    # повторное чтение недели после отключения не возвращает Google, пока клиент не подключил его снова
+    assert wr.week_view(db, both, W0)["parts"].keys() == left
+
+
+def test_support_mode_hides_google_parts_without_numbers(web, db, gw, monkeypatch):
+    admin, petr, client = setup_two(web, gw, monkeypatch)
+    db.add(Site(client_id=client, url="https://site1.example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST))
+    db.commit()
+    seed(db, client, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: SEARCH)
+    connect_google(db, client)
+    google_days(db, client, 10)
+    build(client)
+    own = petr.get("/api/reports/weekly/2026-12-21").json()
+    assert own["parts"]["summary_google"]["body"]["sources"][0]["week"]["values"]["clicks"] == 70
+    assert admin.post("/api/support/start", json=support_go(client), headers=H).status_code == 200
+    seen = admin.get("/api/reports/weekly/2026-12-21")
+    assert seen.status_code == 200
+    parts = seen.json()["parts"]
+    for name in GOOGLE_PARTS:
+        assert parts[name] == {"status": "no_data", "reason": "support_hidden", "body": None}
+    assert "google_search" not in json.dumps(parts["header"]) and parts["summary_yandex"]["body"] is not None
+    assert admin.get("/api/reports/weekly").status_code == 200
+
+
+# ---- API: списки, три состояния, изоляция проектов ---------------------------------------------------------------
+
+def api_client(web, db, **site):
+    sign_in(web)
+    client = web.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=client, url="https://site1.example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST, **site))
+    db.commit()
+    return client
+
+
+def test_api_three_states_filled_new_and_source_failure(web, db):
+    client = api_client(web, db)
+    # новый проект: чисел нет, отчета нет, ждать нечего
+    body = web.get("/api/reports/weekly").json()
+    assert body["weeks"] == [] and body["pending"] is None and body["project_id"] == client
+    assert web.get("/api/reports/weekly/2026-12-21").status_code == 404
+    # заполненный: числа за две недели, отчет собран
+    seed(db, client, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: SEARCH)
+    seed(db, client, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    assert build(client) == "built"
+    listing = web.get("/api/reports/weekly").json()
+    assert [w["week_start"] for w in listing["weeks"]] == ["2026-12-21"] and listing["weeks"][0]["status"] == "ok"
+    detail = web.get("/api/reports/weekly/2026-12-21").json()
+    assert detail["week_start"] == "2026-12-21" and detail["week_end"] == "2026-12-27"
+    assert detail["parts"]["summary_yandex"]["body"]["sources"][0]["week"]["values"]["clicks"] == 70
+    assert detail["signals"]["status"] == "not_available" and detail["project_id"] == client
+    # сбой источника: Яндекс не отвечает, неделя собрана с кодом «источник не собран», числа не потеряны
+    assert sh.record_error(db, client, "search", HOST, "yandex_unavailable")
+    assert build(client, W_1, late=True) == "built"
+    failed = web.get("/api/reports/weekly/2026-12-14").json()
+    assert failed["parts"]["header"]["body"]["code"] == 1 and failed["late"] is True
+    assert failed["parts"]["summary_yandex"]["body"]["sources"][0]["status"] == "ok"  # прежние числа не потеряны
+    by_week = {w["week_start"]: w for w in web.get("/api/reports/weekly").json()["weeks"]}
+    assert by_week["2026-12-14"]["code"] == 1 and by_week["2026-12-14"]["late"] is True
+    assert by_week["2026-12-21"]["code"] != 1  # собранная до сбоя неделя не меняется
+
+
+def test_api_validates_week_and_limit_and_requires_login(web, db):
+    api_client(web, db)
+    assert web.get("/api/reports/weekly/2026-12-22").status_code == 422  # не понедельник
+    assert web.get("/api/reports/weekly/not-a-date").status_code == 422
+    assert web.get("/api/reports/weekly?limit=0").status_code == 422
+    assert web.get("/api/reports/weekly?limit=61").status_code == 422
+    assert web.get("/api/reports/weekly/2026-12-21").status_code == 404
+    anon = TestClient(app, follow_redirects=False)
+    assert anon.get("/api/reports/weekly").status_code == 401
+    assert anon.get("/api/reports/weekly/2026-12-21").status_code == 401
+
+
+def test_api_other_project_is_not_readable(web, db, gw):
+    mine = api_client(web, db)
+    seed(db, mine, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: SEARCH)
+    seed(db, mine, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    build(mine)
+    gw.info = y.YandexUser("5005", "olga", "Ольга")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other, "code-9")
+    assert other.get("/api/reports/weekly").json()["weeks"] == []
+    assert other.get("/api/reports/weekly/2026-12-21").status_code == 404
+    assert len(web.get("/api/reports/weekly").json()["weeks"]) == 1
+
+
+# ---- части: источники визитов, индексация, статьи, нейросети, справочник ---------------------------------------------
+
+def test_goals_without_chosen_leads_is_a_whole_week(db, full):
+    build(full)
+    goals_src = source_of(parts_of(db, full), "summary_yandex", "goals")
+    assert goals_src["status"] == "ok" and goals_src["reason"] is None and goals_src["leads"] == "not_chosen"
+    assert goals_src["changes"]["leads"]["reason"] == "leads_not_chosen"
+    assert goals_src["week"]["values"]["visits"] == 350
+
+
+def test_traffic_part_sums_groups_and_percent_needs_base(db, full):
+    put_traffic(db, full, date(2026, 12, 14), date(2026, 12, 20), {"search_yandex": 2, "direct": 1})
+    put_traffic(db, full, date(2026, 12, 21), date(2026, 12, 27), {"search_yandex": 6, "direct": 1})
+    build(full)
+    body = parts_of(db, full)["traffic"].body
+    line = next(i for i in body["lines"] if i["key"] == "search_yandex")
+    assert line["visits"] == 42 and line["previous"]["visits"] == 14
+    assert line["change"]["visits"]["pct"] is None and line["change"]["visits"]["reason"] == "small_base"  # было 14 < 20
+    total = body["total"]
+    assert total["visits"] == 49 and total["previous"]["visits"] == 21 and total["change"]["visits"]["pct"] == 133.3
+    assert body["leads"] == "not_chosen" and parts_of(db, full)["traffic"].status == "ok"
+
+
+def test_traffic_part_is_no_data_when_a_day_is_missing(db, full):
+    put_traffic(db, full, date(2026, 12, 21), date(2026, 12, 27))
+    db.execute(text("DELETE FROM site_traffic_day WHERE day = '2026-12-24'"))
+    db.commit()
+    build(full)
+    row = parts_of(db, full)["traffic"]
+    assert row.status == "no_data" and row.body["reason"] == "incomplete_week" and row.body["lines"] == []
+
+
+def test_traffic_leading_zeros_before_first_visit_are_not_a_comparison(db, full):
+    put_traffic(db, full, date(2026, 12, 14), date(2026, 12, 20), {"search_yandex": 0, "direct": 0}, total=0)
+    put_traffic(db, full, date(2026, 12, 21), date(2026, 12, 27), {"search_yandex": 5, "direct": 5})
+    build(full)
+    body = parts_of(db, full)["traffic"].body
+    assert body["previous_reason"] == "before_first_visit"
+    assert all(i["change"] is None for i in body["lines"])
+
+
+def test_ai_part_has_three_layers_and_no_panel_means_no_data(db, full):
+    put_traffic(db, full, date(2026, 12, 21), date(2026, 12, 27))
+    build(full)
+    row = parts_of(db, full)["ai"]
+    body = row.body
+    assert body["citation"] == {"status": "no_data", "reason": "no_panel", "runs": []}
+    assert body["robots"]["reason"] == "no_blog" and body["notes"] == ["robots_not_citation"]
+    assert body["humans"]["status"] == "ok"
+    assert row.status == "partial"
+
+
+def test_indexing_sums_from_a_fresh_point_and_cohorts_are_as_of_build_date(db, full):
+    sub = HOST.lower()
+    for day, shown in ((date(2026, 12, 26), 7), (date(2026, 12, 19), 5), (date(2026, 12, 20) - timedelta(days=9), 1)):
+        db.add(SiteMetricHistory(client_id=full, source="indexing", subject=sub, day=day, grain="snapshot",
+                                 origin="observed", fetched_at=NOW,
+                                 data={"articles_published": shown, "articles_in_search": shown - 1,
+                                       "articles_not_in_search_14d": 0, "pages_in_search": 100}))
+    db.commit()
+    for slug, day in (("a", date(2026, 12, 29)), ("b", date(2026, 12, 20)), ("c", date(2026, 12, 1)),
+                      ("d", date(2026, 11, 1))):
+        add_published(db, full, slug, day)
+    build(full)
+    body = parts_of(db, full)["indexing"].body
+    assert body["point"]["day"] == "2026-12-26" and body["point"]["values"]["articles_published"] == 7
+    assert body["previous_point"]["day"] == "2026-12-19"
+    assert body["cohorts_as_of"] == "2026-12-30"
+    assert {k: v["published"] for k, v in body["cohorts"].items()} == {"0-6": 1, "7-13": 1, "14-27": 0, "28+": 2,
+                                                                         "unknown": 0}
+    assert body["cohorts"]["0-6"]["no_state"] == 1 and body["cohorts"]["0-6"]["share_in_search"] is None
+
+
+def test_indexing_point_older_than_three_days_before_sunday_is_not_used(db, full):
+    db.add(SiteMetricHistory(client_id=full, source="indexing", subject=HOST.lower(), day=date(2026, 12, 20),
+                             grain="snapshot", origin="observed", fetched_at=NOW,
+                             data={"articles_published": 3, "articles_in_search": 3,
+                                   "articles_not_in_search_14d": 0, "pages_in_search": 9}))
+    db.commit()
+    build(full)
+    row = parts_of(db, full)["indexing"]
+    assert row.status == "no_data" and row.body["point"] == {"day": None, "values": None}
+
+
+def add_published(db, cid, slug, day, withdrawn=False):
+    from test_article_results import published
+
+    return published(db, cid, slug, day, withdrawn=withdrawn)
+
+
+def test_articles_part_counts_week_total_and_skips_withdrawn(db, full):
+    add_published(db, full, "w1", date(2026, 12, 22))
+    add_published(db, full, "w2", date(2026, 12, 27))
+    add_published(db, full, "old", date(2026, 12, 1))
+    add_published(db, full, "gone", date(2026, 12, 23), withdrawn=True)
+    build(full)
+    body = parts_of(db, full)["articles"].body
+    assert (body["published_week"], body["published_total"]) == (2, 3)
+    assert body["contribution"] == {"status": "no_data", "reason": "weekly_contribution_not_available"}
+    assert body["yandex"]["reason"] == "monitoring_not_enabled" and body["package"] is None
+
+
+def test_updates_directory_events_overlap_week_and_respect_publication(tmp_path):
+    base = tmp_path / "records" / "yandex"
+    base.mkdir(parents=True)
+
+    def rec(name, **kw):
+        data = {"id": name, "platform": "yandex", "title": "Событие " + name, "event_date": "2026-12-22",
+                "editorial_status": "published", "published_at": "2026-12-24", "importance": "minor",
+                "status": "completed"} | kw
+        (base / (name + ".json")).write_text(json.dumps(data), encoding="utf-8")
+
+    rec("inside")
+    rec("major", importance="major", event_date="2026-12-27")
+    rec("long", event_date="2026-12-10", end_date="2026-12-22")
+    rec("before", event_date="2026-12-10")
+    rec("draft", editorial_status="draft")
+    rec("future", published_at="2026-12-31")
+    (base / "broken.json").write_text("{", encoding="utf-8")
+    got = search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY, tmp_path / "records")
+    assert [e["id"] for e in got] == ["major", "long", "inside"]
+    assert got[0]["link"] == "/obnovleniya/yandex/#major"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY, empty) == []
+
+
+def test_updates_directory_reads_the_repository_source_and_deploy_packs_it():
+    assert search_updates.available() is True
+    assert isinstance(search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY), list)
+    deploy = (pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy.yml").read_text("utf-8")
+    assert "content/echo-ai/updates/records" in deploy and "assets/updates_records" in deploy
+
+
+def test_notes_part_reports_directory_unavailable_not_empty_week(db, full, monkeypatch):
+    monkeypatch.setattr(search_updates, "root", lambda: None)
+    build(full)
+    assert parts_of(db, full)["notes"].body["updates"] == {"status": "no_data", "reason": "directory_unavailable",
+                                                          "events": []}
+
+
+# ---- сбои сборки, рассылка, бот, команды ---------------------------------------------------------------------------
+
+def test_one_failing_part_does_not_cancel_the_report(db, full, monkeypatch):
+    def boom(ctx):
+        raise RuntimeError("секретное значение 12345")
+
+    monkeypatch.setattr(wr, "part_ai", boom)
+    assert build(full) == "built"
+    rows = parts_of(db, full)
+    assert rows["ai"].status == "no_data" and rows["ai"].body == {"reason": "internal"}
+    assert rows["header"].body["failed_parts"] == ["ai"] and rows["header"].body["code"] == 1
+    assert "12345" not in json.dumps([r.body for r in rows.values()])
+    assert rows["summary_yandex"].status == "ok"
+
+
+def test_build_failure_does_not_stop_telegram_digest(db, full, monkeypatch, capsys):
+    """Сбой сборки отчета: сводки уходят, в журнале код сбоя без значений (report_error=1)."""
+    def boom(*a, **k):
+        raise RuntimeError("password=hunter2")
+
+    monkeypatch.setattr(wr, "run", boom)
+    calls = []
+
+    class FakeRunner:
+        def __init__(self, factory):
+            pass
+
+        def run_once(self):
+            calls.append(1)
+            return Counter({"daily1": 1})
+
+    monkeypatch.setattr(sender, "Runner", FakeRunner)
+    assert sender.main() == 0
+    out = capsys.readouterr().out
+    assert calls == [1] and "report_error=1" in out and "daily1=1" in out and "hunter2" not in out
+    # даже если упал сам вызов (база недоступна при открытии), сводки идут
+    monkeypatch.setattr(wr, "safe_run", boom)
+    assert sender.main() == 0 and calls == [1, 1]
+
+
+def test_bot_not_configured_report_is_built_and_numbers_tell_build_from_sending(db, full, capsys):
+    assert sender.main() == 0
+    out = capsys.readouterr().out
+    assert "no_bot=1" in out and "report_built=2" in out  # сводки стоят, отчеты собраны (две полные недели)
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart).where(WeeklyReportPart.part == "header")) == 2
+    from echo_api import numbers_summary as ns
+
+    db.expire_all()
+    lines = ns.render(ns.collect(db), NOW)
+    line = next(line for line in lines if line.strip().startswith("report:"))
+    assert "week=2026-12-21" in line and "status=" in line and "built=2026-12-30" in line and "sent=-" in line
+    assert all(ord(ch) < 128 for ch in line)  # только коды, без названий и значений
+    assert wr.safe_run(session_factory())["built"] == 0  # повторный запуск ничего не собирает
+
+
+def test_rebuild_replaces_parts_keeps_late_and_writes_audit(db, full):
+    build(full, W_1, late=True)
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    db.execute(text("UPDATE site_metric_history SET data = jsonb_set(data, '{clicks}', '20') "
+                    "WHERE source = 'search' AND day BETWEEN '2026-12-14' AND '2026-12-20'"))
+    db.commit()
+    assert wr.rebuild(session_factory(), slug, W_1, "Яндекс уточнил числа", TODAY) == "built"
+    rows = parts_of(db, full, W_1)
+    assert source_of(rows, "summary_yandex", "search")["week"]["values"]["clicks"] == 140
+    assert all(r.late for r in rows.values())
+    audit = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "weekly_report.rebuild")).all()
+    assert len(audit) == 1 and audit[0].object_id == slug and audit[0].detail["reason"] == "Яндекс уточнил числа"
+    for bad, kw in (("bad_reason", dict(week=W_1, reason="  ")), ("bad_week", dict(week=date(2026, 12, 15), reason="x")),
+                    ("week_not_complete", dict(week=date(2026, 12, 28), reason="x")),
+                    ("client_not_found", dict(week=W_1, reason="x", slug="nope"))):
+        with pytest.raises(wr.ReportError, match=bad):
+            wr.rebuild(session_factory(), kw.get("slug", slug), kw["week"], kw["reason"], TODAY)
+
+
+def test_busy_client_is_skipped_and_released_afterwards(db, full):
+    other = session_factory()()  # соседний запуск держит блокировку клиента (блокировки обоих видов общие)
+    try:
+        other.execute(text("SELECT pg_advisory_lock(:ns, :k)"), {"ns": wr.LOCK_NS, "k": wr._lock_key(full)})
+        assert build(full) == "busy"
+        assert wr.run(session_factory(), today=TODAY)["busy"] >= 1
+        assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0
+    finally:
+        other.execute(text("SELECT pg_advisory_unlock_all()"))
+        other.close()
+    assert build(full) == "built"
+
+
+def test_held_client_is_not_built(db, full):
+    db.execute(text("UPDATE client SET status = 'closed' WHERE id = :c"), {"c": full})
+    db.commit()
+    assert build(full) == "held"
+    counts = wr.run(session_factory(), today=TODAY)
+    assert counts["built"] == 0 and db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0
+
+
+# ---- самопроверка границ: время, нули, команда, запасная точка -----------------------------------------------------
+
+def test_week_boundary_follows_moscow_time_not_utc(monkeypatch):
+    # вторник 21:30 UTC уже среда 00:30 по Москве: последняя полная неделя заканчивается 27 декабря, дни считаются от среды
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2026, 12, 29, 21, 30, tzinfo=UTC))
+    assert wr._today() == date(2026, 12, 30) and wr.last_complete_week(wr._today()) == W0
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2026, 12, 29, 20, 30, tzinfo=UTC))  # еще вторник по Москве
+    assert wr._today() == date(2026, 12, 29)
+    # воскресенье 23:30 UTC уже понедельник по Москве; полная неделя та же, новая еще не закончилась
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2026, 12, 27, 21, 30, tzinfo=UTC))
+    assert wr._today() == date(2026, 12, 28) and wr.last_complete_week(wr._today()) == W0
+
+
+def test_zero_week_is_a_number_not_a_missing_one(db, cid):
+    seed(db, cid, "search", date(2026, 12, 14), date(2026, 12, 27),
+         lambda i: {"impressions": 0, "clicks": 0, "avg_position": None})
+    seed(db, cid, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(0))
+    build(cid)
+    rows = parts_of(db, cid)
+    search = source_of(rows, "summary_yandex", "search")
+    assert search["week"]["values"]["clicks"] == 0 and search["week"]["values"]["impressions"] == 0
+    assert search["changes"]["clicks"]["now"] == 0 and search["changes"]["clicks"]["reason"] == "small_base"
+    assert search["changes"]["clicks"]["pct"] is None and search["changes"]["avg_position"]["now"] is None
+    assert rows["header"].body["failed_parts"] == []
+
+
+def test_token_health_runs_the_report_first_and_survives_its_failure(db, full, monkeypatch, capsys):
+    from echo_api import token_health as th
+
+    th._weekly_report(session_factory)
+    assert "итог недельного отчета" in capsys.readouterr().out
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart).where(WeeklyReportPart.part == "header")) == 2
+
+    def boom(*a, **k):
+        raise RuntimeError("password=hunter2")
+
+    monkeypatch.setattr(wr, "safe_run", boom)
+    th._weekly_report(session_factory)  # не падает
+    assert "hunter2" not in capsys.readouterr().out
+
+
+def test_command_run_and_rebuild_return_codes(db, full, capsys, monkeypatch):
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    assert wr.main(["run"]) == 0 and "built=2" in capsys.readouterr().out
+    assert wr.main(["rebuild", "--client", slug, "--week", "2026-12-21", "--reason", "проверка"]) == 0
+    assert wr.main(["rebuild", "--client", slug, "--week", "2026-12-22", "--reason", "проверка"]) == 2
+    assert wr.main(["rebuild", "--client", slug, "--week", "2026-12-21", "--reason", " "]) == 2
+    assert wr.main(["rebuild", "--client", "nope", "--week", "2026-12-21", "--reason", "x"]) == 2
+    assert wr.main(["rebuild", "--client", slug, "--week", "2026-12-28", "--reason", "x"]) == 2  # неделя не закончилась
+    capsys.readouterr()
+
+
+def test_erase_client_data_removes_report_parts(db, full):
+    build(full)
+    from echo_api import deletion_rules
+
+    assert deletion_rules.DELETION_RULES["weekly_report_part"].action == deletion_rules.DELETE
+    db.execute(text("DELETE FROM client WHERE id = :c"), {"c": full})
+    db.commit()
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0  # ON DELETE CASCADE

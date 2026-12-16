@@ -1910,6 +1910,10 @@ export interface Api {
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
   /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
   exportClientGenerationInput(clientId: string, ymyl: Record<string, string>, planSha: string): Promise<Blob>;
+  /** GET /api/admin/clients/{id}/topics-input (раздел «Клиенты»): вход треда набора тем (Issue #516), до плана; журнал не пишется. */
+  getClientTopicsInput(clientId: string): Promise<TopicsInputPreview>;
+  /** POST .../topics-input (только super_admin со свежим входом): архив content/<slug>/ (brief-public.md, site-pages.tsv); brief_sha просмотра; выгрузка брифа пишется в журнал. 409 с кодом и причиной. */
+  exportClientTopicsInput(clientId: string, briefSha: string): Promise<Blob>;
   /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
   getClientBriefExports(clientId: string): Promise<BriefExports>;
   /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
@@ -2126,6 +2130,17 @@ export interface GenerationInputPreview {
   plan_sha: string;
   ymyl_values: string[];
   brief: { ready: boolean; approved: boolean };
+  /** Страниц сайта в site-pages.tsv. */
+  pages: number;
+}
+
+/** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
+export interface TopicsInputPreview {
+  slug: string;
+  /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
+  blocked: { code: string; message: string } | null;
+  /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */
+  brief: { ready: boolean; approved: boolean; full_sha: string; deletion_pending: boolean };
   /** Страниц сайта в site-pages.tsv. */
   pages: number;
 }

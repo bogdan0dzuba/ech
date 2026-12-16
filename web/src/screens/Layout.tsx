@@ -99,15 +99,17 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
       {CLIENT_NAV.map((it) => {
         // Пункт подсвечен и на адресах своих вкладок (also), например «Уведомления» у «Настроек».
         const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+        // NavLink сам ставит aria-current только на своем адресе, поэтому на чужой вкладке пункт рисуем обычной ссылкой
+        if (onTab) {
+          return (
+            <Link key={it.to} to={it.to} onClick={onNavigate} aria-current="page" className="active">
+              {it.icon}
+              {it.label}
+            </Link>
+          );
+        }
         return (
-          <NavLink
-            key={it.to}
-            to={it.to}
-            end={it.end}
-            onClick={onNavigate}
-            aria-current={onTab ? "page" : undefined}
-            className={({ isActive }) => (isActive || onTab ? "active" : "")}
-          >
+          <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
             {it.icon}
             {it.label}
           </NavLink>

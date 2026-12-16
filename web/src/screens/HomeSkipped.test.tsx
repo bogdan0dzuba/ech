@@ -19,9 +19,9 @@ function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <Home /> : null;
 }
-async function show() {
+async function show(meOver: Me = me) {
   const api = {
-    me: vi.fn().mockResolvedValue(me),
+    me: vi.fn().mockResolvedValue(meOver),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
@@ -52,5 +52,11 @@ describe("обзор и пропущенные подключения (Issue #43
   it("без пометок про пропуск ничего не сказано", async () => {
     await show();
     expect(screen.queryByText(/Пропущено: /)).toBeNull();
+  });
+
+  it("права на сайт Вебмастера не подтверждены: «Обзор» не называет Вебмастер подключенным (Issue #454)", async () => {
+    await show({ ...me, site: { ...me.site!, engine: "wordpress", metrika_counter_id: "1", webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" } });
+    expect(screen.getAllByText(/Нужно подтвердить права на сайт в Вебмастере/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/ventprom\.example:443/)).toBeNull();
   });
 });

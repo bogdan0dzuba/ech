@@ -498,7 +498,8 @@ def test_site_other_validation_and_update(web, db, gw, api):
     web.put("/api/site", json={"url": "a.ru"}, headers=H)
     full = {"engine": "tilda", "metrika_counter_id": "11", "webmaster_host_id": "https:b.ru:443"}
     r = web.put("/api/site", json={"url": "b.ru", **full}, headers=H)
-    assert r.json() == {"url": "https://b.ru", **full, "gsc_site_url": None, "ga4_property_id": None}
+    assert r.json() == {"url": "https://b.ru", **full, "gsc_site_url": None, "ga4_property_id": None,
+                           "webmaster_rights": None}
     assert count(db, Site) == 1
 
 

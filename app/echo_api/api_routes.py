@@ -21,6 +21,7 @@ from echo_api import (
     resource_match,
     site_check,
     site_edit,
+    site_health,
     site_plan_service,
     wp_credentials,
 )
@@ -135,7 +136,7 @@ def owner(cur: Current = Depends(current)) -> Current:
     return cur
 
 
-def _site_view(site):
+def _site_view(site, db=None):
     if site is None:
         return None
     return {
@@ -145,6 +146,9 @@ def _site_view(site):
         "webmaster_host_id": site.webmaster_host_id,
         "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
         "ga4_property_id": site.ga4_property_id,
+        # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
+        # unavailable; null = нет данных (Issue #454). Без db поле не передается.
+        **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
     }
 
 
@@ -183,7 +187,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "google_capabilities": google_oauth.capabilities(
             google.scopes if google is not None and google.status != "revoked" else None
         ),
-        "site": _site_view(_site(db, cur.client.id)),
+        "site": _site_view(_site(db, cur.client.id), db),
     }
 
 
@@ -444,7 +448,7 @@ def put_site(
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
     db.commit()
-    view = _site_view(site)
+    view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
     return view
 

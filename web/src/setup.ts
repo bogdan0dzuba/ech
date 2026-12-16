@@ -1,4 +1,4 @@
-import type { BlogView, Connection, Me } from "./api/types";
+import type { BlogView, Connection, Me, WebmasterRights } from "./api/types";
 import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 
@@ -12,6 +12,39 @@ export interface SetupStep {
   optional?: boolean;
   /** Что видит клиент под названием шага. */
   note: string;
+}
+
+/**
+ * Что клиенту сказать о правах на сайт Вебмастера, если последняя проверка или сбор их не подтвердили (Issue #454).
+ * what: суть, ее же показывает шаг мастера; note: то же с действием для строки в «Подключениях» и «Обзоре».
+ */
+export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: string; note: string }> = {
+  needs_confirm: {
+    what: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта",
+    note: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта. Откройте шаг «Вебмастер» и нажмите «Проверить права»",
+  },
+  host_missing: {
+    what: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права",
+    note: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права. Откройте шаг «Вебмастер»",
+  },
+  checking: {
+    what: "Яндекс проверяет права на сайт, это обычно недолго",
+    note: "Яндекс проверяет права на сайт, это обычно недолго. Потом нажмите «Проверить права»",
+  },
+  unavailable: {
+    what: "Яндекс не ответил при проверке прав на сайт, мы проверим еще раз сами",
+    note: "Яндекс не ответил при проверке прав на сайт, мы проверим еще раз сами. Можно и нажать «Проверить права» на шаге",
+  },
+};
+
+/** Шаг «Вебмастер» в «Обзоре»: сделан, только если права на сайт не опровергнуты. Нет данных о правах ничего не меняет. */
+function webmasterStep(me: Me, base: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> {
+  const rights = me.site?.webmaster_rights;
+  if (base.state !== "done" || !rights || rights === "ok") return base;
+  const note = WEBMASTER_RIGHTS[rights].note;
+  if (rights === "checking") return { state: "todo", note };
+  if (rights === "unavailable") return { state: "unknown", note };
+  return { state: "attention", note };
 }
 
 /** Как назвать вошедшего: логин Яндекса, иначе почта, иначе имя. */
@@ -104,7 +137,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     { id: "login", title: me.user.yandex_login ? "Вход через Яндекс ID" : me.user.email ? "Вход по почте" : "Вход", state: "done", note: `Вы вошли как ${loginName(me)}` },
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
     { id: "metrika", title: "Яндекс Метрика", optional: true, ...skipIfTodo("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`)) },
-    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран")) },
+    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && site.engine !== "wordpress"

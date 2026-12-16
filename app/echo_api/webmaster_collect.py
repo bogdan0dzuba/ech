@@ -60,6 +60,9 @@ PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права н�
 SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "POSSIBLE_PROBLEM": "problems_possible",
                  "RECOMMENDATION": "problems_recommendation"}
 # код ApiError -> код сбоя сбора из site_health.ERROR_CODES (иное это error)
+# отказ чтения права на сайт (ApiError.code) -> код сбоя сбора; остальное просто «error»
+RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unavailable": "yandex_unavailable",
+                  "bad_response": "bad_response"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
 
@@ -421,6 +424,7 @@ class ClientRun:
                 return True
         self.budget.check()
         token = self.token()
+        started = self.clock()
         try:
             verified = self.api.webmaster_host_verified(token, self.host_id)
         except ApiError as e:
@@ -432,12 +436,14 @@ class ClientRun:
             if e.code == "token_rejected":  # статус подключения решает ежедневная проверка (token_health)
                 self._stop = "token_rejected"
                 raise Stop(self._stop) from None
+            self._rights_refused(RIGHTS_REFUSAL.get(e.code, "error"), started)
             return False
         if verified is None:
             self.counts["rights_unknown"] += 1
             return False
         if not verified:
             self.counts["rights_not_verified"] += 1
+            self._rights_refused("forbidden", started)
             return False
         with self.factory() as db:
             site = db.scalar(select(Site).where(Site.client_id == self.client_id,
@@ -449,6 +455,14 @@ class ClientRun:
                 return False
         self.counts["rights_verified"] += 1
         return True
+
+    def _rights_refused(self, code: str, started: datetime) -> None:
+        """Прав на сайт нет или Яндекс не дал их проверить: числа не собираем, а отказ запоминаем кодом сбоя в строках
+        трех источников (прежние числа и их дата остаются). Кабинет по этим строкам показывает «нужно подтвердить права»
+        вместо «подключено» (site_health.webmaster_rights); новая проверка в кабинете или удачный сбор это снимают.
+        Заодно клиент уходит в конец очереди (отбор идет по давности попытки)."""
+        for source in ("indexing", "search", "diagnostics"):
+            self._error(source, code, started)
 
     def run(self) -> None:
         if self.waiting():

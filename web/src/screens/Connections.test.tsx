@@ -171,6 +171,25 @@ describe("экран «Подключения»", () => {
     expect([...document.querySelector(".progress")!.children].map((c) => c.className).slice(0, 4)).toEqual(["ok", "warn", "warn", "warn"]);
   });
 
+  it("права на сайт не подтверждены последним сбором: Вебмастер «Нужно действие» с понятным шагом, не «Подключено» (Issue #454)", async () => {
+    const wmSite = { ...site, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
+    await show({ ...baseMe, site: { ...wmSite, webmaster_rights: "needs_confirm" } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(card("webmaster").getAttribute("data-state")).toBe("action_required");
+    expect(within(card("webmaster")).queryByText("Подключено")).toBeNull();
+    expect(within(card("webmaster")).getByText(/Нужно подтвердить права на сайт в Вебмастере/)).toBeTruthy();
+    expect(within(card("webmaster")).getByRole("link", { name: "Исправить" }).getAttribute("href")).toBe("/connect?step=webmaster&guided=1");
+    expect(screen.getByText("Нужно действие: 1")).toBeTruthy();
+    expect(card("webmaster").classList.contains("is-open")).toBe(true); // первый с проблемой
+    expect(document.body.textContent).not.toMatch(/403|rights_|forbidden|ventprom\.example:443/);
+  });
+
+  it("права подтверждены или о них нет данных: Вебмастер «Подключено» как раньше", async () => {
+    await show({ ...baseMe, site: { ...site, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "ok" } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(card("webmaster").getAttribute("data-state")).toBe("connected");
+  });
+
   it("пропуск через «⋯»: строка «Пропущено», это не ошибка, остальные не блокируются, пометка переживает перезагрузку", async () => {
     await show({ ...baseMe, site });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
@@ -435,5 +454,26 @@ describe("экран «Подключения»", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement?.getAttribute("role")).not.toBe("menuitem");
+  });
+});
+
+describe("шаг «Вебмастер» при неподтвержденных правах (Issue #454)", () => {
+  beforeEach(() => window.localStorage.clear());
+  const wm = { ...site, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
+
+  it("плашка и кнопка «Проверить права» есть, даже если в списке Яндекса сайт отмечен подтвержденным", async () => {
+    const status = { site: "https://ventprom.example", host_id: "https:ventprom.example:443", host_url: "https://ventprom.example", host_mismatch: false, state: "failed", method: null, fail_reason: null, fail_text: null, checked_at: null, instructions: null };
+    const check = vi.fn().mockResolvedValue({ ...status, state: "verified" });
+    await show({ ...baseMe, site: { ...wm, webmaster_rights: "needs_confirm" } }, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    expect(await screen.findByText(/Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта\. Проверить права можно кнопкой ниже/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    expect(check).toHaveBeenCalledOnce();
+  });
+
+  it("права в порядке: лишней плашки и кнопки нет", async () => {
+    await show({ ...baseMe, site: { ...wm, webmaster_rights: "ok" } }, "/connect?step=webmaster");
+    await screen.findByText("Сайты в Вебмастере");
+    expect(screen.queryByText(/Проверить права можно кнопкой ниже/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Проверить права" })).toBeNull();
   });
 });

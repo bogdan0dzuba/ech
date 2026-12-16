@@ -37,7 +37,15 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /**
+   * Права на выбранный сайт Вебмастера по последней проверке и последнему сбору чисел (Issue #454).
+   * ok: подтверждены. needs_confirm: не подтверждены или Яндекс не дал читать сайт. host_missing: сайта нет в Вебмастере.
+   * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
+   */
+  webmaster_rights?: WebmasterRights | null;
 }
+
+export type WebmasterRights = "ok" | "needs_confirm" | "host_missing" | "checking" | "unavailable";
 
 /**
  * GET /api/me. Форма как в серверном PR 82 (app/echo_api/api_routes.py): роли на верхнем уровне, сайт отдельным полем.

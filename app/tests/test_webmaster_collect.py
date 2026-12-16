@@ -556,6 +556,18 @@ def test_site_changed_during_rights_read_is_not_written(web, db, gw):
     assert row.wm_state is None and row.webmaster_host_id == "https:www.example.ru:443"
 
 
+def test_site_url_changed_between_selection_and_rights_read_is_not_collected(web, db, gw, monkeypatch):
+    """Клиентов отобрали по прежнему адресу, потом адрес сменили: у нового адреса состояние не читаем и не пишем."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    real = wc.eligible
+    monkeypatch.setattr(wc, "eligible", lambda db_, slug=None: [(c, h, "https://old.example.ru")
+                                                                for c, h, _u in real(db_, slug)])
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert counts["rights_site_changed"] == 1 and api.calls == []
+    assert site_row(db, cid).wm_state is None
+
+
 def test_rights_are_read_only_for_own_client_with_own_token(web, db, gw):
     cid_a, token_a = setup_client(web, db, gw, wm_state=None, token="TOKEN-AAAA")
     gw.info = y.YandexUser("2002", "petr", "Петр")

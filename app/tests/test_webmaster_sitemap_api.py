@@ -134,7 +134,9 @@ def test_user_id_is_asked_once_and_errors_are_mapped():
 
 @pytest.mark.parametrize("reply, want", [({"verified": True}, True), ({"verified": False}, False),
                                          ({}, None), ({"verified": "true"}, None), ({"verified": 1}, None),
-                                         ({"verified": None}, None)])
+                                         ({"verified": None}, None), ([{"verified": True}], None), (None, None),
+                                         ({"host_id": HOST, "verified": True}, True),
+                                         ({"host_id": "https:evil.ru:443", "verified": True}, None)])
 def test_host_verified_reads_the_flag_with_get_only(reply, want):
     api, rec = api_with((200, reply))
     assert api.webmaster_host_verified("T", HOST) is want

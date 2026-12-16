@@ -518,7 +518,9 @@ class YandexApi:
         None, если поля нет или оно не логическое («нет данных»). Формат по справочнику Яндекса, живьем не проверен.
         Ничего не создает в аккаунте клиента (в отличие от GET .../verification, который выдает код)."""
         data = self._wm_get(token, host_id, "")
-        flag = data.get("verified") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("host_id", host_id) != host_id:
+            return None  # ответ не словарь или про другой сайт: за сайт клиента не принимаем
+        flag = data.get("verified")
         return flag if isinstance(flag, bool) else None
 
     def webmaster_summary(self, token, host_id):

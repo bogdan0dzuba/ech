@@ -43,8 +43,8 @@ class World:
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
         table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: как у Метрики без
-        параметра include_undefined=true строки с неопределенной группировкой в ответ не попадают, а итог их
-        содержит."""
+        параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
+        их содержит."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
@@ -98,7 +98,7 @@ class World:
     def table(self, c, params):
         """Ответ отчета с группировками по строкам table: только дни периода, без роботов (фильтр обязателен)."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
-        assert params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource,ym:s:referer"
+        assert params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         rows = []
@@ -107,12 +107,12 @@ class World:
                 continue
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
-            rows.append({"dimensions": [{"name": day.isoformat()}, {"id": source, "name": "Источник %s" % source},
-                                        {"name": referer, "id": None}], "metrics": values})
+            rows.append({"dimensions": [{"name": referer, "id": None}, {"name": day.isoformat()},
+                                        {"id": source, "name": "Источник %s" % source}], "metrics": values})
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
         if c["drop_undefined"] and params.get("include_undefined") != "true":
-            rows = [r for r in rows if all(d.get("name") is not None or d.get("id") is not None
-                                           for d in r["dimensions"])]
+            first = lambda r: r["dimensions"][0]  # noqa: E731 - include_undefined действует только на первую группировку
+            rows = [r for r in rows if first(r).get("name") is not None or first(r).get("id") is not None]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["table_page"] or limit
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),

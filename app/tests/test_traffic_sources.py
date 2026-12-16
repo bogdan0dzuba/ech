@@ -124,16 +124,16 @@ def api_with(answer):
 
 
 def test_table_url_and_parsing():
-    body = {"data": [{"dimensions": [{"name": "2026-12-01"}, {"id": "organic", "name": "Поиск"}, {"name": None}],
+    body = {"data": [{"dimensions": [{"name": None}, {"name": "2026-12-01"}, {"id": "organic", "name": "Поиск"}],
                       "metrics": [3.0, 1.0]}], "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
     api, seen = api_with((200, body))
     got = api.metrika_table("T", 7, ts.DIMENSIONS, ["ym:s:visits", "ym:s:goal5reaches"], date(2026, 12, 1),
                             date(2026, 12, 2), filters="ym:s:isRobot=='No'", offset=1, limit=10)
-    assert got == {"rows": [{"dims": [{"id": None, "name": "2026-12-01"}, {"id": "organic", "name": "Поиск"},
-                                      {"id": None, "name": None}], "values": [3.0, 1.0]}],
+    assert got == {"rows": [{"dims": [{"id": None, "name": None}, {"id": None, "name": "2026-12-01"},
+                                      {"id": "organic", "name": "Поиск"}], "values": [3.0, 1.0]}],
                    "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
     q = parse_qs(urlsplit(seen[0][1]).query)
-    assert q == {"ids": ["7"], "dimensions": ["ym:s:date,ym:s:lastTrafficSource,ym:s:referer"],
+    assert q == {"ids": ["7"], "dimensions": ["ym:s:referer,ym:s:date,ym:s:lastTrafficSource"],
                  "metrics": ["ym:s:visits,ym:s:goal5reaches"], "date1": ["2026-12-01"], "date2": ["2026-12-02"],
                  "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "include_undefined": ["true"],
                  "filters": ["ym:s:isRobot=='No'"]}
@@ -285,24 +285,26 @@ def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, 
     elif change == "bad_day":
         c["table"] = [(d, s, r, v, g) for d, s, r, v, g in rows]
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "вчера"}, {"id": "direct"},
-                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "вчера"},
+                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
     elif change == "out_of_range":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "2001-01-01"}, {"id": "direct"},
-                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "2001-01-01"},
+                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
     elif change == "fraction":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
-                                                                            {"id": "direct"}, {"name": None}],
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
+                                                                            {"name": last_day().isoformat()},
+                                                                            {"id": "direct"}],
                                                              "metrics": [1.5, 0.0]}])
     elif change == "no_totals":
         real = world.table
         world.table = lambda c_, p: {k: v for k, v in real(c_, p).items() if k != "totals"}
     elif change == "no_visits":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
-                                                                            {"id": "direct"}, {"name": None}],
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
+                                                                            {"name": last_day().isoformat()},
+                                                                            {"id": "direct"}],
                                                              "metrics": [None, 0.0]}])
     else:
         monkeypatch.setattr(ts, "MAX_PAGES", 2)
@@ -324,8 +326,10 @@ def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, 
 
 
 def test_rows_without_referer_need_include_undefined(db, gw, world):
-    """Метрика без include_undefined не присылает строки с неопределенной группировкой (прямые заходы без ссылающейся
-    страницы), а итог отчета их содержит: сумма строк не сходится (Issue #759). Запрос просит такие строки."""
+    """По справочнику Метрики include_undefined включает строки с неопределенной ПЕРВОЙ группировкой, без него их в
+    ответе нет, а итог отчета их содержит: сумма строк не сходится (Issue #759). Ссылающаяся страница стоит первой
+    группировкой, запрос просит такие строки."""
+    assert ts.DIMENSIONS[0] == "ym:s:referer"  # пустой бывает только она, параметр действует только на первую
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS), drop_undefined=True)
     assert collect(gw, world, cid) == "ok"
@@ -391,6 +395,13 @@ def test_detail_codes_are_closed_short_and_fit_counter_keys():
             assert len(ts.pack(code, d)) <= 32  # колонка error: String(32)
     assert set(ts.SOURCE_DETAILS) == {c for c in re.findall(r'SourceError\("([a-z_]+)"\)',
                                                            open(ts.__file__, encoding="utf-8").read())}
+
+
+def test_pack_never_exceeds_the_column():
+    for code in sh.ERROR_CODES:
+        for d in ts.DETAILS:
+            assert len(ts.pack(code, d)) <= 32
+    assert ts.pack("yandex_unavailable", "http_bad_request") == "yandex_unavailable"  # длинная пара: только код
 
 
 def test_pack_unpack_keep_only_closed_values():

@@ -50,7 +50,9 @@ REFRESH_DAYS = 7  # ежедневный сбор переписывает не�
 BACKFILL_DAYS = 182  # первый сбор: 26 недель, хватает на окно 90 дней и прежнее окно 90 дней целиком
 MAX_PAGES = 10  # страниц отчета за сбор (до 100 тысяч строк); больше = отчет неполный, сбор записывается сбоем
 WINDOWS = (28, 90)  # окна вкладки; «с начала работы» после даты начала услуги (#601, #643)
-DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer"]
+# ссылающаяся страница ПЕРВАЯ: include_undefined действует только на первую группировку, а пустой бывает именно она
+# (прямой заход без ссылающейся страницы); дата и источник визита у визита определены всегда (Issue #759)
+DIMENSIONS = ["ym:s:referer", "ym:s:date", "ym:s:lastTrafficSource"]
 # Подробность сбоя сбора (Issue #759): закрытый список кодов без значений, адресов и текстов (решение 110). Пишется
 # в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_mismatch»), вкладка и API видят
 # только основной код (`unpack`), `echo-ctl numbers` и счетчики token-health-run показывают подробность. Кодов нет в
@@ -124,7 +126,8 @@ _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 def pack(code: str, detail: str | None) -> str:
     """Значение site_traffic_state.error: основной код из ERROR_CODES (иной это «error») и подробность из DETAILS."""
     code = code if code in sh.ERROR_CODES else "error"
-    return code if detail not in DETAILS else "%s:%s" % (code, detail)
+    packed = code if detail not in DETAILS else "%s:%s" % (code, detail)
+    return packed if len(packed) <= 32 else code  # колонка String(32): длинная пара теряет подробность, а не запись
 
 
 def unpack(stored: str | None) -> tuple[str | None, str | None]:
@@ -239,7 +242,7 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
             if totals is None or totals[0] is None:
                 raise SourceError("no_totals")  # без итога отчета потерю строк не проверить
         for r in got["rows"]:
-            when, source, referer = r["dims"]
+            referer, when, source = r["dims"]  # порядок как в DIMENSIONS
             text = when["name"] or when["id"] or ""
             if not _DAY.fullmatch(text):
                 raise SourceError("bad_day")

@@ -230,11 +230,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # на pull_request это коммит слияния PR с main: первый родитель (HEAD^1) это main, с ним сверяется номер решения
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
       - name: Тесты и проверка документов
-        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218)
+        # ссылки между документами, буква «ё», размер AGENTS.md, номера решений (Issue #218);
+        # номер нового решения равен номеру PR (Issue #635, docs/COORDINATION.md, раздел 6)
+        env:
+          ECHO_PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          ECHO_DOCS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           node --test scripts/check-docs.test.mjs
           node scripts/check-docs.mjs

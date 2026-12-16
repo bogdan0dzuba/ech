@@ -1,10 +1,11 @@
 // Тесты проверки документов на подставных файлах: каждая проверка падает на нарушении (Issue #218).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkAll, AGENTS_MAX_BYTES } from './check-docs.mjs';
+import { checkAll, checkPrChanges, decisionGaps, AGENTS_MAX_BYTES, LEGACY_MAX } from './check-docs.mjs';
 
 const DECISIONS = '# Принятые решения\n\n1. a\n2. b\n3. c\n';
 
@@ -64,9 +65,101 @@ test('дубль номера решения падает', () => {
   assert.match(e[0], /номер решения 2 уже занят/);
 });
 
-test('пропуск номера и нарушение порядка падают, известный пропуск 40 допустим', () => {
-  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' }))[0], /пропущен номер решения 3/);
-  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n3. c\n2. b\n' })).join('\n'), /порядок|пропущен/);
+test('пропуск номера старой нумерации и порядок не ошибки, пропуск предупреждение; известный пропуск 40 и номера открытых PR тихие', () => {
+  assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' })), []);
+  assert.deepEqual(decisionGaps(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n5. d\n' })), [
+    'docs/DECISIONS.md: пропущен номер решения 3',
+    'docs/DECISIONS.md: пропущен номер решения 4',
+  ]);
+  // позднее влитое решение старой нумерации ложится в конец: порядок не проверяется
+  assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n3. c\n2. b\n' })), []);
   const ok = Array.from({ length: 42 }, (_, i) => i + 1).filter((n) => n !== 40).map((n) => `${n}. x`).join('\n');
-  assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': ok + '\n' })), []);
+  assert.deepEqual(decisionGaps(repo({ 'docs/DECISIONS.md': ok + '\n' })), []);
+  const w = decisionGaps(repo({ 'docs/DECISIONS.md': '1. a\n151. b\n153. c\n154. d\n157. e\n' })).join('\n');
+  assert.doesNotMatch(w, /решения (40|152|155|156)$/m);
+  assert.match(w, /решения 150$/m);
+  assert.match(w, /решения 41$/m);
+});
+
+test('дубль и пропуск вместе: дубль ошибка, пропуск предупреждение', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n3. b\n3. c\n' });
+  const e = checkAll(root);
+  assert.equal(e.length, 1);
+  assert.match(e[0], /номер решения 3 уже занят строкой 2/);
+  assert.deepEqual(decisionGaps(root), ['docs/DECISIONS.md: пропущен номер решения 2']);
+});
+
+const OLD = '1. a\n2. b\n3. c\n';
+const file = (n, text = `${n}. 16.12.2026. Решение.\n`) => ({ [`docs/decisions/${n}.md`]: text });
+
+test('новое решение: файл docs/decisions/<номер PR>.md проходит', () => {
+  assert.deepEqual(checkAll(repo(file(745))), []);
+  assert.deepEqual(checkAll(repo({ ...file(745), ...file(746) })), []);
+});
+
+test('файл решения: имя, номер, первая строка', () => {
+  assert.match(checkAll(repo({ 'docs/decisions/x.md': '1. a\n' }))[0], /имя файла решения/);
+  assert.match(checkAll(repo({ 'docs/decisions/0745.md': '745. a\n' }))[0], /имя файла решения/);
+  assert.match(checkAll(repo(file(745, '746. не тот номер\n')))[0], /первая строка/);
+  assert.match(checkAll(repo(file(745, '\n\nТекст без номера\n')))[0], /первая строка/);
+  assert.match(checkAll(repo(file(LEGACY_MAX, `${LEGACY_MAX}. a\n`)))[0], /историческая нумерация/);
+  assert.match(checkAll(repo(file(2)))[0], /историческая нумерация|уже занят/);
+});
+
+test('файл решения с номером из DECISIONS.md и решение выше 163 в общем файле падают', () => {
+  const root = repo({ 'docs/DECISIONS.md': OLD + '800. a\n', ...file(800) });
+  const e = checkAll(root).join('\n');
+  assert.match(e, /решение 800 записано в общий файл/);
+  assert.match(e, /номер решения 800 уже занят строкой 4/);
+});
+
+// Проверка по git: настоящий репозиторий, база это коммит до PR.
+function gitRepo(baseFiles, prFiles, removed = []) {
+  const root = repo(baseFiles);
+  const run = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
+  run('init', '-q'); run('config', 'user.email', 'a@b.c'); run('config', 'user.name', 'a');
+  run('add', '-A'); run('commit', '-qm', 'base');
+  const base = run('rev-parse', 'HEAD').trim();
+  for (const r of removed) rmSync(join(root, r));
+  for (const [name, text] of Object.entries(prFiles)) {
+    const p = join(root, name);
+    mkdirSync(join(p, '..'), { recursive: true });
+    writeFileSync(p, text);
+  }
+  run('add', '-A'); run('commit', '-qm', 'pr', '--allow-empty');
+  return { root, base };
+}
+
+test('PR: файл решения с номером PR проходит, с чужим номером падает', () => {
+  const ok = gitRepo({}, file(745));
+  assert.deepEqual(checkPrChanges(ok.root, { base: ok.base, pr: 745 }), []);
+  const bad = gitRepo({}, file(745));
+  assert.match(checkPrChanges(bad.root, { base: bad.base, pr: '746' })[0], /номер решения 745, а номер этого PR 746/);
+});
+
+test('PR: два новых решения, удаление решения, правка влитого', () => {
+  const two = gitRepo({}, { ...file(745), ...file(746) });
+  assert.match(checkPrChanges(two.root, { base: two.base, pr: 745 }).join('\n'), /добавляет 2 файлов решений/);
+  const del = gitRepo(file(700), {}, ['docs/decisions/700.md']);
+  assert.match(checkPrChanges(del.root, { base: del.base, pr: 745 })[0], /решение не удаляется/);
+  const edit = gitRepo(file(700), file(700, '700. 16.12.2026. Решение, правка.\n'));
+  assert.deepEqual(checkPrChanges(edit.root, { base: edit.base, pr: 745 }), []);
+});
+
+test('PR: DECISIONS.md, новый номер только из ожидающих PR, правка и удаление строки', () => {
+  const add = gitRepo({}, { 'docs/DECISIONS.md': OLD + '4. d\n' });
+  assert.match(checkPrChanges(add.root, { base: add.base, pr: 745 })[0], /новая строка с номером 4/);
+  const pending = gitRepo({}, { 'docs/DECISIONS.md': OLD + '160. d\n' });
+  assert.deepEqual(checkPrChanges(pending.root, { base: pending.base, pr: 745 }), []);
+  const edit = gitRepo({}, { 'docs/DECISIONS.md': '1. a\n2. b правка\n3. c\n' });
+  assert.deepEqual(checkPrChanges(edit.root, { base: edit.base, pr: 745 }), []);
+  const del = gitRepo({}, { 'docs/DECISIONS.md': '1. a\n3. c\n' });
+  assert.match(checkPrChanges(del.root, { base: del.base, pr: 745 })[0], /решение 2 удалено или перенумеровано/);
+  const renum = gitRepo({}, { 'docs/DECISIONS.md': '1. a\n2. b\n163. c\n' });
+  assert.match(checkPrChanges(renum.root, { base: renum.base, pr: 745 }).join('\n'), /решение 3 удалено/);
+});
+
+test('PR: нет базы в git это ошибка, а не тихий пропуск', () => {
+  const r = gitRepo({}, {});
+  assert.match(checkPrChanges(r.root, { base: 'HEAD^^^', pr: 745 })[0], /не удалось сравнить с базой/);
 });

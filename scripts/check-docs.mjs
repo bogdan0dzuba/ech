@@ -3,6 +3,7 @@
 // Запуск: node scripts/check-docs.mjs [корень репозитория]
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const AGENTS_MAX_BYTES = 24 * 1024;
@@ -71,28 +72,103 @@ export function checkAgentsSize(root) {
     : [];
 }
 
-export function checkDecisions(root) {
+// Нумерация решений (Issue #635, docs/COORDINATION.md, раздел 6).
+// До LEGACY_MAX включительно решения идут по порядку в docs/DECISIONS.md (историческая нумерация, не меняется).
+// Новое решение лежит отдельным файлом docs/decisions/<номер PR>.md: номер PR уникален в GitHub, очереди номеров нет,
+// два PR не правят один файл, поэтому не конфликтуют и не перенумеровываются.
+export const LEGACY_MAX = 163;
+// Номера старой нумерации, которые на момент правила (16.12.2026) заняты открытыми PR: их можно добавить в DECISIONS.md.
+// Номер, влитый в main, из списка не убирают (дубль ловит проверка уникальности); не влитый и закрытый убрать.
+export const LEGACY_PENDING = new Set([152, 155, 156, 158, 160, 161, 162, 163]);
+const DECISION_DIR = join('docs', 'decisions');
+
+function legacyNumbers(root) {
   const p = join(root, 'docs', 'DECISIONS.md');
   if (!existsSync(p)) return [];
-  const errors = [];
   const nums = [];
   readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
     const m = /^(\d+)\.\s/.exec(l);
     if (m) nums.push([Number(m[1]), i + 1]);
   });
+  return nums;
+}
+
+function decisionFiles(root) {
+  const dir = join(root, DECISION_DIR);
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+}
+
+export function checkDecisions(root) {
+  const errors = [];
   const seen = new Map();
-  for (const [n, line] of nums) {
+  for (const [n, line] of legacyNumbers(root)) {
     if (seen.has(n)) errors.push(`docs/DECISIONS.md:${line}: номер решения ${n} уже занят строкой ${seen.get(n)}`);
     else seen.set(n, line);
-  }
-  let prev = 0;
-  for (const [n, line] of nums) {
-    if (seen.get(n) !== line) continue;
-    for (let k = prev + 1; k < n; k++) {
-      if (!KNOWN_GAPS.has(k)) errors.push(`docs/DECISIONS.md:${line}: пропущен номер решения ${k} (перед ${n})`);
+    if (n > LEGACY_MAX) {
+      errors.push(`docs/DECISIONS.md:${line}: решение ${n} записано в общий файл; после ${LEGACY_MAX} новое решение это файл docs/decisions/<номер PR>.md`);
     }
-    if (n < prev) errors.push(`docs/DECISIONS.md:${line}: номер ${n} идет после ${prev}: нарушен порядок`);
-    prev = Math.max(prev, n);
+  }
+  for (const name of decisionFiles(root)) {
+    const file = `docs/decisions/${name}`;
+    const m = /^([1-9]\d*)\.md$/.exec(name);
+    if (!m) {
+      errors.push(`${file}: имя файла решения должно быть <номер PR>.md`);
+      continue;
+    }
+    const n = Number(m[1]);
+    if (n <= LEGACY_MAX) errors.push(`${file}: номера до ${LEGACY_MAX} занимает историческая нумерация DECISIONS.md, номер файла это номер PR`);
+    if (seen.has(n)) errors.push(`${file}: номер решения ${n} уже занят строкой ${seen.get(n)} в docs/DECISIONS.md`);
+    const first = readFileSync(join(root, DECISION_DIR, name), 'utf8').split('\n').find((l) => l.trim() !== '') ?? '';
+    if (!new RegExp(`^${n}\\.\\s`).test(first)) errors.push(`${file}:1: первая строка файла начинается с «${n}. » (дата, текст решения), как строка DECISIONS.md`);
+  }
+  return errors;
+}
+
+// Пропущенные номера старой нумерации (кроме KNOWN_GAPS и номеров открытых PR): предупреждения, код выхода не меняют.
+export function decisionGaps(root) {
+  const nums = legacyNumbers(root).filter(([n]) => n <= LEGACY_MAX);
+  const have = new Set(nums.map(([n]) => n));
+  const warnings = [];
+  const top = Math.max(0, ...have);
+  for (let k = 1; k < top; k++) {
+    if (!have.has(k) && !KNOWN_GAPS.has(k) && !LEGACY_PENDING.has(k)) warnings.push(`docs/DECISIONS.md: пропущен номер решения ${k}`);
+  }
+  return warnings;
+}
+
+// Проверка изменений PR по git (только в CI на pull_request; база это первый родитель слияния PR с main):
+// новое решение это ровно один новый файл docs/decisions/<номер этого PR>.md; в DECISIONS.md можно добавить только
+// номера из LEGACY_PENDING; влитые решения не удаляются и не переименовываются (правка текста допустима).
+export function checkPrChanges(root, { base, pr, git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }) }) {
+  const errors = [];
+  let status;
+  let patch;
+  try {
+    status = git(['diff', '--name-status', '--no-renames', base, 'HEAD', '--', DECISION_DIR]);
+    patch = git(['diff', '-U0', '--no-color', base, 'HEAD', '--', 'docs/DECISIONS.md']);
+  } catch (e) {
+    return [`не удалось сравнить с базой ${base}: ${String(e.message ?? e).split('\n')[0]} (в CI нужен fetch-depth: 2)`];
+  }
+  const added = [];
+  for (const l of status.split('\n').filter(Boolean)) {
+    const [st, path] = l.split('\t');
+    if (st === 'D') errors.push(`${path}: решение не удаляется; отмена и замена это новое решение со ссылкой на старое`);
+    if (st === 'A') added.push(path);
+  }
+  for (const path of added) {
+    const m = /^docs\/decisions\/(\d+)\.md$/.exec(path);
+    if (m && Number(m[1]) !== Number(pr)) errors.push(`${path}: номер решения ${m[1]}, а номер этого PR ${pr}: файл называется по номеру PR`);
+  }
+  if (added.length > 1) errors.push(`PR добавляет ${added.length} файлов решений (${added.join(', ')}): одно решение на PR, остальное пунктами того же решения`);
+  const plus = new Set();
+  const minus = new Set();
+  for (const l of patch.split('\n')) {
+    const m = /^([+-])(\d+)\.\s/.exec(l);
+    if (m) (m[1] === '+' ? plus : minus).add(Number(m[2]));
+  }
+  for (const n of minus) if (!plus.has(n)) errors.push(`docs/DECISIONS.md: решение ${n} удалено или перенумеровано: влитые решения не меняют номер`);
+  for (const n of plus) {
+    if (!minus.has(n) && !LEGACY_PENDING.has(n)) errors.push(`docs/DECISIONS.md: новая строка с номером ${n}: новое решение это файл docs/decisions/${pr}.md`);
   }
   return errors;
 }
@@ -110,6 +186,13 @@ export function checkAll(root) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
   const errors = checkAll(root);
+  // В CI на pull_request заданы ECHO_PR_NUMBER и ECHO_DOCS_BASE (первый родитель слияния): проверяется номер решения PR.
+  const pr = process.env.ECHO_PR_NUMBER;
+  const base = process.env.ECHO_DOCS_BASE;
+  if (pr && base) errors.push(...checkPrChanges(root, { base, pr }));
+  else console.log('Номер решения PR не сверен: нет ECHO_PR_NUMBER и ECHO_DOCS_BASE (проверяет CI на pull_request).');
+  // предупреждения в журнал и аннотацией GitHub, без ошибки
+  for (const w of decisionGaps(root)) console.log(`::warning::${w}`);
   if (errors.length) {
     console.error(errors.join('\n'));
     console.error(`Нарушений: ${errors.length}`);

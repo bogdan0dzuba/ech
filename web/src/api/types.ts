@@ -1202,7 +1202,8 @@ export interface AdminClientList {
 }
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
-export type ClientStatus = "trial" | "active" | "suspended" | "closed";
+/** deleted: заглушка после исполнения удаления данных (Issue #627); ставит только исполнение, экран его не меняет. */
+export type ClientStatus = "trial" | "active" | "suspended" | "closed" | "deleted";
 /** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
 export interface PaymentState {

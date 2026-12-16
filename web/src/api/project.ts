@@ -23,3 +23,24 @@ export function setActiveProject(id: string | null): void {
     /* память страницы уже обновлена */
   }
 }
+
+// Что показывает вкладка (A10-01, Issue #623): клиент и признак режима «поддержка» по последнему ответу /api/me.
+// Сервер называет в каждом ответе кабинета клиента, по которому выполнен запрос (X-Echo-Client) и признак поддержки
+// (X-Echo-Support). Клиент API сверяет их с этим состоянием: расхождение значит, что поддержка началась или кончилась
+// в другой вкладке либо по сроку, и ответ отбрасывается, а кабинет перечитывает /api/me. Пока /api/me не ответил,
+// сверять не с чем. В режиме поддержки клиент API изменяющие запросы кабинета не отправляет совсем.
+export const CLIENT_HEADER = "X-Echo-Client";
+export const SUPPORT_HEADER = "X-Echo-Support";
+export interface TabView {
+  client: string;
+  support: boolean;
+}
+let view: TabView | null = null;
+
+export function tabView(): TabView | null {
+  return view;
+}
+
+export function setTabView(v: TabView | null): void {
+  view = v;
+}

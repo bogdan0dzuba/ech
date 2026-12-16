@@ -597,8 +597,11 @@ def test_super_admin_with_linked_email_cannot_log_in_by_email(web, box, db, monk
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     sign_in(web)
     assert db.scalar(select(AppUser.platform_role)) == "super_admin"
-    assert link_email(web, "boss@mail.ru").status_code == 200
-    assert link_verify(web, box.code()).json() == {"ok": True, "merged": False}  # для уведомлений почту привязать можно
+    tab = {**H, "X-Echo-Project": web.get("/api/me").json()["client"]["id"]}  # админ пишет с проектом вкладки (#623)
+    assert web.post("/api/account/email/start", json={"email": "boss@mail.ru"}, headers=tab).status_code == 200
+    # для уведомлений почту привязать можно
+    assert web.post("/api/account/email/verify", json={"code": box.code()}, headers=tab).json() == {"ok": True,
+                                                                                                "merged": False}
     box.sent.clear()
     age(db, 61)
     thief = TestClient(app, follow_redirects=False)

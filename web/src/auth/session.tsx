@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
-import { onProjectLost, onUnauthorized } from "../api/events";
-import { setActiveProject } from "../api/project";
+import { onProjectChanged, onProjectLost, onUnauthorized } from "../api/events";
+import { setActiveProject, setTabView } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
@@ -32,40 +32,65 @@ interface Ctx {
 }
 const SessionCtx = createContext<Ctx | null>(null);
 
-/** Проект вкладки совпадает с тем, что назвал сервер; в режиме «поддержка» проекта вкладки нет (заголовок игнорируется). */
+/**
+ * Проект вкладки совпадает с тем, что назвал сервер; в режиме «поддержка» проекта вкладки нет (заголовок другого
+ * проекта сервер отклоняет 409 project_mismatch, кроме /api/me; решение 158).
+ * Вместе с ним запоминается, что показывает вкладка: клиент API сверяет с этим каждый ответ (A10-01, Issue #623).
+ */
 function remember(me: Me | null) {
   setActiveProject(me && !me.support ? me.client.id : null);
+  setTabView(me ? { client: me.client.id, support: Boolean(me.support) } : null);
 }
+
+/** Самая большая задержка setTimeout; больше браузер считает нулем. */
+const MAX_DELAY = 2 ** 31 - 1;
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const api = useApi();
   const [state, setState] = useState<SessionState>({ status: "loading" });
 
-  const refresh = useCallback(async () => {
-    try {
-      const me = await api.me();
-      remember(me);
-      // Причину прежнего «не вошли» (сеанс закончился) обновление не стирает
-      setState((s) => (me ? { status: "ready", me } : s.status === "anon" ? s : { status: "anon" }));
-    } catch (e) {
-      setState({ status: "error", message: errorText(e) });
-    }
-  }, [api]);
+  // Проект вкладки и сверка ответов меняются в той же отрисовке, что и экраны (A10-07, Issue #623): пока на странице
+  // экран прежнего проекта, его запросы идут с прежним заголовком, а экраны нового проекта монтируются уже с новым.
+  useLayoutEffect(() => {
+    if (state.status === "ready") remember(state.me);
+    else if (state.status === "anon") remember(null);
+  }, [state]);
+
+  /** project: прочитать /api/me сразу с этим проектом, не трогая проект вкладки до ответа (переключение, A10-07). */
+  const load = useCallback(
+    async (project?: string) => {
+      try {
+        const me = await api.me(project);
+        // Причину прежнего «не вошли» (сеанс закончился) обновление не стирает
+        setState((s) => (me ? { status: "ready", me } : s.status === "anon" ? s : { status: "anon" }));
+      } catch (e) {
+        setState({ status: "error", message: errorText(e) });
+      }
+    },
+    [api],
+  );
+  const refresh = useCallback(() => load(), [load]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const refreshQuiet = useCallback(async () => {
-    try {
-      const me = await api.me();
-      if (me) {
-        remember(me);
-        setState({ status: "ready", me });
+  // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз.
+  const quiet = useRef<Promise<void> | null>(null);
+  const refreshQuiet = useCallback(() => {
+    if (quiet.current) return quiet.current;
+    const run = (async () => {
+      try {
+        const me = await api.me();
+        if (me) setState({ status: "ready", me });
+      } catch {
+        // экран остается прежним
+      } finally {
+        quiet.current = null;
       }
-    } catch {
-      // экран остается прежним
-    }
+    })();
+    quiet.current = run;
+    return run;
   }, [api]);
 
   // Выход считается выполненным, только когда сервер закрыл сессию. Иначе cookie жива, а экран врет.
@@ -77,22 +102,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ status: "anon", reason: "logout" });
   }, [api]);
 
+  // Сначала данные нового проекта, потом одним шагом смена проекта вкладки и экранов (A10-07, Issue #623): до ответа
+  // /api/me экран прежнего проекта пишет в прежний проект, а не в новый.
   const switchProject = useCallback(
     async (id: string) => {
       await api.selectProject(id);
-      setActiveProject(id);
-      await refresh();
+      await load(id);
     },
-    [api, refresh],
+    [api, load],
   );
   const addProject = useCallback(
     async (input: ProjectInput) => {
       const project = await api.createProject(input);
-      setActiveProject(project.id);
-      await refresh();
+      await load(project.id);
       return project;
     },
-    [api, refresh],
+    [api, load],
   );
   const renameProject = useCallback(
     async (id: string, name: string) => {
@@ -114,6 +139,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
   // Проект вкладки пропал у человека: забыт в клиенте API, сервер назовет доступный
   useEffect(() => onProjectLost(() => void refreshQuiet()), [refreshQuiet]);
+  // Сервер выполнил запрос не по тому кабинету, что показан (поддержка началась или кончилась в другой вкладке)
+  useEffect(() => onProjectChanged(() => void refreshQuiet()), [refreshQuiet]);
+  // Конец режима поддержки по сроку (A10-01, Issue #623): вкладка сама перечитывает /api/me и уходит из чужого кабинета
+  const supportUntil = state.status === "ready" ? (state.me.support?.expires_at ?? null) : null;
+  useEffect(() => {
+    if (!supportUntil) return;
+    const at = new Date(supportUntil).getTime();
+    if (!Number.isFinite(at)) return;
+    const t = setTimeout(() => void refreshQuiet(), Math.min(MAX_DELAY, Math.max(0, at - Date.now()) + 1000));
+    return () => clearTimeout(t);
+  }, [supportUntil, refreshQuiet]);
 
   const value = useMemo(
     () => ({ state, refresh, refreshQuiet, logout, switchProject, addProject, renameProject }),

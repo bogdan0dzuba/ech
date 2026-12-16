@@ -752,8 +752,11 @@ def test_resource_held_by_a_project_where_the_person_is_only_a_member_does_not_b
     db.commit()
     assert rm.other_projects(db, db.get(AppUser, user_id(db, "1001")), uuid.UUID(mine)) == {"metrika": {}, "ga4": {}}
     yapi.counters[0]["mirrors"] = ["mine-site.ru"]
-    assert put_site(web, "mine-site.ru", 11).status_code == 200  # освободить чужой проект он не может, не блокирует
-    items = web.post("/api/connections/yandex/discover", headers=H).json()["metrika"]["items"]
+    # у Ивана теперь два проекта: запись только с проектом вкладки (A10-01, Issue #623)
+    tab = {**H, "X-Echo-Project": mine}
+    assert put_site(web, "mine-site.ru", 11).status_code == 400  # без заголовка: 400 project_required
+    assert put_site(web, "mine-site.ru", 11, headers=tab).status_code == 200  # освободить чужой не может, не блокирует
+    items = web.post("/api/connections/yandex/discover", headers=tab).json()["metrika"]["items"]
     assert all(c["in_other_project"] is None for c in items)
 
 

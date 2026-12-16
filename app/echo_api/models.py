@@ -762,9 +762,10 @@ class SiteMetric(Base):
     __tablename__ = "site_metric"
     __table_args__ = (
         # diagnostics добавлен миграцией 0044 (Issue #36, решение 117), google_* миграцией 0042 (решение 110):
-        # список только расширяется (решение 6)
+        # google_genai миграцией 0052 (решение 140, Issue #605); список только расширяется (решение 6)
         CheckConstraint(
-            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
+            ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
+            "'google_genai')"),
             name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
@@ -804,7 +805,8 @@ class SiteMetricHistory(Base):
         UniqueConstraint("client_id", "source", "subject", "grain", "day", name="uq_site_metric_history_day"),
         # тот же список, что ck_site_metric_source: расширяется вместе с ним (тест сверяет оба с SOURCES)
         CheckConstraint(
-            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
+            ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
+            "'google_genai')"),
             name="ck_site_metric_history_source"),
         CheckConstraint("grain IN ('window', 'day', 'snapshot')", name="ck_site_metric_history_grain"),
         CheckConstraint("origin IN ('observed', 'backfilled')", name="ck_site_metric_history_origin"),

@@ -176,21 +176,27 @@ jobs:
           else
             echo "echo-ctl еще нет"
           fi
-          echo "== публикатор и очередь «Ждет решения» (echo-ctl publisher-status, Issue 621, A7-02): провал, если оповещение о сбое публикации не доставлено дольше часа; очередь только сведения"
+          echo "== публикатор и очередь «Ждет решения» (echo-ctl publisher-status, Issue 621, A7-02, решение 150): провал, если оповещение о сбое публикации не доставлено дольше часа или сводку не собрать; очередь только сведения"
           if [[ -x /opt/echo/bin/echo-ctl ]]; then
             pq=$(sudo -n /opt/echo/bin/echo-ctl publisher-status 2>&1); pqrc=$?
             if [[ $pqrc -eq 0 ]]; then
               # только счетчики: строки очереди с id клиентов и публикаций печатает ручной запуск launch-api publisher-status
               grep -vE '^(publication|article) ' <<< "$pq" || true
-              read -r al_n al_age <<< "$(sed -n 's/^alerts_pending \([0-9]*\) oldest_age_s \([0-9-]*\) .*/\1 \2/p' <<< "$pq" | head -1)"
-              if [[ "${al_n:-0}" =~ ^[0-9]+$ && "${al_n:-0}" -gt 0 && "${al_age:-}" =~ ^[0-9]+$ && "$al_age" -gt 3600 ]]; then
-                bad "оповещения о сбоях публикации не доставлены: $al_n, самое старое $al_age с (TELEGRAM_ALERT_CHAT_ID в api.env и бот в админке, docs/TELEGRAM.md)"
+              if grep -qx 'alerts_overdue yes' <<< "$pq"; then
+                bad "оповещения о сбоях публикации не доставлены дольше часа (alerts_pending): нет TELEGRAM_ALERT_CHAT_ID в api.env (шаг владельца, решение 95) или Telegram не принимает; docs/TELEGRAM.md"
+              elif ! grep -qx 'alerts_overdue no' <<< "$pq"; then
+                bad "сводка публикатора без строки alerts_overdue: проверка оповещений не выполнена"
               fi
+              if grep -q '^attention_unavailable ' <<< "$pq"; then echo "ВНИМАНИЕ: очередь «Ждет решения» не собрана (релиз сервера без PR 688 или сбой attention, подробности в журнале сервера); оповещения проверены"; fi
               nh=$(sed -n 's/^attention_unknown_needs_human \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
               fl=$(sed -n 's/^attention_failed \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
-              if [[ "${nh:-0}" != 0 || "${fl:-0}" != 0 ]]; then echo "ВНИМАНИЕ: публикации ждут решения человека (неясно, вышла ли: ${nh:-0}, не вышла: ${fl:-0}): админка, «Ждет решения»"; fi
+              aw=$(sed -n 's/^attention_awaiting_needs_human \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
+              if [[ "${nh:-0}" != 0 || "${fl:-0}" != 0 || "${aw:-0}" != 0 ]]; then echo "ВНИМАНИЕ: публикации ждут решения человека (неясно, вышла ли: ${nh:-0}, не вышла: ${fl:-0}, ждет слияния PR: ${aw:-0}): админка, «Ждет решения»"; fi
+            elif grep -q 'команды: status' <<< "$pq" && ! grep -q 'publisher-status' <<< "$pq"; then
+              echo "echo-ctl на сервере без publisher-status (ops/ еще не доставлен): проверка оповещений не выполнена"
             else
-              echo "сводка публикатора недоступна (код $pqrc): команда доставляется вместе с ops/, миграции должны быть на head"; echo "$pq" | head -3
+              bad "сводка публикатора не собрана (код $pqrc): проверка оповещений не выполнена (миграции не на head, блокировка echo-ctl или недопустимый вывод; подробности в журнале сервера)"
+              head -3 <<< "$pq"
             fi
           else
             echo "echo-ctl еще нет"

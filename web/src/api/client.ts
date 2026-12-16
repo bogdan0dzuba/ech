@@ -1062,6 +1062,10 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       plan_sha: str(s.plan_sha),
       approved: s.approved === true,
       approved_at: strOrNull(s.approved_at),
+      // неизвестное или отсутствующее состояние у согласованного плана читается как «ждет»: «передан» только по явному ответу сервера
+      generation: isObj(s.generation)
+        ? { state: s.generation.state === "handed" ? "handed" : "waiting", handed_at: s.generation.state === "handed" ? strOrNull(s.generation.handed_at) : null }
+        : null,
       result: {
         built_at: strOrNull(res.built_at),
         site_url: strOrNull(res.site_url),

@@ -6,7 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
-import { DECISION, fmtNumber, noDataText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import { DECISION, fmtNumber, generationText, noDataText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -192,7 +192,11 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
           </>
         )}
         {s.approved ? (
-          <Banner kind="info">План версии {s.version} согласован {fmtDate(s.approved_at)}. По нему готовятся статьи.</Banner>
+          <Banner kind="info">
+            <span data-generation={s.generation?.state ?? "none"}>
+              План версии {s.version} согласован {fmtDate(s.approved_at)}. {generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
+            </span>
+          </Banner>
         ) : (
           canApprove && (
             <div className="row">

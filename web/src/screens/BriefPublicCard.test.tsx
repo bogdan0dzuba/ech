@@ -69,6 +69,14 @@ describe("облачный бриф: слова для клиента", () => {
   });
 });
 
+describe("облачный бриф: секреты", () => {
+  it("называет пароль и ключ доступа, а не личные данные", () => {
+    const p = briefPublicProblems({ findings: [{ field: "facts", kind: "секрет" }], missing: [] });
+    expect(p[0]).toContain("пароль, логин или ключ доступа");
+    expect(p[0]).not.toContain("личные данные");
+  });
+});
+
 describe("облачный бриф: смешение букв", () => {
   it("свой текст, без совета «в контакты»", () => {
     const p = briefPublicProblems({ findings: [{ field: "company", kind: "смешение букв" }], missing: [] });

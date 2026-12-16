@@ -57,6 +57,8 @@ DELETION_RULES: dict[str, Rule] = {
     "site_index_page": Rule(DELETE, "Б", "страницы индекса"),
     "wm_sync": Rule(DELETE, "Б", "отправка карты сайта в Вебмастер"),
     "wm_query": Rule(DELETE, "Д", "запросы Яндекс Вебмастера клиента (#679)"),
+    "yandex_qa_day": Rule(DELETE, "Д", "дни мониторинга запросов Яндекса клиента (#608)"),
+    "article_search_day": Rule(DELETE, "Д", "показы и клики Яндекса по адресу статьи по дням (#608)"),
     "indexnow_submission": Rule(DELETE, "Б", "уведомления IndexNow"),
     "strategy": Rule(DELETE, "Б", "стратегия и план тем"),
     "strategy_topic_set": Rule(DELETE, "Б", "наборы тем"),
@@ -121,12 +123,13 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 # раньше таблиц, на которые она ссылается (тест по метаданным).
 # journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
 DELETE_ORDER: tuple[str, ...] = (
-    "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "audit_log", "audit_report", "brief",
-    "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
+    "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day", "audit_log",
+    "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
     "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe", "strategy",
     "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_query", "wm_sync", "wp_credential",
+    "yandex_qa_day",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
     "ai_panel", "publication", "article_variant", "site", "article",
 )

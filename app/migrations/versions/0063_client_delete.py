@@ -11,12 +11,11 @@ executed_at (дата исполнения, ее пишет только `python
 Откат (downgrade) отказывает, если удаление уже исполнялось хотя бы раз (есть клиент deleted или заявка с датой
 исполнения): прежняя проверка статуса не пропустит заглушку, а стирание даты исполнения потеряло бы учет удалений.
 
-Номер по очереди координатора 16.12.2026: голова main 0061 (#699), #683 вливается раньше (0062), этот PR
-берет 0063 с родителем 0062; до влития #683 родитель 0061. Перед слиянием номер и down_revision
+Номер по очереди координатора 16.12.2026: родитель 0062 (голова main, #690). Перед слиянием номер и down_revision
 сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0063
-Revises: 0061
+Revises: 0062
 Create Date: 2026-12-16
 """
 from typing import Sequence, Union
@@ -26,7 +25,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0063'
-down_revision: Union[str, Sequence[str], None] = '0061'
+down_revision: Union[str, Sequence[str], None] = '0062'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

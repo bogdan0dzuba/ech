@@ -1309,3 +1309,69 @@ def test_baseline_capture_skips_a_frozen_webmaster_source(web, db, gw):
     api.hist_ago = {"in_search": 1, "indexing": 1}
     collect(gw, api, force=True)
     assert sb.capture_projection(db, cid, user)["indexing"] == "added"
+
+
+def test_history_stalled_applies_only_to_webmaster_sources_without_period(web, db, gw):
+    from types import SimpleNamespace
+
+    from echo_api import site_health as sh
+
+    old = now() - timedelta(days=20)
+    fresh = SimpleNamespace(fetched_at=now(), period_to=old)  # сбор свежий, дата данных давняя
+    # diagnostics по правилу тоже без периода, но period_to у него не пишется никогда (проверка ниже в сборщике)
+    assert {k for k, spec in sh.SOURCES.items() if sh.history_stalled(spec, fresh)} == {"indexing", "diagnostics"}
+    # давний сбор: обычный stale без причины
+    long_ago = SimpleNamespace(fetched_at=now() - timedelta(days=20), period_to=old)
+    assert not any(sh.history_stalled(spec, long_ago) for spec in sh.SOURCES.values())
+    assert all(sh.data_old(spec, long_ago) for spec in sh.SOURCES.values())
+    # даты данных нет: свежесть по дате сбора
+    assert not any(sh.history_stalled(spec, SimpleNamespace(fetched_at=now(), period_to=None))
+                   for spec in sh.SOURCES.values())
+
+
+def test_diagnostics_never_gets_a_real_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    assert metric(db, cid, "diagnostics").period_to is None and metric(db, cid, "search").period_to is not None
+
+
+def test_search_with_old_period_stays_stale_without_the_new_reason_and_is_taken_into_baseline(web, db, gw):
+    """Источник search ведет себя как раньше (приемка Issue #607): причины history_stalled нет, срез его берет."""
+    from echo_api import site_baseline as sb
+    from echo_api.models import AppUser
+
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    db.execute(text("UPDATE site_metric SET period_to = now() - interval '10 days', "
+                    "period_from = now() - interval '38 days' WHERE client_id = :c AND source = 'search'"), {"c": cid})
+    db.commit()
+    src = health_of(web)["search"]
+    assert src["status"] == "stale" and src["reason"] is None
+    sb.create(db, cid, db.scalars(select(AppUser)).first(), control_reason="single_page_site")
+    assert sb.capture_projection(db, cid, db.scalars(select(AppUser)).first())["search"] == "added"
+
+
+def test_stalled_note_is_joined_with_the_14_day_signal(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Статья", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.listing = {"urls": [], "total": 0, "complete": True}  # статьи в поиске нет: сигнал «не в поиске 14 дней»
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    note = health_of(web)["indexing"]["note"]
+    assert "дольше %d дней" % 14 in note and midnight_ago(40).strftime("%d.%m.%Y") in note
+
+
+def test_history_days_before_the_window_are_ignored_and_all_zero_history_has_no_date(web, db, gw):
+    """Известное ограничение (docs/CABINET.md): застой дольше окна в 90 дней не отличить от истории, которой нет."""
+    cid, _ = setup_client(web, db, gw)
+
+    class Api(FakeWm):
+        def webmaster_history(self, token, host_id, kind, date_from, date_to):
+            self._hit("history_" + kind, token, host_id)
+            return {(date_from - timedelta(days=5)).isoformat(): 9, date_to.isoformat(): 0}
+
+    counts = collect(gw, Api())
+    assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1
+    assert metric(db, cid, "indexing").period_to is None
+    assert health_of(web)["indexing"]["status"] == "ok"  # по дате сбора, как раньше: даты у нас нет, выдумывать нельзя

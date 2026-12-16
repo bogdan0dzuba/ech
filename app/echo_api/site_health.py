@@ -362,17 +362,19 @@ def _old(moment: datetime, days: int) -> bool:
 
 
 def data_old(spec: dict, row: SiteMetric) -> bool:
-    """Данные источника устарели: давно не собирали (fetched_at) или сами числа давние (period_to). У Вебмастера
-    period_to это дата последнего реального наблюдения (последний ненулевой день истории), а не день запроса:
-    свежий ответ с застывшей историей источник свежим не делает (Issue #607, docs/CABINET.md)."""
+    """Данные источника устарели: давно не собирали (fetched_at) или сами числа давние (period_to). У источников с
+    периодом (search, goals, Google) period_to это последний день периода; у indexing без периода это дата последнего
+    реального наблюдения (последний ненулевой день истории), а не день запроса: свежий ответ с застывшей историей
+    источник свежим не делает (Issue #607, docs/CABINET.md)."""
     return _old(row.fetched_at, spec["fresh_days"]) or bool(
         row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
 
 
 def history_stalled(spec: dict, row: SiteMetric) -> bool:
-    """Сбор свежий, а последнее реальное наблюдение Вебмастера давнее: история застыла (или у сайта нет показов).
-    Другие источники сюда не относятся: у них period_to это край нашего окна."""
-    return (spec["needs"] == "webmaster" and row.period_to is not None
+    """Сбор свежий, а последнее реальное наблюдение Вебмастера давнее: история застыла (или сайт выпал из поиска).
+    Только источники Вебмастера без периода (indexing): у остальных period_to это край нашего окна, и давний край
+    значит отставание данных, а не застой (их статус и допуск в срез прежние)."""
+    return (spec["needs"] == "webmaster" and not spec.get("period") and row.period_to is not None
             and not _old(row.fetched_at, spec["fresh_days"]) and data_old(spec, row))
 
 

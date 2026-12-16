@@ -48,6 +48,18 @@ function open(over: Record<string, unknown> = {}) {
 }
 
 describe("Набор тем стратегии (админка)", () => {
+  it("число тем со склонением: «4 темы», «1 тема», «5 тем» (Issue #696)", async () => {
+    for (const [count, text] of [[4, "4 темы"], [1, "1 тема"], [5, "5 тем"], [21, "21 тема"]] as const) {
+      const { unmount } = render(
+        <ApiProvider api={{ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ topic_set: { source: "manual", generator: null, count, imported_at: "2026-12-15T10:00:00Z", brief_sha: "a".repeat(64) } })) } as unknown as Api}>
+          <StrategyTopicsPanel clientId="c1" name="Магазин" onClose={() => {}} />
+        </ApiProvider>,
+      );
+      expect(await screen.findByText(new RegExp(`Набор тем: ${text}, ручной`))).toBeTruthy();
+      unmount();
+    }
+  });
+
   it("показывает текущий brief_sha и что набора нет", async () => {
     open();
     expect((await screen.findByTestId("brief-sha")).textContent).toBe("a".repeat(64));

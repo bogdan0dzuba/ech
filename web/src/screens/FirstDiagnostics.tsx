@@ -17,6 +17,12 @@ export type DiagView =
   | { kind: "ready"; items: number; high: number; checked: number }
   | { kind: "no_data"; reason: string };
 
+/** Причина с сервера после «Нет данных:»: внутри предложения, со строчной («Сайт с таким...» -> «сайт с таким...», Issue #696).
+ * Слово из заглавных (DNS, TLS) не трогаем. */
+export function midSentence(reason: string): string {
+  return /^\p{Lu}\p{Ll}/u.test(reason) ? reason.charAt(0).toLowerCase() + reason.slice(1) : reason;
+}
+
 /** Что показывает блок «Первая диагностика» по состоянию сервера. Нет данных = «нет данных» с причиной, не ноль и не «в порядке». */
 export function diagView(s: SitePlanState, owner: boolean, tries: number, failed = false): DiagView {
   if (s.site === null) return { kind: "no_site" };
@@ -141,7 +147,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
       )}
       {v?.kind === "no_data" && (
         <div className="row-between">
-          <p className="small muted">Нет данных: {v.reason}. Это не значит, что с сайтом все в порядке или все плохо.</p>
+          <p className="small muted">Нет данных: {midSentence(v.reason)}. Это не значит, что с сайтом все в порядке или все плохо.</p>
           <Link className="btn sm" to="/plan">
             {owner ? "Повторить в плане" : "Открыть план"}
           </Link>

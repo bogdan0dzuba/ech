@@ -225,7 +225,13 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   const started = useRef(false);
   const keyRef = useRef(siteKey);
   const seq = useRef(0);
-  const run = useCallback((force: boolean) => {
+  // Есть ли на экране список: тогда 429 оставляет его с подсказкой, и повторять самим незачем.
+  const shown = useRef(false);
+  shown.current = state.status === "ready";
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const run = useCallback((force: boolean, auto = false) => {
+    if (timer.current) clearTimeout(timer.current);
     const mine = ++seq.current;
     // Свежий ответ (моложе интервала сервера) показываем без запроса; явное «Повторить» всегда идет на сервер.
     const hit = force ? null : getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover);
@@ -247,6 +253,14 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
         // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
         const dead = code === "reconnect_needed" || code === "not_connected";
         const cached = code === "rate_limited" ? getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover)?.data : undefined;
+        // Показать нечего (новая вкладка, кэш пуст), а поиск запускали секунды назад: один раз повторяем сами, когда пройдет
+        // интервал сервера, как у Яндекса (Issue #695). Повторный отказ показываем как раньше, без бесконечных повторов.
+        if (code === "rate_limited" && !cached && !shown.current && !auto) {
+          timer.current = setTimeout(() => {
+            if (mine === seq.current) run(true, true);
+          }, 16000);
+          return;
+        }
         setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : cached ? { status: "ready", data: withSelectedGoogle(cached, siteRef.current), staleNote: message } : { status: "failed", message, code }));
       },
     );

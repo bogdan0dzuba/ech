@@ -110,6 +110,17 @@ def test_templates_render_one_line_values():
         mail_templates.render("article_ready", "https://x.ru")  # нет title
 
 
+def test_sender_and_templates_use_product_name():
+    """Отправитель и письма называют продукт так же, как кабинет и сайт (web/src/brand.ts), а не «Эхо» (Issue #696)."""
+    msg = mail.build(CFG, "a@example.ru", "Тема", "Текст")
+    assert msg["From"].startswith("Echo AI <") and "noreply@echo-ai.tech" in msg["From"]
+    for name in mail_templates.TEMPLATES:
+        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т", code="123456")
+        assert "Эхо" not in subject and "Эхо" not in text, name
+    subject, _ = mail_templates.render("login_code", "https://app.echo-ai.tech", code="123456")
+    assert subject == "Код для входа в Echo AI: 123456"
+
+
 def test_all_templates_build_valid_messages():
     for name in mail_templates.TEMPLATES:
         subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т", code="123456")

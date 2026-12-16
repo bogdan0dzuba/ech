@@ -275,7 +275,7 @@ function ConnectRoute() {
     const provider = returnProvider(params);
     if (!provider) return;
     const err = params.get("connect_error");
-    const where = wizard ? "wizard" : "home";
+    const where = wizard ? "wizard" : "list";
     if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, where));
     else if (params.get("connected") === "google") setNotice(googleReturnText(me, where));
     else if (err) setNotice({ ok: false, text: (provider === "google" ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });

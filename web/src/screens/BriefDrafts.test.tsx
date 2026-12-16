@@ -1,0 +1,153 @@
+// Несохраненные правки анкеты не пропадают молча (Issue #694): переход в меню, обновление страницы, истекший сеанс.
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import type { Api, BriefData, BriefPublic, Me } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { clearBriefDrafts, hasBriefDrafts, loadSectionDraft, pruneBriefDrafts, saveSectionDraft } from "../briefDrafts";
+import Brief from "./Brief";
+
+const pub: BriefPublic = {
+  text: "# Облачный бриф\n", sha: "abc123def456", full_sha: "a".repeat(64), findings: [], missing: [], ready: true, approved: false,
+  approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
+};
+const meOf = (user = "u1", client = "c1"): Me => ({
+  user: { id: user, display_name: "Иван", yandex_login: null, email: "i@example.com", yandex_linked: false },
+  client: { id: client, name: "К", slug: "k" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site: null,
+});
+
+/** Экран анкеты внутри настоящей сессии: рисуется, когда сессия готова (как за RequireAuth). */
+function Gate() {
+  const { state } = useSession();
+  return state.status === "ready" ? <Brief /> : null;
+}
+
+function open(saved: BriefData, opts: { me?: Me; saveBrief?: ReturnType<typeof vi.fn> } = {}) {
+  const saveBrief = opts.saveBrief ?? vi.fn().mockImplementation(async (p: BriefData) => ({ data: { ...saved, ...p }, updated_at: "2026-12-16T10:00:00Z" }));
+  const api = {
+    me: vi.fn().mockResolvedValue(opts.me ?? meOf()),
+    getBrief: vi.fn().mockResolvedValue({ data: saved, updated_at: "2026-12-16T09:00:00Z" }),
+    getBriefPublic: vi.fn().mockResolvedValue(pub),
+    saveBrief,
+  } as unknown as Api;
+  const view = render(
+    <ApiProvider api={api}>
+      <SessionProvider>
+        <Gate />
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return { ...view, saveBrief };
+}
+const field = async (label: string) => (await screen.findByLabelText(label)) as HTMLTextAreaElement;
+const section = (name: string) => screen.getByRole("region", { name });
+
+beforeEach(() => {
+  sessionStorage.clear();
+  clearBriefDrafts();
+});
+
+describe("анкета: несохраненные правки (Issue #694)", () => {
+  it("уход с экрана и возврат: введенное на месте, экран говорит, что правки вернули", async () => {
+    const first = open({ tone: "Спокойно" });
+    fireEvent.change(await field("Опыт компании"), { target: { value: "С 2010 года" } });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Спокойно, по делу" } });
+    first.unmount(); // «Обзор» в меню: экран анкеты закрылся
+
+    open({ tone: "Спокойно" });
+    expect((await field("Опыт компании")).value).toBe("С 2010 года");
+    expect((await field("Тон текстов")).value).toBe("Спокойно, по делу");
+    expect(screen.getAllByText(/Вернули правки, которые вы не сохранили/).length).toBe(2);
+    expect(screen.getAllByText("Есть несохраненные правки").length).toBe(2);
+  });
+
+  it("закрытие или обновление вкладки с несохраненными правками: браузер переспрашивает; без правок нет", async () => {
+    open({ tone: "Спокойно" });
+    await field("Тон текстов");
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Иначе" } });
+    const dirty = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("после сохранения раздела правки забыты: при новом открытии нет плашки, на сервер ушло введенное", async () => {
+    const first = open({});
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Спокойно" } });
+    fireEvent.click(section("Тон и правила").querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect(first.saveBrief).toHaveBeenCalled());
+    await waitFor(() => expect(loadSectionDraft("u1|c1", "rules")).toBeNull());
+    first.unmount();
+
+    open({ tone: "Спокойно" });
+    expect((await field("Тон текстов")).value).toBe("Спокойно");
+    expect(screen.queryByText(/Вернули правки/)).toBeNull();
+  });
+
+  it("«Отменить правки» возвращает сохраненное и забывает введенное", async () => {
+    const first = open({ tone: "Спокойно" });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Иначе" } });
+    first.unmount();
+    open({ tone: "Спокойно" });
+    expect((await field("Тон текстов")).value).toBe("Иначе");
+    fireEvent.click(screen.getByRole("button", { name: "Отменить правки" }));
+    expect((await field("Тон текстов")).value).toBe("Спокойно");
+    expect(screen.queryByText(/Вернули правки/)).toBeNull();
+    expect(loadSectionDraft("u1|c1", "rules")).toBeNull();
+  });
+
+  it("раздел тем временем сохранили в другом месте: правки возвращаются с предупреждением, а не молча", async () => {
+    const first = open({ tone: "Было" });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Мое" } });
+    first.unmount();
+    open({ tone: "Чужое" });
+    expect((await field("Тон текстов")).value).toBe("Мое");
+    expect(screen.getByText(/сохранили в другом месте/)).toBeTruthy();
+  });
+
+  it("правки одного проекта не появляются в другом проекте и у другого человека", async () => {
+    const first = open({}, { me: meOf("u1", "c1") });
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Проект один" } });
+    first.unmount();
+
+    const other = open({}, { me: meOf("u1", "c2") });
+    expect((await field("Тон текстов")).value).toBe("");
+    other.unmount();
+
+    open({}, { me: meOf("u2", "c1") });
+    expect((await field("Тон текстов")).value).toBe("");
+    expect(screen.queryByText(/Вернули правки/)).toBeNull();
+  });
+});
+
+describe("хранилище правок анкеты", () => {
+  it("запись старше суток и испорченная запись не возвращаются", () => {
+    const now = Date.now();
+    saveSectionDraft("u|c", "rules", { tone: { base: "", value: "x" } }, now);
+    expect(loadSectionDraft("u|c", "rules", now + 1000)?.tone.value).toBe("x");
+    expect(loadSectionDraft("u|c", "rules", now + 25 * 60 * 60 * 1000)).toBeNull();
+    sessionStorage.setItem("echo.brief.drafts.v1", JSON.stringify({ "u|c|rules": { at: now, fields: { tone: { base: 1, value: "x" } } } }));
+    expect(loadSectionDraft("u|c", "rules", now)).toBeNull();
+    sessionStorage.setItem("echo.brief.drafts.v1", "{не json");
+    expect(loadSectionDraft("u|c", "rules", now)).toBeNull();
+  });
+
+  it("вошел другой человек: правки прежнего стерты; выход стирает все", () => {
+    saveSectionDraft("u1|c", "rules", { tone: { base: "", value: "x" } });
+    saveSectionDraft("u2|c", "rules", { tone: { base: "", value: "y" } });
+    pruneBriefDrafts("u2");
+    expect(loadSectionDraft("u1|c", "rules")).toBeNull();
+    expect(loadSectionDraft("u2|c", "rules")?.tone.value).toBe("y");
+    expect(hasBriefDrafts()).toBe(true);
+    clearBriefDrafts();
+    expect(hasBriefDrafts()).toBe(false);
+  });
+});

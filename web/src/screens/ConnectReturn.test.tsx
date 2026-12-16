@@ -132,6 +132,30 @@ describe("возврат на шаг мастера (Issue #577)", () => {
   });
 });
 
+describe("возврат на экран «Подключения» (Issue #695)", () => {
+  it("«Подключить Яндекс» на экране «Подключения» запоминает этот экран", async () => {
+    await show(meWith({}, { connections: [] }), "/connect");
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Яндекс" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.example/authorize"));
+    expect(JSON.parse(window.sessionStorage.getItem("echo.connect.return.v1")!)).toMatchObject({ provider: "yandex", path: "/connect" });
+  });
+
+  it("после согласия Яндекса возврат на «Подключения», не на «Обзор»; плашка не отправляет на тот же экран", async () => {
+    rememberReturn("yandex", "/connect");
+    await show(meWith(), "/?connected=1");
+    expect(await screen.findByText("Яндекс подключен. Теперь выберите счетчик и сайт ниже.")).toBeTruthy();
+    await screen.findByRole("heading", { name: "Подключения" });
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect"));
+  });
+
+  it("Google с «Подключений»: возврат туда же, выбрать сайт и ресурс предлагаем ниже", async () => {
+    rememberReturn("google", "/connect");
+    await show(meWith({}, { google_available: true, connections: [yandex, googleConn] }), "/?connected=google");
+    expect(await screen.findByText("Google подключен. Теперь выберите сайт Search Console и ресурс GA4 ниже.")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect"));
+  });
+});
+
 describe("вошли не в тот аккаунт (Issue #578)", () => {
   it("на аккаунте нет счетчиков: совет и кнопка «Подключить другой Яндекс-аккаунт», шаг запоминается", async () => {
     await show(meWith(), "/connect?step=metrika&guided=1");

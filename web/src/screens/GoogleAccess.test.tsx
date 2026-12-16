@@ -573,9 +573,35 @@ describe("шаг мастера «Google»", () => {
     expect(discoverGoogle).toHaveBeenCalledTimes(2);
   });
 
-  it("429 на первом поиске: понятный текст, а не «не удалось найти» без пояснения", async () => {
-    await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
-    await screen.findByText(/Подождите несколько секунд и повторите/);
+  it("429 на первом поиске (прежнего списка нет): повторяем сами один раз, ошибки не видно; список после повтора (Issue #695)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const discoverGoogle = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429)).mockResolvedValue(discover());
+      await show(step(), withConn(), { discoverGoogle });
+      await waitFor(() => expect(discoverGoogle).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText("Не удалось найти сайты и ресурсы")).toBeNull();
+      expect(screen.queryByText(/Подождите несколько секунд/)).toBeNull();
+      await vi.advanceTimersByTimeAsync(16500);
+      await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+      expect(discoverGoogle).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("429 и после повтора: понятный текст, а не «не удалось найти» без пояснения, без бесконечных повторов", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const discoverGoogle = vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429));
+      await show(step(), withConn(), { discoverGoogle });
+      await waitFor(() => expect(discoverGoogle).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(16500);
+      await screen.findByText(/Подождите несколько секунд и повторите/);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(discoverGoogle).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("смена адреса сайта сбрасывает список: старые отметки не показываем, поиск идет заново", async () => {

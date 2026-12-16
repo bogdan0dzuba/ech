@@ -209,7 +209,8 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
             <p className="small">
               Тем в плане: {planTopics.length}
               {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
-              {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
+              {/* заметка сервера начинается со строчной: здесь она отдельное предложение (Issue #696) */}
+              {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
             <p className="small muted">
               Лишнюю тему уберите кнопкой «Отклонить», остальное согласуйте кнопкой под таблицей. Каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.

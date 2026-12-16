@@ -8,6 +8,7 @@ import { useSession } from "../auth/session";
 import { BRAND, SITE_URL } from "../brand";
 import { LEGAL } from "../config";
 import { beginLogin } from "../auth/login";
+import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
 import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 
@@ -16,6 +17,8 @@ export default function Login() {
   const { state, refresh } = useSession();
   const [params] = useSearchParams();
   const [consent, setConsent] = useState(false);
+  // Правки анкеты, введенные до истекшего сеанса, помнятся во вкладке (Issue #694): об этом и говорим, а не «пропало».
+  const [briefDrafts] = useState(() => hasBriefDrafts());
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -92,7 +95,12 @@ export default function Login() {
           </div>
           {error && <Banner kind="crit">{error}</Banner>}
           {!error && state.status === "anon" && state.reason === "expired" && (
-            <Banner kind="warn">Сеанс закончился. Войдите снова. То, что вы не успели сохранить, не сохранилось.</Banner>
+            <Banner kind="warn">
+              Сеанс закончился. Войдите снова.{" "}
+              {briefDrafts
+                ? "Несохраненные правки анкеты остались в этой вкладке и вернутся после входа в тот же аккаунт. Другое несохраненное не сохранилось."
+                : "То, что вы не успели сохранить, не сохранилось."}
+            </Banner>
           )}
           {startError && <Banner kind="crit">{startError}</Banner>}
           <label className="check-row">

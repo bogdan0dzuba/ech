@@ -38,7 +38,8 @@ class Mailbox:
     def code(self, to=None):
         for addr, _, text in reversed(self.sent):
             if to is None or addr == to:
-                return text.split("Эхо: ", 1)[1][:6] if "Эхо: " in text else text.split("подтверждения: ")[1][:6]
+                mark = "Echo AI: " if "Echo AI: " in text else "подтверждения: "
+                return text.split(mark, 1)[1][:6]
         raise AssertionError("письма нет")
 
 

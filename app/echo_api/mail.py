@@ -15,7 +15,7 @@ from email.utils import formataddr, formatdate, make_msgid
 HOST = "postbox.cloud.yandex.net"
 PORT = 587
 TIMEOUT = 15
-SENDER_NAME = "Эхо"
+SENDER_NAME = "Echo AI"  # как в кабинете и на сайте (web/src/brand.ts), Issue #696
 # один адрес без пробелов, скобок и кавычек; кириллические домены клиенты вводят в punycode
 _LABEL = r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _LOCAL = r"[A-Za-z0-9_%+-]+(\.[A-Za-z0-9_%+-]+)*"  # без точки в начале, в конце и двух точек подряд

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AdminStrategyTopics, type GenerationInputPreview } from "../api/types";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
 import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
@@ -176,7 +176,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       </div>
       <p className="small">
         Сайт: {v.site ?? "не сохранен"}. Набор тем:{" "}
-        {v.topic_set ? `${v.topic_set.count} тем, ${v.topic_set.source === "model" ? "от модели" : "ручной"}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
+        {v.topic_set ? `${plural(v.topic_set.count, "тема", "темы", "тем")}, ${v.topic_set.source === "model" ? "от модели" : "ручной"}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
       </p>
       <p className="small">
         Текущий brief_sha облачного брифа (поставьте его в набор): <code data-testid="brief-sha">{v.brief_sha || "нет данных"}</code>

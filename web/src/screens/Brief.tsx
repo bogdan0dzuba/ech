@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
+import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type SectionDraft } from "../briefDrafts";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { BRIEF_SECTIONS, CHANNEL_LABELS, briefFilled, joinChannels, parseChannels, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
 import { BRIEF_CHANNELS } from "../api/types";
@@ -11,9 +13,26 @@ function WhereTag({ where }: { where: FieldDef["where"] }) {
   return where === "cloud" ? <span className="where cloud" title="Попадет в облачный бриф для ИИ-автора статей">Читает ИИ-автор</span> : <span className="where" title="Хранится на сервере в России, в облако не уходит">Только у нас на сервере</span>;
 }
 
-function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; onSaved: (b: BriefDto) => void }) {
+/** Правки раздела, оставленные в этой вкладке (Issue #694): что вернуть в поля и не сохранили ли раздел тем временем в другом месте. */
+function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null): { draft: BriefData; restored: { conflict: boolean } | null } {
+  const draft: BriefData = Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""]));
+  let back = false;
+  let conflict = false;
+  for (const f of def.fields) {
+    const d = stored?.[f.id];
+    if (!d || d.value === (saved[f.id] ?? "")) continue;
+    draft[f.id] = d.value;
+    back = true;
+    if (d.base !== (saved[f.id] ?? "")) conflict = true;
+  }
+  return { draft, restored: back ? { conflict } : null };
+}
+
+function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void }) {
   const api = useApi();
-  const [draft, setDraft] = useState<BriefData>(() => Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""])));
+  const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
+  const [draft, setDraft] = useState<BriefData>(initial.draft);
+  const [restored, setRestored] = useState(initial.restored);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
@@ -22,6 +41,37 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
   const pii: Partial<Record<BriefField, string[]>> = {};
   for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(draft[f.id] ?? "");
   const hasPii = Object.values(pii).some((x) => x && x.length > 0);
+
+  // Введенное, но не сохраненное помнится во вкладке до сохранения раздела: переход в меню, обновление страницы и вход
+  // после истекшего сеанса его не теряют (Issue #694). Совпало с сохраненным: запись снимается.
+  useEffect(() => {
+    if (!owner) return;
+    const fields: SectionDraft = {};
+    for (const f of def.fields) {
+      const value = draft[f.id] ?? "";
+      const base = saved[f.id] ?? "";
+      if (value !== base) fields[f.id] = { base, value };
+    }
+    saveSectionDraft(owner, def.id, fields);
+  }, [owner, def, draft, saved]);
+
+  // Закрытие или обновление вкладки с несохраненными правками: браузер переспросит (правки во вкладке живут, пока она открыта).
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function discard() {
+    setDraft(Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""])));
+    setRestored(null);
+    setShowErrors(false);
+    if (owner) clearSectionDraft(owner, def.id);
+  }
 
   async function save() {
     setShowErrors(true);
@@ -35,6 +85,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
       setDraft((d) => ({ ...d, ...patch }));
       onSaved(b);
       setShowErrors(false);
+      setRestored(null);
       toast(`Сохранено: ${def.title}`);
     } catch (e) {
       setError(errorText(e));
@@ -50,6 +101,17 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
         {dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : <Badge plain>Сохранено</Badge>}
       </div>
       <p className="small muted">{def.lead}</p>
+      {restored && dirty && (
+        <Banner kind={restored.conflict ? "warn" : "info"}>
+          Вернули правки, которые вы не сохранили.{" "}
+          {restored.conflict
+            ? "После них этот раздел сохранили в другом месте (другая вкладка или другой человек): проверьте поля, сохранение заменит сохраненное."
+            : "Сохраните раздел или отмените правки."}{" "}
+          <button className="btn sm" onClick={discard}>
+            Отменить правки
+          </button>
+        </Banner>
+      )}
       <div className="field-group">
         {def.fields.map((f) => {
           const id = `f-${f.id}`;
@@ -120,6 +182,9 @@ export default function Brief() {
   const api = useApi();
   const q = useAsync(() => api.getBrief(), [api]);
   const [override, setOverride] = useState<BriefDto | null>(null);
+  // Чьи правки помнить: человек и проект. Вне сессии (отдельные тесты экрана) правки во вкладке не храним.
+  const session = useSessionOptional();
+  const owner = session?.state.status === "ready" ? draftOwner(session.state.me.user.id, session.state.me.client.id) : null;
 
   if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
@@ -133,7 +198,7 @@ export default function Brief() {
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>
       {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} onSaved={setOverride} />
+        <Section key={`${owner ?? ""}|${s.id}`} def={s} saved={brief.data} owner={owner} onSaved={setOverride} />
       ))}
       <BriefPublicCard version={brief.updated_at} />
     </>

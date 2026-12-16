@@ -37,6 +37,10 @@ export function briefPublicErrorText(e: unknown): string {
 
 /** Облачный бриф клиента для владельца (Issue #96, решение 20): просмотр, отметка «просмотрено», выгрузка текста файла
  * content/<клиент>/brief-public.md. Просмотр и выгрузка только у super_admin, остальным сервер ответит 403. */
+/** Папка клиента со случайным slug (c-xxxxxxxx, client_slug.RANDOM_RE): файл, выгруженный до переименования, окажется не в той
+ * папке, генерация (generation_input, slug_random) такой клиент не принимает. Сначала переименование (Issue #696). */
+export const RANDOM_SLUG_PATH = /^content\/c-[0-9a-f]{8}\//;
+
 export default function BriefPublicPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getClientBriefPublic(clientId), [api, clientId]);
@@ -52,6 +56,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
   if (q.status === "error") return <ErrorState title="Не удалось загрузить облачный бриф" hint={briefPublicErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
   const problems = briefPublicProblems(v);
+  const randomSlug = v.path !== null && RANDOM_SLUG_PATH.test(v.path);
 
   async function run(kind: "approve" | "export") {
     setBusy(true);
@@ -93,6 +98,11 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
           </ul>
         </Banner>
       )}
+      {randomSlug && (
+        <Banner kind="warn">
+          У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его в списке клиентов, потом выгружайте. Папка статей это slug: файл, выгруженный сейчас, после переименования окажется не в той папке, а «Выгрузить для генерации» такого клиента не примет.
+        </Banner>
+      )}
       <p className="small">
         Версия {v.sha}. Просмотр: {v.approved ? `пройден ${v.approved_at ? fmtDate(v.approved_at) : ""}` : "не пройден для этой версии"}. Выгрузка:{" "}
         {v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не выгружался"}.
@@ -114,7 +124,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
         <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready || v.approved} onClick={() => void run("approve")}>
           Просмотрено
         </button>
-        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient} onClick={() => void run("export")}>
+        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient || randomSlug} onClick={() => void run("export")}>
           Выгрузить файл
         </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>

@@ -113,6 +113,14 @@ describe("Стратегия продвижения", () => {
     expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
   });
 
+  it("заметка плана со строчной (сервер) идет отдельным предложением с заглавной (Issue #696)", async () => {
+    const st = state();
+    st.strategy!.result.month_plan = { status: "ok", reason: "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", month_articles: 4, topics: ["калькулятор котл"] };
+    show({ getStrategy: vi.fn().mockResolvedValue(st) });
+    const plan = await screen.findByTestId("month-plan");
+    expect(plan.textContent).toContain("это потолок, а не цель). Допущенных тем меньше потолка статей в месяц: план короче, объем не цель.");
+  });
+
   it("короткий план: страница не по https названа текстом, без ссылки", async () => {
     const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "http://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });

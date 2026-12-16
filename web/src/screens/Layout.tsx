@@ -158,8 +158,10 @@ export function ReconnectBanner() {
   const notice = reconnectNotice(me);
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
-  const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
-  const startGoogle = () => beginGoogleConnect(api).catch((e) => toast(googleErrorText(e)));
+  // Плашка видна на всех экранах: с «Подключений» и шага мастера возвращаем туда же, с остальных на «Обзор» (Issue #695).
+  const here = () => window.location.pathname + window.location.search;
+  const start = () => beginConnect(api, here()).catch((e) => toast(errorText(e)));
+  const startGoogle = () => beginGoogleConnect(api, here()).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (

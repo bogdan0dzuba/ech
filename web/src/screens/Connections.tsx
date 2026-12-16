@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
+import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped } from "../connections";
 import { errorText } from "../errors";
@@ -138,7 +139,8 @@ export function Connections() {
 
   const ya = yandex(me);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
-  const yaConnect = () => void beginConnect(api).catch((e) => setError(errorText(e)));
+  // После согласия Яндекса возвращаемся сюда же, а не на «Обзор» (Issue #695).
+  const yaConnect = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(errorText(e)));
   const yaBase = yandexState(ya?.status);
   // Яндекс нужен только Метрике и Вебмастеру: если клиент отложил обе, отложен и доступ, иначе он навсегда остался бы текущим шагом.
   const yaSkipped = yaBase.state === "not_connected" && ["metrika", "webmaster"].every((id) => views.find((v) => v.id === id)?.state === "skipped");

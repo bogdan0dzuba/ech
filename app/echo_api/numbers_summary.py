@@ -25,7 +25,7 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -33,7 +33,7 @@ from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
-from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.models import Client, Connection, Site, SiteMetric, SiteTrafficDay, SiteTrafficState, WmSync, now
 
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
@@ -98,6 +98,33 @@ def _connection(conn: Connection | None) -> dict:
         return {"status": "none", "reason": "-", "check": "-", "checked": "-"}
     return {"status": _code(conn.status, CONN_STATUSES), "reason": _code(conn.reason, CONN_REASONS),
             "check": _code(conn.check_result, CHECK_RESULTS), "checked": _date(conn.checked_at)}
+
+
+def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> tuple[str, str]:
+    """Признаки разреза по источнику визита (Issue #613) без значений, для живой сверки на счетчике Лиды:
+    sources= ok (сумма визитов разреза за окно источника goals равна его визитам без роботов: группировки не теряют
+    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error (последний сбор
+    разреза не удался), - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из
+    справочника), engines (переходы из поиска без узнаваемой системы), both."""
+    state = db.get(SiteTrafficState, client_id)
+    subject = sh.subject_of("goals", site) if site is not None else None
+    if state is None or subject is None or state.subject != subject:
+        return "-", "-"
+    unknown = {(False, False): "no", (True, False): "ids", (False, True): "engines", (True, True): "both"}[
+        (state.unknown_sources > 0, state.unknown_engines > 0)]
+    if state.status != "ok":
+        return "error", unknown
+    data = (row.data if row is not None and row.subject == subject else None) or {}
+    humans = data.get("visits_no_robots") if isinstance(data, dict) else None
+    if humans is None or row.period_from is None or row.period_to is None:
+        return "nocmp", unknown
+    first, last = row.period_from.astimezone(sh.MSK).date(), row.period_to.astimezone(sh.MSK).date()
+    days = db.execute(select(func.count(), func.coalesce(func.sum(SiteTrafficDay.visits), 0)).where(
+        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject, SiteTrafficDay.bucket == "total",
+        SiteTrafficDay.day >= first, SiteTrafficDay.day <= last)).one()
+    if days[0] != (last - first).days + 1:
+        return "nocmp", unknown
+    return ("ok" if days[1] == humans else "differ"), unknown
 
 
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
@@ -176,6 +203,8 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     }
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
+    goals["sources"], goals["unknown"] = _sources_flags(db, client.id, site, rows.get("goals"))
     return out
 
 
@@ -189,7 +218,8 @@ def _line(group: str, s: dict) -> str:
     if s["key"] == "sitemap":
         tail += " read=%s" % s["read"]
     if s["key"] == "goals":
-        tail += " robots=%s leads=%s" % (s["robots"], s["leads"])
+        tail += " robots=%s leads=%s sources=%s unknown=%s" % (s["robots"], s["leads"], s.get("sources", "-"),
+                                                                s.get("unknown", "-"))
     return head + tail
 
 

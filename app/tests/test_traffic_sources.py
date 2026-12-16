@@ -1,0 +1,524 @@
+"""Визиты и заявки по источнику визита (Issue #613, B14.17): классификация, отчет Метрики с группировками, сбор по
+дням, вкладка «Источники и заявки». Яндекс не вызывается: поддельная Метрика World из test_metrika_collect."""
+import logging
+from collections import Counter
+from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from helpers import ORIGIN, sign_in
+from sqlalchemy import func, select
+from test_metrika_collect import World, make_client
+
+from echo_api import lead_goals, metrika_collect, numbers_summary
+from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
+from echo_api.database import session_factory
+from echo_api.models import Connection, Site, SiteTrafficDay, SiteTrafficState, now
+from echo_api.yandex_api import ApiError, YandexApi
+
+H = {"Origin": ORIGIN}
+
+
+@pytest.fixture
+def world():
+    return World()
+
+
+def last_day():
+    return metrika_collect.period(now())[1].date()
+
+
+def collect(gw, world, cid, budget=None):
+    return metrika_collect.collect_client(session_factory(), gw, world.api(), cid, budget)
+
+
+def every_day(days, rows_of_day):
+    """Строки отчета за days дней до последнего дня окна: rows_of_day(день) -> список строк без дня."""
+    last = last_day()
+    out = []
+    for i in range(days):
+        d = last - timedelta(days=i)
+        out.extend((d, *r) for r in rows_of_day(d))
+    return out
+
+
+def table_calls(world):
+    return [c for c in world.calls if "dimensions" in c[2]]
+
+
+def report(db, cid, days=28):
+    db.expire_all()
+    return ts.report(db, cid, days)
+
+
+def line(body, key, part="rows"):
+    return next(r for r in body[part] if r["key"] == key)
+
+
+DAY_ROWS = [
+    ("organic", "https://yandex.ru/", 5, {1: 1}),
+    ("organic", "https://www.google.com/", 3, {}),
+    ("organic", None, 1, {}),  # переход из поиска без ссылающейся страницы: другая поисковая система
+    ("referral", "https://chatgpt.com/", 2, {1: 1}),
+    ("referral", "https://www.perplexity.ai/search/x", 1, {}),
+    ("direct", None, 4, {2: 1}),
+    ("ad", "https://chatgpt.com/", 1, {}),  # реклама с сайта нейросети остается рекламой
+    ("social", "https://vk.com/away.php", 1, {}),
+    ("email", None, 1, {}),
+]
+
+
+# ---- классификация ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source,referer,expected", [
+    ("organic", "https://yandex.ru/search/?text=x", ("search_yandex", "", None)),
+    ("organic", "https://ya.ru/", ("search_yandex", "", None)),
+    ("organic", "https://www.google.co.uk/", ("search_google", "", None)),
+    ("organic", "https://go.mail.ru/", ("search_other", "", "unknown_engine")),
+    ("organic", None, ("search_other", "", "unknown_engine")),
+    ("organic", "https://gemini.google.com/app", ("ai", "gemini", None)),  # нейросеть Google это не поиск Google
+    ("referral", "https://chat.openai.com/c/1", ("ai", "chatgpt", None)),
+    ("referral", "HTTPS://User:pw@ChatGPT.com:443/", ("ai", "chatgpt", None)),
+    ("referral", "https://chat.deepseek.com/", ("ai", "deepseek", None)),
+    ("referral", "https://alice.yandex.ru/", ("ai", "alice", None)),
+    ("referral", "https://chatgpt.com.evil.example/", ("links", "", None)),  # чужой домен с похожим началом
+    ("referral", "https://notchatgpt.com/", ("links", "", None)),
+    ("referral", "chatgpt.com", ("links", "", None)),  # не адрес страницы: домена нет
+    ("ad", "https://chatgpt.com/", ("ads", "", None)),
+    ("internal", "https://chatgpt.com/", ("other", "", None)),
+    ("direct", None, ("direct", "", None)),
+    ("social", "https://t.me/x", ("links", "", None)),
+    ("messenger", None, ("links", "", None)),
+    ("recommend", None, ("links", "", None)),
+    ("email", None, ("other", "", None)),
+    ("something_new", None, ("other", "", "unknown_source")),
+    (None, None, ("other", "", "unknown_source")),
+])
+def test_classify(source, referer, expected):
+    assert ts.classify(source, referer) == expected
+
+
+def test_ai_domain_list_maps_only_to_known_systems_and_labels():
+    assert set(ts.AI_DOMAINS.values()) <= set(ts.AI_SYSTEMS) and set(ts.AI_SYSTEMS) == set(ts.AI_LABELS)
+    assert "kagi.com" not in ts.AI_DOMAINS and len(ts.AI_DOMAINS_VERSION) <= 16
+    assert set(ts.BUCKETS) == set(ts.LABELS) and set(ts.TRAFFIC_SOURCES.values()) - {"search"} <= set(ts.BUCKETS)
+    check = next(c for c in SiteTrafficDay.__table__.constraints if c.name == "ck_site_traffic_day_bucket")
+    for bucket in ts.BUCKETS + ("total",):  # каждая группа укладывается в проверку базы
+        assert "'%s'" % bucket in str(check.sqltext)
+
+
+# ---- клиент Метрики: отчет с группировками ----------------------------------------------------------------------
+
+
+def api_with(answer):
+    seen = []
+
+    def request(method, url, headers, body=None):
+        seen.append((method, url))
+        return answer
+
+    return YandexApi(request=request), seen
+
+
+def test_table_url_and_parsing():
+    body = {"data": [{"dimensions": [{"name": "2026-12-01"}, {"id": "organic", "name": "Поиск"}, {"name": None}],
+                      "metrics": [3.0, 1.0]}], "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
+    api, seen = api_with((200, body))
+    got = api.metrika_table("T", 7, ts.DIMENSIONS, ["ym:s:visits", "ym:s:goal5reaches"], date(2026, 12, 1),
+                            date(2026, 12, 2), filters="ym:s:isRobot=='No'", offset=1, limit=10)
+    assert got == {"rows": [{"dims": [{"id": None, "name": "2026-12-01"}, {"id": "organic", "name": "Поиск"},
+                                      {"id": None, "name": None}], "values": [3.0, 1.0]}],
+                   "total_rows": 1, "totals": [3.0, 1.0], "sampled": False}
+    q = parse_qs(urlsplit(seen[0][1]).query)
+    assert q == {"ids": ["7"], "dimensions": ["ym:s:date,ym:s:lastTrafficSource,ym:s:referer"],
+                 "metrics": ["ym:s:visits,ym:s:goal5reaches"], "date1": ["2026-12-01"], "date2": ["2026-12-02"],
+                 "accuracy": ["full"], "offset": ["1"], "limit": ["10"], "filters": ["ym:s:isRobot=='No'"]}
+    assert seen[0][0] == "GET"
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"data": []}, {"data": [], "total_rows": "1"}, {"data": "x", "total_rows": 1},
+    {"data": [{"dimensions": [{"name": "a"}], "metrics": [1]}], "total_rows": 1},  # группировок меньше
+    {"data": [{"dimensions": [{}, {}, {}], "metrics": [1, 2]}], "total_rows": 1},  # показателей больше
+    {"data": [{"dimensions": [{}, {}, "x"], "metrics": [1]}], "total_rows": 1},
+    {"data": [{"dimensions": [{}, {"id": True}, {}], "metrics": [1]}], "total_rows": 1},
+    {"data": [{"dimensions": [{}, {}, {}], "metrics": ["1"]}], "total_rows": 1},
+    {"data": [{"dimensions": [{}, {}, {}], "metrics": [float("nan")]}], "total_rows": 1},
+    {"data": [], "total_rows": 0, "totals": [1, 2]},
+])
+def test_table_garbage_is_bad_response(answer):
+    with pytest.raises(ApiError) as e:
+        api_with((200, answer))[0].metrika_table("T", 7, ts.DIMENSIONS, ["ym:s:visits"], date(2026, 12, 1),
+                                                 date(2026, 12, 1))
+    assert e.value.code == "bad_response"
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"dimensions": ["ym:s:startURL"]}, "bad_dimension"),
+    ({"dimensions": ["ym:s:date", "ym:s:date"]}, "bad_dimension"),
+    ({"dimensions": []}, "bad_dimension"),
+    ({"metrics": ["ym:s:users"]}, "bad_metric"),
+    ({"filters": "ym:s:age=='x'"}, "bad_filter"),
+    ({"offset": 0}, "bad_page"),
+    ({"limit": 10_001}, "bad_page"),
+    ({"limit": True}, "bad_page"),
+    ({"date_to": date(2026, 11, 1)}, "bad_period"),
+])
+def test_table_refuses_bad_input_without_request(kwargs, code):
+    api, seen = api_with((200, {}))
+    args = {"dimensions": ts.DIMENSIONS, "metrics": ["ym:s:visits"], "date_from": date(2026, 12, 1),
+            "date_to": date(2026, 12, 2)}
+    args.update(kwargs)
+    with pytest.raises(ApiError) as e:
+        api.metrika_table("T", 7, **args)
+    assert e.value.code == code and not seen
+
+
+# ---- сбор и вкладка ---------------------------------------------------------------------------------------------
+
+
+def test_first_collect_backfills_days_and_report_splits_sources_once(db, gw, world):
+    cid = make_client(db, picked=[1, 2])
+    world.add(111, "TOKEN-A", goals=[1, 2, 3], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    calls = table_calls(world)
+    last = last_day()
+    assert len(calls) == 1 and calls[0][2]["date2"] == last.isoformat()
+    assert calls[0][2]["date1"] == (last - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
+    assert calls[0][2]["metrics"] == "ym:s:visits,ym:s:goal1reaches,ym:s:goal2reaches"  # цель 3 не заявка
+    state = db.get(SiteTrafficState, cid)
+    assert (state.status, state.error, state.subject, state.unknown_engines) == ("ok", None, "111", ts.BACKFILL_DAYS)
+    assert db.scalar(select(func.count()).where(SiteTrafficDay.bucket == "total")) == ts.BACKFILL_DAYS
+
+    body = report(db, cid)
+    assert body["status"] == "ok" and body["leads"] == "ok" and body["days"] == 28
+    assert body["period"] == {"from": (last - timedelta(days=27)).isoformat(), "to": last.isoformat()}
+    assert body["previous_period"]["to"] == (last - timedelta(days=28)).isoformat()
+    n = 28
+    expected = {"search_yandex": (5, 1), "search_google": (3, 0), "search_other": (1, 0), "ai": (3, 1),
+                "ads": (1, 0), "direct": (4, 1), "links": (1, 0), "other": (1, 0)}
+    assert [r["key"] for r in body["rows"]] == list(ts.BUCKETS)
+    for key, (visits, leads) in expected.items():
+        r = line(body, key)
+        assert (r["visits"], r["leads"]) == (visits * n, leads * n), key
+        assert r["previous"] == {"visits": visits * n, "leads": leads * n}
+        assert r["change"]["visits"] == {"delta": 0, "pct": 0.0 if visits else None}
+    assert (body["total"]["visits"], body["total"]["leads"]) == (19 * n, 3 * n)
+    # одна заявка один раз: сумма групп равна итогу
+    assert sum(r["visits"] for r in body["rows"]) == body["total"]["visits"]
+    assert sum(r["leads"] for r in body["rows"]) == body["total"]["leads"]
+    assert (line(body, "chatgpt", "ai")["visits"], line(body, "perplexity", "ai")["visits"]) == (2 * n, n)
+    assert line(body, "gemini", "ai")["visits"] == 0  # собранный день без переходов: ноль по полному отчету
+    assert sum(r["visits"] for r in body["ai"]) == line(body, "ai")["visits"]
+    assert body["domains_version"] == ts.AI_DOMAINS_VERSION and body["notes"]
+    ninety = report(db, cid, 90)
+    assert ninety["status"] == "ok" and line(ninety, "direct")["visits"] == 4 * 90
+    assert ninety["previous_period"] is not None  # 182 дня хватает на прежнее окно 90 дней
+
+
+def test_next_collect_refreshes_only_recent_days(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS[:2]))
+    assert collect(gw, world, cid) == "ok"
+    world.calls.clear()
+    assert collect(gw, world, cid) == "ok"
+    call = table_calls(world)[0][2]
+    assert call["date1"] == (last_day() - timedelta(days=ts.REFRESH_DAYS - 1)).isoformat()
+    assert db.scalar(select(func.count()).where(SiteTrafficDay.bucket == "total")) == ts.BACKFILL_DAYS
+
+
+def test_changed_lead_goals_hide_old_leads_until_full_recollect(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1, 2], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [2])
+    db.commit()
+    body = report(db, cid)
+    assert body["leads"] == "no_data" and body["leads_text"] == sh.LEADS_NO_DATA
+    assert line(body, "direct")["leads"] is None and line(body, "direct")["visits"] == 4 * 28  # визиты остаются
+    world.calls.clear()
+    assert collect(gw, world, cid) == "ok"
+    assert table_calls(world)[0][2]["date1"] == (last_day() - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
+    body = report(db, cid)
+    assert body["leads"] == "ok" and line(body, "direct")["leads"] == 28 and line(body, "search_yandex")["leads"] == 0
+
+
+def test_without_chosen_goals_leads_are_not_chosen_and_reaches_not_requested(db, gw, world):
+    cid = make_client(db)
+    world.add(111, "TOKEN-A", goals=[1, 2], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    assert table_calls(world)[0][2]["metrics"] == "ym:s:visits"
+    body = report(db, cid)
+    assert body["status"] == "ok" and body["leads"] == "not_chosen" and body["leads_text"] == sh.LEADS_NOT_CHOSEN
+    assert all(r["leads"] is None for r in body["rows"] + body["ai"]) and body["total"]["leads"] is None
+    assert line(body, "direct")["visits"] == 4 * 28
+
+
+def test_removed_goal_collects_visits_without_leads(db, gw, world):
+    cid = make_client(db, picked=[1, 9])  # цели 9 в счетчике нет: итог заявок None, разрез без заявок
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    assert table_calls(world)[0][2]["metrics"] == "ym:s:visits"
+    body = report(db, cid)
+    assert body["leads"] == "no_data" and line(body, "direct")["leads"] is None
+
+
+@pytest.mark.parametrize("change", ["mismatch", "sampled", "bad_day", "out_of_range", "fraction", "too_many",
+                                    "no_totals", "no_visits"])
+def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, change, monkeypatch):
+    cid = make_client(db, picked=[1])
+    rows = every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS)
+    world.add(111, "TOKEN-A", goals=[1], table=rows)
+    assert collect(gw, world, cid) == "ok"
+    before = report(db, cid)
+    c = world.counters[111]
+    if change == "mismatch":
+        c["table_totals"] = [1.0, 1.0]  # строки потерялись: сумма не сходится с итогом
+    elif change == "sampled":
+        c["table_sampled"] = True
+    elif change == "bad_day":
+        c["table"] = [(d, s, r, v, g) for d, s, r, v, g in rows]
+        real = world.table
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "вчера"}, {"id": "direct"},
+                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+    elif change == "out_of_range":
+        real = world.table
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": "2001-01-01"}, {"id": "direct"},
+                                                                            {"name": None}], "metrics": [1.0, 0.0]}])
+    elif change == "fraction":
+        real = world.table
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
+                                                                            {"id": "direct"}, {"name": None}],
+                                                             "metrics": [1.5, 0.0]}])
+    elif change == "no_totals":
+        real = world.table
+        world.table = lambda c_, p: {k: v for k, v in real(c_, p).items() if k != "totals"}
+    elif change == "no_visits":
+        real = world.table
+        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": last_day().isoformat()},
+                                                                            {"id": "direct"}, {"name": None}],
+                                                             "metrics": [None, 0.0]}])
+    else:
+        monkeypatch.setattr(ts, "MAX_PAGES", 2)
+        c["table_page"] = 1
+    assert collect(gw, world, cid) == "ok"  # итоги goals записаны, разрез отдельно
+    state = db.get(SiteTrafficState, cid)
+    db.refresh(state)
+    assert (state.status, state.error) == ("error", "bad_response") and state.fetched_at is not None
+    after = report(db, cid)
+    assert after["status"] == "error" and after["reason"] == "bad_response"
+    assert after["rows"] == before["rows"]  # прежние дни на месте, частичных чисел нет
+    assert sh.build(db, cid)["sources"]  # «Здоровье сайта» не задето
+    assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+
+
+def test_pages_are_read_until_total_rows(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.REFRESH_DAYS, lambda d: DAY_ROWS[:2]), table_page=5)
+    assert collect(gw, world, cid) == "ok"
+    offsets = [int(c[2]["offset"]) for c in table_calls(world)]
+    assert offsets == [1, 6, 11]  # 14 строк по 5 на страницу
+    assert db.get(SiteTrafficState, cid).status == "ok"
+
+
+def test_yandex_failure_of_slices_is_recorded_with_closed_code(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1])
+    world.fail[(111, "table")] = ApiError("rate_limited", 120)
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    assert (state.status, state.error, state.fetched_at) == ("error", "rate_limited", None)
+    body = report(db, cid)
+    assert body["status"] == "error" and body["reason"] == "rate_limited" and body["rows"] == []
+
+
+def test_slices_timeout_keeps_goals_and_records_timeout(db, gw, world):
+    from test_metrika_collect import SlowClock, slow_world
+
+    from echo_api import collect_budget as cb
+
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+    clock = SlowClock()
+    slow_world(world, clock, 100)
+    # счетчик, цели, отчет, визиты без роботов (4 запроса по 100 с) укладываются, отчет с группировками уже нет
+    out = metrika_collect.collect_client(session_factory(), gw, world.api(), cid, cb.Budget(350, clock=clock))
+    assert out == "ok" and not table_calls(world)
+    assert db.get(SiteTrafficState, cid).error == "timeout"
+
+
+def test_our_error_in_slices_fails_the_run_but_keeps_goals(db, gw, world, monkeypatch):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+
+    def boom(*a, **k):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(ts, "save", boom)
+    assert collect(gw, world, cid) == "sources_error"
+    assert metrika_collect.failed(Counter(sources_error=1))
+    assert db.get(SiteTrafficState, cid).error == "error"
+    assert db.get(metrika_collect.SiteMetric, (cid, "goals")).status == "ok"
+
+
+def test_counter_change_drops_old_counter_days(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS[:1]))
+    world.add(222, "TOKEN-A", goals=[], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS[5:6]))
+    assert collect(gw, world, cid) == "ok"
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id = 222
+    lead_goals.reset_on_counter_change(site, 222)
+    db.commit()
+    body = report(db, cid)
+    assert body["status"] == "no_data" and body["reason"] == "subject_changed" and body["rows"] == []
+    assert collect(gw, world, cid) == "ok"
+    assert set(db.scalars(select(SiteTrafficDay.subject).distinct())) == {"222"}
+    body = report(db, cid)
+    assert line(body, "direct")["visits"] == 4 * 28 and line(body, "search_yandex")["visits"] == 0
+
+
+def test_missing_day_makes_window_incomplete_not_zero(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    db.execute(SiteTrafficDay.__table__.delete().where(SiteTrafficDay.day == last_day() - timedelta(days=3)))
+    db.commit()
+    body = report(db, cid)
+    assert body["reason"] == "incomplete_window" and body["rows"] == [] and body["total"] is None
+    db.execute(SiteTrafficDay.__table__.delete().where(SiteTrafficDay.day == last_day() - timedelta(days=40)))
+    db.commit()
+    # прежнее окно неполное: нынешнее показывается, сравнения нет
+    world.calls.clear()
+    assert collect(gw, world, cid) == "ok"  # дыра в 182 днях: сбор снова берет весь срок
+    assert table_calls(world)[0][2]["date1"] == (last_day() - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
+    db.execute(SiteTrafficDay.__table__.delete().where(SiteTrafficDay.day == last_day() - timedelta(days=40)))
+    db.commit()
+    body = report(db, cid)
+    assert body["status"] == "ok" and body["previous_period"] is None
+    assert body["previous_reason"] == "no_previous_window" and line(body, "direct")["change"] is None
+
+
+def test_old_days_are_removed_after_retention(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS[:1]))
+    db.add(SiteTrafficDay(client_id=cid, subject="111", day=last_day() - timedelta(days=sh.HISTORY_DAYS + 5),
+                          bucket="total", system="", visits=1, fetched_at=now()))
+    db.commit()
+    assert collect(gw, world, cid) == "ok"
+    assert db.scalar(select(func.min(SiteTrafficDay.day))) >= last_day() - timedelta(days=ts.BACKFILL_DAYS)
+
+
+def test_report_gate_and_bad_window(db, gw, world):
+    cid = make_client(db, counter=False)
+    assert report(db, cid)["reason"] == "site_missing"
+    with pytest.raises(ts.ReportError):
+        ts.report(db, cid, 7)
+    with pytest.raises(ts.ReportError):
+        ts.report(db, cid, True)
+    other = make_client(db, 2, token="TOKEN-B", counter=None)
+    assert report(db, other)["reason"] == "counter_not_selected"
+    third = make_client(db, 3, token="TOKEN-C", counter=333)
+    assert report(db, third)["reason"] == "not_collected_yet"
+
+
+def test_needs_action_and_stale_status_keep_numbers(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    state.fetched_at = now() - timedelta(days=ts.FRESH_DAYS + 1)
+    db.commit()
+    body = report(db, cid)
+    assert body["status"] == "stale" and line(body, "direct")["visits"] == 4 * 28
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    conn.status, conn.reason = "needs_action", "scopes_missing"
+    db.commit()
+    body = report(db, cid)
+    assert (body["status"], body["reason"]) == ("action_required", "scopes_missing") and body["rows"]
+
+
+def test_route_over_http_for_member_and_window_validation(web, db, gw, world):
+    sign_in(web)
+    cid = db.scalar(select(Connection.client_id))
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", metrika_counter_id=555,
+                lead_goal_ids=[1], lead_goals_counter=555))
+    db.commit()
+    world.add(555, "SECRET-ACCESS-TOKEN-123", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    r = web.get("/api/site/traffic-sources")
+    assert r.status_code == 200 and r.json()["status"] == "ok" and r.json()["days"] == 28
+    assert web.get("/api/site/traffic-sources?days=90").json()["days"] == 90
+    assert web.get("/api/site/traffic-sources?days=30").status_code == 422
+    assert web.get("/api/site/traffic-sources?days=x").status_code == 422
+    assert "SECRET" not in r.text and "chatgpt.com" not in r.text  # ни токена, ни адресов страниц
+
+
+def test_route_needs_sign_in(web):
+    assert web.get("/api/site/traffic-sources").status_code == 401
+
+
+def test_values_and_addresses_are_not_logged(db, gw, world, caplog):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: [
+        ("referral", "https://secret-partner.example/page", 987654, {1: 4321})]))
+    world.counters[111]["table_totals"] = [1.0, 1.0]
+    with caplog.at_level(logging.DEBUG):
+        assert collect(gw, world, cid) == "ok"
+    text = caplog.text
+    assert "987654" not in text and "4321" not in text and "secret-partner" not in text and "TOKEN-A" not in text
+
+
+def test_safe_report_hides_internal_errors(db, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("secret value 123")
+
+    monkeypatch.setattr(ts, "report", boom)
+    body = ts.safe_report(db, None, 28)
+    assert body["status"] == "error" and body["reason"] == "internal" and body["rows"] == []
+
+
+def _goals_lines():
+    out = "\n".join(numbers_summary.run())
+    assert out.isascii()
+    return [ln for ln in out.splitlines() if ln.lstrip().startswith("metrika/goals:")]
+
+
+def _goals_line():
+    return _goals_lines()[0]
+
+
+def test_numbers_summary_flags_without_values(db, gw, world):
+    cid = make_client(db, picked=[1])
+    per_day = sum(r[2] for r in DAY_ROWS)
+    world.add(111, "TOKEN-A", goals=[1], visits=99999, human=per_day * 28,
+              table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    line_ = _goals_line()
+    assert "sources=ok unknown=engines" in line_  # переход из поиска без ссылающейся страницы в DAY_ROWS
+    assert str(per_day * 28) not in line_ and "99999" not in line_
+    world.counters[111]["human"] = per_day * 28 - 1
+    assert collect(gw, world, cid) == "ok"
+    assert "sources=differ" in _goals_line()  # группировки потеряли визиты: видно без чисел
+    world.fail[(111, "table")] = ApiError("unavailable")
+    assert collect(gw, world, cid) == "ok"
+    assert "sources=error" in _goals_line()
+    make_client(db, 2, token="TOKEN-B", counter=222)  # клиент без сбора разреза
+    assert "sources=- unknown=-" in _goals_lines()[1]
+
+
+def test_days_before_first_visit_are_not_compared_as_zero(db, gw, world):
+    """Новый счетчик: Метрика отдает пустые дни до его установки. Прежнее окно из таких нулей не сравнивается."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(40, lambda d: DAY_ROWS[:1]))
+    assert collect(gw, world, cid) == "ok"
+    body = report(db, cid)
+    assert body["status"] == "ok" and line(body, "search_yandex")["visits"] == 5 * 28
+    assert body["previous_period"] is None and body["previous_reason"] == "before_first_visit"
+    assert line(body, "search_yandex")["change"] is None and body["data_from"] is None
+    ninety = report(db, cid, 90)
+    assert ninety["data_from"] == (last_day() - timedelta(days=39)).isoformat()  # окно шире данных: подпись
+    assert line(ninety, "search_yandex")["visits"] == 5 * 40

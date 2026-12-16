@@ -4,6 +4,7 @@
 на живом аккаунте: формы, которые собирает код, описаны в yandex_api.py и в тестах test_webmaster_sitemap_api.py."""
 import hashlib
 import logging
+import re
 import threading
 from datetime import timedelta
 
@@ -472,6 +473,51 @@ def test_unrecorded_rights_are_read_from_yandex_and_collected(web, db, gw, old):
     assert view["state"] == "verified" and view["instructions"] is None
     health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
     assert health["webmaster"]["status"] == "ok" and health["search"]["status"] == "ok"
+
+
+def test_run_counts_why_a_client_with_a_site_is_not_collected(web, db, gw):
+    """Issue #454: строка «итог webmaster (числа)» в журнале службы показывает причину, почему клиент не собран:
+    только закрытые коды и число, без клиентов и адресов."""
+    cid, _ = setup_client(web, db, gw)
+    assert not any(k.startswith("skip_") for k in collect(gw, FakeWm()))  # собран: ни одного пропуска
+    api = FakeWm()
+    db.execute(text("UPDATE site SET webmaster_host_id = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_host"] == 1 and counts["clients"] == 0 and api.calls == []
+    db.execute(text("UPDATE site SET webmaster_host_id = 'https:other.ru:443' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_host_mismatch"] == 1 and counts["skip_no_host"] == 0 and counts["clients"] == 0
+    db.execute(text("UPDATE site SET webmaster_host_id = :h WHERE client_id = :c"), {"c": cid, "h": HOST})
+    db.execute(text("UPDATE connection SET status = 'needs_action' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_connection"] == 1 and counts["clients"] == 0 and not wc.failed(counts)
+    db.execute(text("DELETE FROM connection WHERE client_id = :c"), {"c": cid})  # клиент без подключения Яндекса вовсе
+    db.commit()
+    counts = collect(gw, api)
+    assert counts["skip_no_connection"] == 1 and counts["clients"] == 0
+    assert collect(gw, api, only_slug="no-such-client") == {}  # чужой фильтр пропусков не добавляет
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts)  # ключи для белого списка echo-ctl (решение 133)
+
+
+def test_counter_keys_of_all_collectors_fit_the_public_log_whitelist():
+    """Решение 133: echo-ctl token-health-run печатает только ключи `[a-z_]{1,40}`; ключ с цифрой или дефисом пропал бы
+    из публичного журнала с пометкой «не по белому списку». Ключи берутся из литералов `counts[...]` и кодов ошибок
+    в коде сборщиков; составные ключи ("rights_" + код) собираются из этих же кодов, целиком тест их не перебирает."""
+    import pathlib
+
+    base = pathlib.Path(wc.__file__).parent
+    found = set()
+    for name in ("metrika_collect", "webmaster_collect", "google_metrics", "article_results"):
+        found |= set(re.findall(r'(?:counts|out)\["([^"]+)"\]', (base / (name + ".py")).read_text(encoding="utf-8")))
+    for name in ("webmaster_collect", "webmaster_sitemap", "yandex_api", "metrika_collect", "google_metrics",
+                 "article_results", "collect_budget"):  # коды ошибок, из которых строятся составные ключи
+        found |= set(re.findall(r'(?:ApiError|SitemapError|Stop|ClientTimeout)\("([a-z_]+)"',
+                                (base / (name + ".py")).read_text(encoding="utf-8")))
+    assert {"clients", "rights_verified", "skip_no_host", "host_not_found"} <= found
+    assert [k for k in found if not re.fullmatch(r"[a-z_]{1,40}", k)] == []
 
 
 def test_already_verified_rights_cost_no_extra_call(web, db, gw):

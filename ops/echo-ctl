@@ -444,7 +444,7 @@ token_health_run() {  # token_health_run: разовый запуск служб
       while IFS= read -r l; do   # точное начало строки и белый список остатка: строка с меткой в середине или с лишним текстом не проходит
         [[ "$l" == "$label: "* ]] || continue
         rest=${l#"$label: "}
-        if [[ "$rest" == "$none" || ( "$rest" =~ ^[a-z_]{1,40}=[0-9]{1,9}(,\ [a-z_]{1,40}=[0-9]{1,9}){0,39}$ ) ]]; then line=$l; else bad=1; fi
+        if [[ "$rest" == "$none" || ( "$rest" =~ ^[a-z_]{1,40}=[0-9]{1,9}(,\ [a-z_]{1,40}=[0-9]{1,9}){0,199}$ ) ]]; then line=$l; else bad=1; fi
       done <<< "$jr"
       if [[ -n "$line" ]]; then log "token-health-run: $line"
       elif [[ "$bad" == 1 ]]; then log "token-health-run: строка «$label» в журнале службы не по белому списку: не печатается"

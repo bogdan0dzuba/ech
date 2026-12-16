@@ -2,6 +2,7 @@
 # Issue 511: echo-ctl token-health-run (token_health_run): отказы до запуска, коды выхода, что уходит в журнал (только Result, ExecMainStatus и счетчики).
 # Функция выполняется как есть; подменены systemctl, journalctl, timeout, log (root и боевые каталоги не нужны).
 set -Eeuo pipefail
+export LC_ALL=C   # как в echo-ctl
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
@@ -72,11 +73,17 @@ for bad in 'итог webmaster (числа): rights_verified=1; rm -rf /' 'ит�
            ' итог webmaster (числа): clients=1' 'итог webmaster (числа): https://secret.example=1' 'итог webmaster (числа): клиентов нет!' \
            'итог webmaster (числа): Lida=1' 'итог webmaster (числа): lida ivanova=1' 'итог webmaster (числа): id79161234567=1' 'итог webmaster (числа): =1' \
            'итог webmaster (числа): clients=-1' 'итог webmaster (числа): clients=1234567890' $'итог webmaster (числа): clients=1\r' 'итог webmaster (числа): clients=1,' \
-           "итог webmaster (числа): $(printf 'x%.0s' {1..41})=1" "итог webmaster (числа): $(printf 'a=1, %.0s' {1..41})a=1"; do
+           "итог webmaster (числа): $(printf 'x%.0s' {1..41})=1" "итог webmaster (числа): $(printf 'a=1, %.0s' {1..200})a=1" \
+           "итог webmaster (числа): a=1, $(printf 'x%.0s' {1..41})=1" 'итог webmaster (числа): a=1, b=1234567890' 'итог webmaster (числа): a=1, B=1'; do
   JOURNAL=$bad; run >/dev/null
-  grep -q '^token-health-run: итог webmaster' "$T/log" && fail "мусорная строка Вебмастера прошла в журнал: $bad"
-  grep -qF 'итог webmaster (числа)' "$T/log" && grep -qE 'не по белому списку|в журнале службы нет' "$T/log" || fail "нет пометки о непрошедшей строке Вебмастера: $bad"
+  grep -qF 'итог webmaster (числа): ' "$T/log" && fail "мусорная строка Вебмастера прошла в журнал: $bad"
+  grep -qF 'строка «итог webmaster (числа)» в журнале службы не по белому списку' "$T/log" || grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" || fail "нет пометки о непрошедшей строке Вебмастера: $bad"
+  grep -qF 'строки «итог Google (числа)» в журнале службы нет' "$T/log" || fail "плохая строка Вебмастера дала пометку у другой метки: $bad"
 done
+K40=$(printf 'x%.0s' {1..40})
+EDGE="итог webmaster (числа): $K40=123456789$(printf ', a=1%.0s' {1..198}), $K40=123456789"
+JOURNAL=$EDGE; run >/dev/null
+grep -qxF "token-health-run: $EDGE" "$T/log" || fail "строка ровно на пределе (200 пар, ключ 40 знаков, 9 цифр) не напечатана"
 JOURNAL=$'итог: ok=1\nитог metrika (числа): клиентов нет'; run >/dev/null
 grep -qxF 'token-health-run: итог metrika (числа): клиентов нет' "$T/log" || fail "нет «клиентов нет» у Метрики"
 JOURNAL=$'итог webmaster (числа): clients=1\nитог webmaster (числа): clients=1 evil'; run >/dev/null

@@ -504,14 +504,19 @@ def test_run_counts_why_a_client_with_a_site_is_not_collected(web, db, gw):
 
 def test_counter_keys_of_all_collectors_fit_the_public_log_whitelist():
     """Решение 133: echo-ctl token-health-run печатает только ключи `[a-z_]{1,40}`; ключ с цифрой или дефисом пропал бы
-    из публичного журнала с пометкой «не по белому списку». Ключи берутся из литералов в коде сборщиков."""
+    из публичного журнала с пометкой «не по белому списку». Ключи берутся из литералов `counts[...]` и кодов ошибок
+    в коде сборщиков; составные ключи ("rights_" + код) собираются из этих же кодов, целиком тест их не перебирает."""
     import pathlib
 
     base = pathlib.Path(wc.__file__).parent
     found = set()
     for name in ("metrika_collect", "webmaster_collect", "google_metrics", "article_results"):
         found |= set(re.findall(r'(?:counts|out)\["([^"]+)"\]', (base / (name + ".py")).read_text(encoding="utf-8")))
-    assert {"clients", "rights_verified", "skip_no_host"} <= found
+    for name in ("webmaster_collect", "webmaster_sitemap", "yandex_api", "metrika_collect", "google_metrics",
+                 "article_results", "collect_budget"):  # коды ошибок, из которых строятся составные ключи
+        found |= set(re.findall(r'(?:ApiError|SitemapError|Stop|ClientTimeout)\("([a-z_]+)"',
+                                (base / (name + ".py")).read_text(encoding="utf-8")))
+    assert {"clients", "rights_verified", "skip_no_host", "host_not_found"} <= found
     assert [k for k in found if not re.fullmatch(r"[a-z_]{1,40}", k)] == []
 
 

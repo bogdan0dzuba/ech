@@ -14,7 +14,7 @@ import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
-import { GoogleSetup } from "./GoogleSetup";
+import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
@@ -487,6 +487,7 @@ export function GoogleStep({
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
   const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0);
   const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && gaNoFit;
+  const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
 
   // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
   const body: GoogleSiteInput = {};
@@ -599,7 +600,7 @@ export function GoogleStep({
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
             none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
-            noFit={<>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
+            noFit={gaUnchecked ? <>Не удалось проверить, какой ресурс относится к сайту. Новый пока не создавайте.</> : <>Подходящего ресурса нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
@@ -616,7 +617,7 @@ export function GoogleStep({
             clearing={clearing === "ga4"}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start()} />}
-          {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} onCheck={retry} />}
+          {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} />}
           {(data.search_console.status === "error" || data.analytics.status === "error") && (
             <div className="row">
               <button className="btn" onClick={retry}>

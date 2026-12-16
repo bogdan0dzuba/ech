@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { Ga4Property, GoogleDiscoverResponse, GscSite } from "../api/types";
 import { guideUrl } from "../guides";
-import { isFit, resourceKind } from "../resources";
+import { gscLabel } from "../google";
+import { isFit, resourceKind, splitResources } from "../resources";
 import { gscDomain, gscRecordName, googleAiTask, parseGaId, parseGscToken } from "../setupTasks";
 import { CopyForAi } from "./CopyForAi";
 import { DnsRecordCard } from "./DnsRecordCard";
@@ -12,22 +13,30 @@ import { StepHead } from "./SetupSteps";
 const SC_URL = "https://search.google.com/search-console";
 const GA_URL = "https://analytics.google.com/";
 
-/** Что нужно сделать в Google по ответу поиска. Сбой, «не выдано» и «не предлагаем» сюда не относятся: там шагов нет. */
-export function googleNeeds(data: GoogleDiscoverResponse) {
+/** Шаг GA4: missing ресурса для сайта нет; unchecked адрес сайта в ресурсах прочитать не удалось (нет данных, новый не создавать). */
+export type Ga4Need = "missing" | "unchecked" | null;
+
+/**
+ * Что нужно сделать в Google по ответу поиска. Сбой, «не выдано» и «не предлагаем» сюда не относятся: там шагов нет.
+ * saved: выбор, уже сохраненный в кабинете (как isSaved у splitResources). GA4 считается так же, как список выбора:
+ * виден в списке (подходящий, занятый другим проектом или выбранный раньше непроверенный) значит ресурс есть.
+ */
+export function googleNeeds(data: GoogleDiscoverResponse, saved: { gsc: string | null; ga4: string | null } = { gsc: null, ga4: null }) {
   const sc = data.search_console;
   const ga = data.analytics;
   const scItems: GscSite[] = sc.status === "ok" ? sc.items : [];
   const gaItems: Ga4Property[] = ga.status === "ok" ? ga.items : [];
   const scFit = scItems.filter(isFit);
   const scVerified = scFit.some((x) => x.verified);
-  // Как список выбора (splitResources): подходящий или занятый другим проектом ресурс есть, создавать новый не нужно.
-  // Непроверенные (потоки не прочитались) спрятаны за ссылкой, и шаги показываются, как и сообщение «подходящего нет».
-  const gaAny = gaItems.some((x) => resourceKind(x) === "fit" || resourceKind(x) === "in_other_project");
+  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4).list.length > 0;
+  const gaOpen = (ga.status === "none" || ga.status === "ok") && !gaListed;
+  // Непроверенный ресурс может оказаться ресурсом этого сайта: «не найден» тут неправда, а новый ресурс разрезал бы статистику.
+  const ga4: Ga4Need = gaOpen ? (gaItems.some((x) => resourceKind(x) === "unchecked") ? "unchecked" : "missing") : null;
   return {
     gsc: (sc.status === "none" || sc.status === "ok") && !scVerified,
-    /** Сайт этого домена в Search Console есть, но не подтвержден. */
-    gscAdded: scFit.length > 0,
-    ga4: (ga.status === "none" || ga.status === "ok") && !gaAny,
+    /** Сайт этого домена в Search Console уже добавлен (не подтвержден), его адрес как в списке; null: не добавлен. */
+    gscAdded: scFit.length > 0 ? scFit[0].site_url : null,
+    ga4,
   };
 }
 
@@ -60,10 +69,23 @@ function Field({ name, value }: { name: string; value: string }) {
  * (повтор поиска). Строку подтверждения и идентификатор потока клиент может вставить сюда: они не секретные, не сохраняются
  * и попадают только в задание для ИИ и в карточку записи. Задание не просит доступа к аккаунту Google (setupTasks.ts).
  */
-export function GoogleSetup({ data, siteUrl, onCheck }: { data: GoogleDiscoverResponse; siteUrl: string; onCheck: () => void }) {
+export function GoogleSetup({
+  data,
+  siteUrl,
+  saved,
+  checkAccount = false,
+  onCheck,
+}: {
+  data: GoogleDiscoverResponse;
+  siteUrl: string;
+  saved?: { gsc: string | null; ga4: string | null };
+  /** Подходящего нет ни в Search Console, ни в GA4: возможно, подключен не тот аккаунт Google, сначала проверить его. */
+  checkAccount?: boolean;
+  onCheck: () => void;
+}) {
   const [tokenRaw, setTokenRaw] = useState("");
   const [gaRaw, setGaRaw] = useState("");
-  const need = googleNeeds(data);
+  const need = googleNeeds(data, saved);
   const domain = gscDomain(siteUrl);
   const gsc = need.gsc && domain !== null;
   if (!gsc && !need.ga4) return null;
@@ -71,11 +93,16 @@ export function GoogleSetup({ data, siteUrl, onCheck }: { data: GoogleDiscoverRe
   const gaId = parseGaId(gaRaw);
   const rec = domain ? gscRecordName(domain, siteUrl) : null;
   const site = siteUrl.replace(/\/+$/, "");
-  const aiText = googleAiTask({ siteUrl, gsc, gscToken: token, ga4: need.ga4, gaId });
+  const aiText = googleAiTask({ siteUrl, gsc, gscToken: token, ga4: need.ga4 === "missing", gaId });
   let n = 0;
 
   return (
     <div className="stack" data-google-setup>
+      {checkAccount && (
+        <p className="small" style={{ margin: 0 }} data-check-account>
+          Сначала проверьте, что подключен нужный аккаунт Google: иначе ресурсы появятся не там.
+        </p>
+      )}
       {aiText && <CopyForAi text={aiText}>Запись домена и тег на сайте. Доступ к вашему Google в задании не нужен.</CopyForAi>}
       <ol className="steps">
         {gsc && rec && (
@@ -84,10 +111,18 @@ export function GoogleSetup({ data, siteUrl, onCheck }: { data: GoogleDiscoverRe
               <StepHead n={++n} state={need.gscAdded ? { label: "есть", tone: "ok" } : { label: "не найден", tone: "warn" }}>
                 Добавьте сайт в Search Console
               </StepHead>
-              <p className="small" style={{ margin: 0 }}>
-                <Ext href={SC_URL}>Откройте Search Console</Ext>, «Добавить ресурс», вид «Доменный ресурс»:
-              </p>
-              <Field name="Домен" value={rec.full} />
+              {need.gscAdded ? (
+                <p className="small" style={{ margin: 0 }}>
+                  Уже добавлен: <b>{gscLabel(need.gscAdded).title}</b>.
+                </p>
+              ) : (
+                <>
+                  <p className="small" style={{ margin: 0 }}>
+                    <Ext href={SC_URL}>Откройте Search Console</Ext>, «Добавить ресурс», вид «Доменный ресурс»:
+                  </p>
+                  <Field name="Домен" value={rec.full} />
+                </>
+              )}
             </li>
             <li className="step" data-step="gsc-verify">
               <StepHead n={++n} state={need.gscAdded ? { label: "не подтвержден", tone: "warn" } : null}>
@@ -116,7 +151,17 @@ export function GoogleSetup({ data, siteUrl, onCheck }: { data: GoogleDiscoverRe
             </li>
           </>
         )}
-        {need.ga4 && (
+        {need.ga4 === "unchecked" && (
+          <li className="step" data-step="ga4-unchecked">
+            <StepHead n={++n} state={{ label: "не удалось проверить" }}>
+              Ресурс в Google Analytics
+            </StepHead>
+            <p className="small" style={{ margin: 0 }}>
+              Адрес сайта в ваших ресурсах прочитать не удалось. Новый ресурс не создавайте: проверьте снова позже или откройте другие ресурсы выше.
+            </p>
+          </li>
+        )}
+        {need.ga4 === "missing" && (
           <>
             <li className="step" data-step="ga4-create">
               <StepHead n={++n} state={{ label: "не найден", tone: "warn" }}>

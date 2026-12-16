@@ -12,11 +12,12 @@ const verified: GscSite = { ...unverified, permission: "siteOwner", verified: tr
 const foreign: GscSite = { site_url: "https://other.ru/", permission: "siteOwner", verified: true, fits: false };
 const gaFit: Ga4Property = { property_id: "1", name: "Лида", account: "А", streams: [{ measurement_id: "G-1", uri: "https://lida-ai.ru" }], fits: true, in_other_project: null };
 const gaUnchecked: Ga4Property = { ...gaFit, streams: null, fits: null };
+const gaForeign: Ga4Property = { ...gaFit, property_id: "2", streams: [{ measurement_id: "G-2", uri: "https://other.ru" }], fits: false };
 
-function show(data: GoogleDiscoverResponse, onCheck = vi.fn()) {
+function show(data: GoogleDiscoverResponse, onCheck = vi.fn(), checkAccount = false) {
   render(
     <MemoryRouter>
-      <GoogleSetup data={data} siteUrl="https://lida-ai.ru" onCheck={onCheck} />
+      <GoogleSetup data={data} siteUrl="https://lida-ai.ru" onCheck={onCheck} checkAccount={checkAccount} />
     </MemoryRouter>,
   );
   return onCheck;
@@ -34,11 +35,17 @@ function plainText() {
 
 describe("что нужно сделать в Google", () => {
   it("по ответу поиска: подтвержденный подходящий сайт и подходящий ресурс закрывают шаги, чужие и непроверенные нет", () => {
-    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaFit]) })).toEqual({ gsc: false, gscAdded: true, ga4: false });
-    expect(googleNeeds({ search_console: sc([unverified, foreign]), analytics: ga([gaUnchecked]) })).toEqual({ gsc: true, gscAdded: true, ga4: true });
-    expect(googleNeeds({ search_console: sc([]), analytics: ga([]) })).toEqual({ gsc: true, gscAdded: false, ga4: true });
-    expect(googleNeeds({ search_console: { status: "error", error: "x", items: [] }, analytics: { status: "not_granted", items: [] } })).toEqual({ gsc: false, gscAdded: false, ga4: false });
-    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([{ ...gaFit, in_other_project: { name: "Echo AI" } }]) }).ga4).toBe(false);
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaFit]) })).toEqual({ gsc: false, gscAdded: "sc-domain:lida-ai.ru", ga4: null });
+    expect(googleNeeds({ search_console: sc([unverified, foreign]), analytics: ga([gaForeign]) })).toEqual({ gsc: true, gscAdded: "sc-domain:lida-ai.ru", ga4: "missing" });
+    expect(googleNeeds({ search_console: sc([]), analytics: ga([]) })).toEqual({ gsc: true, gscAdded: null, ga4: "missing" });
+    expect(googleNeeds({ search_console: { status: "error", error: "x", items: [] }, analytics: { status: "not_granted", items: [] } })).toEqual({ gsc: false, gscAdded: null, ga4: null });
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([{ ...gaFit, in_other_project: { name: "Echo AI" } }]) }).ga4).toBeNull();
+  });
+
+  it("непроверенный ресурс GA4 (приемка PR 687, О1): выбранный раньше закрывает шаг, скрытый дает «не удалось проверить», а не «нет»", () => {
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([{ ...gaUnchecked, selected: true }]) }).ga4).toBeNull();
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaUnchecked]) }, { gsc: null, ga4: "1" }).ga4).toBeNull();
+    expect(googleNeeds({ search_console: sc([verified]), analytics: ga([gaUnchecked, gaForeign]) }).ga4).toBe("unchecked");
   });
 });
 
@@ -52,7 +59,8 @@ describe("шаги Google «как в панели»", () => {
     show({ search_console: sc([unverified]), analytics: ga([gaFit]) });
     expect(steps()).toEqual(["gsc-add", "gsc-verify", "check"]);
     expect(stepText("gsc-add")).toContain("есть");
-    expect(stepText("gsc-add")).toContain("lida-ai.ru");
+    expect(stepText("gsc-add")).toContain("Уже добавлен: lida-ai.ru");
+    expect(screen.queryByRole("button", { name: /Копировать домен/ })).toBeNull(); // доменный ресурс заново не предлагаем
     expect(stepText("gsc-verify")).toContain("не подтвержден");
     expect(plainText()).not.toMatch(/\bDNS\b|\bTXT\b|CNAME|AAAA|TTL|регистратор/);
   });
@@ -90,7 +98,7 @@ describe("шаги Google «как в панели»", () => {
   it("ресурса GA4 нет: два шага, идентификатор потока в задании, «Проверить снова» повторяет поиск", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const onCheck = show({ search_console: sc([verified]), analytics: ga([gaUnchecked]) });
+    const onCheck = show({ search_console: sc([verified]), analytics: ga([gaForeign]) });
     expect(steps()).toEqual(["ga4-create", "ga4-tag", "check"]);
     expect(stepText("ga4-create")).toContain("https://lida-ai.ru");
     fireEvent.change(screen.getByLabelText(/Идентификатор потока/), { target: { value: "g-ab12cd34ef" } });
@@ -100,5 +108,18 @@ describe("шаги Google «как в панели»", () => {
     expect(writeText.mock.calls[0][0]).not.toContain("Search Console");
     fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
     expect(onCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it("ресурс GA4 не проверен: шаг «не удалось проверить», без «создайте» и без тега в задании", () => {
+    show({ search_console: sc([unverified]), analytics: ga([gaUnchecked]) });
+    expect(steps()).toEqual(["gsc-add", "gsc-verify", "ga4-unchecked", "check"]);
+    expect(stepText("ga4-unchecked")).toContain("не удалось проверить");
+    expect(stepText("ga4-unchecked")).toContain("Новый ресурс не создавайте");
+    expect(document.querySelector("[data-ai-task]")!.textContent).not.toContain("Google Analytics 4");
+  });
+
+  it("подходящего нет нигде: сначала проверить аккаунт Google", () => {
+    show({ search_console: sc([foreign]), analytics: ga([gaForeign]) }, vi.fn(), true);
+    expect(document.querySelector("[data-check-account]")!.textContent).toContain("нужный аккаунт Google");
   });
 });

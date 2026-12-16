@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlogView, WebmasterStatus } from "./api/types";
-import { blogAiTask, guideRecords, rowHint, rowState, shortName, webmasterAiTask, zoneFor } from "./dnsGuide";
+import { blogAiTask, guideRecords, parseHostInput, rowHint, rowState, shortName, webmasterAiTask, zoneFor } from "./dnsGuide";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
 const A = { type: "A", name: "blog.lida-ai.ru", value: "159.194.252.11" };
@@ -24,12 +24,48 @@ describe("имя записи: короткое и полное", () => {
     expect(zoneFor(null, "a.ru", "https://a.ru")).toBeNull();
   });
 
+  it("сайт на поддомене или домен из трех частей без зоны из пробы: зону не угадываем, только полное имя", () => {
+    expect(zoneFor("blog.shop.example.ru", null, "https://shop.example.ru")).toBeNull();
+    expect(zoneFor("blog.firma.com.ru", null, "https://firma.com.ru")).toBeNull();
+    const [r] = guideRecords([{ ...A, name: "blog.shop.example.ru" }], zoneFor("blog.shop.example.ru", null, "https://shop.example.ru"));
+    expect(r.short).toBeNull();
+    // с зоной из пробы короткое имя верное: blog.shop
+    expect(shortName("blog.shop.example.ru", zoneFor("blog.shop.example.ru", "example.ru", "https://shop.example.ru"))).toBe("blog.shop");
+    const t = blogAiTask({ host: "blog.shop.example.ru", zone: null, rows: [r], spare: null, provider: null });
+    expect(t).toContain("Имя: blog.shop.example.ru\n");
+    expect(t).not.toContain("Имя: blog (");
+  });
+
   it("короткое имя без зоны; сама зона это @; чужое имя без короткого", () => {
     expect(shortName("blog.lida-ai.ru", "lida-ai.ru")).toBe("blog");
     expect(shortName("_echo-blog.blog.lida-ai.ru", "lida-ai.ru")).toBe("_echo-blog.blog");
     expect(shortName("lida-ai.ru.", "lida-ai.ru")).toBe("@");
     expect(shortName("blog.xlida-ai.ru", "lida-ai.ru")).toBeNull(); // граница по точке
     expect(shortName("blog.lida-ai.ru", null)).toBeNull();
+  });
+});
+
+describe("ввод имени поддомена", () => {
+  it("адрес очищается до имени: схема, www, порт, косая черта", () => {
+    expect(parseHostInput("https://blog.lida-ai.ru/", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog.lida-ai.ru" });
+    expect(parseHostInput("  HTTP://www.Blog.Lida-AI.ru:443  ", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog.lida-ai.ru" });
+    expect(parseHostInput("blog", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog" });
+    expect(parseHostInput("blog.lida-ai.ru.", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog.lida-ai.ru" });
+    expect(parseHostInput("   ", "lida-ai.ru")).toEqual({ kind: "empty" });
+  });
+
+  it("адрес с путем (случай владельца): не отправляется, предлагается имя из пути", () => {
+    expect(parseHostInput("https://lida-ai.ru/blog/", "lida-ai.ru")).toEqual({ kind: "path", typed: "lida-ai.ru/blog", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("lida-ai.ru/blog", "lida-ai.ru")).toEqual({ kind: "path", typed: "lida-ai.ru/blog", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("https://www.lida-ai.ru/stati/?x=1", "lida-ai.ru")).toMatchObject({ kind: "path", suggestion: "stati.lida-ai.ru" });
+    expect(parseHostInput("https://lida-ai.ru/Блог/", "lida-ai.ru")).toMatchObject({ kind: "path", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("https://blog.lida-ai.ru/news", "lida-ai.ru")).toMatchObject({ kind: "path", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("blog/", "lida-ai.ru")).toEqual({ kind: "ok", host: "blog" });
+  });
+
+  it("адрес самого сайта: предлагается blog.<домен>", () => {
+    expect(parseHostInput("https://www.lida-ai.ru/", "lida-ai.ru")).toEqual({ kind: "root", suggestion: "blog.lida-ai.ru" });
+    expect(parseHostInput("lida-ai.ru", "lida-ai.ru")).toEqual({ kind: "root", suggestion: "blog.lida-ai.ru" });
   });
 });
 
@@ -63,6 +99,8 @@ describe("состояние каждой записи", () => {
     expect(rowState(v({ verified: true, method: "cname", status: "problem", problems: ["cname_target_missing"] }), "cname")).toBe("found");
     expect(rowState(v({ verified: true, method: "cname", status: null }), "cname")).toBe("found");
     expect(rowState(v({ status: "ok" }), "cname")).toBe("missing"); // адрес верный, но записи с кодом нет
+    // неполадка нашей стороны без подтверждения (вопрос о владении остался без ответа): запись клиента на месте
+    for (const p of ["cname_target_missing", "cname_target_wrong", "target_caa_blocks"]) expect(rowState(v({ status: "problem", problems: [p] }), "cname")).toBe("found");
   });
 
   it("подсказка «не найдена» называет частую ошибку с доменом дважды", () => {
@@ -149,6 +187,13 @@ describe("задание для ИИ: Вебмастер", () => {
       expect(t).toContain("«Я разместил, проверить»");
       expect(t).not.toMatch(/ё/i);
     }
+  });
+
+  it("запись домена: короткое имя для www, @ только для самого домена", () => {
+    const www = webmasterAiTask({ ...st, host_url: "https://www.lida-ai.ru", site: "https://lida-ai.ru" }, "DNS")!;
+    expect(www).toContain("Имя: www (если панель просит полное имя: www.lida-ai.ru)");
+    expect(www).not.toContain("Имя: @");
+    expect(webmasterAiTask(st, "DNS")!).toContain("Имя: @ (это сам домен lida-ai.ru");
   });
 
   it("нет кода от Яндекса: задания нет", () => {

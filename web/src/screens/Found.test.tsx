@@ -267,7 +267,7 @@ describe("BlogCard: инструкция под провайдера вмест�
     );
     await screen.findByText("159.194.252.11");
   }
-  const generic = /Найдите раздел с записями домена/;
+  const generic = /Найдите записи домена/;
 
   it("Beget: шаги провайдера, общего текста нет, кнопки «Копировать» у имени и значения", async () => {
     await open(probe({ domain: domain("beget") }));

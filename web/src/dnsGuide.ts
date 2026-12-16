@@ -20,17 +20,55 @@ const clean = (s: string) => s.trim().toLowerCase().replace(/\.$/, "");
 
 /**
  * Зона, относительно которой панель дописывает имя записи. Провайдер из пробы знает зону точно (например shop.example.ru
- * лежит в зоне example.ru); без пробы берем домен сайта без www. Имя блога вне зоны: зоны нет, показываем полное имя.
+ * лежит в зоне example.ru). Без зоны из пробы угадываем только домен из двух частей (lida-ai.ru): у сайта на поддомене
+ * (shop.example.ru) или на домене вроде example.com.ru граница зоны неизвестна, и короткое имя было бы неверным.
+ * Зоны нет: показываем только полное имя.
  */
 export function zoneFor(host: string | null, providerZone: string | null, siteUrl: string | null): string | null {
   if (!host) return null;
   const h = clean(host);
-  for (const z of [providerZone, domainOf(siteUrl)]) {
+  const site = domainOf(siteUrl);
+  const guess = site && site.split(".").length === 2 ? site : null;
+  for (const z of [providerZone, guess]) {
     if (!z) continue;
     const zone = clean(z);
     if (zone && (h === zone || h.endsWith(`.${zone}`))) return zone;
   }
   return null;
+}
+
+/** Что человек ввел в поле «Имя поддомена». ok: имя для сервера (адрес очищен от схемы, www и косой черты); path и root: подсказка у поля. */
+export type HostInput =
+  | { kind: "empty" }
+  | { kind: "ok"; host: string }
+  | { kind: "path"; typed: string; suggestion: string }
+  | { kind: "root"; suggestion: string };
+
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Разбор ввода имени поддомена (Issue #669, случай владельца: в поле вставлен адрес https://lida-ai.ru/blog/). Сервер
+ * (blog.normalize_host) адрес не принимает, поэтому кабинет сам убирает схему, www, порт и косую черту в конце, а адрес
+ * с путем или сам адрес сайта не отправляет и предлагает подходящее имя. Проверку имени по правилам делает сервер.
+ */
+export function parseHostInput(raw: string, siteDomain: string | null): HostInput {
+  let v = raw.trim().toLowerCase();
+  if (!v) return { kind: "empty" };
+  v = v.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+  const cut = v.search(/[/?#]/);
+  let host = cut < 0 ? v : v.slice(0, cut);
+  const rest = cut < 0 ? "" : v.slice(cut);
+  host = host.replace(/:\d+$/, "").replace(/\.+$/, "").replace(/^www\./, "");
+  const segs = rest.split(/[?#]/)[0].split("/").filter(Boolean);
+  const domain = siteDomain ? clean(siteDomain) : null;
+  const isRoot = Boolean(domain) && host === domain;
+  if (segs.length > 0 && host) {
+    const seg = LABEL.test(segs[0]) ? segs[0] : "blog";
+    const suggestion = isRoot || !host.includes(".") ? `${seg}.${domain ?? host}` : host;
+    return { kind: "path", typed: `${host}/${segs.join("/")}`, suggestion };
+  }
+  if (isRoot) return { kind: "root", suggestion: `blog.${domain}` };
+  return host ? { kind: "ok", host } : { kind: "empty" };
 }
 
 /** Короткое имя записи: полное имя без зоны в конце; имя самой зоны пишется «@». */
@@ -85,10 +123,13 @@ export function rowState(view: Pick<BlogView, "ownership" | "dns">, key: RecordK
     return view.dns.status === null ? "no_data" : "missing";
   }
   const verifiedHere = key === "cname" ? own.verified && own.method === "cname" : false;
+  // Эти замечания бывают только при нашей записи CNAME (blog_dns.check_dns): запись клиента на месте, чинить нам.
+  const ourSide = p.has("cname_target_missing") || p.has("cname_target_wrong") || p.has("target_caa_blocks");
   if (!checked) return verifiedHere ? "found" : "unchecked";
   if (view.dns.status === null) return verifiedHere ? "found" : "no_data";
   if (key === "cname") {
     if (p.has("cname_present")) return "wrong";
+    if (ourSide) return "found";
     if (p.has("a_missing")) return "missing";
     if (p.has("a_wrong") || p.has("aaaa_present")) return "conflict";
     return own.verified && own.method === "cname" ? "found" : "missing";
@@ -102,19 +143,17 @@ export function rowState(view: Pick<BlogView, "ownership" | "dns">, key: RecordK
 /** Что делать с этой строкой, простыми словами. Технические названия только в скобках «для специалиста». */
 export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, problems: string[]): string | null {
   switch (state) {
-    case "missing": {
-      const twice = zone && rec.short && rec.short !== "@" ? ` Частая ошибка: домен в имени повторился дважды (${rec.full}.${zone}). Тогда введите короткое имя.` : "";
-      const value = rec.key === "txt" ? " Если запись уже есть, сверьте значение: его нужно скопировать целиком, без пробелов." : "";
-      return `Запись пока не видна. Если вы ее только что добавили, подождите 15-30 минут и проверьте снова: изменения доходят до суток.${value}${twice}`;
-    }
+    case "missing":
+      if (rec.key === "txt") return "Пока не видна или значение другое. Записи доходят до суток; значение вставляйте целиком.";
+      return zone && rec.short && rec.short !== "@"
+        ? `Пока не видна, записи доходят до суток. Проверьте имя: «${rec.short}», без повтора домена (не ${rec.full}.${zone}).`
+        : "Пока не видна, записи доходят до суток. Проверьте позже.";
     case "wrong":
-      return rec.key === "cname"
-        ? "У этого имени есть запись, но она ведет на другой адрес. Поставьте значение из поля «Значение» (для специалиста: запись CNAME на другое имя)."
-        : "Запись есть, но указывает не на наш сервер или адресов несколько. Оставьте одно значение из поля «Значение».";
+      return rec.key === "cname" ? "Ведет на другой адрес. Поставьте значение из поля «Значение»." : "Ведет не на наш сервер. Оставьте одно значение из поля «Значение».";
     case "conflict":
       return problems.includes("aaaa_present")
-        ? "У этого имени есть лишняя запись, из-за нее защищенное соединение не выпустится. Удалите ее (для специалиста: запись AAAA, адрес IPv6) или напишите нам, если без нее нельзя."
-        : "У этого имени есть другая запись, ее нужно удалить: вместо нее нужна эта (для специалиста: запись CNAME на другое имя или лишний адрес).";
+        ? "У этого имени есть лишняя запись: удалите ее или напишите нам (для специалиста: запись AAAA)."
+        : "У этого имени есть другая запись: удалите ее, нужна только эта (для специалиста: запись CNAME или лишний адрес).";
     case "no_data":
       return "Проверка не получила ответа. Это не значит, что запись неверна: повторите через пару минут.";
     default:
@@ -242,11 +281,19 @@ export function webmasterAiTask(st: Pick<WebmasterStatus, "instructions" | "host
   }
   if (method === "DNS" && i.DNS) {
     const host = hostOfUrl(site) ?? site;
+    const zone = zoneFor(host, null, `https://${host}`);
+    const short = shortName(host, zone);
+    const name =
+      short === "@"
+        ? `@ (это сам домен ${host}; в некоторых панелях для этого поле имени оставляют пустым)`
+        : short
+          ? `${short} (если панель просит полное имя: ${host})`
+          : host;
     return [
       ...head("запись домена"),
       `Добавь в панели, где управляются записи домена ${host}, новую запись:`,
       `- Тип: ${i.DNS.record_type}`,
-      `- Имя: ${host} (для самого домена панели обычно пишут @ или оставляют поле пустым)`,
+      `- Имя: ${name}`,
       `- Значение: ${i.DNS.value}`,
       "- Время жизни (TTL): по умолчанию",
       "",

@@ -21,8 +21,8 @@ export function CopyForAi({ text, children }: { text: string; children?: ReactNo
     <div className="ai-task" data-ai-task>
       <div className="ai-task-head">
         <div className="stack" style={{ gap: 4, minWidth: 0 }}>
-          <b>Поручить ИИ или помощнику</b>
-          <span className="small muted">{children ?? "Готовое задание с точными значениями: вставьте его в чат с ИИ-ассистентом или отправьте тому, кто ведет ваш сайт. Пароли и ключи в нем не нужны."}</span>
+          <b>Пусть сделает ИИ или помощник</b>
+          <span className="small muted">{children ?? "Скопируйте задание и отправьте в чат с ИИ или тому, кто ведет ваш сайт. Паролей в нем нет."}</span>
         </div>
         <button type="button" className="btn primary" onClick={() => void copy()}>
           Скопировать для ИИ

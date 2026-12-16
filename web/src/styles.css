@@ -539,3 +539,6 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .ai-task-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .ai-task-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; max-height: 320px; overflow: auto; }
 @media (max-width: 520px) { .dns-fields { grid-template-columns: 1fr; gap: 4px; } .dns-fields dt { padding-top: 6px; } .step { padding: 14px; } }
+.field-note { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
+.field-note.warn { background: var(--warn-soft); }
+.field-note span { min-width: 0; overflow-wrap: anywhere; }

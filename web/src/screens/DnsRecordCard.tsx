@@ -58,27 +58,23 @@ export function DnsRecordCard({
           <Value value={short ?? rec.full} what={`имя записи ${rec.type}`} />
           {short && zone && (
             <span className="muted xs">
-              Обычно панель сама дописывает «.{zone}» в конце, поэтому вводите короткое имя. Если панель просит полное имя:{" "}
-              <span className="mono">{rec.full}</span> <CopyButton value={rec.full} what={`полное имя записи ${rec.type}`} />
+              Если панель просит полное имя: <span className="mono">{rec.full}</span> <CopyButton value={rec.full} what={`полное имя записи ${rec.type}`} />
             </span>
           )}
         </dd>
         <dt>Значение</dt>
         <dd className="stack" style={{ gap: 6 }}>
           <Value value={rec.value} what={`значение записи ${rec.type}`} />
-          {rec.key === "txt" && <span className="muted xs">Вставьте целиком. Кавычки добавлять не нужно; если панель поставила их сама, это нормально.</span>}
-          {rec.key === "cname" && <span className="muted xs">Точка в конце нужна; если панель ее не принимает, уберите только точку.</span>}
+          {rec.key === "cname" && <span className="muted xs">Если панель не принимает точку в конце, уберите ее.</span>}
         </dd>
         {cloudflare && rec.key !== "txt" && (
           <>
             <dt>Прокси</dt>
             <dd>
-              <b>Выключить.</b> Нажмите на оранжевое облако, чтобы оно стало серым (подпись «DNS only»). С включенным прокси блог не подключится.
+              <b>Выключить:</b> облако серое, «DNS only».
             </dd>
           </>
         )}
-        <dt>Время жизни</dt>
-        <dd className="muted">как предлагает панель (TTL, Auto)</dd>
       </dl>
     </div>
   );

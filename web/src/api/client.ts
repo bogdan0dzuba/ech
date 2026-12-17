@@ -2144,8 +2144,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
-    startGoogleConnect: async () => {
-      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start");
+    startGoogleConnect: async (opts?: { ga4?: boolean }) => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start", opts?.ga4 ? { ga4: true } : undefined);
       if (typeof r.url !== "string" || !isGoogleUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },

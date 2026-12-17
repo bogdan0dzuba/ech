@@ -39,7 +39,9 @@ def complete(provider: str, scope: str | None) -> bool:
 
 
 def _requested(provider: str):
-    return (g.requested_scopes() or ()) if provider == GOOGLE else y.SCOPES
+    # Google не прислал список прав (по документации присылает всегда): считаем выданным только то, что согласие
+    # просит без явного согласия на GA4 (google_oauth.requested_for): лучше недосчитать GA4, чем приписать его
+    return (g.requested_for(False) or ()) if provider == GOOGLE else y.SCOPES
 
 
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем

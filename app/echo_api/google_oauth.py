@@ -10,8 +10,11 @@
 Google показывает права по отдельности (детальное согласие): клиент может дать только одно. Подключение считается
 рабочим, если выдано хотя бы одно из двух (complete()); какие именно, видно в scopes подключения.
 
-Набор запрашиваемых прав задает настройка сервера ECHO_GOOGLE_SCOPES (Issue #354, решение 103): `gsc` (только Search
-Console), `gsc,ga4` (оба, по умолчанию, когда настройка не задана) или `ga4`. Недопустимое значение: Google считается
+Набор предлагаемых прав задает настройка сервера ECHO_GOOGLE_SCOPES (Issue #354, решение 103): `gsc` (только Search
+Console), `gsc,ga4` (оба, по умолчанию, когда настройка не задана) или `ga4`. Из предлагаемого одно согласие просит
+Search Console всегда, а GA4 только по явному согласию клиента в кабинете или когда ресурс GA4 у клиента уже выбран
+(решение GA4_DECISION: GA4 необязателен, стандартный счетчик на российском сайте означает трансграничную передачу
+персональных данных посетителей, поэтому по умолчанию его не предлагаем и не просим; requested_for). Недопустимое значение: Google считается
 не настроенным (configured() = False), в журнал одна строка предупреждения. Что клиент получил, видно по выданным
 правам подключения (capabilities()), а не по настройке: клиент, раньше выдавший GA4, работает и после переключения.
 
@@ -80,6 +83,16 @@ def requested_scopes():
     return None if names is None else tuple(SERVICES[n] for n in names)
 
 
+def requested_for(ga4: bool):
+    """Права одного согласия (адреса): Search Console, если предлагается; GA4, только если предлагается и ga4=True
+    (клиент явно согласился или ресурс GA4 у него уже выбран: повторное согласие не должно его отнять, решение 103,
+    п. 2). None: настройка недопустима; пустой кортеж: просить нечего (предлагается только GA4, а согласия нет)."""
+    names = offered()
+    if names is None:
+        return None
+    return tuple(SERVICES[n] for n in names if n == 'gsc' or ga4)
+
+
 def configured() -> bool:
     return (bool(os.environ.get('GOOGLE_CLIENT_ID')) and bool(os.environ.get('GOOGLE_CLIENT_SECRET'))
             and offered() is not None)
@@ -110,16 +123,16 @@ def client_ref(client_id) -> str:
     return REF_PREFIX + str(client_id)
 
 
-def start(state_key, client_id, session_id, store, now=None, app_client_id=None):
+def start(state_key, client_id, session_id, store, now=None, app_client_id=None, ga4=False):
     """Вернуть (url, nonce). nonce положить в HttpOnly cookie на путь /auth/google на время y.STATE_TTL.
 
     access_type=offline и prompt=consent: Google выдает refresh-токен (без него доступ кончится через час).
     include_granted_scopes=false: не присоединять к доступу права, выданные приложению раньше (только настроенные).
-    Права берутся из настройки ECHO_GOOGLE_SCOPES (requested_scopes); недопустимая настройка: OAuthError.
+    Права: requested_for(ga4) из настройки ECHO_GOOGLE_SCOPES; недопустимая настройка или пустой набор: OAuthError.
     """
-    scopes = requested_scopes()
-    if scopes is None:
-        raise y.OAuthError('Недопустимая настройка прав Google')
+    scopes = requested_for(ga4)
+    if not scopes:
+        raise y.OAuthError('Недопустимая настройка прав Google или нечего запрашивать')
     state, nonce = y.make_state(state_key, client_ref(client_id), session_id, store, now)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': app_client_id or y._env('GOOGLE_CLIENT_ID'),

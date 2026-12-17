@@ -300,7 +300,8 @@ export default function Analytics() {
   // без сеанса (отдельный показ экрана) ничего не скрываем
   const av = me ? googleAvailable(me) : { gsc: true, ga4: true };
   // режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе
-  const shown: GoogleShown = me && (!googleVisible(me) || support) ? { gsc: false, ga4: false } : av;
+  // GA4 необязателен (решение GA4_DECISION): его плитки только у клиента, который выбрал ресурс GA4; остальным «выберите ресурс» не показываем
+  const shown: GoogleShown = me && (!googleVisible(me) || support) ? { gsc: false, ga4: false } : { gsc: av.gsc, ga4: av.ga4 && (!me || Boolean(me.site?.ga4_property_id)) };
   const anyGoogle = shown.gsc || shown.ga4;
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");

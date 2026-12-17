@@ -8,7 +8,7 @@ import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
-import { googleReconnectNotice } from "../google";
+import { google, googleGrants, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
@@ -175,7 +175,8 @@ export function ReconnectBanner() {
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
   const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
-  const startGoogle = () => beginGoogleConnect(api).catch((e) => toast(googleErrorText(e)));
+  // Право на GA4, уже выданное, повторное согласие не отнимает (решение GA4_DECISION, решение 103, п. 2)
+  const startGoogle = () => beginGoogleConnect(api, null, googleGrants(google(me)).ga4 === true).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (

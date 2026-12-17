@@ -312,7 +312,7 @@ function ServiceRow({
     fn();
   };
 
-  // Частично подключенное (у Google: Search Console есть, GA4 нет) без зеленой галочки: она значила бы «все готово».
+  // Частично подключенное (у Google: выбранное не работает; невыбранный GA4 не в счет, решение GA4_DECISION) без зеленой галочки: она значила бы «все готово».
   const icon =
     state === "connected" && !v?.partial ? (
       <span className="cx-ico ok" aria-hidden="true">
@@ -381,13 +381,13 @@ function ServiceRow({
   }
 
   return (
-    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : ""}`} data-service={row.id} data-state={state}>
+    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : v?.longNote && state === "connected" ? " cx-long" : ""}`} data-service={row.id} data-state={state}>
       {icon}
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
       </h3>
       {!open && row.note && (
-        <p className={`cx-note${v?.partial ? " wrap" : ""}`} title={row.note}>
+        <p className={`cx-note${v?.partial || v?.longNote ? " wrap" : ""}`} title={row.note}>
           {row.note}
         </p>
       )}

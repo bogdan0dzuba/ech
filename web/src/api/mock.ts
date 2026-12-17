@@ -3044,7 +3044,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ...demoAdminStrategy,
         month_articles: value ?? (tariff && tariff.started ? tariff.articles_per_month : null),
         month_articles_source: value !== null ? "override" : tariff && tariff.started ? "package" : "none",
-        month_override: value === null ? null : { articles: value, reason: (reason ?? "").trim(), set_at: new Date().toISOString() },
+        month_override: value === null ? null : { articles: value, reason: (reason ?? "").trim(), set_at: new Date().toISOString(), legacy: false, superseded: false },
       };
       return demoAdminStrategy;
     },

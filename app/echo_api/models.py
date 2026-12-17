@@ -53,7 +53,7 @@ class Client(Base):
                         name="ck_client_strategy_month"),
         CheckConstraint("strategy_month_override IS NULL OR strategy_month_override BETWEEN 1 AND 60",
                         name="ck_client_month_override_range"),
-        # исключение целиком или ничего: число, причина и время задаются вместе (миграция 0077, Issue #825 З3)
+        # исключение целиком или ничего: число, причина и время задаются вместе (миграция 0077, PR #825 З3)
         CheckConstraint("(strategy_month_override IS NULL AND strategy_month_override_reason IS NULL "
                         "AND strategy_month_override_at IS NULL) OR (strategy_month_override IS NOT NULL "
                         "AND strategy_month_override_reason IS NOT NULL "
@@ -78,7 +78,7 @@ class Client(Base):
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
-    # УСТАРЕЛО с миграции 0077 (Issue #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
+    # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
     # читает и не пишет: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение
     # ниже. Столбец остается для отката миграции и стирается при удалении данных клиента (client_delete).
     strategy_month_articles: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
@@ -87,6 +87,10 @@ class Client(Base):
     strategy_month_override: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     strategy_month_override_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     strategy_month_override_at: Mapped[datetime | None] = _ts(nullable=True)
+    # перенесенное миграцией 0077 ручное число (причина «задано вручную до тарифов»): действует, пока нет начавшегося
+    # пакета, как прежнее ручное число (решение 145), и уступает тарифу, когда пакет начался; исключение, заданное
+    # админом сейчас, всегда сильнее тарифа и это поле сбрасывает
+    strategy_month_override_legacy: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     strategy_month_override_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_month_override_by"), nullable=True)
 

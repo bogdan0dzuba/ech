@@ -1862,7 +1862,7 @@ function monthOverride(raw: unknown): AdminStrategyTopics["month_override"] {
   const o = asObj(raw);
   const n = o.articles;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 60) return null;
-  return { articles: n, reason: str(o.reason), set_at: strOrNull(o.set_at) };
+  return { articles: n, reason: str(o.reason), set_at: strOrNull(o.set_at), legacy: o.legacy === true, superseded: o.superseded === true };
 }
 
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {

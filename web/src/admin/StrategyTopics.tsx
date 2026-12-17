@@ -254,6 +254,13 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
           {v.month_articles_source === "override" && v.month_tariff && ` (по тарифу ${v.month_tariff.articles_per_month}${v.month_tariff.started ? "" : `, начнется ${v.month_tariff.started_on}`})`}
           .
         </p>
+        {override?.legacy && (
+          <p className="small muted" data-testid="month-legacy">
+            {override.superseded
+              ? `Число ${override.articles} перенесено из прежних настроек и не действует: тариф начался. Снимите его или задайте исключение с причиной.`
+              : `Число ${override.articles} перенесено из прежних настроек: когда начнется тариф, оно перестанет действовать. Чтобы оно действовало поверх тарифа, сохраните его как исключение с причиной.`}
+          </p>
+        )}
         <label className="small" htmlFor={`st-month-${clientId}`}>
           Исключение из тарифа: статей в месяц
         </label>

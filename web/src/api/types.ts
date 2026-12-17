@@ -2697,12 +2697,12 @@ export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
   month_articles: number | null;
-  /** Откуда потолок (Issue #825, З3): исключение из тарифа, тариф клиента (пакет услуги, Issue #601) или нет данных (нет тарифа). */
+  /** Откуда потолок (PR #825, З3): исключение из тарифа, тариф клиента (пакет услуги, Issue #601) или нет данных (нет тарифа). */
   month_articles_source: "override" | "package" | "none";
   /** Тариф клиента (открытый пакет): показывается и тогда, когда его перекрывает исключение или пакет еще не начался. */
   month_tariff: { title: string; articles_per_month: number; started_on: string; started: boolean } | null;
-  /** Исключение из тарифа: число и обязательная причина. */
-  month_override: { articles: number; reason: string; set_at: string | null } | null;
+  /** Исключение из тарифа: число и обязательная причина. legacy: перенесено миграцией («задано вручную до тарифов»), действует, пока нет начавшегося тарифа; superseded: тариф начался, число не действует. */
+  month_override: { articles: number; reason: string; set_at: string | null; legacy: boolean; superseded: boolean } | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */

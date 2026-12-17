@@ -81,7 +81,7 @@ describe("Набор тем стратегии (админка)", () => {
     open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_tariff: tariff })) });
     expect((await screen.findByTestId("month-cap")).textContent).toMatch(/12, из тарифа «Старт»/);
     cleanup();
-    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_tariff: tariff, month_override: { articles: 5, reason: "по просьбе клиента", set_at: null } })) });
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_tariff: tariff, month_override: { articles: 5, reason: "по просьбе клиента", set_at: null, legacy: false, superseded: false } })) });
     expect((await screen.findByTestId("month-cap")).textContent).toMatch(/5, исключение из тарифа \(по тарифу 12\)/);
     expect(((await screen.findByLabelText(/Причина исключения/)) as HTMLInputElement).value).toBe("по просьбе клиента");
     cleanup();
@@ -105,8 +105,17 @@ describe("Набор тем стратегии (админка)", () => {
     expect(api.setClientStrategyMonth).toHaveBeenCalledWith("c1", 4, "договор");
   });
 
+  it("перенесенное число: подсказка до тарифа и после его начала", async () => {
+    const ov = { articles: 5, reason: "задано вручную до тарифов", set_at: null, legacy: true, superseded: false };
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_override: ov })) });
+    expect((await screen.findByTestId("month-legacy")).textContent).toMatch(/когда начнется тариф, оно перестанет действовать/);
+    cleanup();
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_override: { ...ov, superseded: true } })) });
+    expect((await screen.findByTestId("month-legacy")).textContent).toMatch(/не действует: тариф начался/);
+  });
+
   it("снять исключение: потолок снова из тарифа", async () => {
-    const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_override: { articles: 5, reason: "x", set_at: null } })) });
+    const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_override: { articles: 5, reason: "x", set_at: null, legacy: false, superseded: false } })) });
     fireEvent.click(await screen.findByRole("button", { name: "Снять исключение" }));
     expect(await screen.findByText(/Исключение снято/)).toBeTruthy();
     expect(api.setClientStrategyMonth).toHaveBeenCalledWith("c1", null);
@@ -115,9 +124,9 @@ describe("Набор тем стратегии (админка)", () => {
   it("нормализация: тариф и исключение без мусора", () => {
     const n = normalizeAdminStrategyTopics({ month_articles: 5, month_articles_source: "manual", month_tariff: { title: "Старт", articles_per_month: 0 }, month_override: "x", brief_sha: "x" });
     expect([n.month_articles_source, n.month_tariff, n.month_override]).toEqual(["none", null, null]);
-    const ok = normalizeAdminStrategyTopics({ month_articles: 5, month_articles_source: "override", month_tariff: { title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true }, month_override: { articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z" } });
+    const ok = normalizeAdminStrategyTopics({ month_articles: 5, month_articles_source: "override", month_tariff: { title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true }, month_override: { articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z", legacy: true, superseded: true } });
     expect(ok.month_tariff).toEqual({ title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true });
-    expect(ok.month_override).toEqual({ articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z" });
+    expect(ok.month_override).toEqual({ articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z", legacy: true, superseded: true });
   });
 
   it("нормализация: потолок вне 1-60 = не задан", () => {

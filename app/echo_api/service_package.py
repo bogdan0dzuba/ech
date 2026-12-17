@@ -145,17 +145,21 @@ def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage |
 
 
 def month_cap(db: Session, client_id) -> tuple[int | None, str]:
-    """Потолок статей в плане месяца (Issue #825, З3; решения 134, 145): из тарифа клиента, то есть из открытого и уже
+    """Потолок статей в плане месяца (PR #825, З3; решения 134, 145, 827): из тарифа клиента, то есть из открытого и уже
     начавшегося пакета; отличие от тарифа только явным исключением с причиной (`client.strategy_month_override`).
-    Второе значение: источник, `override` (исключение, оно сильнее тарифа и действует без пакета), `package` или
-    `none` (нет ни исключения, ни начавшегося пакета: плана месяца нет, причина «нет тарифа»).
-    Прежнее ручное число (`client.strategy_month_articles`) не читается: миграция 0077 перенесла его в исключение.
-    Перенос недостающих потолок не повышает."""
-    override = db.scalar(select(Client.strategy_month_override).where(Client.id == client_id))
-    if override is not None:
-        return override, "override"
+    Второе значение: источник, `override` (исключение сильнее тарифа и действует без пакета), `package` или `none`
+    (нет ни исключения, ни начавшегося пакета: потолка нет).
+    Исключение, перенесенное миграцией 0077 (`_legacy`), ведет себя как прежнее ручное число: действует, пока нет
+    начавшегося пакета, и уступает тарифу, когда пакет начался (порядок решения 145 для него сохранен).
+    Прежний столбец `strategy_month_articles` не читается. Перенос недостающих потолок не повышает."""
+    row = db.execute(select(Client.strategy_month_override, Client.strategy_month_override_legacy)
+                     .where(Client.id == client_id)).one_or_none()
     pkg = open_package(db, client_id)
-    if pkg is not None and pkg.started_on <= today():  # пакет с будущей датой начала планирование еще не ограничивает
+    started = pkg is not None and pkg.started_on <= today()  # пакет с будущей датой начала планирование не ограничивает
+    if row is not None and row.strategy_month_override is not None:
+        if not (row.strategy_month_override_legacy and started):
+            return row.strategy_month_override, "override"
+    if started:
         return pkg.articles_per_month, "package"
     return None, "none"
 
@@ -163,10 +167,12 @@ def month_cap(db: Session, client_id) -> tuple[int | None, str]:
 def month_cap_view(db: Session, client_id) -> dict:
     """Потолок для экрана админа: действующее значение и источник, тариф (если есть пакет) и исключение с причиной.
     Нет данных это None, не ноль. Тариф отдается и тогда, когда его перекрывает исключение или пакет еще не начался
-    (`started` ложь): экран показывает «по тарифу N, действует исключение M»."""
+    (`started` ложь). `override.legacy`: исключение перенесено миграцией; `override.superseded`: тариф уже начался и
+    перенесенное число не действует (экран показывает его как устаревшее и предлагает снять)."""
     value, source = month_cap(db, client_id)
     row = db.execute(select(Client.strategy_month_override, Client.strategy_month_override_reason,
-                            Client.strategy_month_override_at).where(Client.id == client_id)).one_or_none()
+                            Client.strategy_month_override_at, Client.strategy_month_override_legacy)
+                     .where(Client.id == client_id)).one_or_none()
     pkg = open_package(db, client_id)
     tariff = None
     if pkg is not None:
@@ -175,7 +181,9 @@ def month_cap_view(db: Session, client_id) -> dict:
     override = None
     if row is not None and row.strategy_month_override is not None:
         override = {"articles": row.strategy_month_override, "reason": row.strategy_month_override_reason,
-                    "set_at": row.strategy_month_override_at.isoformat() if row.strategy_month_override_at else None}
+                    "set_at": row.strategy_month_override_at.isoformat() if row.strategy_month_override_at else None,
+                    "legacy": bool(row.strategy_month_override_legacy),
+                    "superseded": bool(row.strategy_month_override_legacy and tariff and tariff["started"])}
     return {"value": value, "source": source, "tariff": tariff, "override": override}
 
 

@@ -3,11 +3,10 @@
 Только расширяющая: новая таблица tg_channel (токен бота клиента только зашифрованным, числовой id канала). Прежний код
 таблицу не читает и не пишет. Откат удаляет таблицу: клиентам придется подключить канал заново.
 
-Номер 0074 предварительный: перед слиянием `down_revision` ставится на голову main, номер берется следующий свободный
-(docs/COORDINATION.md, раздел 6); голова должна быть ровно одна.
+Родитель 0073 (PR 812, влит), порядок слияния 812, 810, 813 (docs/COORDINATION.md, раздел 6); голова ровно одна.
 
 Revision ID: 0074
-Revises: 0072
+Revises: 0073
 Create Date: 2026-12-17
 """
 from typing import Sequence, Union
@@ -16,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0074'
-down_revision: Union[str, Sequence[str], None] = '0072'
+down_revision: Union[str, Sequence[str], None] = '0073'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

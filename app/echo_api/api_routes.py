@@ -37,7 +37,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, Site, now
+from echo_api.models import AppUser, Client, ClientBlog, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -287,8 +287,9 @@ def discover(
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
         c["fits"] = resource_match.counter_fits(c, url, probe_ids)
+        # занят, только если подходит к сайту того проекта (решение 814); зеркала нужны и для этой сверки
+        c["in_other_project"] = resource_match.counter_holder(db, others, c)
         c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
-        c["in_other_project"] = resource_match.in_other(others["metrika"], c["id"])
         c["selected"] = site is not None and str(site.metrika_counter_id) == c["id"]
     for h in webmaster["items"]:
         h["suggested"] = bool(wanted) and host_of(h["url"]) == wanted
@@ -301,7 +302,8 @@ def _verify_counter(db, cur, gateway, api, counter, url):
     """Счетчик подходит к сайту url, иначе HTTPException. Счетчики берутся с токена клиента (как в discover, права
     не добавляются). 409 not_connected: Яндекс не подключен; 409 resource_unverifiable: списка нет (Яндекс недоступен,
     токен отвергнут, счетчиков больше предела списка): нет данных для сверки не считается ни «подходит», ни «не
-    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта."""
+    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта.
+    Возвращает элемент списка счетчиков (с зеркалами): по нему же сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
@@ -319,6 +321,7 @@ def _verify_counter(db, cur, gateway, api, counter, url):
                             "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
     if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
         raise HTTPException(422, "resource_mismatch")
+    return found
 
 
 @router.delete("/connections/yandex", status_code=204)
@@ -403,8 +406,10 @@ def put_site(
     # счетчик при каждом сохранении), поэтому он сверяется заново, как новый
     site_moved = stored is not None and host_of(stored.url) != host_of(url)
     verified = counter is not None and (counter_changed or site_moved)
+    found = None
     if verified:
-        _verify_counter(db, cur, gateway, api, counter, url)  # до блокировок: вызов Яндекса не держит строки в базе
+        # до блокировок: вызов Яндекса не держит строки в базе
+        found = _verify_counter(db, cur, gateway, api, counter, url)
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
@@ -422,8 +427,9 @@ def put_site(
         db.rollback()
         raise HTTPException(409, "site_changed")  # сверка и снимок устарели (как в put_site_google)
     if verified:
-        # под блокировкой человека: два проекта не обгонят друг друга
-        if str(counter) in resource_match.other_projects(db, cur.user, cur.client.id)["metrika"]:
+        # под блокировкой человека: два проекта не обгонят друг друга; занимает только проект, к сайту которого
+        # счетчик подходит (решение 814)
+        if resource_match.counter_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")
     if site is None:
@@ -530,13 +536,23 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
             raise HTTPException(422, "blog_url_needed")
         # работающий блог на поддомене публикатор выбирает раньше ответа (site_target, LiveSource): пока он включен и
         # подтвержден, статьи продолжат уходить в него, а кабинет писал бы «ставите вы». Сначала выключить блог.
-        live = client_blog.get(db, cur.client.id)
+        # строка блога берется под блокировкой и свежей (populate_existing): проверка DNS (`run_check`) подтверждает под
+        # той же блокировкой, поэтому подтверждение не проскочит между этой проверкой и выключением ниже
+        live = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cur.client.id).with_for_update()
+                         .execution_options(populate_existing=True))
         if live is not None and live.enabled and live.verified_at is not None:
             raise HTTPException(409, "blog_active")
         try:
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+        # Начатый, но не подтвержденный блог (остаток прежнего выбора по умолчанию) никогда не работал: ответ
+        # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
+        # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
+        # заново), в журнале blog_disabled.
+        # False: строку вставила и подтвердила другая транзакция между двумя чтениями (защита на всякий случай)
+        if client_blog.disable_unverified(db, cur.client, cur.user.id) is False:
+            raise HTTPException(409, "blog_active")  # подтвердили между чтением и блокировкой
     elif repo_access.state(db, cur.client.id) != "none":
         # доступ к репозиторию сайта публикатор выбирает раньше блога: статьи продолжат уходить PR в репозиторий
         raise HTTPException(409, "repo_active")

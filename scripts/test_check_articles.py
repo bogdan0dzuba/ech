@@ -1870,8 +1870,114 @@ class Hostile(ContentBase):
             self.skipTest("нет docs")
         text = doc.read_text(encoding="utf-8")
         for code in ("promise", "forbidden-phrase", "invented-claim", "ymyl-plan", "ymyl-topic", "date", "status", "slug",
-                     "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed"):
+                     "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed",
+                     "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-animated",
+                     "media-count", "media-total", "media-dir", "media-ref", "media-missing", "media-alt",
+                     "media-cover", "media-unused", "media-orphan", "media-tool"):
             self.assertIn(f"`{code}`", text, code)
+
+
+class ArticleMediaChecks(Base):
+    """Картинки статьи (Issue #806): те же правила, что у импорта на сервере (app/echo_api/publishing/media.py)."""
+
+    STEM = "01-seo-price"
+    ALT = "Таблица состава работ по этапам продвижения"
+
+    def png(self, color=(200, 30, 30)):
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (800, 600), color).save(buf, "PNG")
+        return buf.getvalue()
+
+    def put(self, name, data=None):
+        d = self.r.content / "acme" / "2026-12" / f"{self.STEM}.media"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_bytes(data or self.png())
+
+    def art(self, line=None, **meta):
+        line = line if line is not None else f"![{self.ALT}]({self.STEM}.media/schema.png)\n"
+        self.r.art(meta=card(**meta), body=GOOD_BODY + "\n" + line)
+
+    def test_article_with_image_passes(self):
+        self.put("schema.png")
+        self.art()
+        f = self.r.run()
+        self.assertEqual(codes(f), [], f)
+
+    def test_cover_and_image_pass(self):
+        self.put("schema.png")
+        self.put("hero.png", self.png((1, 2, 3)))
+        self.art(cover="hero.png", cover_alt="Рабочий стол специалиста с отчетом")
+        self.assertEqual(codes(self.r.run()), [])
+
+    def test_missing_short_alt_external_and_unused(self):
+        self.put("schema.png")
+        self.art(line=f"![abc]({self.STEM}.media/schema.png)\n")
+        self.assertEqual(codes(self.r.run()), ["media-alt"])
+        self.art(line=f"![{self.ALT}](https://example.com/x.png)\n")
+        self.assertEqual(codes(self.r.run()), ["media-ref"])
+        self.art(line="")
+        self.assertEqual(codes(self.r.run()), ["media-unused"])
+
+    def test_bad_file_is_error_without_file_content(self):
+        self.put("schema.png", b"not a picture")
+        self.art()
+        f = [x for x in self.r.run() if x.level == "error"]
+        self.assertEqual([x.code for x in f], ["media-format"])
+        self.assertNotIn("not a picture", f[0].message)
+
+    def test_cover_needs_both_fields(self):
+        self.put("schema.png")
+        self.put("hero.png", self.png((1, 2, 3)))
+        self.art(cover="hero.png")
+        self.assertEqual(codes(self.r.run()), ["media-cover"])
+
+    def test_orphan_media_directory(self):
+        self.r.art()
+        self.put("schema.png")
+        (self.r.content / "acme" / "2026-12" / "02-x.media").mkdir()
+        (self.r.content / "acme" / "2026-12" / "02-x.media" / "a.png").write_bytes(self.png())
+        self.assertIn("media-orphan", codes(self.r.run()))
+
+    def test_nested_directory_change_rechecks_article(self):
+        rel = f"content/acme/2026-12/{self.STEM}.media/sub/x.png"
+        self.assertEqual(ca.media_articles({rel}), {f"content/acme/2026-12/{self.STEM}.md"})
+
+    def test_deleted_article_with_remaining_media_directory_is_orphan(self):
+        self.put("schema.png")
+        md = self.r.content / "acme" / "2026-12" / f"{self.STEM}.md"      # статьи нет, в изменениях PR только ее удаление
+        f = self.r.run(changed={str(md)})
+        self.assertIn("media-orphan", codes(f))
+
+    def test_longest_name_and_invisible_alt(self):
+        name = "a" * 60 + ".png"
+        self.put(name)
+        self.art(line=f"![{self.ALT}]({self.STEM}.media/{name})\n")
+        self.assertEqual(codes(self.r.run()), [])
+        self.art(line=f"![\u200b\u200b\u200b\u200b\u200b\u200b]({self.STEM}.media/{name})\n")
+        self.assertEqual(codes(self.r.run()), ["media-alt"])
+
+    def test_article_without_images_does_not_need_pillow(self):
+        self.r.art()
+        saved = ca._MEDIA_FILE
+        ca._MEDIA_FILE = Path("/nonexistent/media.py")
+        ca._MEDIA_MODULE = None
+        try:
+            self.assertEqual(codes(self.r.run()), [])
+        finally:
+            ca._MEDIA_FILE = saved
+
+    def test_changed_picture_rechecks_untouched_article(self):
+        self.put("schema.png")
+        self.art()
+        rel = f"content/acme/2026-12/{self.STEM}.media/schema.png"
+        self.assertEqual(ca.media_articles({rel, "content/acme/brief-public.md"}), {f"content/acme/2026-12/{self.STEM}.md"})
+        (self.r.content / "acme" / "2026-12" / f"{self.STEM}.media" / "schema.png").write_bytes(b"broken")
+        f = self.r.run(changed={f"{self.r.content.name}/acme/2026-12/{self.STEM}.media/schema.png"}, repo=self.r.content.parent)
+        self.assertEqual(codes(f), ["media-format"])
 
 
 if __name__ == "__main__":

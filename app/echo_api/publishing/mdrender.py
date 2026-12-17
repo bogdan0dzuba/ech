@@ -5,7 +5,10 @@
 site/lib/blog.mjs (marked, gfm), чтобы блог на сайте и площадка клиента показывали одно и то же:
 - таблицы в `<div class="tablewrap">`, зачеркнутое в `<del>`, у картинок `loading="lazy"`, у заголовков `id`;
 - голые адреса (`https://...`, `www....`) и адреса в `<...>` становятся ссылками;
-- ссылка или картинка с адресом не из белого списка остается просто текстом (у ссылки текст, у картинки alt).
+- ссылка или картинка с адресом не из белого списка остается просто текстом (у ссылки текст, у картинки alt);
+- картинка статьи из каталога `<stem>.media/` (Issue #806, docs/ARTICLE-MEDIA.md), если вызывающий код передал ее размеры,
+  получает `src="echo-media:<имя>"`, `width`, `height`: адрес на площадке подставляет адаптер (`media.substitute`), кабинет
+  показывает файл через `/api/articles/{id}/media/{имя}`. Без передачи размеров такая ссылка остается текстом, как раньше.
 Известные отличия от блога: переводы строк между тегами, списки задач `- [ ]` (у нас текст, у marked флажок) и зачеркивание
 одной тильдой (у нас текст, у marked `del`); решение 65. Совпадение
 на образце проверяет тест (tests/fixtures/markdown/sample.md и sample.html; второй файл это вывод `renderMarkdown`
@@ -15,6 +18,8 @@ import re
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
+
+from .media import SCHEME
 
 _SAFE_URL = re.compile(r"^(?:https?://|mailto:|tel:|/|#)", re.I)
 _PROTOCOL_RELATIVE = re.compile(r"^/[/\\]")
@@ -38,6 +43,23 @@ def _bare_link_ok(token: Token, text: str) -> bool:
     return bool(re.match(r"^(?:https?://|www\.)", text, re.I)) or (token.attrGet("href") or "").startswith("mailto:")
 
 
+def _echo_media(state) -> None:
+    """Картинки статьи из каталога `<stem>.media/`: адрес `echo-media:<имя>` и размеры (env: media_prefix, media)."""
+    prefix, known = state.env.get("media_prefix"), state.env.get("media")
+    if not prefix or not known:
+        return
+    for block in state.tokens:
+        for t in block.children or []:
+            src = t.attrGet("src") if t.type == "image" else None
+            if src and src.startswith(prefix) and src[len(prefix):] in known:
+                name = src[len(prefix):]
+                width, height = known[name]
+                t.attrSet("src", SCHEME + name)
+                t.attrSet("width", str(width))
+                t.attrSet("height", str(height))
+                t.meta = dict(t.meta or {}, echo_media=True)
+
+
 def _unsafe_links(state) -> None:
     """Ссылка с небезопасным адресом теряет разметку и остается текстом; картинка с таким адресом заменяется alt-текстом."""
     for block in state.tokens:
@@ -56,7 +78,7 @@ def _unsafe_links(state) -> None:
             if t.type == "link_close" and skip:
                 skip -= 1
                 continue
-            if t.type == "image" and not safe_url(t.attrGet("src") or ""):
+            if t.type == "image" and not (t.meta or {}).get("echo_media") and not safe_url(t.attrGet("src") or ""):
                 text = Token("text", "", 0)
                 text.content = t.content
                 out.append(text)
@@ -82,7 +104,8 @@ def _make() -> MarkdownIt:
     md.enable(["table", "strikethrough", "linkify"])
     md.linkify.set({"fuzzy_link": True, "fuzzy_email": True, "fuzzy_ip": False})  # лишнее отсекает _unsafe_links
     md.validateLink = lambda url: True  # решает белый список выше: небезопасная ссылка остается текстом, не разметкой
-    md.core.ruler.after("linkify", "echo_unsafe_links", _unsafe_links)
+    md.core.ruler.after("linkify", "echo_media", _echo_media)
+    md.core.ruler.after("echo_media", "echo_unsafe_links", _unsafe_links)
     md.core.ruler.after("echo_unsafe_links", "echo_heading_ids", _heading_ids)
     rules = md.renderer.rules
     rules["s_open"] = lambda tokens, idx, options, env: "<del>"
@@ -102,5 +125,7 @@ def _make() -> MarkdownIt:
 _MD = _make()
 
 
-def render_markdown(source: str) -> str:
-    return _MD.render(source)
+def render_markdown(source: str, *, stem: str | None = None, media: dict[str, tuple[int, int]] | None = None) -> str:
+    """HTML статьи. stem и media (имя файла -> (ширина, высота)) включают картинки статьи (см. описание модуля)."""
+    env = {"media_prefix": stem + ".media/", "media": media} if stem and media else {}
+    return _MD.render(source, env)

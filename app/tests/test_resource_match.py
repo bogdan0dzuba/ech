@@ -933,3 +933,78 @@ def test_broken_address_is_no_host_and_does_not_break_discover(genv, web, db, gw
     assert r.status_code == 200
     assert [s["fits"] for s in r.json()["search_console"]["items"]][-1] is False
     assert {p["property_id"]: p["fits"] for p in r.json()["analytics"]["items"]}["778"] is False
+
+
+# ---- занят только тем проектом, к сайту которого ресурс подходит (решение 814, Лида и Echo AI 17.12.2026) -----------
+
+def metrika_items(web, project):
+    r = web.post("/api/connections/yandex/discover", headers=at(project))
+    return {c["id"]: c for c in r.json()["metrika"]["items"]}
+
+
+def _echo_holds_lida_counter(web, db, yapi):
+    """Старший проект «Echo AI» (echo-ai.tech) хранит счетчик Лиды из времени до сверки #494; младший «Лида»."""
+    sign_in(web)
+    first = client_of(web)
+    db.get(Client, uuid.UUID(first)).name = "Echo AI"
+    db.commit()
+    assert put_site(web, "echo-ai.tech").status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second)
+    yapi.counters.append({"id": 21, "name": "Лида - lida-ai.ru", "site": "lida-ai.ru"})
+    db.execute(Site.__table__.update().where(Site.client_id == first).values(metrika_counter_id=21))  # старый выбор
+    db.commit()
+    return first, second
+
+
+def test_counter_saved_in_a_project_of_another_site_does_not_block_its_own_site(web, db, gw, yapi):
+    first, second = _echo_holds_lida_counter(web, db, yapi)
+    items = metrika_items(web, second)
+    assert items["21"]["fits"] is True and items["21"]["in_other_project"] is None  # Лида его видит выбираемым
+    assert put_site(web, "lida-ai.ru", 21, at(second)).json()["metrika_counter_id"] == "21"
+    # в «Echo AI» он чужой: виден выбранным раньше и неподходящим, молча не снимается, выбрать заново нельзя
+    items = metrika_items(web, first)
+    assert items["21"]["fits"] is False and items["21"]["selected"] is True
+    assert put_site(web, "echo-ai.tech", headers=at(first)).json()["metrika_counter_id"] is None  # «Отключить»
+    assert err(put_site(web, "echo-ai.tech", 21, at(first))) == (422, {"error": "resource_mismatch"})
+    db.expire_all()
+    holders = list(db.execute(select(Site.client_id).where(Site.metrika_counter_id == 21)).scalars())
+    assert holders == [uuid.UUID(second)]
+
+
+def test_counter_that_fits_the_holding_project_still_blocks(web, db, gw, yapi):
+    first, second = _echo_holds_lida_counter(web, db, yapi)
+    set_probe(db, first, "https://echo-ai.tech", ["21"])  # номер найден в коде главной echo-ai.tech: подходит и туда
+    items = metrika_items(web, second)
+    assert items["21"]["in_other_project"] == {"name": "Echo AI"}
+    assert err(put_site(web, "lida-ai.ru", 21, at(second))) == (409, {"error": "resource_in_other_project"})
+    set_probe(db, first, "https://other-site.ru", ["21"])  # проба другого адреса ничего не доказывает
+    assert put_site(web, "lida-ai.ru", 21, at(second)).status_code == 200
+
+
+def test_ga4_property_saved_in_a_project_of_another_site_does_not_block_its_own_site(genv, web, db, gw, gapi):
+    sign_in(web)
+    first = client_of(web)
+    assert put_site(web, "echo-ai.tech").status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second, google=True)
+    gapi.props.append({"property_id": "888", "name": "Лида", "account": "Акк", "streams": [
+        {"measurement_id": None, "uri": "https://lida-ai.ru"}]})
+    db.execute(Site.__table__.update().where(Site.client_id == first).values(ga4_property_id="888"))
+    db.commit()
+    d = web.post("/api/connections/google/discover", headers=at(second)).json()
+    assert {p["property_id"]: p for p in d["analytics"]["items"]}["888"]["in_other_project"] is None
+    assert put_google(web, {"ga4_property_id": "888"}, at(second)).json()["ga4_property_id"] == "888"
+
+
+def test_ga4_holder_without_read_streams_still_blocks(web, db, gw, yapi):
+    sign_in(web)
+    first = client_of(web)
+    assert put_site(web, "echo-ai.tech").status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    db.execute(Site.__table__.update().where(Site.client_id == first).values(ga4_property_id="444"))
+    db.commit()
+    others = rm.other_projects(db, db.get(AppUser, user_id(db, "1001")), uuid.UUID(second))
+    assert rm.ga4_holder(db, others, {"property_id": "444", "streams": None}) is not None  # нет данных не освобождает
+    assert rm.ga4_holder(db, others, {"property_id": "444", "streams": [
+        {"measurement_id": None, "uri": "https://lida-ai.ru"}]}) is None

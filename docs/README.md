@@ -57,7 +57,7 @@
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
 | Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот на сводки и оповещения, решение 54; публикацию в канал клиента делает бот клиента, решение 810) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
 | Публикация в Telegram-канал клиента (адаптер публикатора; токен бота клиента вводит клиент в кабинете, хранится зашифрованным в `tg_channel`, решение 810) | [TELEGRAM.md](TELEGRAM.md) | справка |
-| Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | прототип |
+| Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | подключен к публикатору, не выкачен |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |
 | DNS через Beget | [dns-beget.md](dns-beget.md) | процедура |
 | Beget API: два API, матрица операций, только чтение (решение 67) | [BEGET-API.md](BEGET-API.md) | процедура |

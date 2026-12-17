@@ -42,9 +42,9 @@ class World:
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
-        table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: как у Метрики без
+        table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: True как у Метрики без
         параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
-        их содержит."""
+        их содержит; "always" не отдает их и с параметром."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
@@ -98,7 +98,8 @@ class World:
     def table(self, c, params):
         """Ответ отчета с группировками по строкам table: только дни периода, без роботов (фильтр обязателен)."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
-        assert params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
+        by_referer = params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
+        assert by_referer or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"  # отчет и основа (Issue #759)
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         rows = []
@@ -107,16 +108,28 @@ class World:
                 continue
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
-            rows.append({"dimensions": [{"name": referer, "id": None}, {"name": day.isoformat()},
-                                        {"id": source, "name": "Источник %s" % source}], "metrics": values})
+            src = {"id": source, "name": "Источник %s" % source}
+            dims = ([{"name": referer, "id": None}, {"name": day.isoformat()}, src] if by_referer
+                    else [{"name": day.isoformat()}, src])
+            rows.append({"dimensions": dims, "metrics": values})
+        if not by_referer:  # основа: строки дня и источника сложены (визиты без ссылающейся страницы внутри)
+            merged = {}
+            for r in rows:
+                key = (r["dimensions"][0]["name"], r["dimensions"][1]["id"])
+                if key in merged:
+                    merged[key]["metrics"] = [a + b for a, b in zip(merged[key]["metrics"], r["metrics"], strict=True)]
+                else:
+                    merged[key] = r
+            rows = list(merged.values())
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
-        if c["drop_undefined"] and params.get("include_undefined") != "true":
+        if by_referer and c["drop_undefined"] and (c["drop_undefined"] == "always"
+                                                    or params.get("include_undefined") != "true"):
             first = lambda r: r["dimensions"][0]  # noqa: E731 - include_undefined действует только на первую группировку
             rows = [r for r in rows if first(r).get("name") is not None or first(r).get("id") is not None]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["table_page"] or limit
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
-                "totals": c["table_totals"] or totals, "sampled": c["table_sampled"]}
+                "totals": (c["table_totals"] if not by_referer else None) or totals, "sampled": c["table_sampled"]}
 
     def api(self):
         return YandexApi(request=self.request)

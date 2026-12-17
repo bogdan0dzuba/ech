@@ -46,7 +46,7 @@ def _client(db: Session, raw: str):
 
 def _view(db: Session, cid) -> dict:
     row = repo_access.get(db, cid)
-    body = repo_access.view(row, repo_access.state(db, cid))
+    body = repo_access.view(row, repo_access.state(db, cid), repo_access.consent_version(db, cid))
     body.pop("token_mask", None)
     body.pop("expires_at", None)
     return body

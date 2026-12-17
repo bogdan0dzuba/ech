@@ -2069,6 +2069,14 @@ export interface RepoAccess {
   format: RepoFormatView | null;
   /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
   consent_version: string;
+  /** Нынешний доступ сохранен с действующим текстом согласия; false: текст обновился, нужно подтвердить заново. */
+  consent_current: boolean;
+  /** Автослияние запросов со статьями по согласию (Issue #755): действует ли. */
+  auto_merge: boolean;
+  /** Согласие на автослияние давалось к прежнему тексту: не действует, пока его не подтвердят заново. */
+  auto_merge_outdated: boolean;
+  /** Версия текста согласия на автослияние, которую ждет сервер. */
+  auto_merge_version: string;
 }
 export interface RepoAccessInput {
   repo: string;
@@ -2088,6 +2096,10 @@ export interface Api {
   checkRepoAccess(): Promise<RepoAccessCheck>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
   disconnectRepoAccess(): Promise<{ remote_revoked: boolean }>;
+  /** Подтвердить новый текст согласия без нового ключа (POST /api/repo-access/consent). */
+  reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess>;
+  /** Включить (с версией текста) или выключить автослияние (PUT /api/repo-access/auto-merge). */
+  setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
   /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */

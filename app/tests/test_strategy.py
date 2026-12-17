@@ -228,7 +228,7 @@ def test_priority_reasons_and_plan_cap():
     assert "_score" not in hi and all("_score" not in c for c in r["clusters"])  # балл клиенту не отдается
     assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
     assert r["month_plan"]["topics"][0] == hi["key"]
-    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("потолок статей")
+    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
 
 
 def test_vetoed_topic_leaves_plan():

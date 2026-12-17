@@ -1,0 +1,465 @@
+"""Картинки статьи (Issue #806, docs/ARTICLE-MEDIA.md): проверка файлов, ссылки в тексте, хеш версии, импорт, передача
+публикатору, кабинет. Файлы синтетические (Pillow), клиент kuhni, ничего реального."""
+import hashlib
+import io
+import os
+
+import pytest
+from PIL import Image
+from sqlalchemy import select
+from test_publisher import (
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    approve,
+    make_client,
+    publisher,
+)
+from test_publishing_import import BRIEF_FULL, MERGE, NOW, card, export_brief, pa
+
+from echo_api.models import Article, ArticleMedia, Publication
+from echo_api.publishing import media
+from echo_api.publishing.importer import ImportFileError, import_tree
+from echo_api.publishing.mdrender import render_markdown
+
+STEM = "01-kak-vybrat"
+PAST = "2026-12-09"  # раньше начала FakeClock (10.12): календарь статьи наступил
+
+
+def png_bytes(size=(800, 600), color=(200, 30, 30), **save):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG", **save)
+    return buf.getvalue()
+
+
+def image_bytes(fmt="WEBP", size=(800, 600), color=(30, 90, 200), **save):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, fmt, **save)
+    return buf.getvalue()
+
+
+def gps_exif():
+    exif = Image.new("RGB", (8, 8)).getexif()
+    gps = exif.get_ifd(0x8825)
+    gps.update({1: "N", 2: (55.0, 45.0, 0.0), 3: "E", 4: (37.0, 37.0, 0.0)})
+    return exif
+
+
+ALT = "Таблица размеров кухонь по помещениям"
+
+
+def article_dir(root, month="2026-12"):
+    d = root / "content" / "kuhni" / month
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_article(root, body, files=None, **over):
+    """Статья 01-kak-vybrat.md и каталог 01-kak-vybrat.media с файлами {имя: байты}."""
+    d = article_dir(root)
+    p = d / (STEM + ".md")
+    p.write_text(card(**over) + body, encoding="utf-8")
+    if files is not None:
+        m = d / (STEM + ".media")
+        m.mkdir(exist_ok=True)
+        for name, data in files.items():
+            (m / name).write_bytes(data)
+    return p
+
+
+def inline(name="schema.webp", alt=ALT):
+    return "Первый абзац статьи о выборе кухни.\n\n![%s](%s.media/%s)\n\nВторой абзац.\n" % (alt, STEM, name)
+
+
+@pytest.fixture
+def cid(db):
+    client_id = make_client(db, slug="kuhni")
+    export_brief(db, client_id, sha=BRIEF_FULL)
+    return client_id
+
+
+def run_import(root, **kw):
+    from echo_api.database import session_factory
+
+    kw.setdefault("merge_sha", MERGE)
+    kw.setdefault("now", NOW)
+    return import_tree(session_factory(), "kuhni", root / "content" / "kuhni", **kw)
+
+
+def stored(db, slug="kak-vybrat"):
+    return db.scalar(select(Article).where(Article.slug == slug).execution_options(populate_existing=True))
+
+
+def media_rows(db, article_id):
+    return list(db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == article_id)
+                           .order_by(ArticleMedia.role, ArticleMedia.name).execution_options(populate_existing=True)))
+
+
+# ---------- файлы ----------
+
+@pytest.mark.parametrize("fmt,name,mime", [("WEBP", "a.webp", "image/webp"), ("JPEG", "a.jpg", "image/jpeg"),
+                                           ("JPEG", "a.jpeg", "image/jpeg"), ("PNG", "a.png", "image/png")])
+def test_valid_files_are_accepted_with_size_and_hash(fmt, name, mime):
+    data = image_bytes(fmt)
+    f = media.inspect(name, data)
+    assert (f.mime, f.width, f.height, f.size) == (mime, 800, 600, len(data))
+    assert f.sha256 == hashlib.sha256(data).hexdigest() and f.data == data
+
+
+@pytest.mark.parametrize("name,data,code", [
+    ("A.webp", image_bytes(), "media_name"),
+    ("a_b.webp", image_bytes(), "media_name"),
+    ("a.gif", image_bytes("GIF"), "media_name"),
+    ("a.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>", "media_name"),
+    ("a.png", image_bytes("WEBP"), "media_format"),          # формат по заголовку не совпал с расширением
+    ("a.webp", b"not an image", "media_format"),
+    ("a.webp", image_bytes(size=(599, 600)), "media_dimensions"),
+    ("a.webp", image_bytes(size=(4001, 700)), "media_dimensions"),
+    ("a.webp", image_bytes(size=(700, 4001)), "media_dimensions"),
+    ("a.jpg", image_bytes("JPEG", exif=gps_exif()), "media_gps"),
+    ("a.webp", image_bytes("WEBP", exif=gps_exif()), "media_gps"),
+])
+def test_bad_files_are_refused(name, data, code):
+    with pytest.raises(media.MediaError) as e:
+        media.inspect(name, data)
+    assert e.value.code == code
+
+
+def test_animated_files_are_refused():
+    frames = [Image.new("RGB", (800, 600), (i * 40, 0, 0)) for i in range(3)]
+    for fmt, name in (("WEBP", "a.webp"), ("PNG", "a.png")):
+        buf = io.BytesIO()
+        frames[0].save(buf, fmt, save_all=True, append_images=frames[1:], duration=100)
+        with pytest.raises(media.MediaError) as e:
+            media.inspect(name, buf.getvalue())
+        assert e.value.code == "media_animated"
+
+
+def test_truncated_file_and_big_file_are_refused():
+    data = image_bytes("PNG")
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.png", data[: len(data) // 2])
+    assert e.value.code == "media_format"
+    noise = Image.frombytes("RGB", (900, 900), os.urandom(900 * 900 * 3))
+    buf = io.BytesIO()
+    noise.save(buf, "PNG")
+    assert len(buf.getvalue()) > media.MAX_FILE
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.png", buf.getvalue())
+    assert e.value.code == "media_size"
+
+
+def test_directory_limits_and_links(tmp_path):
+    d = tmp_path / "x.media"
+    assert media.load_dir(d) == {}                                   # нет каталога: картинок нет
+    d.mkdir()
+    for i in range(11):
+        (d / ("p%d.webp" % i)).write_bytes(image_bytes(color=(i, i, i)))
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(d)
+    assert e.value.code == "media_count"
+    for f in d.iterdir():
+        f.unlink()
+    (d / "sub").mkdir()
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(d)
+    assert e.value.code == "media_dir"                              # вложенный каталог
+    (d / "sub").rmdir()
+    (d / "real.webp").write_bytes(image_bytes())
+    (d / "link.webp").symlink_to(d / "real.webp")
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(d)
+    assert e.value.code == "media_dir"                              # символическая ссылка
+    (d / "link.webp").unlink()
+    os.link(d / "real.webp", d / "hard.webp")
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(d)
+    assert e.value.code == "media_dir"                              # жесткая ссылка
+    link_dir = tmp_path / "y.media"
+    link_dir.symlink_to(d)
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(link_dir)
+    assert e.value.code == "media_dir"                              # каталог это ссылка
+
+
+def test_total_size_limit(tmp_path):
+    d = tmp_path / "x.media"
+    d.mkdir()
+    for i in range(6):
+        noise = Image.frombytes("RGB", (700, 700), os.urandom(700 * 700 * 3))
+        buf = io.BytesIO()
+        noise.save(buf, "JPEG", quality=100)
+        assert media.MAX_TOTAL / 6 < len(buf.getvalue()) < media.MAX_FILE, len(buf.getvalue())
+        (d / ("n%d.jpg" % i)).write_bytes(buf.getvalue())
+    with pytest.raises(media.MediaError) as e:
+        media.load_dir(d)
+    assert e.value.code == "media_total"
+
+
+# ---------- ссылки в тексте, обложка, подписи ----------
+
+def files(*names):
+    return {n: media.inspect(n, image_bytes()) for n in names}
+
+
+@pytest.mark.parametrize("alt,ok", [
+    (ALT, True), ("Схема", True), ("abcd", False), ("x" * 201, False), ("a" * 200, True), ("схема <b>", False),
+    ("схема [1]", False), ("schema.webp", False), ("schema", False), ("SCHEMA.WEBP", False)])
+def test_alt_rules(alt, ok):
+    assert (media.check_alt(alt, "schema.webp") == "") is ok
+
+
+def test_uses_reads_images_and_cover():
+    body = inline() + "\n![%s](%s.media/schema.webp)\n" % (ALT, STEM)  # та же картинка с той же подписью дважды
+    meta = {"cover": "hero.webp", "cover_alt": "Кухня в светлых тонах"}
+    got = media.uses(STEM, meta, body, files("schema.webp", "hero.webp"))
+    assert [(u.name, u.role, u.alt) for u in got] == [("schema.webp", "inline", ALT),
+                                                      ("hero.webp", "cover", "Кухня в светлых тонах")]
+
+
+@pytest.mark.parametrize("body,meta,have,code", [
+    ("![%s](https://e.com/x.png)\n" % ALT, {}, (), "media_ref"),                      # внешняя картинка
+    ("![%s](//e.com/x.png)\n" % ALT, {}, (), "media_ref"),
+    ("![%s](/x/y.png)\n" % ALT, {}, (), "media_ref"),
+    ("![%s](other.media/schema.webp)\n" % ALT, {}, ("schema.webp",), "media_ref"),     # каталог чужой статьи
+    ("![%s](%s.media/nope.webp)\n" % (ALT, STEM), {}, ("schema.webp",), "media_missing"),
+    ("![%s](%s.media/Bad.webp)\n" % (ALT, STEM), {}, (), "media_name"),
+    ("![]( %s.media/schema.webp)\n" % STEM, {}, ("schema.webp",), "media_alt"),       # пустая подпись
+    ("![%s](%s.media/schema.webp)\n![Другая подпись картинки](%s.media/schema.webp)\n" % (ALT, STEM, STEM), {},
+     ("schema.webp",), "media_alt"),
+    ("текст\n", {}, ("schema.webp",), "media_unused"),                               # файл никто не использует
+    ("текст\n", {"cover": "hero.webp"}, ("hero.webp",), "media_cover"),               # обложка без подписи
+    ("текст\n", {"cover_alt": "Кухня в светлых тонах"}, (), "media_cover"),
+    ("текст\n", {"cover": "hero.webp", "cover_alt": "Кухня в светлых тонах"}, (), "media_missing"),
+    ("текст\n", {"cover": "hero.webp", "cover_alt": "abc"}, ("hero.webp",), "media_alt"),
+])
+def test_uses_refuses_bad_references(body, meta, have, code):
+    with pytest.raises(media.MediaError) as e:
+        media.uses(STEM, meta, body, files(*have))
+    assert e.value.code == code
+
+
+def test_reference_style_and_nested_images_are_found():
+    body = "[![%s][i]](https://example.com/)\n\n[i]: %s.media/schema.webp\n" % (ALT, STEM)
+    assert media.body_images(body) == [("%s.media/schema.webp" % STEM, ALT)]
+    assert media.body_images("| a |\n|---|\n| ![%s](%s.media/schema.webp) |\n" % (ALT, STEM))[0][1] == ALT
+
+
+def test_content_hash_formula():
+    f = files("b.webp", "a.webp")
+    assert media.content_sha256("f" * 64, {}) == "f" * 64                      # без картинок хеш файла статьи
+    text = "f" * 64 + "\na.webp %s\nb.webp %s\n" % (f["a.webp"].sha256, f["b.webp"].sha256)
+    want = hashlib.sha256(text.encode()).hexdigest()
+    assert media.content_sha256("f" * 64, f) == want
+    # замена картинки меняет версию
+    other = {"a.webp": media.inspect("a.webp", image_bytes(color=(1, 2, 3))), "b.webp": f["b.webp"]}
+    assert media.content_sha256("f" * 64, other) != want
+
+
+# ---------- отрисовка и подстановка ----------
+
+def test_render_and_substitute():
+    html = render_markdown(inline(), stem=STEM, media={"schema.webp": (800, 600)})
+    assert ('<img src="echo-media:schema.webp" alt="%s" width="800" height="600" loading="lazy">' % ALT) in html
+    assert media.names_in(html) == ["schema.webp"]
+    out = media.substitute(html, {"schema.webp": "https://kuhni.ru/wp-content/uploads/a.webp?x=1&y=2"})
+    assert 'src="https://kuhni.ru/wp-content/uploads/a.webp?x=1&amp;y=2"' in out and "echo-media" not in out
+    with pytest.raises(media.MediaUnresolved):
+        media.substitute(html, {})
+
+
+def test_unknown_media_and_external_images_stay_as_before():
+    html = render_markdown(inline("other.webp"), stem=STEM, media={"schema.webp": (800, 600)})
+    assert "echo-media" not in html and "<img" not in html and ALT in html       # неизвестная картинка остается текстом
+    assert "echo-media" not in render_markdown(inline())                          # без размеров, как до картинок
+    # нашу схему адреса пишет только импорт
+    assert "echo-media:evil" not in render_markdown("![x](echo-media:evil)\n")
+
+
+# ---------- импорт ----------
+
+def test_import_stores_media_body_and_version(db, cid, tmp_path):
+    schema, hero = image_bytes(), image_bytes("JPEG", color=(9, 90, 9))
+    p = write_article(tmp_path, inline(), {"schema.webp": schema, "hero.jpg": hero}, cover="hero.jpg",
+                      cover_alt="Кухня в светлых тонах")
+    parsed = pa(p)
+    assert parsed.body_md == inline()
+    both = {"schema.webp": media.inspect("schema.webp", schema), "hero.jpg": media.inspect("hero.jpg", hero)}
+    want = media.content_sha256(hashlib.sha256(p.read_bytes()).hexdigest(), both)
+    assert parsed.content_sha256 == want and "echo-media:schema.webp" in parsed.html
+    [report] = run_import(tmp_path)
+    assert report.status == "created", report
+    a = stored(db)
+    assert a.content_sha256 == want and a.body_md == inline() and "echo-media:schema.webp" in a.html
+    rows = media_rows(db, a.id)
+    assert [(r.role, r.name, r.mime, r.width, r.height, r.alt, bytes(r.data)) for r in rows] == [
+        ("cover", "hero.jpg", "image/jpeg", 800, 600, "Кухня в светлых тонах", hero),
+        ("inline", "schema.webp", "image/webp", 800, 600, ALT, schema)]
+    assert all(r.client_id == cid and r.sha256 == hashlib.sha256(bytes(r.data)).hexdigest() for r in rows)
+
+
+def test_article_without_images_keeps_old_hash(db, cid, tmp_path):
+    p = write_article(tmp_path, "Просто текст статьи.\n")
+    assert pa(p).content_sha256 == hashlib.sha256(p.read_bytes()).hexdigest() and pa(p).media == ()
+    assert run_import(tmp_path)[0].status == "created"
+    a = stored(db)
+    assert a.body_md == "Просто текст статьи.\n" and media_rows(db, a.id) == []
+
+
+def test_replaced_image_is_new_version_and_resets_approval(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes()})
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    assert run_import(tmp_path)[0].status == "unchanged"
+    # байты статьи те же, картинка другая
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes(color=(1, 2, 3))})
+    assert run_import(tmp_path)[0].status == "updated"
+    a = stored(db)
+    assert a.status == "in_review" and a.approved_sha256 is None
+    [row] = media_rows(db, a.id)
+    assert bytes(row.data) == image_bytes(color=(1, 2, 3))
+
+
+def test_removed_images_are_removed_from_new_version(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes()})
+    run_import(tmp_path)
+    p = write_article(tmp_path, "Теперь без картинки.\n")
+    for f in (p.parent / (STEM + ".media")).iterdir():
+        f.unlink()
+    (p.parent / (STEM + ".media")).rmdir()
+    assert run_import(tmp_path)[0].status == "updated"
+    assert media_rows(db, stored(db).id) == []
+
+
+def test_started_publication_refuses_new_images(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes()}, date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=MediaChannel(plat)), clock).run_once()
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes(color=(5, 5, 5))}, date=PAST)
+    assert run_import(tmp_path)[0].status == "refused"
+    assert bytes(media_rows(db, a.id)[0].data) == image_bytes()          # опубликованная версия не подменена
+
+
+@pytest.mark.parametrize("files_,body,part", [
+    ({"schema.webp": b"junk"}, inline(), "media_format"),
+    ({"schema.webp": image_bytes(), "extra.webp": image_bytes(color=(2, 2, 2))}, inline(),
+     "media_unused"),
+    ({}, inline(), "media_missing"),
+    ({"schema.webp": image_bytes()}, inline(alt="abc"), "media_alt"),
+    ({"schema.webp": image_bytes()}, "![%s](https://e.com/x.png)\n" % ALT, "media_ref"),
+])
+def test_import_refuses_bad_media_with_short_reason(db, cid, tmp_path, files_, body, part):
+    write_article(tmp_path, body, files_)
+    [report] = run_import(tmp_path)
+    assert report.status == "error" and part in report.reason
+    assert db.scalar(select(Article.id)) is None
+
+
+def test_media_directory_that_is_a_link_is_refused(db, cid, tmp_path):
+    p = write_article(tmp_path, inline(), {"schema.webp": image_bytes()})
+    real = tmp_path / "elsewhere"
+    (p.parent / (STEM + ".media")).rename(real)
+    (p.parent / (STEM + ".media")).symlink_to(real)
+    with pytest.raises(ImportFileError):
+        pa(p)
+
+
+def test_body_md_is_filled_for_article_imported_before(db, cid, tmp_path):
+    write_article(tmp_path, "Просто текст статьи.\n")
+    run_import(tmp_path)
+    a = stored(db)
+    a.body_md = ""                                              # как у статьи, импортированной до миграции
+    db.commit()
+    assert run_import(tmp_path)[0].status == "unchanged"
+    assert stored(db).body_md == "Просто текст статьи.\n"
+
+
+def test_database_rejects_media_of_another_client(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes()})
+    run_import(tmp_path)
+    a = stored(db)
+    other = make_client(db, slug="other")
+    from sqlalchemy.exc import IntegrityError
+    db.add(ArticleMedia(article_id=a.id, client_id=other, name="x.webp", role="inline", mime="image/webp", width=800,
+                        height=600, size=3, sha256="0" * 64, alt=ALT, data=b"abc", created_at=NOW))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+
+# ---------- публикатор ----------
+
+class MediaChannel(FakeChannel):
+    supports_media = True
+
+
+def setup_published(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes(), "hero.jpg": image_bytes("JPEG")}, cover="hero.jpg",
+                  cover_alt="Кухня в светлых тонах", date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    return a
+
+
+def pub_row(db, article_id):
+    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site")
+                     .execution_options(populate_existing=True))
+
+
+def test_publisher_hands_images_and_markdown_to_adapter_that_supports_media(db, cid, tmp_path):
+    a = setup_published(db, cid, tmp_path)
+    plat, clock = Platform(), FakeClock()
+    channel = MediaChannel(plat)
+    publisher(Source(site=channel), clock).run_once()
+    [item] = channel.items
+    assert [(i.role, i.name, i.alt) for i in item.images] == [("cover", "hero.jpg", "Кухня в светлых тонах"),
+                                                              ("inline", "schema.webp", ALT)]
+    assert item.images[1].data == image_bytes() and item.images[1].sha256 == hashlib.sha256(image_bytes()).hexdigest()
+    assert item.markdown == inline() and "echo-media:schema.webp" in item.body
+    assert pub_row(db, a.id).status == "published"
+
+
+def test_publisher_does_not_send_images_to_adapter_without_media_support(db, cid, tmp_path):
+    a = setup_published(db, cid, tmp_path)
+    plat, clock = Platform(), FakeClock()
+    channel = FakeChannel(plat)
+    publisher(Source(site=channel), clock).run_once()
+    row = pub_row(db, a.id)
+    assert plat.calls == 0 and channel.items == []                            # площадку не вызывали
+    assert row.status == "failed" and row.needs_human and row.last_reason.startswith("media_unsupported")
+
+
+def test_publisher_refuses_when_stored_bytes_changed(db, cid, tmp_path):
+    a = setup_published(db, cid, tmp_path)
+    row = [r for r in media_rows(db, a.id) if r.name == "schema.webp"][0]
+    row.data = image_bytes(color=(7, 7, 7))                                   # подмена мимо импорта
+    db.commit()
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=MediaChannel(plat)), clock).run_once()
+    assert plat.calls == 0 and pub_row(db, a.id).last_reason == "media_hash_mismatch"
+
+
+def test_publisher_refuses_when_text_points_to_missing_image(db, cid, tmp_path):
+    a = setup_published(db, cid, tmp_path)
+    db.execute(ArticleMedia.__table__.delete().where(ArticleMedia.name == "schema.webp"))
+    db.commit()
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=MediaChannel(plat)), clock).run_once()
+    assert plat.calls == 0 and pub_row(db, a.id).last_reason.startswith("media_missing")
+
+
+def test_article_without_images_goes_to_any_adapter(db, cid, tmp_path):
+    write_article(tmp_path, "Просто текст статьи.\n", date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub_row(db, a.id).status == "published"
+

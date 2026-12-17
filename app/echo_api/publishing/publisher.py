@@ -44,14 +44,15 @@ from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import service_hold, site_baseline
-from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
+from echo_api.models import Article, ArticleMedia, ArticleVariant, Client, Publication, PublisherGuard, Site
 
-from . import live_page, restore_guard
+from . import live_page, media, restore_guard
 from .base import (
     AMBIGUOUS,
     FOUND,
     NOT_FOUND,
     RECONCILE_MIN_DELAY,
+    Image,
     NotSent,
     NotSentFree,
     Outgoing,
@@ -63,7 +64,7 @@ from .base import (
     fit_target,
 )
 from .channels import blog_target
-from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client
+from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_bytes
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 
@@ -876,6 +877,10 @@ class Publisher:
                     self._fail_in_claim(db, pub, now, built, report)
                     continue
                 item, sha = built
+                if item.images and not getattr(adapter, "supports_media", False):
+                    # площадка не умеет картинки: статья ушла бы без них или со сломанными ссылками (Issue #806)
+                    self._fail_in_claim(db, pub, now, "media_unsupported: площадка не принимает картинки статьи", report)
+                    continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
                 done = db.execute(
@@ -911,9 +916,13 @@ class Publisher:
         if pub.channel == "site":
             if sha256_text(art.html) != art.html_sha256:  # текст в базе изменен мимо импорта: это не согласованная версия
                 return "html_hash_mismatch"
+            images = self._images(db, art)
+            if isinstance(images, str):
+                return images
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
-                            description=art.meta_description or "", repo_round=pub.repo_round or 0), art.html_sha256
+                            description=art.meta_description or "", repo_round=pub.repo_round or 0,
+                            images=images, markdown=art.body_md or ""), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -931,6 +940,21 @@ class Publisher:
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
+
+    @staticmethod
+    def _images(db, art) -> tuple | str:
+        """Картинки версии статьи из базы (кортеж Image) или строка причины failed. Байты сверяются с хешем импорта, а
+        каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой."""
+        rows = db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
+                          .order_by(ArticleMedia.role, ArticleMedia.name)).all()
+        inline = {r.name for r in rows if r.role == "inline"}
+        if any(n not in inline for n in media.names_in(art.html)):
+            return "media_missing: в тексте ссылка на картинку, которой нет в базе"
+        for r in rows:
+            if sha256_bytes(r.data) != r.sha256:
+                return "media_hash_mismatch"
+        return tuple(Image(name=r.name, role=r.role, mime=r.mime, width=r.width, height=r.height, sha256=r.sha256,
+                           alt=r.alt, data=bytes(r.data)) for r in rows)
 
     def _fail_in_claim(self, db, pub, now, reason, report) -> None:
         db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")

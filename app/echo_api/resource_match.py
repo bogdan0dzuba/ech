@@ -82,28 +82,46 @@ def ga4_fits(prop: dict, site_url: str | None, probe_ids=frozenset()) -> bool | 
     return any(st.get("measurement_id") in probe_ids for st in streams if st.get("measurement_id"))
 
 
-def other_projects(db: Session, user: AppUser, client_id) -> dict[str, dict[str, str]]:
+def other_projects(db: Session, user: AppUser, client_id) -> dict[str, dict[str, list[tuple]]]:
     """Счетчики и ресурсы GA4, уже выбранные в других проектах этого человека (не в текущем): {"metrika": {номер:
-    название проекта}, "ga4": {номер ресурса: название}}. Если ресурс в нескольких, берется самый старый проект.
+    [(id проекта, название, адрес сайта), ...]}, "ga4": {номер ресурса: [...]}}, проекты от самого старого к новому.
     Учитываются только проекты, где человек владелец: участник не может освободить ресурс, значит, и блокировать им
-    выбор нельзя (изменить сайт проекта может только владелец, api_routes.owner)."""
+    выбор нельзя (изменить сайт проекта может только владелец, api_routes.owner). Занят ли ресурс на самом деле,
+    решают counter_holder и ga4_holder: выбор, который к сайту того проекта не относится, не блокирует."""
     names = {c.id: c.name for c, role in projects.memberships(db, user) if c.id != client_id and role == "owner"}
-    out: dict[str, dict[str, str]] = {"metrika": {}, "ga4": {}}
+    out: dict[str, dict[str, list[tuple]]] = {"metrika": {}, "ga4": {}}
     if not names:
         return out
     order = {cid: i for i, cid in enumerate(names)}  # memberships отдает от старого проекта к новому
     rows = db.execute(
-        select(Site.client_id, Site.metrika_counter_id, Site.ga4_property_id).where(Site.client_id.in_(list(names)))
+        select(Site.client_id, Site.url, Site.metrika_counter_id, Site.ga4_property_id)
+        .where(Site.client_id.in_(list(names)))
     ).all()
-    for cid, counter, prop in sorted(rows, key=lambda r: order[r[0]]):
+    for cid, url, counter, prop in sorted(rows, key=lambda r: order[r[0]]):
+        holder = (cid, names[cid], url)
         if counter is not None:
-            out["metrika"].setdefault(str(counter), names[cid])
+            out["metrika"].setdefault(str(counter), []).append(holder)
         if prop:
-            out["ga4"].setdefault(prop, names[cid])
+            out["ga4"].setdefault(prop, []).append(holder)
     return out
 
 
-def in_other(found: dict[str, str], key) -> dict | None:
-    """Вид признака для ответа discover: {"name": название проекта} или None."""
-    name = found.get(str(key))
-    return None if name is None else {"name": name}
+def counter_holder(db: Session, others: dict, counter: dict) -> dict | None:
+    """Другой проект аккаунта, который действительно занимает счетчик: {"name": название} самого старого из них или
+    None. counter: элемент YandexApi.metrika_counters {id, site, mirrors?}. Занимает только проект, к сайту которого
+    счетчик подходит (counter_fits: домен, зеркало или номер в коде его главной). Выбор, сохраненный в проекте другого
+    сайта (до правила #494 счетчик не сверялся, Лида и Echo AI 17.12.2026), остается там устаревшим и проект, к сайту
+    которого счетчик относится, не блокирует (решение 811)."""
+    for cid, name, url in others["metrika"].get(str(counter.get("id")), ()):
+        if counter_fits(counter, url, probe_counter_ids(db, cid, url)):
+            return {"name": name}
+    return None
+
+
+def ga4_holder(db: Session, others: dict, prop: dict) -> dict | None:
+    """То же для ресурса GA4 (prop: элемент GoogleApi.ga4_properties). Потоки не читались (ga4_fits None): сверить
+    нечем, ресурс считается занятым, как до решения 811 (нет данных не освобождает)."""
+    for cid, name, url in others["ga4"].get(prop.get("property_id"), ()):
+        if ga4_fits(prop, url, probe_ga4_ids(db, cid, url)) is not False:
+            return {"name": name}
+    return None

@@ -146,7 +146,7 @@ export function Connections() {
 
   const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
   let cur = rows.findIndex(isBad);
-  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
+  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
   // Сводка из той же функции, что у «Обзора» (Issue #568): одни числа на обоих экранах.
   const title = connectionsSummary(me, views).title;
 

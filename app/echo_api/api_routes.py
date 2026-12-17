@@ -544,6 +544,7 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
         # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
         # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
         # заново), в журнале blog_disabled.
+        # False: строку вставила и подтвердила другая транзакция между двумя чтениями (защита на всякий случай)
         if client_blog.disable_unverified(db, cur.client, cur.user.id) is False:
             raise HTTPException(409, "blog_active")  # подтвердили между чтением и блокировкой
     elif repo_access.state(db, cur.client.id) != "none":

@@ -232,8 +232,8 @@ def test_verify_cannot_slip_in_between_check_and_disable(web, db, monkeypatch):
     assert r.status_code == 200 and blog.enabled is False and blog.verified_at is None and blog.verify_method is None
 
 
-def test_confirmed_blog_is_read_fresh_under_lock(web, db):
-    """Подтверждение, зафиксированное до запроса другой сессией при уже загруженном объекте, видно: 409 blog_active."""
+def test_confirmed_blog_with_path_answer_is_refused(web, db):
+    """Подтвержденный блог при ответе «раздел сайта»: 409 blog_active, ответ не сохраняется, блог цел."""
     cid = owner_with_site(web, db)
     db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True,
                       verified_at=now(), verify_method="txt", dns_status="ok"))

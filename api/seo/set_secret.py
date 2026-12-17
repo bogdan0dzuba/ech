@@ -15,6 +15,9 @@ NAMES = frozenset({
     "OAUTH_STATE_KEY", "WORDSTAT_TOKEN", "WORDSTAT_API_KEY",
     "WORDSTAT_FOLDER_ID", "POSTBOX_KEY_ID", "POSTBOX_KEY_SECRET", "POSTBOX_FROM",
     "TELEGRAM_ALERT_CHAT_ID",
+    # GitHub App Echo AI (Issue #757, решение 819): секрет клиента OAuth. Закрытый ключ сюда не пишется (этот файл читает
+    # ключ CI): его передает echo-ctl gh-app-key прямо в /etc/echo/api.env
+    "ECHO_GH_APP_CLIENT_SECRET",
 })
 # Снятые имена (решение 54: токен бота Telegram один, вводится в кабинете): строки из старого файла читаются и при
 # следующей записи не переносятся; значение не проверяется и не печатается. Если такой токен лежал в файле,

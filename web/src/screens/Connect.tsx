@@ -6,7 +6,7 @@ import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterSt
 import { useMe, useSession } from "../auth/session";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
-import { connectErrorText, errorText, sourceErrorText } from "../errors";
+import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
@@ -22,7 +22,7 @@ import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, yandex } from "../setup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
-import { googleReturnText, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
+import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
@@ -282,7 +282,10 @@ function ConnectRoute() {
     const where = wizard ? "wizard" : "home";
     if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, where));
     else if (params.get("connected") === "google") setNotice(googleReturnText(me, where));
-    else if (err) setNotice({ ok: false, text: (provider === "google" ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });
+    else if (params.get("connected") === "github") {
+      setNotice(githubReturnText(params));
+      if (params.get("choose") === "1") markGithubChoose();
+    } else if (err) setNotice({ ok: false, text: (provider === "google" ? googleConnectErrorText(err, googleOffers(me)) : provider === "github" ? githubConnectErrorText(err) : connectErrorText(err)) ?? "" });
     const rest = new URLSearchParams(params);
     for (const k of RETURN_PARAMS) rest.delete(k);
     setParams(rest, { replace: true });

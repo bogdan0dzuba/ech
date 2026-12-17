@@ -51,6 +51,8 @@ API_VERSION = "2022-11-28"
 USER_AGENT = "EchoAI-Publisher/1.0 (+https://echo-ai.tech/)"
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 TOKEN_RE = re.compile(r"^github_pat_[A-Za-z0-9_]{20,255}$")
+# ключ установки GitHub App (этап 5, echo_api.github_app): ghs_ и 36 знаков или новый вид ghs_<APPID>_<JWT> переменной длины
+INSTALL_TOKEN_RE = re.compile(r"^ghs_[A-Za-z0-9._-]{16,4000}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 AWAITING = "awaiting"  # Published.remote_status: PR открыт или слит, страницы еще нет (публикатор -> состояние awaiting)
 REQUEST_TIMEOUT = 20.0
@@ -159,8 +161,8 @@ class GitHubClient:
     """Тонкий клиент REST. Токен хранится только в заголовке клиента httpx; repr его не показывает."""
 
     def __init__(self, token: str, repo: str, *, transport=None, clock=time.monotonic, budget: float = CALL_BUDGET):
-        if not TOKEN_RE.match(token or ""):
-            raise ValueError("token: ожидается fine-grained token GitHub")
+        if not (TOKEN_RE.match(token or "") or INSTALL_TOKEN_RE.match(token or "")):
+            raise ValueError("token: ожидается fine-grained token GitHub или ключ установки приложения")
         if not valid_repo(repo):
             raise ValueError("repo: ожидается owner/name")
         self.repo = repo

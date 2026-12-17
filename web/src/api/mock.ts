@@ -15,7 +15,7 @@
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { ALL_FIELDS, textLength } from "../brief-fields";
-import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
+import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -178,8 +178,15 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
-const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION };
-/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action задает готовое состояние. */
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
+/** Приложение GitHub в демо (?mock_github=...): on, 0 (не настроено), choose (несколько репозиториев при возврате), denied (клиент не разрешил). */
+let githubMode: "on" | "off" | "choose" | "denied" = "on";
+const GITHUB_CHOICES = [
+  { installation_id: 101, repository_id: 1001, repo: "echo-demo/site", account: "echo-demo" },
+  { installation_id: 101, repository_id: 1002, repo: "echo-demo/docs", account: "echo-demo" },
+];
+const withApp = (r: RepoAccess): RepoAccess => ({ ...r, app_available: githubMode !== "off" });
+/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action|app задает готовое состояние (app: через приложение GitHub); ?mock_github=0|choose|denied задает ответ приложения GitHub. */
 let repoAccess: RepoAccess = REPO_EMPTY;
 const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/blog/{slug}/" };
 
@@ -1161,8 +1168,11 @@ function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
 }
 
 /** ?mock_repo=...: сайт из репозитория (движок static) и готовое состояние доступа; статья a4 тогда ждет слияния запроса. */
-function applyMockRepo(state: State, mode: string | null) {
-  if (!mode || !["none", "no_format", "active", "needs_action"].includes(mode)) return;
+function applyMockRepo(state: State, mode: string | null, github: string | null = null) {
+  githubMode = github === "0" ? "off" : github === "choose" || github === "denied" ? github : "on";
+  if (!mode || !["none", "no_format", "active", "needs_action", "app"].includes(mode)) return;
+  const viaApp = mode === "app";
+  if (viaApp) mode = "active";
   if (state.site) state.site = { ...state.site, engine: "static" };
   const status = mode as RepoAccess["status"];
   repoAccess =
@@ -1171,11 +1181,14 @@ function applyMockRepo(state: State, mode: string | null) {
       : {
           ...REPO_EMPTY,
           status,
-          reason: status === "needs_action" ? "token_invalid" : null,
+          reason: status === "needs_action" ? (viaApp ? "app_removed" : "token_invalid") : null,
           repo: "echo-demo/site",
-          token_mask: "…a1b2",
+          token_mask: viaApp ? null : "…a1b2",
           checked_at: "2026-12-16T09:00:00Z",
-          expires_at: "2027-06-01T00:00:00Z",
+          expires_at: viaApp ? null : "2027-06-01T00:00:00Z",
+          method: viaApp ? "app" : "token",
+          consent_version: viaApp ? APP_CONSENT_VERSION : REPO_VERSION,
+          auto_merge_version: viaApp ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION,
           format: status === "active" ? REPO_DEMO_FORMAT : null,
         };
   state.articles = state.articles.map((a) =>
@@ -1215,7 +1228,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.google ??= null;
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
-  applyMockRepo(state, params.get("mock_repo"));
+  applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -2242,7 +2255,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getRepoAccess(): Promise<RepoAccess> {
       need();
       await delay(100);
-      return repoAccess;
+      return withApp(repoAccess);
+    },
+    async startGithubApp(_mode: "install" | "authorize", consentVersion: string) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (githubMode === "off") throw new ApiRequestError("not_configured", 503);
+      if (!state.site) throw new ApiRequestError("no_site", 422);
+      if (state.site.blog_place === "subdomain" || state.site.blog_place === "none") throw new ApiRequestError("place_blog", 409);
+      if (consentVersion !== APP_CONSENT_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      await delay(100);
+      // Демо: GitHub «отвечает» сразу, возврат на кабинет (mode не меняет итог)
+      if (githubMode === "denied") return { url: `${location.origin}/?connect_error=denied&provider=github` };
+      if (githubMode === "choose") return { url: `${location.origin}/?connected=github&choose=1` };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      return { url: `${location.origin}/?connected=github` };
+    },
+    async getGithubAppChoices() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(100);
+      if (githubMode !== "choose") throw new ApiRequestError("no_choice", 404);
+      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false };
+    },
+    async chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const c = GITHUB_CHOICES.find((x) => x.installation_id === installationId && x.repository_id === repositoryId);
+      if (githubMode !== "choose" || !c) throw new ApiRequestError("no_choice", 404);
+      await delay(150);
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      return withApp(repoAccess);
     },
     async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
       need();
@@ -2257,8 +2300,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
       if (!m) throw new ApiRequestError("repo", 422);
       // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString() };
-      return repoAccess;
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token" };
+      return withApp(repoAccess);
     },
     async checkRepoAccess(): Promise<RepoAccessCheck> {
       need();
@@ -2266,32 +2309,33 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       await delay(250);
       repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
-      return { ...repoAccess, problem: null };
+      return { ...withApp(repoAccess), problem: null };
     },
     async disconnectRepoAccess() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       await delay(200);
+      const wasApp = repoAccess.method === "app";
       repoAccess = { ...REPO_EMPTY, reason: "client" };
-      return { remote_revoked: true };
+      return wasApp ? { remote_revoked: false, method: "app" as const, app_page: REPO_EMPTY.app_page } : { remote_revoked: true };
     },
     async reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
-      if (consentVersion !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      if (consentVersion !== (repoAccess.method === "app" ? APP_CONSENT_VERSION : REPO_VERSION)) throw new ApiRequestError("consent_outdated", 409);
       repoAccess = { ...repoAccess, consent_current: true };
-      return repoAccess;
+      return withApp(repoAccess);
     },
     async setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
-      if (enabled && consentVersion !== AUTO_MERGE_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      if (enabled && consentVersion !== (repoAccess.method === "app" ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION)) throw new ApiRequestError("consent_outdated", 409);
       await delay(150);
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
-      return repoAccess;
+      return withApp(repoAccess);
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

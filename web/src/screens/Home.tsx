@@ -7,9 +7,9 @@ import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, t
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
-import { connectErrorText } from "../errors";
+import { connectErrorText, githubConnectErrorText } from "../errors";
 import { googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
-import { googleReturnText, pathWithReturn, returnProvider, takeReturn, yandexReturnNotice } from "../connectReturn";
+import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, siteHost } from "../home";
@@ -40,7 +40,7 @@ export default function Home() {
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const err = params.get("connect_error");
-    const fromGoogle = params.get("provider") === "google";
+    const provider0 = params.get("provider");
     // Подключали с шага мастера: возвращаем на него, итог покажет сам мастер (Issue #577).
     // Шаг забираем один раз на адрес: эффект может сработать дважды (StrictMode), второй раз забирать было бы нечего.
     const key = params.toString();
@@ -48,19 +48,24 @@ export default function Home() {
       const provider = returnProvider(params);
       taken.current = { key, back: provider ? takeReturn(provider) : null };
     }
-    const back = taken.current.back;
+    // Выбор репозитория GitHub идет на шаге «Доступ» мастера: если шаг не запомнился, ведем на него сами.
+    const back = taken.current.back ?? (params.get("connected") === "github" && params.get("choose") === "1" ? wizardPath("access", false) : null);
     if (back) {
       nav(pathWithReturn(back, params), { replace: true });
       return;
     }
     if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, "home"));
     else if (params.get("connected") === "google") setNotice(googleReturnText(me, "home"));
-    else if (err) setNotice({ ok: false, text: (fromGoogle ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });
+    else if (params.get("connected") === "github") {
+      setNotice(githubReturnText(params));
+      if (params.get("choose") === "1") markGithubChoose();
+    } else if (err) setNotice({ ok: false, text: (provider0 === "google" ? googleConnectErrorText(err, googleOffers(me)) : provider0 === "github" ? githubConnectErrorText(err) : connectErrorText(err)) ?? "" });
     else return;
     const rest = new URLSearchParams(params);
     rest.delete("connected");
     rest.delete("connect_error");
     rest.delete("provider");
+    rest.delete("choose");
     setParams(rest, { replace: true });
   }, [params, setParams, me, nav]);
   const brief = useAsync(() => api.getBrief(), [api]);

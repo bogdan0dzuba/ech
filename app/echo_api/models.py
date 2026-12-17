@@ -367,7 +367,10 @@ class ClientBlog(Base):
 
 
 REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
-                "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved")
+                "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved",
+                # доступ через GitHub App (этап 5, github_app.PERMANENT): установку удалили, репозиторий убрали,
+                # установку приостановили
+                "app_removed", "app_repo_removed", "app_suspended")
 
 
 class RepoAccess(Base):
@@ -381,10 +384,19 @@ class RepoAccess(Base):
         UniqueConstraint("client_id", name="uq_repo_access_client"),
         CheckConstraint("provider IN ('github')", name="ck_repo_access_provider"),
         CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_repo_access_status"),
+        CheckConstraint("method IN ('token', 'app')", name="ck_repo_access_method"),
+        # один репозиторий GitHub у одного клиента Echo AI (через приложение, решение 819); у отключенных номер стерт
+        Index("uq_repo_access_repository", "repository_id", unique=True,
+              postgresql_where=text("repository_id IS NOT NULL")),
+        # token: ключ клиента (зашифрован, маска); app: установка GitHub App Echo AI (номера, секрета на клиента нет)
         CheckConstraint(
-            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL) OR "
-            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND repo IS NOT NULL "
-            "AND consented_at IS NOT NULL)",
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL "
+            "AND installation_id IS NULL AND repository_id IS NULL) OR "
+            "(status <> 'revoked' AND repo IS NOT NULL AND consented_at IS NOT NULL AND ("
+            "(method = 'token' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL "
+            "AND installation_id IS NULL AND repository_id IS NULL) OR "
+            "(method = 'app' AND token_enc IS NULL AND token_last4 IS NULL "
+            "AND installation_id IS NOT NULL AND repository_id IS NOT NULL)))",
             name="ck_repo_access_secret",
         ),
         # согласие на автослияние (Issue #755): время и версия текста вместе; у отключенного доступа его нет
@@ -396,6 +408,10 @@ class RepoAccess(Base):
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(16), default="github", server_default="github")
+    # способ доступа: token (ключ клиента, этапы 2-4) или app (установка GitHub App Echo AI, этап 5, Issue #757)
+    method: Mapped[str] = mapped_column(String(8), default="token", server_default="token")
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # номер установки приложения
+    repository_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # номер репозитория (ключ на один)
     repo: Mapped[str | None] = mapped_column(String(141), nullable=True)  # owner/name
     base_branch: Mapped[str | None] = mapped_column(String(100), nullable=True)  # ветка по умолчанию при проверке
     token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)

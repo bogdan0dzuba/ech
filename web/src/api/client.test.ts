@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
 import { onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 import { ApiRequestError } from "./types";
@@ -542,6 +542,71 @@ describe("доступ к репозиторию сайта: боевой кли
     expect(JSON.parse(init.body as string)).toMatchObject({ repo: "o/r", consent: false, consent_version: "v1" });
     expect(await api.disconnectRepoAccess()).toEqual({ remote_revoked: true });
     expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
+  });
+});
+
+describe("доступ к репозиторию через приложение GitHub: боевой клиент", () => {
+  const app = { status: "active", reason: null, repo: "o/r", token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "2026-12-17.1", method: "app", app_available: true, app_consent_version: "2026-12-17.1", app_page: "https://github.com/apps/echo-ai-clients" };
+  it("поля приложения копируются; нет полей: способа нет, приложение не предлагается", () => {
+    expect(normalizeRepoAccess(app)).toMatchObject({ method: "app", app_available: true, app_consent_version: "2026-12-17.1", app_page: "https://github.com/apps/echo-ai-clients", token_mask: null, expires_at: null });
+    const old = normalizeRepoAccess({ status: "active", repo: "o/r", token_mask: "…abcd" });
+    expect(old).toMatchObject({ method: null, app_available: false, app_consent_version: "", app_page: null });
+    expect(normalizeRepoAccess({ ...app, status: "none" }).method).toBeNull();
+    expect(normalizeRepoAccess({ ...app, method: "ssh" }).method).toBeNull();
+    expect(normalizeRepoAccess({ ...app, method: "token" }).method).toBe("token");
+    expect(normalizeRepoAccess({ ...app, app_available: "yes" }).app_available).toBe(false);
+  });
+  it("app_page: только https://github.com/apps/<имя>, иное не ссылка", () => {
+    expect(normalizeAppPage("https://github.com/apps/echo-ai-clients")).toBe("https://github.com/apps/echo-ai-clients");
+    for (const bad of ["http://github.com/apps/x", "https://github.com/apps/x/installations/new", "https://github.com/apps/Echo", "https://github.com/apps/", "https://evil.example/apps/x", "https://github.com.evil.example/apps/x", "javascript:alert(1)", `https://github.com/apps/${"a".repeat(35)}`, "", null, 5]) expect(normalizeAppPage(bad), String(bad)).toBeNull();
+    expect(normalizeRepoAccess({ ...app, app_page: "https://evil.example/" }).app_page).toBeNull();
+  });
+  it("isGithubUrl: только https и github.com", () => {
+    expect(isGithubUrl("https://github.com/apps/echo-ai-clients/installations/new?state=x")).toBe(true);
+    for (const bad of ["http://github.com/", "https://github.com.evil.example/", "https://evil.example/?github.com", "javascript:alert(1)", "не адрес"]) expect(isGithubUrl(bad)).toBe(false);
+  });
+  it("start: POST с согласием и режимом, чужой адрес отвергается, 503 не скрывается", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ url: "https://github.com/apps/echo-ai-clients/installations/new?state=s" }))
+      .mockResolvedValueOnce(json({ url: "https://evil.example/" }))
+      .mockResolvedValueOnce(json({ error: "not_configured" }, 503));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.startGithubApp("install", "2026-12-17.1")).toEqual({ url: "https://github.com/apps/echo-ai-clients/installations/new?state=s" });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/repo-access/github-app/start");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ consent: true, consent_version: "2026-12-17.1", mode: "install" });
+    await expect(api.startGithubApp("authorize", "2026-12-17.1")).rejects.toMatchObject({ code: "bad_login_url" });
+    await expect(api.startGithubApp("authorize", "2026-12-17.1")).rejects.toMatchObject({ code: "not_configured", status: 503 });
+  });
+  it("choices: только целые номера и имя владелец/название; 404 no_choice; choose отправляет оба номера", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [{ installation_id: 1, repository_id: 2, repo: "o/r", account: "o" }, { installation_id: "1", repository_id: 2, repo: "o/x", account: "o" }, { installation_id: 1, repository_id: 3, repo: "не репозиторий", account: "o" }, { installation_id: 4, repository_id: 5, repo: "o/z" }], more: true, whole_account: true }))
+      .mockResolvedValueOnce(json({ error: "no_choice" }, 404))
+      .mockResolvedValueOnce(json(app));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.getGithubAppChoices()).toEqual({
+      items: [
+        { installation_id: 1, repository_id: 2, repo: "o/r", account: "o" },
+        { installation_id: 4, repository_id: 5, repo: "o/z", account: "o" },
+      ],
+      more: true,
+      wholeAccount: true,
+    });
+    expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/repo-access/github-app/choices");
+    await expect(api.getGithubAppChoices()).rejects.toMatchObject({ code: "no_choice", status: 404 });
+    expect((await api.chooseGithubAppRepo(1, 2)).method).toBe("app");
+    const [url, init] = f.mock.calls[2] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/repo-access/github-app/choose");
+    expect(JSON.parse(init.body as string)).toEqual({ installation_id: 1, repository_id: 2 });
+  });
+  it("отключение приложения: способ и страница приложения доходят, чужая страница нет", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ remote_revoked: false, method: "app", app_page: "https://github.com/apps/echo-ai-clients" })).mockResolvedValueOnce(json({ remote_revoked: false, method: "app", app_page: "https://evil.example/" }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.disconnectRepoAccess()).toEqual({ remote_revoked: false, method: "app", app_page: "https://github.com/apps/echo-ai-clients" });
+    expect(await api.disconnectRepoAccess()).toEqual({ remote_revoked: false, method: "app", app_page: null });
   });
 });
 

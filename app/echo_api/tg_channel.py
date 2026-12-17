@@ -13,7 +13,7 @@
   `backup_check` (вид `tg_token`);
 - числовой id канала берется из ответа getChat, не из ввода: публичное имя канала может перейти другому владельцу;
 - отключение стирает токен, имя бота и канал у нас; отозвать токен у Telegram может только клиент (@BotFather,
-  /revoke), код этого не умеет, кабинет говорит об этом клиенту;
+  /revoke), код этого не умеет, экран подключения обязан сказать об этом клиенту (B4.9, экрана пока нет);
 - обращения к Telegram из кабинета не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_PARALLEL на процесс;
 - токен не попадает в журналы, ответы API, журнал действий и исключения (redact).
 """
@@ -145,6 +145,13 @@ class Report:
     chat_title: str | None = None
 
 
+def _clean(value) -> str | None:
+    """Строка из ответа Telegram для записи в базу: без NUL (PostgreSQL его не хранит) и без управляющих знаков."""
+    if not isinstance(value, str):
+        return None
+    return "".join(ch for ch in value if ch >= " " and ch != "\x7f")[:256] or None
+
+
 def _fail(reply) -> str:
     """Причина по неуспешному ответу: отказ 401 это токен, остальные отказы разбирает вызывающий; сеть и неясное это
     временный сбой (статус не меняется)."""
@@ -183,10 +190,10 @@ class Checker:
                 return Report("not_channel", bot_username=bot_name)
             if not _NUMERIC.fullmatch(str(chat_id)):
                 return Report("unexpected", bot_username=bot_name)
-            username = info.get("username") if isinstance(info.get("username"), str) else None
-            title = info.get("title") if isinstance(info.get("title"), str) else None
-            found = dict(bot_username=bot_name, chat_id=str(chat_id), chat_username=username,
-                         chat_title=(title or "")[:256] or None)
+            username = _clean(info.get("username"))
+            title = _clean(info.get("title"))
+            found = dict(bot_username=_clean(bot_name), chat_id=str(chat_id), chat_username=username,
+                         chat_title=title)
             member = api.call("getChatMember", {"chat_id": chat_id, "user_id": bot_id})
             if member.kind != OK:
                 problem = _fail(member)
@@ -225,9 +232,11 @@ def connect(db: Session, checker: Checker, client_id, user_id, token_raw, channe
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    _release_stale(db, client_id, report.chat_id)
     taken = db.scalar(select(func.count()).select_from(TgChannel).where(
         TgChannel.chat_id == report.chat_id, TgChannel.client_id != client_id, TgChannel.status != "revoked"))
     if taken:
+        db.rollback()
         raise ConnectError("channel_taken", 409)
     row = get(db, client_id, lock=True)
     if row is None:
@@ -251,6 +260,22 @@ def connect(db: Session, checker: Checker, client_id, user_id, token_raw, channe
         db.rollback()
         raise ConnectError("channel_taken", 409) from None
     return row
+
+
+def _release_stale(db: Session, client_id, chat_id: str) -> None:
+    """Канал держит чужая строка в needs_action (бот того клиента исключен или лишен права, токен отозван): публиковать
+    туда тот клиент не может, а новый законный владелец не должен вечно получать channel_taken. Новый клиент прошел
+    проверку: его бот администратор этого канала. Чужая строка стирается как отключенная (reason channel_released), ее
+    клиент подключит канал заново, если он снова его. Активные строки не трогаем: там бот администратор, спорит два
+    живых подключения. Без commit: вместе с сохранением нового доступа."""
+    others = db.scalars(select(TgChannel).where(
+        TgChannel.chat_id == chat_id, TgChannel.client_id != client_id, TgChannel.status == "needs_action")
+        .with_for_update()).all()
+    for other in others:
+        db.execute(update(TgChannel).where(TgChannel.id == other.id).values(
+            status="revoked", reason="channel_released", token_enc=None, token_last4=None, bot_username=None,
+            chat_id=None, chat_username=None, chat_title=None, revoked_at=now(), updated_at=now()))
+        _audit(db, other.client_id, None, "tg.disconnect", role="system", reason="channel_released")
 
 
 def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChannel, str | None]:

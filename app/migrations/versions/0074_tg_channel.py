@@ -21,7 +21,7 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
-           "unexpected", "client", "bot_removed")
+           "unexpected", "client", "bot_removed", "channel_released")
 
 
 def upgrade() -> None:

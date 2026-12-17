@@ -409,7 +409,7 @@ class RepoAccess(Base):
 
 
 TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
-              "unexpected", "client", "bot_removed")
+              "unexpected", "client", "bot_removed", "channel_released")
 
 
 class TgChannel(Base):

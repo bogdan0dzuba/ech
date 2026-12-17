@@ -7,6 +7,7 @@
 import json
 import logging
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -45,6 +46,8 @@ class FakeBot:
         self.network_down = False
         self.send_reply = None  # (status, body) вместо успешной отправки
         self.photos = []
+        self.chat_id = CHAT
+        self.title = "Кухни: заметки"
 
     def transport(self, path, body, content_type=None):
         method = path.rsplit("/", 1)[-1]
@@ -66,7 +69,7 @@ class FakeBot:
             if not self.chat_found:
                 return 400, json.dumps({"ok": False, "error_code": 400,
                                         "description": "Bad Request: chat not found"}).encode()
-            return self._ok({"id": CHAT, "type": self.chat_type, "title": "Кухни: заметки", "username": "kuhni_ru"})
+            return self._ok({"id": self.chat_id, "type": self.chat_type, "title": self.title, "username": "kuhni_ru"})
         if method == "getChatMember":
             assert fields["user_id"] == BOT_ID
             return self._ok(self.member)
@@ -387,10 +390,43 @@ def item(key=None):
                     published_on="2026-12-17", article_url=url)
 
 
-def with_cover(it, name, mime, data):
-    """Outgoing без поля cover: обложку добавит публикатор вместе с картинками (Issue #806), адаптер читает ее так."""
-    return SimpleNamespace(channel=it.channel, key=it.key, body=it.body, article_url=it.article_url,
-                           cover=SimpleNamespace(name=name, mime=mime, data=data))
+def _image_type():
+    """Контракт #806: `base.Image` из PR 812. Пока он не влит, те же поля в собственном классе; после слияния тесты
+    берут настоящий класс и падают при расхождении полей."""
+    from echo_api.publishing import base
+
+    if hasattr(base, "Image"):
+        return base.Image
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Image:
+        name: str
+        role: str
+        mime: str
+        width: int
+        height: int
+        sha256: str
+        alt: str
+        data: bytes
+
+    return Image
+
+
+def cover_image(name="obl-1.png", mime="image/png", data=b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, width=1200, height=630,
+                role="cover"):
+    return _image_type()(name=name, role=role, mime=mime, width=width, height=height, sha256="0" * 64,
+                         alt="Кухня с островом", data=data)
+
+
+def with_images(it, *images):
+    """Исходящая публикация с картинками по контракту: `images` у Outgoing (PR 812), пока поля нет, тот же объект с
+    атрибутом (Outgoing не замораживает атрибуты через __dict__ при frozen=False)."""
+    try:
+        return replace(it, images=tuple(images))
+    except TypeError:  # поля images у Outgoing еще нет
+        return SimpleNamespace(channel=it.channel, key=it.key, body=it.body, article_url=it.article_url,
+                               images=tuple(images))
 
 
 def channel(bot, **kw):
@@ -405,24 +441,38 @@ def test_publish_text_with_link_card(bot):
 
 
 def test_publish_cover_goes_as_photo_with_caption(bot):
-    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
-    out = channel(bot).publish(with_cover(item(), "obl-1.png", "image/png", png))
+    cover = cover_image()
+    inline = cover_image(name="tablica.png", role="inline", data=b"other")
+    out = channel(bot).publish(with_images(item(), inline, cover))
     assert out.external_id == "77"
     method, fields = bot.calls[-1]
     assert method == "sendPhoto" and fields["chat_id"] == str(CHAT)
     fields_, files = bot.photos[-1]
-    assert files["photo"] == ("obl-1.png", "image/png", png)
+    assert files["photo"] == ("obl-1.png", "image/png", cover.data)  # обложка, а не картинка текста
     assert "**" not in fields_["caption"] and fields_["caption"].count("utm_content=") == 1
     entities = json.loads(fields_["caption_entities"])
     assert entities[0]["type"] == "bold" and entities[0]["offset"] == 0
     assert "link_preview_options" not in fields_
 
 
+def test_adapter_declares_media_support_and_cover_only_images_do_not_make_photo(bot):
+    assert channel(bot).supports_media is True
+    channel(bot).publish(with_images(item(), cover_image(name="tablica.png", role="inline")))
+    assert bot.calls[-1][0] == "sendMessage"  # обложки нет: текст с карточкой ссылки
+
+
+@pytest.mark.parametrize("kw", [dict(width=4000, height=100), dict(width=100, height=4000), dict(width=0, height=0),
+                                dict(data=b"x" * 10_000_001)])
+def test_cover_telegram_would_refuse_falls_back_to_text(bot, kw):
+    channel(bot).publish(with_images(item(), cover_image(**kw)))
+    assert [m for m, _ in bot.calls] == ["sendMessage"]  # не failed: анонс выходит без картинки
+
+
 @pytest.mark.parametrize("name,mime", [("a b.png", "image/png"), ("x\r\ny.png", "image/png"), ("a.png", "text/html"),
                                        ("../a.png", "image/png")])
 def test_photo_refuses_bad_file_name_or_type_without_request(bot, name, mime):
     with pytest.raises(Rejected):
-        channel(bot).publish(with_cover(item(), name, mime, b"x"))
+        channel(bot).publish(with_images(item(), cover_image(name=name, mime=mime)))
     assert bot.calls == []
 
 
@@ -499,3 +549,127 @@ def test_deletion_erases_token_and_tells_client_to_revoke_it(web, db, bot):
     assert "tg_channel" not in dr.live_access(db, cid)
     stored = row(db)
     assert stored.status == "revoked" and stored.token_enc is None
+
+
+# ---- приемка «сломай» PR 810 -----------------------------------------------------------------------------------------
+
+def test_after_access_refusal_adapter_takes_no_more_rows_in_this_run(bot):
+    ch = channel(bot)
+    assert ch.ready() == ""
+    bot.send_reply = (403, {"ok": False, "error_code": 403, "description": "Forbidden: bot was kicked"})
+    with pytest.raises(Rejected):
+        ch.publish(item())
+    assert ch.ready() == "tg_access"  # публикатор перепроверяет ready() перед каждым захватом
+
+
+def test_text_refusal_does_not_block_adapter(bot):
+    ch = channel(bot)
+    bot.send_reply = (400, {"ok": False, "error_code": 400, "description": "Bad Request: message text is empty"})
+    with pytest.raises(Rejected):
+        ch.publish(item())
+    assert ch.ready() == ""
+
+
+def test_nul_in_channel_title_does_not_break_save(web, db, bot):
+    sign_in(web)
+    bot.title = "Кухни\x00 заметки\x07"
+    r = connect(web)
+    assert r.status_code == 200 and "\x00" not in r.json()["channel_title"]
+    assert row(db).chat_title == "Кухни заметки"
+
+
+def test_chat_id_comes_from_telegram_answer_not_from_input(web, db, bot):
+    sign_in(web)
+    bot.chat_id = -1009999999999  # группа переехала: числовой id в ответе другой
+    assert connect(web, channel="-1001234567890").status_code == 200
+    assert row(db).chat_id == "-1009999999999"
+
+
+def test_check_under_service_hold_does_not_call_telegram(web, db, bot):
+    sign_in(web)
+    connect(web)
+    unlimit(db)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    before = len(bot.calls)
+    r = web.post(URL + "/check", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"}) and len(bot.calls) == before
+    assert web.put(URL, json=body(), headers=H).json() == {"error": "service_hold"}
+    assert len(bot.calls) == before
+
+
+def test_mark_problem_only_for_the_same_channel(web, db, bot):
+    sign_in(web)
+    connect(web)
+    cid = row(db).client_id
+    assert tg_channel.mark_problem(db, cid, "-100777777777", "bot_removed") is False
+    assert row(db).status == "active"
+    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "network") is False  # не постоянная причина
+    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "bot_removed") is True
+    assert row(db).status == "needs_action"
+
+
+def test_recheck_result_is_not_applied_if_token_was_replaced_meanwhile(web, db, bot):
+    from sqlalchemy.orm import Session
+
+    sign_in(web)
+    connect(web)
+    cid = row(db).client_id
+    unlimit(db)
+    bind = db.get_bind()
+
+    class Swapping(tg_channel.Checker):
+        def check(self, token, channel):
+            with Session(bind=bind) as other:  # клиент за время проверки подключил другой доступ
+                other.execute(text("UPDATE tg_channel SET token_enc = :b"), {"b": b"\x01" + b"n" * 40})
+                other.commit()
+            return tg_channel.Report("token_invalid")
+
+    tg_channel.recheck(db, Swapping(), cid, None)
+    db.expire_all()
+    assert row(db).status == "active"  # итог старой проверки к новому доступу не применяется
+
+
+def test_needs_action_row_does_not_hold_channel_forever(web, db, bot, gw):
+    sign_in(web)
+    connect(web)
+    unlimit(db)
+    bot.member = {"status": "left"}
+    assert web.post(URL + "/check", headers=H).json()["status"] == "needs_action"
+    bot.member = {"status": "administrator", "can_post_messages": True}
+    other = web_user(gw, "4004", "kirill")
+    r = other.put(URL, json=body(), headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "active"
+    rows = db.scalars(select(TgChannel)).all()
+    db.expire_all()
+    first = [x for x in rows if x.status == "revoked"][0]
+    assert first.reason == "channel_released" and first.token_enc is None and first.chat_id is None
+    released = [a for a in db.scalars(select(AuditLog).where(AuditLog.action == "tg.disconnect"))
+                if a.detail.get("reason") == "channel_released"]
+    assert len(released) == 1 and released[0].client_id == first.client_id
+
+
+def test_active_row_of_another_client_still_holds_channel(web, db, bot, gw):
+    sign_in(web)
+    connect(web)
+    other = web_user(gw, "4004", "kirill")
+    assert other.put(URL, json=body(), headers=H).json() == {"error": "channel_taken"}
+    db.expire_all()
+    assert db.scalar(select(TgChannel).where(TgChannel.status == "active")) is not None
+
+
+def test_revoke_all_includes_the_client_bot(web, db, bot):
+    from echo_api import deletion_revoke as dr
+    from echo_api.models import DeletionRequest
+
+    sign_in(web)
+    connect(web)
+    cid = row(db).client_id
+    req = DeletionRequest(client_id=cid, client_ref=str(cid), status="approved")
+    db.add(req)
+    db.commit()
+    state = dr.revoke_all(db, req.id, dr.Gateways(google=SimpleNamespace(revoke=lambda t: True),
+                                                  telegram=SimpleNamespace(call=lambda *a, **k: None)))
+    assert state["tg_channel"] == "erased_client_must_revoke"
+    db.expire_all()
+    assert row(db).status == "revoked" and row(db).token_enc is None

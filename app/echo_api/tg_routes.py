@@ -60,6 +60,9 @@ def put_channel(body: ChannelBody, cur: Current = Depends(owner), db: Session = 
 def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
                   checker: tg.Checker = Depends(tg.get_checker)):
     """Проверить сохраненный доступ заново. Временный сбой Telegram: статус не меняется, в ответе поле problem."""
+    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # как у PUT: под остановкой к Telegram не ходим
+        db.rollback()
+        return _error("service_hold", 409)
     try:
         row, transient = tg.recheck(db, checker, cur.client.id, cur.user.id)
     except tg.ConnectError as e:

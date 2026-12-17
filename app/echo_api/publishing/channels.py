@@ -250,6 +250,11 @@ class TelegramChannel:
     platform = "telegram"
     channel = "tg"
     auto_reconcile = False  # у Bot API нет поиска по каналу: unknown решает человек (ARCHITECTURE.md)
+    # из картинок статьи канал берет только обложку (role cover, Issue #806): sendPhoto с вариантом подписью; картинки
+    # текста игнорируются (в анонсе их нет)
+    supports_media = True
+    MAX_PHOTO_BYTES = 10_000_000  # предел Bot API на фото при загрузке
+    MAX_PHOTO_RATIO = 20  # sendPhoto: отношение сторон не больше 20, иначе 400
 
     def __init__(self, api, chat_id: str, secret: bytes, on_access_problem=None):
         """api: telegram_publisher.TelegramApi (бот клиента); chat_id: числовой -100... из подключения клиента
@@ -261,6 +266,7 @@ class TelegramChannel:
             raise ValueError("секрет: bytes из ECHO_MARKER_SECRET (marker_secret_from_env)")
         self._tp, self._api, self._secret = tp, api, secret
         self._on_problem = on_access_problem
+        self._blocked = False  # после отказа по доступу этот запуск больше не берет строки канала
         self._chat = tp.normalize_chat_id(chat_id)
         tp.idempotency_token("echo-0-0-tg", secret)  # секрет проверяется сразу, а не при первой публикации
 
@@ -268,7 +274,20 @@ class TelegramChannel:
         return self._chat.lower()  # имена каналов без учета регистра
 
     def ready(self) -> str:
-        return ""
+        # отказ по доступу в этом запуске: бот исключен или токен отозван, следующая строка получила бы тот же отказ
+        return "tg_access" if self._blocked else ""
+
+    def _cover(self, item):
+        """Обложка из `item.images` (Image: name, role, mime, width, height, data по контракту #806) или None, когда
+        ее нет или Telegram такую картинку не примет (тогда уходит текст с карточкой ссылки, а не `failed`)."""
+        cover = next((i for i in (getattr(item, "images", None) or ()) if getattr(i, "role", None) == "cover"), None)
+        if cover is None:
+            return None
+        width, height, data = getattr(cover, "width", 0), getattr(cover, "height", 0), getattr(cover, "data", b"")
+        if not width or not height or not data or len(data) > self.MAX_PHOTO_BYTES \
+                or max(width, height) / min(width, height) > self.MAX_PHOTO_RATIO:
+            return None
+        return cover
 
     def publish(self, item: Outgoing) -> Published:
         tp = self._tp
@@ -283,9 +302,8 @@ class TelegramChannel:
         boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
-        # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью; поле cover
-        # (name, mime, data) появится у Outgoing вместе с картинками, пока его нет, уходит текст с карточкой ссылки
-        cover = getattr(item, "cover", None)
+        # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
+        cover = self._cover(item)
         try:
             if cover is not None:
                 reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)
@@ -310,8 +328,6 @@ class TelegramChannel:
 
     def _report_problem(self, reply) -> None:
         """Отказ по доступу, а не по тексту: подключение клиента переводится в needs_action (повторно не стучимся)."""
-        if self._on_problem is None:
-            return
         description = (reply.description or "").lower()
         if reply.code == 401:
             problem = "token_invalid"
@@ -321,6 +337,9 @@ class TelegramChannel:
                                     or "have no rights" in description):
             problem = "channel_not_found" if "chat not found" in description else "no_post_right"
         else:
+            return
+        self._blocked = True
+        if self._on_problem is None:
             return
         try:
             self._on_problem(problem)

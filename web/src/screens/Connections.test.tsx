@@ -94,7 +94,7 @@ describe("экран «Подключения»", () => {
   it("новый клиент без сайта: раскрыта строка сайта с формой, остальные ведут в шаг помощника, «Указать сайт здесь» нет", async () => {
     const api = await show(baseMe);
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 1 из 6")).toBeTruthy();
+    expect(screen.getByText("Подключено 1 из 5")).toBeTruthy();
     expect(card("site").classList.contains("is-open")).toBe(true);
     expect(document.querySelectorAll(".cx-row.is-open")).toHaveLength(1);
     expect(screen.getAllByLabelText("Адрес сайта")).toHaveLength(1);
@@ -120,7 +120,7 @@ describe("экран «Подключения»", () => {
   it("сводка и полоса: подключено N из M, текущий шаг раскрыт, сегменты скрыты от чтения с экрана", async () => {
     await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 3 из 5")).toBeTruthy(); // сайт, Яндекс, Метрика
+    expect(screen.getByText("Подключено 2 из 4")).toBeTruthy(); // Яндекс и Метрика; адрес сайта в счет не входит (решение 809)
     // первый не подключенный: Вебмастер (в процессе); он раскрыт, у него одна синяя кнопка на помощника
     expect(card("webmaster").classList.contains("is-open")).toBe(true);
     const bar = document.querySelector(".progress")!;

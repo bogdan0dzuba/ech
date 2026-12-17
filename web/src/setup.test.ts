@@ -20,6 +20,13 @@ describe("шаги запуска", () => {
     expect(get(base, "site").state).toBe("todo");
     expect(get(base, "metrika").state).toBe("todo");
   });
+  it("раздел сайта, где статьи ставит клиент: шаг пройден, текст говорит, что Echo AI туда не публикует (решение 809)", () => {
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "path" as const, blog_url: "https://a.ru/blog/", metrika_counter_id: null, webmaster_host_id: null } };
+    const step = get(me, "access");
+    expect(step.title).toBe("Статьи в разделе сайта");
+    expect(step.state).toBe("done");
+    expect(step.note).toBe("Статьи в разделе https://a.ru/blog/: Echo AI сам сюда не публикует, ставите их вы и указываете адрес страницы");
+  });
   it("сайт и счетчик выбраны: шаги готовы", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "site").state).toBe("done");

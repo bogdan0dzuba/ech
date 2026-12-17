@@ -314,7 +314,8 @@ function ServiceRow({
 
   // Частично подключенное (у Google: Search Console есть, GA4 нет) без зеленой галочки: она значила бы «все готово».
   const icon =
-    state === "connected" && !v?.partial ? (
+    // Раздел сайта, где статьи ставит клиент (решение 809), тоже без галочки: Echo AI туда не публикует.
+    state === "connected" && !v?.partial && !v?.manual ? (
       <span className="cx-ico ok" aria-hidden="true">
         {CHECK}
       </span>
@@ -391,7 +392,7 @@ function ServiceRow({
           {row.note}
         </p>
       )}
-      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state}`}>{row.badge.label}</span>
+      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state === "connected" && v?.badge ? "own" : state}`}>{row.badge.label}</span>
       <span className="cx-act">
         {action}
         {onRetry && (

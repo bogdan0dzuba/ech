@@ -171,7 +171,7 @@ describe("состояния сервисов на экране «Подключ
     expect(connectionsSummary(sub, serviceViews(sub, none, { blog: blog("ready", "blog.ventprom.example") })).title).toBe("Все подключено");
     // не все шаги пройдены: «ставите вы» в хвосте, в счет «подключено» не входит
     const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
-    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 2 из 5, статьи на сайт ставите вы");
+    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, статьи на сайт ставите вы");
   });
 
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
@@ -406,7 +406,7 @@ describe("сводка «Подключений» и «Обзора» (connectio
   it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
-    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 3 из 4");
   });
   it("Google подключен частично (Search Console есть, GA4 нет): «Все подключено» не пишем, называем «частично»", () => {
     const g: Connection = { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null };

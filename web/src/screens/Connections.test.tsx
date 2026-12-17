@@ -111,7 +111,7 @@ describe("экран «Подключения»", () => {
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
     await userEvent.click(within(card("site")).getByRole("button", { name: "Сохранить сайт" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null }));
-    await waitFor(() => expect(within(card("site")).getByText("Подключено")).toBeTruthy());
+    await waitFor(() => expect(within(card("site")).getByText("Адрес указан")).toBeTruthy());
     expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
     // после сохранения фокус на заголовке строки сайта, а не на body
     await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));

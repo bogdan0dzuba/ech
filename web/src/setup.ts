@@ -109,7 +109,7 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
   // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
   if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: не выбрано, где выходят статьи, ответить можно позже" } : { state: "todo", note: "Ответьте, где будут выходить статьи: в разделе сайта, на поддомене или блога пока нет" };
-  if (me.site.blog_place === "path") return { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: ставите их вы и указываете адрес страницы` };
+  if (me.site.blog_place === "path") return { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: Echo AI сам сюда не публикует, ставите их вы и указываете адрес страницы` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };

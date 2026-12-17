@@ -144,6 +144,21 @@ describe("состояния сервисов на экране «Подключ
     expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
   });
 
+  it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Ставите вы», а не «Подключено» (17.12.2026)", () => {
+    const v = by(me({ site: site() }));
+    expect(badgeOf(v.site).label).toBe("Адрес указан");
+    const m = me({ site: site({ engine: "other", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const b = by(m, none, { blog: blog("not_configured") }).blog;
+    expect(b.state).toBe("connected"); // шаг пройден: клиент ответил, где выходят статьи
+    expect(badgeOf(b).label).toBe("Ставите вы");
+    expect(b.note).toMatch(/Echo AI сам сюда не публикует/);
+    // блог на поддомене ведем мы: там «Подключено» честное
+    const sub = by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) }), none, { blog: blog("ready", "blog.ventprom.example") }).blog;
+    expect(badgeOf(sub).label).toBe("Подключено");
+    // пропущенное и проблемное своей меткой не закрываются
+    expect(badgeOf({ ...v.site, state: "action_required" }).label).toBe("Нужно действие");
+  });
+
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
@@ -154,7 +169,7 @@ describe("состояния сервисов на экране «Подключ
       expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("connected");
       expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/статьи ставите вы/);
     }
-    expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: статьи ставите вы/);
+    expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: Echo AI сам сюда не публикует, статьи ставите вы/);
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {

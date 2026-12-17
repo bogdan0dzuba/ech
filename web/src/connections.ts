@@ -124,11 +124,20 @@ export interface ServiceView {
   canDisconnect: boolean;
   /** Подключено, но не все, что предлагается (у Google: Search Console есть, GA4 нет). Метка «Подключено частично», а не общее «Подключено». */
   partial?: boolean;
+  /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан», у раздела, где статьи ставит клиент, «Ставите вы». */
+  badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
 export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Подключено частично", tone: "accent" };
-export function badgeOf(v: Pick<ServiceView, "state" | "partial">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+/**
+ * Правило честности публикации (17.12.2026): «Подключено» только там, где Echo AI сам что-то делает. Указанный адрес сайта
+ * не дает нам публиковать, а раздел сайта, где статьи ставит клиент (решение 94), не публикация Echo AI.
+ */
+export const SITE_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Адрес указан", tone: "ok" };
+export const MANUAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Ставите вы", tone: "accent" };
+export function badgeOf(v: Pick<ServiceView, "state" | "partial" | "badge">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+  if (v.state === "connected" && v.badge) return v.badge;
   return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
 }
 
@@ -175,9 +184,10 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и движок. От него зависят остальные подключения.",
+    about: "Адрес сайта и движок. От него зависят остальные подключения. Сам адрес не дает нам публиковать: способ публикации ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
+    badge: SITE_LABEL,
     needsSite: false,
     skippable: false,
     canDisconnect: false,
@@ -249,6 +259,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
             ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
+      badge: place === "path" ? MANUAL_LABEL : undefined,
       needsSite: !site,
       skippable: true,
       canDisconnect: false,
@@ -351,7 +362,7 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
     if (blog?.status === "ready" && blog.data.state === "ready") {
       return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще работает: статьи ждут. Выключите блог или поменяйте ответ" };
     }
-    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы и указываете адрес страницы` };
+    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: Echo AI сам сюда не публикует, статьи ставите вы и указываете адрес страницы` };
   }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };

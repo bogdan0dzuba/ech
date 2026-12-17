@@ -201,6 +201,26 @@ class ParseTest(unittest.TestCase):
 
 
 class LevelTest(unittest.TestCase):
+    def test_screens_with_mutating_api_are_full(self):
+        """REVIEW-TIERS §1 п. 2: экран, который вызывает изменяющий метод api, чувствительный (полный). Список строится
+        той же логикой, что команда §1: метод client.ts с отступом 4 пробела, в теле которого POST, PUT, PATCH или
+        DELETE; экран из web/src/screens (без тестов), где он вызывается (#801, С2)."""
+        methods, name = set(), None
+        for line in (ROOT / "web" / "src" / "api" / "client.ts").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^    ([a-zA-Z0-9]+): ", line)
+            if m:
+                name = m.group(1)
+            if name and re.search(r'"(POST|PUT|PATCH|DELETE)"', line):
+                methods.add(name)
+        self.assertGreater(len(methods), 100)  # раскладка client.ts поменялась: тест перестал бы что-то проверять
+        call = re.compile(r"\b(" + "|".join(sorted(methods)) + r")\(")
+        screens = [p for p in sorted((ROOT / "web" / "src" / "screens").rglob("*"))
+                   if p.suffix in (".ts", ".tsx") and ".test." not in p.name and call.search(p.read_text(encoding="utf-8"))]
+        self.assertGreater(len(screens), 20)
+        for p in screens:
+            rel = p.relative_to(ROOT).as_posix()
+            self.assertEqual(g.path_floor(rel), "полный", rel)
+
     def test_body_level(self):
         cases = {
             "Уровень приемки: полный (правила)": "полный",
@@ -856,6 +876,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(t(api, "workflow_run", {"workflow_run": {"head_sha": "x; rm -rf", "event": "pull_request"}}, "main", ""), [])
         self.assertEqual(t(api, "workflow_dispatch", {}, "main", "12"), [12])
         self.assertEqual(t(api, "workflow_dispatch", {}, "main", ""), [3, 4])
+        self.assertEqual(t(api, "push", {"ref": "refs/heads/main"}, "main", ""), [3, 4])
+        self.assertEqual(t(api, "push", {"ref": "refs/heads/dev"}, "main", ""), [])
         self.assertEqual(t(api, "push", {}, "main", ""), [])
 
 
@@ -870,7 +892,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_triggers_exclude_pull_request_events(self):
         on = self.doc.get("on", self.doc.get(True))
-        self.assertEqual(set(on), {"workflow_run", "issue_comment", "workflow_dispatch"})
+        self.assertEqual(set(on), {"workflow_run", "issue_comment", "workflow_dispatch", "push"})
+        # push только в main и только с миграциями (#801, С1): пересчет, а не код ветки
+        self.assertEqual(on["push"], {"branches": ["main"], "paths": ["app/migrations/**"]})
         self.assertEqual(on["workflow_run"]["workflows"], ["Проверка приложения"])
         ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
         self.assertEqual(ci["name"], "Проверка приложения")  # имя, по которому ворота ждут CI

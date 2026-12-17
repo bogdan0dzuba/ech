@@ -82,6 +82,9 @@ SCREEN_SENSITIVE = frozenset({
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
+    # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2).
+    # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
+    "repoaccess", "blogplace",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).
@@ -562,6 +565,13 @@ def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manu
     if event_name == "workflow_dispatch":
         if manual.strip():
             return [int(manual)]
+        return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
+    if event_name == "push":
+        # В main влита миграция (фильтр путей в review-gate.yml): у открытых PR с миграцией «Приемка» должна снова ждать
+        # (stale_migrations), иначе автослияние сольет вторую голову alembic (#801, С1). Пересчитываются все открытые PR
+        # в main: расчет PR без миграции дает тот же результат.
+        if event.get("ref") != "refs/heads/" + default_branch:
+            return []
         return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
     return []
 

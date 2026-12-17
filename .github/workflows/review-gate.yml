@@ -16,6 +16,10 @@ on:
   # Вердикт, правка или удаление комментария: пересчет
   issue_comment:
     types: [created, edited, deleted]
+  # В main влита миграция: пересчет открытых PR, чтобы PR с миграцией от старой вершины снова ждал (#801, С1)
+  push:
+    branches: [main]
+    paths: ['app/migrations/**']
   # Ручной пересчет одного PR или всех открытых (пустой вход)
   workflow_dispatch:
     inputs:

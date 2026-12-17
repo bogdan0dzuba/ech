@@ -606,7 +606,7 @@ def test_month_cap_refuses_new_article_over_cap(db, cid, tmp_path):
     write_n(tmp_path, 3)
     got = [(r.status, r.reason) for r in run_import(tmp_path)]
     assert got[:2] == [("created", ""), ("created", "")]
-    assert got[2] == ("refused", "month_cap_exceeded 2026-12 2/2 manual")
+    assert got[2] == ("capped", "month_cap_exceeded 2026-12 2/2 manual")
     assert db.query(Article).count() == 2 and db.query(Publication).count() == 2
     assert art(db, "art-2026-12-3") is None
 
@@ -615,14 +615,14 @@ def test_month_cap_comes_from_package_not_manual_number(db, cid, tmp_path):
     set_cap(db, cid, manual=5, package=1)  # открытый тариф сильнее ручного числа (month_cap, не дубль настройки)
     write_n(tmp_path, 2)
     got = [(r.status, r.reason) for r in run_import(tmp_path)]
-    assert got == [("created", ""), ("refused", "month_cap_exceeded 2026-12 1/1 package")]
+    assert got == [("created", ""), ("capped", "month_cap_exceeded 2026-12 1/1 package")]
 
 
 def test_month_cap_waits_and_is_taken_when_cap_grows(db, cid, tmp_path):
     set_cap(db, cid, manual=1)
     write_n(tmp_path, 2)
-    assert [r.status for r in run_import(tmp_path)] == ["created", "refused"]
-    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "refused"]  # повтор ничего не ломает
+    assert [r.status for r in run_import(tmp_path)] == ["created", "capped"]
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "capped"]  # повтор ничего не ломает
     set_cap(db, cid, manual=2)
     assert [r.status for r in run_import(tmp_path)] == ["unchanged", "created"]
     assert db.query(Article).count() == 2
@@ -633,7 +633,7 @@ def test_month_cap_is_per_month_and_uses_moscow_month(db, cid, tmp_path):
     write_n(tmp_path, 1, month="2026-11", day="2026-11-30")
     write_n(tmp_path, 2, month="2026-12", day="2026-12-01")
     got = [(r.path, r.status) for r in run_import(tmp_path)]
-    assert got == [("2026-11/01-a1.md", "created"), ("2026-12/01-a1.md", "created"), ("2026-12/02-a2.md", "refused")]
+    assert got == [("2026-11/01-a1.md", "created"), ("2026-12/01-a1.md", "created"), ("2026-12/02-a2.md", "capped")]
 
 
 def test_month_cap_does_not_reject_article_already_in_month(db, cid, tmp_path):
@@ -648,12 +648,12 @@ def test_month_cap_does_not_reject_article_already_in_month(db, cid, tmp_path):
 def test_month_cap_withdrawn_article_frees_place_and_readmission_takes_it(db, cid, tmp_path):
     set_cap(db, cid, manual=1)
     first, second = write_n(tmp_path, 2)
-    assert [r.status for r in run_import(tmp_path)] == ["created", "refused"]
+    assert [r.status for r in run_import(tmp_path)] == ["created", "capped"]
     first.write_text(first.read_text(encoding="utf-8").replace("status: published", "status: draft"), encoding="utf-8")
     assert [r.status for r in run_import(tmp_path)] == ["withdrawn", "created"]
     first.write_text(first.read_text(encoding="utf-8").replace("status: draft", "status: published"), encoding="utf-8")
     got = run_import(tmp_path)
-    assert [r.status for r in got] == ["refused", "unchanged"] and got[0].reason.startswith("month_cap_exceeded")
+    assert [r.status for r in got] == ["capped", "unchanged"] and got[0].reason.startswith("month_cap_exceeded")
 
 
 def test_month_cap_other_client_and_no_cap_do_not_limit(db, cid, tmp_path):
@@ -673,7 +673,7 @@ def test_month_cap_draft_is_not_counted_or_refused(db, cid, tmp_path):
 def test_month_cap_dry_run_counts_new_articles_of_this_run(db, cid, tmp_path):
     set_cap(db, cid, manual=2)
     write_n(tmp_path, 3)
-    assert [r.status for r in run_import(tmp_path, dry_run=True)] == ["created", "created", "refused"]
+    assert [r.status for r in run_import(tmp_path, dry_run=True)] == ["created", "created", "capped"]
     assert db.query(Article).count() == 0
 
 
@@ -683,7 +683,7 @@ def test_month_cap_cli_exit_code_three(db, cid, tmp_path, capsys):
     code = cli.main(["import", "kuhni", str(tmp_path / "content" / "kuhni"), "--no-git-check", "--dry-run",
                      "--merge-sha", MERGE])
     out = capsys.readouterr().out
-    assert code == 3 and "refused\t2026-12/02-a2.md\tart-2026-12-2\tmonth_cap_exceeded 2026-12 1/1 manual" in out
+    assert code == 3 and "итого: capped 1, created 1" in out and "capped\t2026-12/02-a2.md\tart-2026-12-2\tmonth_cap_exceeded 2026-12 1/1 manual" in out
 
 
 def test_month_cap_check_runs_after_brief_check_and_leaves_no_rows(db, cid, tmp_path):

@@ -20,7 +20,8 @@
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: тариф, иначе прежнее ручное число). Сверх потолка файл не импортируется, отчет
-  `refused month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>`, код выхода 3; файл остается в main и принимается
+  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (свой статус: в итоге `capped 1` не путается с
+  `refused 1`, статьей уже в публикации), код выхода 3; файл остается в main и принимается
   при следующем импорте, когда потолок вырос или место освободилось. Уже принятая статья своего месяца потолком не
   отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца. Потолка нет
   (`None`: ни тарифа, ни ручного числа) значит нет и ограничения.
@@ -278,7 +279,7 @@ def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") 
 @dataclass(frozen=True)
 class FileReport:
     path: str
-    status: str   # created, updated, readmitted, unchanged, refused, withdrawn, skipped, error
+    status: str   # created, updated, readmitted, unchanged, refused, capped, withdrawn, skipped, error
     reason: str = ""
     slug: str = ""
 
@@ -412,7 +413,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0)
                     if over:  # сверх потолка месяца: статья ждет в main до роста потолка или освобождения места
                         db.rollback()
-                        reports.append(FileReport(rel, "refused", over, parsed.slug))
+                        reports.append(FileReport(rel, "capped", over, parsed.slug))
                         continue
                     item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
                                            content_sha256=parsed.content_sha256, merge_sha=merge_sha,

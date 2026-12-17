@@ -225,7 +225,7 @@ def import_cmd(argv) -> int:
     print("итого: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())) + (" (проба, база не менялась)" if args.dry_run else ""))
     if counts["error"]:
         return 1
-    return 3 if counts["refused"] else 0
+    return 3 if counts["refused"] or counts["capped"] else 0
 
 
 def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
@@ -240,7 +240,7 @@ def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
           + (" (проба, база не менялась)" if dry_run else ""))
     if counts["error"]:
         return 1
-    return 3 if counts["refused"] else 0
+    return 3 if counts["refused"] or counts["capped"] else 0
 
 
 def import_release_cmd(argv) -> int:

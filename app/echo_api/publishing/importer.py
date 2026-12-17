@@ -36,11 +36,13 @@ from sqlalchemy import select
 from echo_api import service_hold
 from echo_api.models import BriefExport, Client
 
+from . import media as article_media
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
     GIT_SHA_RE,
     ContentError,
     ImportedArticle,
+    ImportedMedia,
     ImportedVariant,
     import_article,
     withdraw_article,
@@ -77,6 +79,8 @@ class ParsedArticle:
     content_sha256: str
     html: str
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
+    body_md: str = ""
+    media: tuple[ImportedMedia, ...] = field(default_factory=tuple)
 
     @property
     def publish_after(self) -> datetime:
@@ -179,7 +183,8 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
     channels = tuple(c.strip().lower() for c in meta.get("channels", "site").split(",") if c.strip()) or ("site",)
     if channels[0] != "site" or len(set(channels)) != len(channels) or any(not CHANNEL_RE.match(c) for c in channels):
         raise ImportFileError("channels: коды без повторов, site первым")
-    html = render_markdown(body)
+    files, media_rows = _read_media(path, client_root, stem, meta, body)
+    html = render_markdown(body, stem=stem, media={m.name: (m.width, m.height) for m in files.values()})
     variants = []
     if status == "published":  # у черновика варианты не читаем
         extra = path.parent / "channels"
@@ -191,7 +196,24 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), client_root, stem, ch) for ch in sorted(wanted)]
     return ParsedArticle(path=path, slug=slug, stem=stem, title=title, description=description, date=day,
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
-                         content_sha256=hashlib.sha256(raw).hexdigest(), html=html, variants=tuple(variants))
+                         content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
+                         variants=tuple(variants), body_md=body, media=media_rows)
+
+
+def _read_media(path: Path, client_root: Path, stem: str, meta: dict, body: str):
+    """Картинки статьи (Issue #806): (файлы каталога `<stem>.media` по имени, строки для базы). Нет каталога и нет ссылок на
+    картинки в тексте и обложке: пусто. Любое нарушение контракта это ImportFileError с короткой причиной."""
+    media_dir = path.parent / article_media.media_dir_name(stem)
+    assert_inside(media_dir, client_root)
+    try:
+        files = article_media.load_dir(media_dir)
+        used = article_media.uses(stem, meta, body, files)
+    except article_media.MediaError as e:
+        raise ImportFileError("%s: %s" % (e.code, e)) from None
+    rows = tuple(ImportedMedia(name=u.name, role=u.role, alt=u.alt, mime=files[u.name].mime, width=files[u.name].width,
+                               height=files[u.name].height, size=files[u.name].size, sha256=files[u.name].sha256,
+                               data=files[u.name].data) for u in used)
+    return files, rows
 
 
 # ---------- поиск файлов и запуск ----------
@@ -357,7 +379,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
                                            content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                            brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
-                                           meta_description=parsed.description, publish_after=parsed.publish_after)
+                                           meta_description=parsed.description, publish_after=parsed.publish_after,
+                                           body_md=parsed.body_md, media=parsed.media)
                     result = import_article(db, client_id, item, now=now)
                 if dry_run:
                     db.rollback()

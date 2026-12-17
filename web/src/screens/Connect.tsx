@@ -1024,7 +1024,8 @@ function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engin
           <p className="muted" style={{ margin: 0 }}>Статьи будут выходить в блоге <b>{blogUrl}</b> на Тильде: их ставим мы со своей учетки, вам ставить статьи самим не нужно.</p>
         </section>
       )}
-      {flow === "manual" && blogUrl && !me.site?.tilda_connected && <ManualSection blogUrl={blogUrl} engineLabel={label} />}
+      {/* «Другое» и «Не знаю» в скобках ничего не говорят о сайте: движок называем, только если он известен (Тильда, Битрикс) */}
+      {flow === "manual" && blogUrl && !me.site?.tilda_connected && <ManualSection blogUrl={blogUrl} engineLabel={engine === "tilda" || engine === "bitrix" ? label : null} />}
       {/* ответ «раздел сайта» при включенном блоге на поддомене: блог виден и выключаем, публикатор ждет (решение 768) */}
       {site?.blog_place === "path" && <BlogCard onlyIfEnabled />}
       {flow === "blog" && (
@@ -1105,7 +1106,7 @@ function ManualSection({ blogUrl, engineLabel }: { blogUrl: string; engineLabel:
       {owner && (
         <div className="stack" style={{ gap: 6 }}>
           <p className="small" style={{ margin: 0 }}>
-            Сайт собирается генератором Astro из репозитория на GitHub? Тогда статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется. Другие генераторы (Hugo, Next.js и прочие) мы пока не поддерживаем: для них статьи ставите вы.
+            Если вы или ваш помощник знаете, что сайт собирается из репозитория на GitHub генератором Astro, статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется. Если не знаете или генератор другой (Hugo, Next.js и прочие), этот вариант пропустите: другие генераторы мы пока не поддерживаем, статьи ставите вы.
           </p>
           <p style={{ margin: 0 }}>
             <button type="button" className="btn sm" onClick={() => void toStatic()} disabled={busy}>

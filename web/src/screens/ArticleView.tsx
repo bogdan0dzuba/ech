@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
@@ -11,10 +11,45 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
+/** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
+function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
+  const api = useApi();
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let made: string | null = null;
+    setUrl(null);
+    setFailed(false);
+    api.getArticleMedia(id, name).then(
+      (blob) => {
+        if (!alive) return;
+        made = URL.createObjectURL(blob);
+        setUrl(made);
+      },
+      () => alive && setFailed(true),
+    );
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [api, id, name]);
+  if (failed) return <p className="hint">Картинка не загрузилась. Подпись: {alt}</p>;
+  if (!url) return <div className="hint" role="img" aria-label={alt} style={{ minHeight: 48 }}>Загружаем картинку…</div>;
+  return <img src={url} alt={alt} width={width || undefined} height={height || undefined} loading="lazy" style={{ maxWidth: "100%", height: "auto" }} />;
+}
+
 function Body({ a }: { a: ArticleDetail }) {
   return (
     <div className="article">
+      {a.cover && (
+        <figure className="article-cover" style={{ margin: "0 0 16px" }}>
+          <ArticleImage id={a.id} name={a.cover.name} alt={a.cover.alt} width={a.cover.width} height={a.cover.height} />
+          <figcaption className="small">Обложка записи: {a.cover.alt}</figcaption>
+        </figure>
+      )}
       {a.blocks.map((b, i) => {
+        if (b.type === "image") return <figure key={i} style={{ margin: "16px 0" }}><ArticleImage id={a.id} name={b.name} alt={b.alt} width={b.width} height={b.height} /></figure>;
         // Текст показывается как текст: разметки из статьи в страницу не попадает.
         if (b.type === "h2") return <h2 key={i}>{b.text}</h2>;
         if (b.type === "h3") return <h3 key={i}>{b.text}</h3>;

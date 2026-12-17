@@ -9,17 +9,19 @@ from html.parser import HTMLParser
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, StrictStr
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from echo_api import repo_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, Publication, now
+from echo_api.models import Article, ArticleMedia, Publication, now
 from echo_api.publishing import content
 from echo_api.publishing.live import site_target
+from echo_api.publishing.media import NAME_RE
+from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
 
 router = APIRouter(prefix="/api/articles")
 
@@ -31,6 +33,14 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в бриф
 
 def _error(code: str, status: int) -> JSONResponse:
     return JSONResponse({"error": code}, status_code=status)
+
+
+def _int(value) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return n if 0 < n <= 4000 else 0
 
 
 class _Blocks(HTMLParser):
@@ -100,8 +110,16 @@ class _Blocks(HTMLParser):
             self._href = href if href and not href.startswith("#") else None  # якорь внутри страницы не показываем
             self._href_at = len(self._buf)
         elif tag == "img":
-            alt = " ".join((dict(attrs).get("alt") or "").split())
-            self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
+            data = dict(attrs)
+            alt = " ".join((data.get("alt") or "").split())
+            src = data.get("src") or ""
+            if src.startswith(MEDIA_SCHEME) and self._table is None and self._depth == 0 and not self._skip:
+                # картинка статьи из нашей базы (Issue #806): отдельный блок; адрес файла в карточку добавляет _detail
+                self._flush()
+                self.blocks.append({"type": "image", "name": src[len(MEDIA_SCHEME):][:70], "alt": alt,
+                                    "width": _int(data.get("width")), "height": _int(data.get("height"))})
+            else:
+                self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
         elif tag == "br":
             self._buf.append(" ")
 
@@ -258,12 +276,26 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
     }
 
 
-def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
+def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict], dict | None]:
+    """Блоки карточки с картинками статьи и обложка. Адреса файлов не отдаем: кабинет берет их запросом
+    `GET /api/articles/{id}/media/{имя}` с выбранным проектом (заголовок вкладки)."""
+    blocks = blocks_of(art.html)
+    for b in blocks:
+        if b["type"] == "image" and not NAME_RE.fullmatch(b["name"]):
+            b["type"], b["text"] = "p", "[изображение без описания]"  # имя не нашего вида: файл не запрашивается
+    cover_json = {"name": cover.name, "alt": cover.alt, "width": cover.width, "height": cover.height} if cover else None
+    return blocks, cover_json
+
+
+def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
+            cover: ArticleMedia | None = None) -> dict:
     status = _status(art, site)
+    blocks, cover_json = _media_blocks(art, cover)
     return {
         **_summary(art, site, target, repo),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
-        "blocks": blocks_of(art.html),
+        "blocks": blocks,
+        "cover": cover_json,
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
     }
@@ -271,6 +303,11 @@ def _detail(art: Article, site: Publication | None, target: dict | None = None, 
 
 def _site_pub(db: Session, article_id) -> Publication | None:
     return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
+
+
+def _cover(db: Session, art: Article) -> ArticleMedia | None:
+    return db.scalar(select(ArticleMedia).options(defer(ArticleMedia.data)).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == "cover"))
 
 
 def _repo_name(db: Session, client_id) -> str | None:
@@ -307,7 +344,25 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     if art is None:
         return _error("not_found", 404)
     pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id))
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+
+
+@router.get("/{article_id}/media/{name}")
+def get_media(article_id: str, name: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Файл картинки версии статьи для карточки (Issue #806). Только участники клиента статьи: чужая статья и чужое
+    имя это 404, как у карточки. Файл отдается как картинка, без угадывания типа и без исполнения (имя и тип
+    проверены при импорте)."""
+    art = _article(db, cur.client.id, article_id)
+    if art is None or not NAME_RE.fullmatch(name):
+        return _error("not_found", 404)
+    row = db.scalar(select(ArticleMedia).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == cur.client.id, ArticleMedia.name == name)
+        .order_by(ArticleMedia.role).limit(1))
+    if row is None:
+        return _error("not_found", 404)
+    return Response(bytes(row.data), media_type=row.mime, headers={
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": "inline"})
 
 
 class Decision(BaseModel):
@@ -363,4 +418,4 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     db.commit()
     db.refresh(art)
     pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id))
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))

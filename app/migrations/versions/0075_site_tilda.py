@@ -6,11 +6,11 @@
 (site.blog_url, решение 768). Прежний код (откат релиза) столбцов не знает и не трогает. Откат (downgrade) удаляет
 столбцы: подключения Тильды придется задать заново, других данных это не затрагивает.
 
-Номер 0075 и родитель 0072 предварительные: перед слиянием родитель = голова main, номер head+1 или следующий
+Номер 0075 и родитель 0073 предварительные (после PR 810 родитель 0074): перед слиянием родитель = голова main, номер head+1 или следующий
 свободный; голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0075
-Revises: 0072
+Revises: 0073
 Create Date: 2026-12-17
 """
 from typing import Sequence, Union
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0075'
-down_revision: Union[str, Sequence[str], None] = '0072'
+down_revision: Union[str, Sequence[str], None] = '0073'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

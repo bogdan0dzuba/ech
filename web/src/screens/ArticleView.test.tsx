@@ -285,4 +285,31 @@ describe("статья в канале «репозиторий сайта» (р
     expect(screen.queryByRole("link", { name: /Подключить доступ к сайту/ })).toBeNull();
     expect(await screen.findByText(/напишите нам/)).toBeTruthy();
   });
+
+  it("картинки статьи: обложка и картинка в тексте приходят через api и показываются с alt", async () => {
+    const make = vi.fn(() => "blob:mock");
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke });
+    const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+    const getArticleMedia = vi.fn(base.getArticleMedia.bind(base));
+    const api: Api = { ...base, getArticleMedia };
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter initialEntries={["/articles/a2"]}>
+              <Routes>
+                <Route path="/articles/:id" element={<ArticleView />} />
+              </Routes>
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByRole("heading", { name: /Как выбрать приточную/ });
+    expect(await screen.findByAltText(/Приточная вентиляция в цехе/)).toBeTruthy();
+    expect(await screen.findByAltText(/Схема подачи воздуха/)).toBeTruthy();
+    expect(getArticleMedia).toHaveBeenCalledWith("a2", "cover.webp");
+    expect(getArticleMedia).toHaveBeenCalledWith("a2", "scheme.webp");
+  });
 });

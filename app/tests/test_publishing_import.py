@@ -581,6 +581,119 @@ def test_report_path_includes_month(db, cid, tmp_path):
     assert sorted(r.path for r in run_import(tmp_path)) == ["2026-11/01-a.md", "2026-12/01-a.md"]
 
 
+# ---------- потолок статей месяца (З4) ----------
+
+def set_cap(db, cid, manual=None, package=None):
+    """Потолок клиента: ручное число или открытый тариф (единственный источник: service_package.month_cap)."""
+    from datetime import date
+
+    from echo_api.models import Client, ServicePackage
+
+    db.execute(Client.__table__.update().where(Client.id == cid).values(strategy_month_articles=manual))
+    if package is not None:
+        db.add(ServicePackage(client_id=cid, plan_title="Старт", articles_per_month=package, term_months=12,
+                              started_on=date(2020, 1, 1), opening_balance=0))
+    db.commit()
+
+
+def write_n(root, n, month="2026-12", day="2026-12-15"):
+    return [write(root, month=month, name="%02d-a%d.md" % (i, i), slug="art-%s-%d" % (month, i), date=day,
+                  title="Заголовок статьи %d про кухни и расчет цены" % i) for i in range(1, n + 1)]
+
+
+def test_month_cap_refuses_new_article_over_cap(db, cid, tmp_path):
+    set_cap(db, cid, manual=2)
+    write_n(tmp_path, 3)
+    got = [(r.status, r.reason) for r in run_import(tmp_path)]
+    assert got[:2] == [("created", ""), ("created", "")]
+    assert got[2] == ("refused", "month_cap_exceeded 2026-12 2/2 manual")
+    assert db.query(Article).count() == 2 and db.query(Publication).count() == 2
+    assert art(db, "art-2026-12-3") is None
+
+
+def test_month_cap_comes_from_package_not_manual_number(db, cid, tmp_path):
+    set_cap(db, cid, manual=5, package=1)  # открытый тариф сильнее ручного числа (month_cap, не дубль настройки)
+    write_n(tmp_path, 2)
+    got = [(r.status, r.reason) for r in run_import(tmp_path)]
+    assert got == [("created", ""), ("refused", "month_cap_exceeded 2026-12 1/1 package")]
+
+
+def test_month_cap_waits_and_is_taken_when_cap_grows(db, cid, tmp_path):
+    set_cap(db, cid, manual=1)
+    write_n(tmp_path, 2)
+    assert [r.status for r in run_import(tmp_path)] == ["created", "refused"]
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "refused"]  # повтор ничего не ломает
+    set_cap(db, cid, manual=2)
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "created"]
+    assert db.query(Article).count() == 2
+
+
+def test_month_cap_is_per_month_and_uses_moscow_month(db, cid, tmp_path):
+    set_cap(db, cid, manual=1)
+    write_n(tmp_path, 1, month="2026-11", day="2026-11-30")
+    write_n(tmp_path, 2, month="2026-12", day="2026-12-01")
+    got = [(r.path, r.status) for r in run_import(tmp_path)]
+    assert got == [("2026-11/01-a1.md", "created"), ("2026-12/01-a1.md", "created"), ("2026-12/02-a2.md", "refused")]
+
+
+def test_month_cap_does_not_reject_article_already_in_month(db, cid, tmp_path):
+    set_cap(db, cid, manual=2)
+    paths = write_n(tmp_path, 2)
+    assert [r.status for r in run_import(tmp_path)] == ["created", "created"]
+    set_cap(db, cid, manual=1)  # потолок снизили: принятые статьи остаются и правятся
+    paths[1].write_text(paths[1].read_text(encoding="utf-8") + "\nДобавка.\n", encoding="utf-8")
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "updated"]
+
+
+def test_month_cap_withdrawn_article_frees_place_and_readmission_takes_it(db, cid, tmp_path):
+    set_cap(db, cid, manual=1)
+    first, second = write_n(tmp_path, 2)
+    assert [r.status for r in run_import(tmp_path)] == ["created", "refused"]
+    first.write_text(first.read_text(encoding="utf-8").replace("status: published", "status: draft"), encoding="utf-8")
+    assert [r.status for r in run_import(tmp_path)] == ["withdrawn", "created"]
+    first.write_text(first.read_text(encoding="utf-8").replace("status: draft", "status: published"), encoding="utf-8")
+    got = run_import(tmp_path)
+    assert [r.status for r in got] == ["refused", "unchanged"] and got[0].reason.startswith("month_cap_exceeded")
+
+
+def test_month_cap_other_client_and_no_cap_do_not_limit(db, cid, tmp_path):
+    other = make_client(db, slug="drugoy")
+    set_cap(db, other, manual=1)
+    write_n(tmp_path, 3)  # у клиента kuhni потолка нет (None): ограничения нет
+    assert [r.status for r in run_import(tmp_path)] == ["created"] * 3
+
+
+def test_month_cap_draft_is_not_counted_or_refused(db, cid, tmp_path):
+    set_cap(db, cid, manual=1)
+    write(tmp_path, name="01-x.md", status="draft", slug="chernovik")
+    write(tmp_path, name="02-y.md", slug="y-one")
+    assert [r.status for r in run_import(tmp_path)] == ["skipped", "created"]
+
+
+def test_month_cap_dry_run_counts_new_articles_of_this_run(db, cid, tmp_path):
+    set_cap(db, cid, manual=2)
+    write_n(tmp_path, 3)
+    assert [r.status for r in run_import(tmp_path, dry_run=True)] == ["created", "created", "refused"]
+    assert db.query(Article).count() == 0
+
+
+def test_month_cap_cli_exit_code_three(db, cid, tmp_path, capsys):
+    set_cap(db, cid, manual=1)
+    write_n(tmp_path, 2)
+    code = cli.main(["import", "kuhni", str(tmp_path / "content" / "kuhni"), "--no-git-check", "--dry-run",
+                     "--merge-sha", MERGE])
+    out = capsys.readouterr().out
+    assert code == 3 and "refused\t2026-12/02-a2.md\tart-2026-12-2\tmonth_cap_exceeded 2026-12 1/1 manual" in out
+
+
+def test_month_cap_check_runs_after_brief_check_and_leaves_no_rows(db, cid, tmp_path):
+    set_cap(db, cid, manual=1)
+    write_n(tmp_path, 1)
+    write(tmp_path, name="09-z.md", slug="z-slug", brief_sha="ffffffffffff")
+    got = [(r.status, r.reason) for r in run_import(tmp_path)]
+    assert got == [("created", ""), ("error", "brief_mismatch")]
+
+
 # ---------- происхождение файлов (git) ----------
 
 def git(cwd, *args):

@@ -49,6 +49,7 @@ def blog_target(host: str) -> str:
 class WordPressChannel:
     platform = "wordpress"
     channel = "site"
+    supports_media = True  # картинки статьи: загрузка в медиатеку, обложка (решение 812, docs/ARTICLE-MEDIA.md)
 
     def __init__(self, adapter, site_url: str, *, auto_reconcile: bool = True):
         """adapter: WordPressAdapter(creds, marker_secret=<ECHO_MARKER_SECRET>).
@@ -68,7 +69,8 @@ class WordPressChannel:
         return ""
 
     def publish(self, item: Outgoing) -> Published:
-        return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body))
+        return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
+                                                    images=item.images, markdown=item.markdown))
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return self._adapter.reconcile(item.key, item.slug, attempt_started_at=attempt_started_at, now=now)

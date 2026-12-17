@@ -14,6 +14,7 @@ localhost, сертификат стенда доверяется только �
 Каждый тест берет уникальный slug, поэтому повторные запуски на одном стенде не мешают друг другу. Пароль приложения
 Автора расходуется только проверкой отзыва (последний тест файла): перед повтором `setup.sh reseed`.
 """
+import hashlib
 import json
 import os
 import ssl
@@ -30,6 +31,7 @@ from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.models import Publication, Site, SiteEdit, SiteEditEvent, now
+from echo_api.publishing.base import ArticlePayload, Image
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.wordpress import WordPressAdapter
 
@@ -356,6 +358,77 @@ def test_safe_edit_journal_has_no_secrets(db, pw, admin):
     events = [(e.action, e.outcome, e.detail) for e in db.scalars(select(SiteEditEvent))]
     blob = json.dumps(events, ensure_ascii=False, default=str)
     assert plain not in blob and pw["author_test"] not in blob and STAND not in blob
+
+
+# ---------- картинки статьи (решение 812) ----------
+
+def _png(color, size=(800, 600)):
+    import io
+
+    from PIL import Image as PilImage
+
+    buf = io.BytesIO()
+    PilImage.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def import_with_images(db, cid, slug, schema, hero):
+    from echo_api.publishing import content as c
+
+    def row(name, role, data, alt):
+        return c.ImportedMedia(name=name, role=role, alt=alt, mime="image/png", width=800, height=600, size=len(data),
+                               sha256=hashlib.sha256(data).hexdigest(), data=data)
+
+    html = ('<p>Первый абзац статьи про картинки на тестовом сайте, достаточно длинный для проверки.</p>'
+            '<p><img src="echo-media:schema.png" alt="Схема подачи воздуха в цехе" width="800" height="600" '
+            'loading="lazy"></p>')
+    item = c.ImportedArticle(slug=slug, title="Картинки на стенде " + slug, html=html,
+                             content_sha256=hashlib.sha256((slug + "img").encode()).hexdigest(), merge_sha="a" * 40,
+                             media=(row("schema.png", "inline", schema, "Схема подачи воздуха в цехе"),
+                                    row("hero.png", "cover", hero, "Приточная вентиляция в цехе")))
+    r = c.import_article(db, cid, item, now=now())
+    db.commit()
+    from test_publisher import approve as approve_article
+
+    approve_article(db, cid, r.article_id)
+    return r.article_id
+
+
+def test_article_with_images_publishes_cover_and_inline_on_real_wordpress(db, pw, admin):
+    cid = new_client(db, pw)
+    slug = "img-" + uuid.uuid4().hex[:10]
+    schema, hero = _png((200, 30, 30)), _png((20, 90, 200))
+    aid = import_with_images(db, cid, slug, schema, hero)
+    run_publisher()
+    row = pub(db, aid)
+    assert row.status == "published", (row.status, row.last_reason)
+    post = admin.one(int(row.external_id))
+    assert "echo-media:" not in post["content"]["raw"] and post["status"] == "publish"
+    media_ids = {m["id"]: m for m in admin.c.get("/media", params={"per_page": 100, "context": "edit"}).json()}
+    cover = media_ids[post["featured_media"]]
+    assert cover["alt_text"] == "Приточная вентиляция в цехе" and cover["source_url"].endswith("%s-hero.png" % slug)
+    inline = next(m for m in media_ids.values() if m["source_url"].endswith("%s-schema.png" % slug))
+    assert inline["source_url"] in post["content"]["raw"] and inline["alt_text"] == "Схема подачи воздуха в цехе"
+    assert httpx.get(inline["source_url"], verify=_ctx()).content == schema          # байты на сайте те же
+    assert httpx.get(cover["source_url"], verify=_ctx()).content == hero
+
+
+def test_images_are_not_uploaded_twice_after_post_was_removed(db, pw, admin):
+    creds = wpc.load(db, new_client(db, pw))[0]
+    schema = _png((10, 200, 10))
+    img = Image(name="schema.png", role="inline", mime="image/png", width=800, height=600,
+                sha256=hashlib.sha256(schema).hexdigest(), alt="Схема подачи воздуха в цехе", data=schema)
+    slug = "rep-" + uuid.uuid4().hex[:10]
+    art = ArticlePayload(key="echo-%s-1" % uuid.uuid4().hex[:8], slug=slug, title="Повтор " + slug,
+                         html='<p><img src="echo-media:schema.png" alt="Схема подачи воздуха в цехе"></p>',
+                         images=(img,))
+    with factory(creds) as ad:
+        first = ad.publish(art)
+        admin.c.delete("/posts/%s" % first.external_id, params={"force": True}).raise_for_status()
+        ad.publish(art)
+    found = [m for m in admin.c.get("/media", params={"per_page": 100, "search": slug}).json()
+             if m["source_url"].endswith("%s-schema.png" % slug)]
+    assert len(found) == 1
 
 
 # ---------- отключение (расходует пароль Автора: последним) ----------

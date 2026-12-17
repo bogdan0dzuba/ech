@@ -159,6 +159,21 @@ describe("состояния сервисов на экране «Подключ
     expect(badgeOf({ ...v.site, state: "action_required" }).label).toBe("Нужно действие");
   });
 
+  it("сводка: раздел сайта, где статьи ставит клиент, не дает «Все подключено» (решение 809, правило 1)", () => {
+    const full = { metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
+    const m = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", ...full }) });
+    const s = connectionsSummary(m, serviceViews(m, none, { blog: blog("not_configured") }));
+    expect(s.title).toBe("Шаги пройдены, статьи на сайт ставите вы");
+    expect(s.title).not.toMatch(/Все подключено/);
+    expect(s.connected).toBe(s.total - 1);
+    // блог на поддомене ведем мы: там «Все подключено» честное
+    const sub = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "subdomain", ...full }) });
+    expect(connectionsSummary(sub, serviceViews(sub, none, { blog: blog("ready", "blog.ventprom.example") })).title).toBe("Все подключено");
+    // не все шаги пройдены: «ставите вы» в хвосте, в счет «подключено» не входит
+    const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 2 из 5, статьи на сайт ставите вы");
+  });
+
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");

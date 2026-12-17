@@ -126,6 +126,8 @@ export interface ServiceView {
   partial?: boolean;
   /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан», у раздела, где статьи ставит клиент, «Ставите вы». */
   badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
+  /** Шаг пройден, но публикует не Echo AI, а клиент (раздел сайта, решение 94): сводка не считает строку «подключено». */
+  manual?: boolean;
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
@@ -260,6 +262,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       badge: place === "path" ? MANUAL_LABEL : undefined,
+      manual: place === "path",
       needsSite: !site,
       skippable: true,
       canDisconnect: false,
@@ -407,19 +410,21 @@ export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; not
  */
 export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number; partial: number } {
   const ya = yandexRow(me, views);
-  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views.map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
+  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean; manual?: boolean }[] = views.map((v) => ({ id: v.id, state: v.state, partial: v.partial, manual: v.manual }));
   rows.splice(1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
   // Частично подключенное (Search Console есть, GA4 нет) в «подключено» не входит: называется отдельно, чтобы «Все подключено» не было неправдой.
   const partialN = rows.filter((r) => r.state === "connected" && r.partial).length;
-  const connected = rows.filter((r) => r.state === "connected" && !r.partial).length;
+  // Раздел сайта, где статьи ставит клиент (решение 809, правило 1): шаг пройден, но это не публикация Echo AI и не «подключено».
+  const manualN = rows.filter((r) => r.state === "connected" && r.manual).length;
+  const connected = rows.filter((r) => r.state === "connected" && !r.partial && !r.manual).length;
   const skipped = rows.filter((r) => r.state === "skipped").length;
   const noData = rows.filter((r) => r.state === "no_data").length;
-  const tail = `${partialN ? `, частично: ${partialN}` : ""}${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
-  const allDone = connected + partialN + skipped + noData === rows.length;
-  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData ? "Шаги пройдены" : partialN ? "Подключено" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
+  const tail = `${partialN ? `, частично: ${partialN}` : ""}${manualN ? ", статьи на сайт ставите вы" : ""}${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
+  const allDone = connected + partialN + manualN + skipped + noData === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData || manualN ? "Шаги пройдены" : partialN ? "Подключено" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
   return { title, connected, total: rows.length, skipped, noData, bad, partial: partialN };
 }
 

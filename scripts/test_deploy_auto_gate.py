@@ -167,6 +167,16 @@ class GateTests(unittest.TestCase):
         # пропуск называет запуск, который переключил релиз (свой запуск не считается)
         self.api.runs = [(12, deployed()), (11, [job(g.DEPLOY_JOB, "success", switch="skipped")]), (10, deployed())]
         self.assertSkip(self.decide(prev=B, own="12"), "переключил запуск «Выкат» 10")
+        # идущий выкат, уже переключивший релиз (гонка d22d03c), называется он, а не прежний завершенный (С1 PR 797)
+        inflight = [job("Коммит из main с зелеными проверками", "success"), job("Сборка", "success"),
+                    job(g.DEPLOY_JOB, None, switch="success"), job(g.ROLLBACK_JOB, "skipped")]
+        self.api.runs = [(14, []), (13, inflight), (10, deployed())]
+        self.assertSkip(self.decide(prev=B, own="14"), "переключил запуск «Выкат» 13")
+        # упавший после переключения выкат не называется (сервер вернул прежний релиз)
+        failed = [job(g.DEPLOY_JOB, "failure", switch="success")]
+        self.api.runs = [(14, []), (13, failed), (10, deployed())]
+        self.assertSkip(self.decide(prev=B, own="14"), "переключил запуск «Выкат» 10")
+        self.api.runs = [(10, deployed())]
         self.api.set_cmp(A, B, "behind", "web/src/App.tsx")
         self.assertSkip(self.decide(), "более новый релиз")
         self.api.cmp["%s...%s" % (A, B)] = {"status": "identical", "files": None}

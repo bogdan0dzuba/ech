@@ -120,9 +120,10 @@ export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "sourc
  * названия системы или сервиса (Google, Search Console, Яндекс, Вебмастер, Метрика): «google не подключен» неверно (#760).
  */
 export function reasonInline(text: string): string {
-  const first = text.split(/[\s.,:]/, 1)[0];
-  if (/^[A-Z]/.test(first) || /^(Яндекс|Вебмастер|Метрик)/.test(first)) return text;
-  return text.charAt(0).toLowerCase() + text.slice(1);
+  const t = text.replace(/\.$/, ""); // точку в конце ставит фраза («...Подключения»..» было ошибкой)
+  const first = t.split(/[\s.,:]/, 1)[0];
+  if (/^[A-Z]/.test(first) || /^(Яндекс|Вебмастер|Метрик)/.test(first)) return t;
+  return t.charAt(0).toLowerCase() + t.slice(1);
 }
 
 /** Даты окна коротко: «17.11 – 14.12», год только если окно переходит через год. */

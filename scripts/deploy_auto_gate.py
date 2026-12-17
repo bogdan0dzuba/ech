@@ -129,7 +129,12 @@ def last_server_action(api, repo, own_run):
                 # идет, ждет очереди или закончился как угодно, кроме пропуска: откат мог произойти
                 return "rollback", rid
         for job in jobs:
-            if job.get("name") == DEPLOY_JOB and job.get("conclusion") == "success":
+            # Выкат засчитывается, если шаг «Переключить релиз» прошел, а задание закончилось успешно или еще идет
+            # (проверка здоровья, журнал после переключения): идущий ручной выкат, уже переключивший релиз, и есть тот,
+            # кого надо назвать при «уже на сервере» (приемка PR 797, С1). Задание с failure не засчитывается: после
+            # сбоя deploy-recover вернул прежний релиз. Перезапуск (re-run) старого запуска стоит в списке по времени
+            # создания и может оказаться ниже более нового выката: тогда назван будет тот (известное ограничение).
+            if job.get("name") == DEPLOY_JOB and job.get("conclusion") in ("success", None):
                 for st in job.get("steps") or []:
                     if st.get("name") == SWITCH_STEP and st.get("conclusion") == "success":
                         return "deploy", rid

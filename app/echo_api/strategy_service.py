@@ -31,6 +31,7 @@ from echo_api.models import (
     StrategyTopicReview,
     StrategyTopicSet,
     StrategyTopicVeto,
+    StrategyTopicYmyl,
     now,
 )
 from echo_api.service_package import month_cap, month_cap_view
@@ -490,6 +491,44 @@ def unreview(db: Session, client_id, key) -> None:
     db.flush()
 
 
+YMYL = ("нет", "медицина", "право", "финансы", "безопасность")  # как generation_input.YMYL и CHECK миграции 0078
+
+
+def ymyl_of(db: Session, client_id, site: Site) -> dict:
+    """ymyl тем сайта, названный человеком: {ключ темы: значение}."""
+    rows = db.scalars(select(StrategyTopicYmyl).where(StrategyTopicYmyl.client_id == client_id,
+                                                      StrategyTopicYmyl.site_id == site.id)).all()
+    return {r.topic_key: r.ymyl for r in rows}
+
+
+def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
+    """Человек Echo AI называет ymyl темы согласованного плана (PR З2; решение 33: сервер его не угадывает). value None
+    снимает значение. Только тема действующего плана месяца (approved_plan): ymyl нужен plan.tsv генерации, у темы вне
+    плана он ничего не решает. Коммит и журнал платформы делает вызывающий."""
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    if value is not None and value not in YMYL:
+        raise StrategyError("bad_ymyl", 422)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    plan = approved_plan(db, client_id)
+    if plan["status"] != "ok":
+        raise StrategyError("not_approved")
+    if key not in {t.get("key") for t in plan["topics"]}:
+        raise StrategyError("topic_not_found", 404)
+    row = db.get(StrategyTopicYmyl, (client_id, site.id, key))
+    if value is None:
+        if row is not None:
+            db.delete(row)
+    elif row is None:
+        db.add(StrategyTopicYmyl(client_id=client_id, site_id=site.id, topic_key=key, ymyl=value, decided_at=now(),
+                                 decided_by=admin_user.id if admin_user else None))
+    else:
+        row.ymyl, row.decided_at = value, now()
+        row.decided_by = admin_user.id if admin_user else None
+    db.flush()
+
+
 def review_view(db: Session, client_id) -> dict:
     """Для админки: темы последней версии, где решает человек (правило ответило «нужна проверка» или решение уже есть),
     действующие решения, состояние индекса страниц сайта."""
@@ -568,9 +607,12 @@ def approved_plan(db: Session, client_id) -> dict:
                 or (by_key[k].get("rule_decision") == "check" and r.get("decision") != "new"))
 
     excluded = [k for k in keys if dropped(k)]
+    ymyl = ymyl_of(db, client_id, site)
     return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
             "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": excluded,
-            "topics": [by_key[k] for k in keys if k not in excluded]}
+            # копии карточек версии (сама версия неизменна) с ymyl, который назвал человек (PR З2): plan.tsv генерации
+            # берет его отсюда; не назван: поля нет, генерация его спросит
+            "topics": [{**by_key[k], **({"ymyl": ymyl[k]} if k in ymyl else {})} for k in keys if k not in excluded]}
 
 
 MAX_OVERRIDE_REASON = 500

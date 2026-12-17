@@ -52,7 +52,7 @@
 |---|---|---|
 | Название, slug, лимиты, пауза | `client` | обезличить: строка остается заглушкой (`status = deleted`, название «Клиент удален ДАТА», slug `deleted-<8 знаков>`), чтобы на нее ссылались денежные записи группы И; id заглушки равен `client_ref` |
 | Сайты, блог, пробы, план, исходный срез, индекс страниц по карте сайта, синхронизация карты сайта, IndexNow | `site`, `client_blog`, `site_probe`, `site_plan`, `site_baseline`, `site_baseline_item`, `site_index`, `site_index_page`, `wm_sync`, `indexnow_submission` | удалить |
-| Стратегия, наборы тем, отказы от тем, решения человека по темам | `strategy`, `strategy_topic_set`, `strategy_topic_veto`, `strategy_topic_review` | удалить |
+| Стратегия, наборы тем, отказы от тем, решения человека по темам, ymyl тем | `strategy`, `strategy_topic_set`, `strategy_topic_veto`, `strategy_topic_review`, `strategy_topic_ymyl` | удалить |
 | Правки сайта и их события, настройки правок | `site_edit`, `site_edit_event`, `site_edit_setting` | удалить (снимки «до» содержат текст сайта клиента) |
 
 ### В. Бриф

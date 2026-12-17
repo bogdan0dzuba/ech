@@ -99,6 +99,7 @@ import {
   type SiteEditProposal,
   type SiteEditState,
   type SitePlanState,
+  type AdminStrategyStep,
   type AdminStrategyTopics,
   type AdminRepoAccess,
   type AdminRepoFormat,
@@ -734,7 +735,35 @@ let demoAdminStrategy: AdminStrategyTopics = {
       },
     ],
   },
+  steps: [],
+  current: null,
+  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
 };
+
+/** Шаги экрана «Стратегия» в демо (PR З2): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
+function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
+  const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
+  const noYmyl = v.plan_topics.filter((t) => !t.ymyl).length;
+  const raw: Omit<AdminStrategyStep, "state">[] = [
+    v.month_articles_source === "none"
+      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».", action: "month_override", at: null }
+      : { key: "tariff", title: "Тариф и объем", done: true, who: null, text: `${v.month_articles} статей в месяц.`, action: "month_override", at: null },
+    { key: "brief", title: "Облачный бриф", done: true, who: null, text: "Облачный бриф одобрен.", action: null, at: null },
+    { key: "site", title: "Анализ сайта", done: true, who: null, text: "Список страниц сайта собран.", action: null, at: null },
+    v.topic_set
+      ? { key: "topics", title: "Набор тем", done: true, who: null, text: "Набор тем загружен.", action: null, at: v.topic_set.imported_at }
+      : { key: "topics", title: "Набор тем", done: false, who: "admin", text: "Набора тем нет: его готовит исполнитель по брифу и страницам сайта.", action: "topics_input", at: null },
+    left
+      ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
+      : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
+    { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
+    noYmyl
+      ? { key: "ymyl", title: "Тематика ymyl тем плана", done: false, who: "admin", text: `Тем без ymyl: ${noYmyl}. Назовите по брифу клиента ниже.`, action: "ymyl", at: null }
+      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем: план готов для генерации.", action: null, at: null },
+  ];
+  const current = raw.find((x) => !x.done)?.key ?? null;
+  return { ...v, current, steps: raw.map((x) => ({ ...x, state: x.done ? "done" : x.key === current ? "current" : "pending" })) };
+}
 
 function demoTopics(): StrategyTopic[] {
   const base = (over: Partial<StrategyTopic>): StrategyTopic => ({
@@ -2977,7 +3006,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getClientStrategyTopics(): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     async importClientStrategyTopics(_id: string, body: unknown): Promise<AdminStrategyTopics> {
       needAdmin();
@@ -2985,7 +3014,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const topics = body && typeof body === "object" && Array.isArray((body as { topics?: unknown }).topics) ? (body as { topics: unknown[] }).topics : null;
       if (!topics || topics.length === 0) throw new ApiRequestError("no_topics", 422, { field: "topics" });
       demoAdminStrategy = { ...demoAdminStrategy, topic_set: { source: "manual", generator: null, count: topics.length, imported_at: new Date().toISOString(), brief_sha: demoAdminStrategy.brief_sha } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     // Выгрузка для генерации (Issue #514): в демо один согласованный план и текстовый архив-заглушка.
     async getClientGenerationInput(): Promise<GenerationInputPreview> {
@@ -3026,14 +3055,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const at = new Date().toISOString();
       demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
         topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: { decision, reason: reason.trim() || null, at } } : t)) } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     async unreviewClientStrategyTopic(_id: string, key: string): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
       demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
         topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: null } : t)) } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
+    },
+    async setClientStrategyYmyl(_id: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      if (ymyl !== null && !["нет", "медицина", "право", "финансы", "безопасность"].includes(ymyl)) throw new ApiRequestError("bad_ymyl", 422);
+      if (!demoAdminStrategy.plan_topics.some((t) => t.key === key)) throw new ApiRequestError("topic_not_found", 404);
+      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl } : t)) };
+      return withDemoSteps(demoAdminStrategy);
     },
     async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {
       needAdmin();
@@ -3046,7 +3083,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         month_articles_source: value !== null ? "override" : tariff && tariff.started ? "package" : "none",
         month_override: value === null ? null : { articles: value, reason: (reason ?? "").trim(), set_at: new Date().toISOString(), legacy: false, superseded: false },
       };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     async renameClientSlug(clientId: string, slug: string) {
       needFresh();

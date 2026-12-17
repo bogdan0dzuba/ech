@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
+import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
 import { saveBlob } from "./ledger";
@@ -27,7 +27,22 @@ const CODES: Record<string, string> = {
   not_check: "Правило уже нашло для темы свою страницу или статью: «новую» здесь не поставить, можно только отказ",
   reason_required: "Для отказа напишите причину: ее увидит клиент",
   bad_decision: "Неверное решение",
-  topic_not_found: "Темы нет в последней версии стратегии: клиенту нужно собрать стратегию заново",
+  topic_not_found: "Темы нет в последней версии стратегии или в согласованном плане: клиенту нужно собрать стратегию заново",
+  bad_ymyl: "Неверное значение ymyl: нет, медицина, право, финансы или безопасность",
+  not_approved: "Нет согласованного плана: ymyl называется после согласования плана клиентом",
+  reason_too_long: "Причина длиннее 500 знаков",
+};
+
+const YMYL_VALUES = ["нет", "медицина", "право", "финансы", "безопасность"];
+
+const WHO: Record<string, string> = { admin: "Echo AI (админ)", client: "клиент", system: "система" };
+
+/** Где на экране действие шага (PR З2): одно действие на шаг. */
+const ACTION_HINT: Record<string, string> = {
+  month_override: "Исключение из тарифа: форма в блоке «Тариф и объем» ниже.",
+  topics_input: "Пока канал ech-content не запущен: «Выгрузить вход для набора тем» и загрузка JSON в техническом разделе внизу.",
+  review: "Решения по темам: блок «Темы «нужна проверка»» ниже.",
+  ymyl: "Тематика ymyl: блок «ymyl тем плана» ниже.",
 };
 
 /** Отказы выгрузки для генерации (docs/STRATEGY.md, раздел 6б) словами; тексты те же, что у сервера. */
@@ -82,8 +97,9 @@ export function strategyTopicsErrorText(e: unknown): string {
   return aiKeyErrorText(e);
 }
 
-/** Набор тем стратегии и потолок статей в месяц для одного клиента (Issue #452). Раздел «Клиенты». */
-export default function StrategyTopicsPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
+/** Подготовка стратегии клиента по шагам (Issue #452, PR З2): шаги считает сервер, у каждого не больше одного действия;
+ * служебное (brief_sha, JSON набора, выгрузки, запросы Яндекса) в свернутом техническом разделе. Раздел «Клиенты». */
+export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBrief }: { clientId: string; name: string; onClose: () => void; onOpenBrief?: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getClientStrategyTopics(clientId), [api, clientId]);
   const [view, setView] = useState<AdminStrategyTopics | null>(null);
@@ -154,7 +170,10 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
     setError(null);
     setDone(null);
     try {
-      setGen(await api.getClientGenerationInput(clientId));
+      const g = await api.getClientGenerationInput(clientId);
+      setGen(g);
+      // ymyl, названный на шаге «ymyl тем плана», подставляется; выбор здесь сильнее только для этой выгрузки
+      setYmyl(Object.fromEntries(g.topics.filter((x) => x.ymyl).map((x) => [x.key, x.ymyl as string])));
     } catch (e) {
       setError(generationErrorText(e));
     } finally {
@@ -224,6 +243,10 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
     );
   }
 
+  function setPlanYmyl(key: string, value: string) {
+    void run(() => api.setClientStrategyYmyl(clientId, key, value === "" ? null : value), value === "" ? "ymyl темы снят." : "ymyl темы сохранен.");
+  }
+
   function undecide(key: string) {
     void run(() => api.unreviewClientStrategyTopic(clientId, key), "Решение снято: тема вернулась к решению правила.");
   }
@@ -231,28 +254,45 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const idx = v.review.pages;
   const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key]);
 
+  const cur = v.steps.find((x) => x.state === "current") ?? null;
+  const tone = (x: AdminStrategyStep) => (x.state === "done" ? "ok" : x.state === "current" ? "warn" : undefined);
+
   return (
     <section className="card stack" aria-labelledby="st-title">
       <div className="panel-title">
         <h2 id="st-title">Стратегия: {name}</h2>
-        {v.topic_set ? <Badge tone="ok">Набор загружен</Badge> : <Badge tone="warn">Набора нет</Badge>}
+        {v.steps.length > 0 && (cur ? <Badge tone="warn">Сейчас: {cur.title}</Badge> : <Badge tone="ok">План готов для генерации</Badge>)}
       </div>
-      <p className="small">
-        Сайт: {v.site ?? "не сохранен"}. Набор тем:{" "}
-        {v.topic_set ? `${v.topic_set.count} тем, ${v.topic_set.source === "model" ? "от модели" : "ручной"}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
-      </p>
-      <p className="small">
-        Текущий brief_sha облачного брифа (поставьте его в набор): <code data-testid="brief-sha">{v.brief_sha || "нет данных"}</code>
-      </p>
-      <WebmasterQueries clientId={clientId} />
-      <div className="row">
+      <p className="small">Сайт: {v.site ?? "не сохранен"}.</p>
+      <ol className="stack" data-testid="strategy-steps">
+        {v.steps.map((x) => (
+          <li key={x.key} data-step={x.key} data-state={x.state} aria-current={x.state === "current" ? "step" : undefined} className={x.state === "pending" ? "muted" : undefined}>
+            <strong>{x.title}</strong> <Badge tone={tone(x)}>{x.state === "done" ? "готово" : x.state === "current" ? "сейчас" : "дальше"}</Badge>
+            <div className="small">
+              {x.text}
+              {x.at && x.done ? ` (${fmtDate(x.at)})` : ""}
+              {!x.done && x.who ? ` Действует: ${WHO[x.who]}.` : ""}
+            </div>
+            {x.state === "current" && x.action === "open_brief" && (
+              <button className="btn primary sm" disabled={!onOpenBrief} onClick={onOpenBrief}>
+                Открыть бриф клиента
+              </button>
+            )}
+            {x.state === "current" && x.action && ACTION_HINT[x.action] && <div className="small muted">{ACTION_HINT[x.action]}</div>}
+          </li>
+        ))}
+      </ol>
+      <ActionError error={error} onReauthDone={() => setError(null)} />
+      {done && <p className="small">{done}</p>}
+      <div className="stack" data-testid="strategy-tariff">
+        <h3>Тариф и объем</h3>
         <p className="small" data-testid="month-cap">
           Потолок статей в месяц (потолок, а не цель):{" "}
           {v.month_articles_source === "override" && `${v.month_articles}, исключение из тарифа`}
           {v.month_articles_source === "package" && `${v.month_articles}, из тарифа «${v.month_tariff?.title ?? ""}»`}
           {v.month_articles_source === "none" && (v.month_tariff ? `нет данных: тариф «${v.month_tariff.title}» начнется ${v.month_tariff.started_on}` : "нет данных: нет тарифа")}
           {v.month_articles_source === "override" && v.month_tariff && ` (по тарифу ${v.month_tariff.articles_per_month}${v.month_tariff.started ? "" : `, начнется ${v.month_tariff.started_on}`})`}
-          .
+          {v.month_articles_source === "override" && override ? `; причина: ${override.reason}` : ""}.
         </p>
         {override?.legacy && (
           <p className="small muted" data-testid="month-legacy">
@@ -261,27 +301,28 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
               : `Число ${override.articles} перенесено из прежних настроек: когда начнется тариф, оно перестанет действовать. Чтобы оно действовало поверх тарифа, сохраните его как исключение с причиной.`}
           </p>
         )}
-        <label className="small" htmlFor={`st-month-${clientId}`}>
-          Исключение из тарифа: статей в месяц
-        </label>
-        <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
-        <label className="small" htmlFor={`st-month-reason-${clientId}`}>
-          Причина исключения
-        </label>
-        <input id={`st-month-reason-${clientId}`} value={reasonValue} maxLength={500} onChange={(e) => setMonthReason(e.target.value)} />
-        <button className="btn sm" disabled={busy} onClick={saveMonth}>
-          Сохранить исключение
-        </button>
-        {override !== null && (
-          <button className="btn sm" disabled={busy} onClick={clearMonth}>
-            Снять исключение
-          </button>
-        )}
+        <details data-testid="month-override-form">
+          <summary className="small">Исключение из тарифа (только раздел «Финансы» или владелец, со свежим входом)</summary>
+          <div className="row">
+            <label className="small" htmlFor={`st-month-${clientId}`}>
+              Исключение из тарифа: статей в месяц
+            </label>
+            <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
+            <label className="small" htmlFor={`st-month-reason-${clientId}`}>
+              Причина исключения
+            </label>
+            <input id={`st-month-reason-${clientId}`} value={reasonValue} maxLength={500} onChange={(e) => setMonthReason(e.target.value)} />
+            <button className="btn sm" disabled={busy} onClick={saveMonth}>
+              Сохранить исключение
+            </button>
+            {override !== null && (
+              <button className="btn sm" disabled={busy} onClick={clearMonth}>
+                Снять исключение
+              </button>
+            )}
+          </div>
+        </details>
       </div>
-      <label className="small" htmlFor={`st-json-${clientId}`}>
-        Набор тем в JSON (формат: docs/STRATEGY.md, раздел 4). Неверное поле отклоняет весь набор.
-      </label>
-      <textarea id={`st-json-${clientId}`} rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
       <div className="stack" data-testid="strategy-review">
         <h3>Темы «нужна проверка»: решает человек</h3>
         <p className="small muted">
@@ -356,89 +397,135 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
           </table>
         )}
       </div>
-      <ActionError error={error} onReauthDone={() => setError(null)} />
-      {done && <p className="small">{done}</p>}
-      {input && (
-        <div className="stack" data-testid="topics-input">
-          <h3>Вход для набора тем: {input.slug_auto ?? input.slug}</h3>
-          {input.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {input.slug_auto}.</p>}
-          {input.blocked && <Banner kind="warn">{input.blocked.message}</Banner>}
-          <p className="small">
-            В архиве: brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий) и site-pages.tsv ({input.pages} страниц
-            {input.pages === 0 ? ": списка страниц нет, сначала запустите план оптимизации, иначе темы получат «нужна проверка»" : ""}). Запросов Search Console и Яндекса в архиве нет.
-          </p>
-          <div className="row">
-            <button className="btn primary sm" disabled={busy || input.blocked !== null} onClick={() => void downloadTopicsInput()}>
-              Скачать вход
-            </button>
-          </div>
-        </div>
-      )}
-      {gen && (
-        <div className="stack" data-testid="generation-input">
-          <h3>Вход генерации статей: {gen.slug_auto ?? gen.slug}</h3>
-          {gen.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {gen.slug_auto}.</p>}
-          {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
-          {gen.topics.length > 0 && (
-            <table className="table small">
-              <thead>
-                <tr>
-                  <th>Запрос</th>
-                  <th>slug</th>
-                  <th>Решение</th>
-                  <th>ymyl (по брифу клиента)</th>
+      {v.plan_topics.length > 0 && (
+        <div className="stack" data-testid="strategy-ymyl">
+          <h3>ymyl тем плана: называет человек по брифу клиента</h3>
+          <p className="small muted">Сервер тематику не угадывает. Пока ymyl не назван у каждой темы, план не уходит в генерацию.</p>
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>Тема плана</th>
+                <th>ymyl</th>
+              </tr>
+            </thead>
+            <tbody>
+              {v.plan_topics.map((x) => (
+                <tr key={x.key}>
+                  <td>{x.query}</td>
+                  <td>
+                    <select aria-label={`ymyl плана: ${x.query}`} disabled={busy} value={x.ymyl ?? ""} onChange={(e) => setPlanYmyl(x.key, e.target.value)}>
+                      <option value="">не назван</option>
+                      {YMYL_VALUES.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {gen.topics.map((x) => (
-                  <tr key={x.key}>
-                    <td>{x.primary_query}</td>
-                    <td>
-                      <code>{x.slug}</code>
-                    </td>
-                    <td>{x.decision}</td>
-                    <td>
-                      <select aria-label={`ymyl: ${x.primary_query}`} value={ymyl[x.key] ?? ""} onChange={(e) => setYmyl({ ...ymyl, [x.key]: e.target.value })}>
-                        <option value="">выберите</option>
-                        {gen.ymyl_values.map((v) => (
-                          <option key={v} value={v}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {gen.skipped.length > 0 && (
-            <ul className="small">
-              {gen.skipped.map((x) => (
-                <li key={x.key}>
-                  Не выгружается: «{x.query}»: {x.reason}
-                </li>
               ))}
-            </ul>
-          )}
-          <p className="small">В архиве: plan.tsv, site-pages.tsv ({gen.pages} страниц) и brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий).</p>
-          <div className="row">
-            <button className="btn primary sm" disabled={busy || !ymylReady || gen.blocked !== null} onClick={() => void downloadGeneration()}>
-              Скачать архив
-            </button>
-          </div>
+            </tbody>
+          </table>
         </div>
       )}
+      <details className="stack" data-testid="strategy-tech">
+        <summary>Технический раздел: диагностика и ручной обход</summary>
+        <p className="small">
+          Набор тем:{" "}
+          {v.topic_set ? `${v.topic_set.count} тем, ${v.topic_set.source === "model" ? "от модели" : "ручной"}${v.topic_set.generator ? ` (${v.topic_set.generator})` : ""}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
+        </p>
+        <p className="small">
+          Текущий brief_sha облачного брифа (ставится в набор): <code data-testid="brief-sha">{v.brief_sha || "нет данных"}</code>
+        </p>
+        <WebmasterQueries clientId={clientId} />
+        <label className="small" htmlFor={`st-json-${clientId}`}>
+          Набор тем в JSON (формат: docs/STRATEGY.md, раздел 4). Неверное поле отклоняет весь набор.
+        </label>
+        <textarea id={`st-json-${clientId}`} rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+        <div className="row">
+          <button className="btn sm" disabled={busy || !text.trim()} onClick={upload}>
+            Загрузить набор
+          </button>
+          <button className="btn sm" disabled={busy} onClick={() => void openTopicsInput()}>
+            Выгрузить вход для набора тем
+          </button>
+          <button className="btn sm" disabled={busy} onClick={() => void openGeneration()}>
+            Выгрузить для генерации
+          </button>
+        </div>
+        {input && (
+          <div className="stack" data-testid="topics-input">
+            <h3>Вход для набора тем: {input.slug_auto ?? input.slug}</h3>
+            {input.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {input.slug_auto}.</p>}
+            {input.blocked && <Banner kind="warn">{input.blocked.message}</Banner>}
+            <p className="small">
+              В архиве: brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий) и site-pages.tsv ({input.pages} страниц
+              {input.pages === 0 ? ": списка страниц нет, сначала запустите план оптимизации, иначе темы получат «нужна проверка»" : ""}). Запросов Search Console и Яндекса в архиве нет.
+            </p>
+            <div className="row">
+              <button className="btn primary sm" disabled={busy || input.blocked !== null} onClick={() => void downloadTopicsInput()}>
+                Скачать вход
+              </button>
+            </div>
+          </div>
+        )}
+        {gen && (
+          <div className="stack" data-testid="generation-input">
+            <h3>Вход генерации статей: {gen.slug_auto ?? gen.slug}</h3>
+            {gen.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {gen.slug_auto}.</p>}
+            {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
+            {gen.topics.length > 0 && (
+              <table className="table small">
+                <thead>
+                  <tr>
+                    <th>Запрос</th>
+                    <th>slug</th>
+                    <th>Решение</th>
+                    <th>ymyl (по брифу клиента)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gen.topics.map((x) => (
+                    <tr key={x.key}>
+                      <td>{x.primary_query}</td>
+                      <td>
+                        <code>{x.slug}</code>
+                      </td>
+                      <td>{x.decision}</td>
+                      <td>
+                        <select aria-label={`ymyl: ${x.primary_query}`} value={ymyl[x.key] ?? ""} onChange={(e) => setYmyl({ ...ymyl, [x.key]: e.target.value })}>
+                          <option value="">выберите</option>
+                          {gen.ymyl_values.map((y) => (
+                            <option key={y} value={y}>
+                              {y}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {gen.skipped.length > 0 && (
+              <ul className="small">
+                {gen.skipped.map((x) => (
+                  <li key={x.key}>
+                    Не выгружается: «{x.query}»: {x.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="small">В архиве: plan.tsv, site-pages.tsv ({gen.pages} страниц) и brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий).</p>
+            <div className="row">
+              <button className="btn primary sm" disabled={busy || !ymylReady || gen.blocked !== null} onClick={() => void downloadGeneration()}>
+                Скачать архив
+              </button>
+            </div>
+          </div>
+        )}
+      </details>
       <div className="row">
-        <button className="btn primary sm" disabled={busy || !text.trim()} onClick={upload}>
-          Загрузить набор
-        </button>
-        <button className="btn sm" disabled={busy} onClick={() => void openTopicsInput()}>
-          Выгрузить вход для набора тем
-        </button>
-        <button className="btn sm" disabled={busy} onClick={() => void openGeneration()}>
-          Выгрузить для генерации
-        </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>
           Закрыть
         </button>

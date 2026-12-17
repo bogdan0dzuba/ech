@@ -50,6 +50,7 @@ import {
   type SiteEditStatus,
   type SitePlanState,
   type AdminStrategyReview,
+  type AdminStrategyStep,
   type AdminStrategyTopics,
   type AdminRepoAccess,
   type AdminRepoFormat,
@@ -1880,7 +1881,28 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     month_override: monthOverride(r.month_override),
     brief_sha: str(r.brief_sha),
     review: adminReview(r.review),
+    steps: strategySteps(r.steps),
+    current: strOrNull(r.current),
+    plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
+      .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl) })),
   };
+}
+
+const STEP_ACTIONS: AdminStrategyStep["action"][] = ["month_override", "open_brief", "topics_input", "review", "ymyl"];
+
+function strategySteps(raw: unknown): AdminStrategyStep[] {
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  return (Array.isArray(raw) ? raw.filter(isObj) : []).map((s) => ({
+    key: str(s.key),
+    title: str(s.title),
+    done: s.done === true,
+    state: s.state === "done" || s.state === "current" ? s.state : "pending",
+    who: s.who === "admin" || s.who === "client" || s.who === "system" ? s.who : null,
+    text: str(s.text),
+    action: STEP_ACTIONS.includes(s.action as AdminStrategyStep["action"]) ? (s.action as AdminStrategyStep["action"]) : null,
+    at: strOrNull(s.at),
+  }));
 }
 
 function adminReview(raw: unknown): AdminStrategyReview {
@@ -1917,7 +1939,7 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
   return {
     slug: str(r.slug),
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
-    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand) })),
+    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl) })),
     skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
     plan_sha: str(r.plan_sha),
     ymyl_values: stringList(r.ymyl_values),
@@ -2456,6 +2478,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews`, { key, decision, reason })),
     unreviewClientStrategyTopic: async (clientId: string, key: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews/remove`, { key })),
+    setClientStrategyYmyl: async (clientId: string, key: string, ymyl: string | null) =>
+      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-ymyl`, { key, ymyl })),
     getClientGenerationInput: async (clientId: string) =>
       normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
     exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>

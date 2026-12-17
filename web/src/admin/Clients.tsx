@@ -194,7 +194,7 @@ export default function Clients() {
                     </td>
                     <td>
                       <button className="btn sm" onClick={() => setStrategyFor({ id: c.id, name: c.name })}>
-                        Набор тем
+                        Стратегия
                       </button>
                     </td>
                     <td>
@@ -213,7 +213,15 @@ export default function Clients() {
       {repoFor && <RepoFormatPanel key={repoFor.id} clientId={repoFor.id} name={repoFor.name} onClose={() => setRepoFor(null)} />}
       {packageFor && <ServicePackagePanel key={packageFor.id} clientId={packageFor.id} name={packageFor.name} onClose={() => setPackageFor(null)} />}
       {baselineFor && <BaselinePanel key={baselineFor.id} clientId={baselineFor.id} name={baselineFor.name} onClose={() => setBaselineFor(null)} onChanged={(b) => setBaselineNow((m) => ({ ...m, [baselineFor.id]: b }))} />}
-      {strategyFor && <StrategyTopicsPanel key={strategyFor.id} clientId={strategyFor.id} name={strategyFor.name} onClose={() => setStrategyFor(null)} />}
+      {strategyFor && (
+        <StrategyTopicsPanel
+          key={strategyFor.id}
+          clientId={strategyFor.id}
+          name={strategyFor.name}
+          onClose={() => setStrategyFor(null)}
+          onOpenBrief={() => setBriefFor({ id: strategyFor.id, name: strategyFor.name })}
+        />
+      )}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>
           Назад

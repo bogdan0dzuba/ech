@@ -769,6 +769,25 @@ class StrategyTopicReview(Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
+class StrategyTopicYmyl(Base):
+    """Тематика ymyl темы, названная человеком Echo AI (PR З2, миграция 0078; решение 33: сервер ее не угадывает).
+    По ключу темы, как решение по теме: переживает пересборку. План месяца для генерации несет ее в карточке темы."""
+
+    __tablename__ = "strategy_topic_ymyl"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_ymyl_site"),
+        CheckConstraint("ymyl IN ('нет', 'медицина', 'право', 'финансы', 'безопасность')",
+                        name="ck_strategy_topic_ymyl_value"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    ymyl: Mapped[str] = mapped_column(String(16))
+    decided_at: Mapped[datetime] = _ts(default=now)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
 class SiteEditSetting(Base):
     """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
     Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""

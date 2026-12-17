@@ -1,16 +1,18 @@
-"""Шаги подготовки стратегии клиента для экрана «Стратегия» админки (PR З2, docs/CLIENT-PIPELINE.md, задача З2).
+"""Шаги подготовки стратегии клиента для экрана «Стратегия» админки (PR #833, docs/CLIENT-PIPELINE.md, задача З2).
 
 Один расчет на сервере, без записи в базу: по каждому шагу пути до плана для генерации сказано, готов ли он, кто
 сейчас действует (админ, клиент или система), почему шаг не готов и одно действие админа, если оно есть. Шаги идут
 по порядку: tariff, brief, site, topics, review, plan, ymyl. Текущий: первый неготовый; остальные неготовые ждут.
 
-Числа Search Console, Метрики и запросы Яндекса в шаги не входят (решение 110): только состояние и причина словами.
+Числа Google в шаги не входят (решение 110), запросы Яндекса тоже (#679, решение 153 предв.): только состояние и
+причина словами.
 """
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
+from echo_api.models import Client
 
 STEPS = ("tariff", "brief", "site", "topics", "review", "plan", "ymyl")
 TITLES = {
@@ -20,7 +22,7 @@ TITLES = {
     "topics": "Набор тем",
     "review": "Темы «нужна проверка»",
     "plan": "План месяца согласован клиентом",
-    "ymyl": "Тематика ymyl тем плана",
+    "ymyl": "Тематика ymyl и передача в генерацию",
 }
 
 
@@ -100,6 +102,48 @@ PLAN_REASONS = {
 }
 
 
+def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
+    """Последний шаг: ymyl тем плана и передача в генерацию. Те же проверки, что у выгрузки (generation_input.prepare):
+    приостановка обслуживания, клиент Echo AI, имя клиента, темы, которые не уходят в генерацию (приемка PR #833, С1, С3).
+    ymyl нужен только темам, которые уходят в генерацию (plan.tsv); обновление страницы и уже написанная тема его не
+    требуют. Названный под прежним брифом не действует: он в `ymyl_prev`, человек подтверждает его (С2)."""
+    cards = {t["key"]: t for t in plan["topics"]}
+    try:
+        prep = gen.prepare(db, db.get(Client, cid))
+    except gen.GenerationError as exc:
+        if exc.code != "no_topics":
+            who = "admin"
+            text = {"service_hold": "Обслуживание клиента остановлено (приостановка, закрытие или удаление): план в "
+                                    "генерацию не идет.",
+                    "public_client": "Собственный клиент Echo AI: его план пока не выгружается в генерацию (папка в "
+                                     "публичном репозитории, #440)."}.get(exc.code, exc.message)
+            return _step("ymyl", False, who, text), []
+        skipped = exc.extra.get("skipped") or []
+        if any(x.get("kind") == "topic_set" for x in skipped):
+            return _step("ymyl", False, "admin", "Темы плана отсеяны при подготовке к генерации (похоже на ПДн, "
+                                                 "короткий актив или пустой запрос): нужен исправленный набор тем.",
+                         "topics_input"), []
+        if any(x.get("kind") == "written" for x in skipped):
+            return _step("ymyl", True, text="Статьи по темам плана уже есть: новых тем для генерации в этом плане "
+                                            "нет."), []
+        return _step("ymyl", True, text="В плане нет тем для новых статей: только обновления страниц сайта."), []
+    topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl"),
+               "ymyl_prev": cards.get(r["key"], {}).get("ymyl_prev")} for r in prep["rows"]]
+    left = [t for t in topics if not t["ymyl"]]
+    if left:
+        prev = sum(1 for t in left if t["ymyl_prev"])
+        text = "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого план не уходит в генерацию." % len(left)
+        if prev:
+            text += " Из них названо по прежнему брифу и ждет подтверждения: %d." % prev
+        return _step("ymyl", False, "admin", text, "ymyl"), topics
+    if any(t["ymyl"] != "нет" for t in topics):
+        # роль специалиста в брифе проверяют генератор и CI (ymyl-specialist): шаг ее не видит и «готово» не обещает
+        return _step("ymyl", True, text="ymyl назван у всех тем. У темы с ymyl не «нет» в брифе клиента нужна строка "
+                                        "«Специалист: <роль>», иначе генератор ее пропустит, а CI заблокирует "
+                                        "статью."), topics
+    return _step("ymyl", True, text="ymyl назван у всех тем."), topics
+
+
 def build(db: Session, cid, view: dict) -> dict:
     """Шаги и темы плана для ввода ymyl. `view`: ответ экрана без шагов (набор тем, потолок, решения по темам)."""
     plan = svc.approved_plan(db, cid)
@@ -107,20 +151,8 @@ def build(db: Session, cid, view: dict) -> dict:
     topics = []
     if plan["status"] == "ok":
         steps.append(_step("plan", True, text="План версии %s согласован." % plan["version"], at=plan["approved_at"]))
-        # ymyl нужен только темам, которые уходят в генерацию (plan.tsv): обновление своей страницы и тема с уже
-        # вышедшей статьей пропускаются выгрузкой, им ymyl не нужен (generation_input.rows_of)
-        named = {t["key"]: t.get("ymyl") for t in plan["topics"]}
-        rows, _skipped = gen.rows_of(db, cid, plan["topics"])
-        topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": named.get(r["key"])} for r in rows]
-        left = sum(1 for t in topics if not t["ymyl"])
-        if not topics:
-            steps.append(_step("ymyl", False, "client", "В плане нет тем для новых статей: обновления страниц и "
-                                                        "отклоненные темы в генерацию не идут."))
-        elif left:
-            steps.append(_step("ymyl", False, "admin", "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого "
-                                                       "план не уходит в генерацию." % left, "ymyl"))
-        else:
-            steps.append(_step("ymyl", True, text="ymyl назван у всех тем: план готов для генерации."))
+        last, topics = _ymyl(db, cid, plan)
+        steps.append(last)
     else:
         who, text = PLAN_REASONS.get(plan["reason"], ("client", "Плана нет."))
         steps.append(_step("plan", False, who, text))

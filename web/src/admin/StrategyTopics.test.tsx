@@ -144,7 +144,7 @@ describe("Набор тем стратегии (админка)", () => {
     expect(ok.month_override).toEqual({ articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z", legacy: true, superseded: true });
   });
 
-  describe("шаги и ymyl плана (PR З2)", () => {
+  describe("шаги и ymyl плана (PR #833)", () => {
     const steps = [
       step("tariff", "done", { text: "12 статей в месяц по тарифу «Старт»." }),
       step("brief", "current", { action: "open_brief", text: "Анкета заполнена: просмотрите и одобрите облачный бриф." }),
@@ -197,15 +197,29 @@ describe("Набор тем стратегии (админка)", () => {
       fireEvent.change(screen.getByLabelText("ymyl плана: кухонный уголок"), { target: { value: "нет" } });
       await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "нет"));
       expect(await screen.findByText("ymyl темы сохранен.")).toBeTruthy();
-      expect(screen.getByText("План готов для генерации")).toBeTruthy();
+      expect(screen.getByText("Все шаги пройдены")).toBeTruthy();
       fireEvent.change(screen.getByLabelText("ymyl плана: кредит на мебель"), { target: { value: "" } });
       await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k2", null));
+    });
+
+    it("ymyl по прежнему брифу: показан и подтверждается кнопкой", async () => {
+      const api = open({
+        getClientStrategyTopics: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: null, ymyl_prev: "медицина" }] })),
+        setClientStrategyYmyl: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: "медицина", ymyl_prev: null }] })),
+      });
+      expect((await screen.findByTestId("ymyl-prev")).textContent).toContain("По прежнему брифу: медицина");
+      expect(screen.getByText(/туда сама не уходит/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Подтвердить «медицина»" }));
+      await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "медицина"));
     });
 
     it("выгрузка для генерации подставляет названный ymyl", async () => {
       open({ getClientGenerationInput: vi.fn().mockResolvedValue(preview({ topics: preview().topics.map((x) => ({ ...x, ymyl: "право" })) })) });
       fireEvent.click(await screen.findByRole("button", { name: "Выгрузить для генерации" }));
       expect(((await screen.findByLabelText("ymyl: кухонный уголок")) as HTMLSelectElement).value).toBe("право");
+      expect((screen.getByRole("button", { name: "Скачать архив" }) as HTMLButtonElement).disabled).toBe(false);
+      // пустой выбор у темы с названным ymyl не закрывает скачивание: сервер возьмет названное
+      fireEvent.change(screen.getByLabelText("ymyl: кухонный уголок"), { target: { value: "" } });
       expect((screen.getByRole("button", { name: "Скачать архив" }) as HTMLButtonElement).disabled).toBe(false);
     });
 
@@ -216,7 +230,7 @@ describe("Набор тем стратегии (админка)", () => {
         plan_topics: [{ key: "k", query: "q", ymyl: 3 }, null],
       });
       expect(n.steps).toEqual([{ key: "x", title: "T", done: false, state: "pending", who: null, text: "t", action: null, at: null }]);
-      expect([n.current, n.plan_topics]).toEqual([null, [{ key: "k", query: "q", ymyl: null }]]);
+      expect([n.current, n.plan_topics]).toEqual([null, [{ key: "k", query: "q", ymyl: null, ymyl_prev: null }]]);
       expect(strategyTopicsErrorText(new ApiRequestError("bad_ymyl", 422))).toContain("ymyl");
     });
   });

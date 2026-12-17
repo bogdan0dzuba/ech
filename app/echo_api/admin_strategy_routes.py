@@ -3,7 +3,7 @@
 Раздел «clients». Журнал платформы: strategy.topics_import, strategy.month, strategy.topic_review,
 strategy.topic_unreview, strategy.topic_ymyl, strategy.topics_input_export, strategy.generation_export; только id, число
 тем, хеш и решение, без текста тем.
-Шаги подготовки (PR З2, strategy_steps): `steps` в ответе экрана, расчет на сервере, без записи.
+Шаги подготовки (PR #833, strategy_steps): `steps` в ответе экрана, расчет на сервере, без записи.
 Популярные запросы Яндекс Вебмастера клиента (Issue #679) там же, только чтение (GET webmaster-queries).
 
 Набор тем загружает только админ: клиент не может положить в свой план непроверенный текст. Набор проверяется целиком
@@ -80,7 +80,7 @@ def _view(db: Session, cid) -> dict:
     out["month_tariff"], out["month_override"] = cap["tariff"], cap["override"]
     out["brief_sha"] = svc.cloud_brief_sha(db, cid)
     out["review"] = svc.review_view(db, cid)
-    out.update(strategy_steps.build(db, cid, out))  # шаги и темы плана для ymyl (PR З2)
+    out.update(strategy_steps.build(db, cid, out))  # шаги и темы плана для ymyl (PR #833)
     return out
 
 
@@ -191,9 +191,9 @@ def review_remove(client_id: str, body: KeyIn, admin: Admin = Depends(require_cl
 
 @router.put("/{client_id}/strategy-ymyl")
 def ymyl_set(client_id: str, body: YmylIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    """Тематика ymyl темы согласованного плана (PR З2): называет человек, сервер не угадывает (решение 33). План месяца
-    для генерации (approved_plan) несет ее в карточке темы; канал входа ech-content кладет plan.tsv, когда она названа
-    у каждой темы. Значение (одно из пяти слов) в журнал платформы пишется, ключ темы только хешем."""
+    """Тематика ymyl темы согласованного плана (PR #833): называет человек, сервер не угадывает (решения 119, 734).
+    План месяца для генерации (approved_plan) несет ее в карточке темы; канал входа ech-content кладет plan.tsv, когда
+    она названа у каждой темы. Значение (одно из пяти слов) в журнал платформы пишется, ключ темы только хешем."""
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)

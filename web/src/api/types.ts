@@ -2438,7 +2438,7 @@ export interface Api {
   reviewClientStrategyTopic(clientId: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews/remove: снять решение, тема возвращается к решению правила. */
   unreviewClientStrategyTopic(clientId: string, key: string): Promise<AdminStrategyTopics>;
-  /** PUT .../strategy-ymyl (PR З2): ymyl темы согласованного плана (null снимает). 422 bad_ymyl, 404 topic_not_found, 409 not_approved. */
+  /** PUT .../strategy-ymyl (PR #833): ymyl темы согласованного плана (null снимает). 422 bad_ymyl, 404 topic_not_found, 409 not_approved. */
   setClientStrategyYmyl(clientId: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
@@ -2709,12 +2709,12 @@ export interface AdminStrategyTopics {
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */
   review: AdminStrategyReview;
-  /** Шаги подготовки стратегии (PR З2): считает сервер, по порядку tariff, brief, site, topics, review, plan, ymyl. */
+  /** Шаги подготовки стратегии (PR #833): считает сервер, по порядку tariff, brief, site, topics, review, plan, ymyl. */
   steps: AdminStrategyStep[];
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
-  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). */
-  plan_topics: { key: string; query: string; ymyl: string | null }[];
+  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null }[];
 }
 
 export interface AdminStrategyStep {
@@ -2755,7 +2755,7 @@ export interface GenerationInputPreview {
   slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  /** ymyl: названный на экране «Стратегия» (PR З2), подставляется в выгрузку; null: не назван. */
+  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
   topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */

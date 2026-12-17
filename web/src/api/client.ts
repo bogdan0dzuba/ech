@@ -1885,7 +1885,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     current: strOrNull(r.current),
     plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
-      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl) })),
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev) })),
   };
 }
 

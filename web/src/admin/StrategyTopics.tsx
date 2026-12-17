@@ -37,7 +37,7 @@ const YMYL_VALUES = ["нет", "медицина", "право", "финансы
 
 const WHO: Record<string, string> = { admin: "Echo AI (админ)", client: "клиент", system: "система" };
 
-/** Где на экране действие шага (PR З2): одно действие на шаг. */
+/** Где на экране действие шага (PR #833): одно действие на шаг. */
 const ACTION_HINT: Record<string, string> = {
   month_override: "Исключение из тарифа: форма в блоке «Тариф и объем» ниже.",
   topics_input: "Пока канал ech-content не запущен: «Выгрузить вход для набора тем» и загрузка JSON в техническом разделе внизу.",
@@ -97,7 +97,7 @@ export function strategyTopicsErrorText(e: unknown): string {
   return aiKeyErrorText(e);
 }
 
-/** Подготовка стратегии клиента по шагам (Issue #452, PR З2): шаги считает сервер, у каждого не больше одного действия;
+/** Подготовка стратегии клиента по шагам (Issue #452, PR #833): шаги считает сервер, у каждого не больше одного действия;
  * служебное (brief_sha, JSON набора, выгрузки, запросы Яндекса) в свернутом техническом разделе. Раздел «Клиенты». */
 export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBrief }: { clientId: string; name: string; onClose: () => void; onOpenBrief?: () => void }) {
   const api = useApi();
@@ -252,7 +252,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
   }
 
   const idx = v.review.pages;
-  const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key]);
+  // пустой выбор у темы с названным ymyl не мешает: сервер возьмет названное
+  const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key] || !!x.ymyl);
 
   const cur = v.steps.find((x) => x.state === "current") ?? null;
   const tone = (x: AdminStrategyStep) => (x.state === "done" ? "ok" : x.state === "current" ? "warn" : undefined);
@@ -261,7 +262,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
     <section className="card stack" aria-labelledby="st-title">
       <div className="panel-title">
         <h2 id="st-title">Стратегия: {name}</h2>
-        {v.steps.length > 0 && (cur ? <Badge tone="warn">Сейчас: {cur.title}</Badge> : <Badge tone="ok">План готов для генерации</Badge>)}
+        {v.steps.length > 0 && (cur ? <Badge tone="warn">Сейчас: {cur.title}</Badge> : <Badge tone="ok">Все шаги пройдены</Badge>)}
       </div>
       <p className="small">Сайт: {v.site ?? "не сохранен"}.</p>
       <ol className="stack" data-testid="strategy-steps">
@@ -400,7 +401,11 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
       {v.plan_topics.length > 0 && (
         <div className="stack" data-testid="strategy-ymyl">
           <h3>ymyl тем плана: называет человек по брифу клиента</h3>
-          <p className="small muted">Сервер тематику не угадывает. Пока ymyl не назван у каждой темы, план не уходит в генерацию.</p>
+          <p className="small muted">
+            Сервер тематику не угадывает. Пока ymyl не назван у каждой темы, план не уходит в генерацию. Значение, названное по прежнему брифу, не действует: проверьте его по
+            новому брифу и подтвердите. Правка ymyl после того, как план уже передан в генерацию (plan.tsv в ech-content), туда сама не уходит: сообщите исполнителю
+            генерации или дождитесь новой версии плана.
+          </p>
           <table className="table small">
             <thead>
               <tr>
@@ -413,6 +418,14 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                 <tr key={x.key}>
                   <td>{x.query}</td>
                   <td>
+                    {!x.ymyl && x.ymyl_prev && (
+                      <div className="small" data-testid="ymyl-prev">
+                        По прежнему брифу: {x.ymyl_prev}.{" "}
+                        <button className="btn sm" disabled={busy} onClick={() => setPlanYmyl(x.key, x.ymyl_prev as string)}>
+                          Подтвердить «{x.ymyl_prev}»
+                        </button>
+                      </div>
+                    )}
                     <select aria-label={`ymyl плана: ${x.query}`} disabled={busy} value={x.ymyl ?? ""} onChange={(e) => setPlanYmyl(x.key, e.target.value)}>
                       <option value="">не назван</option>
                       {YMYL_VALUES.map((y) => (
@@ -494,7 +507,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                       <td>{x.decision}</td>
                       <td>
                         <select aria-label={`ymyl: ${x.primary_query}`} value={ymyl[x.key] ?? ""} onChange={(e) => setYmyl({ ...ymyl, [x.key]: e.target.value })}>
-                          <option value="">выберите</option>
+                          <option value="">{x.ymyl ? `названо на экране: ${x.ymyl}` : "выберите"}</option>
                           {gen.ymyl_values.map((y) => (
                             <option key={y} value={y}>
                               {y}

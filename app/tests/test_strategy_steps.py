@@ -1,17 +1,19 @@
-"""Шаги экрана «Стратегия» и ymyl тем плана, названный человеком (PR З2, docs/CLIENT-PIPELINE.md, задача З2)."""
+"""Шаги экрана «Стратегия» и ymyl тем плана, названный человеком (PR #833, docs/CLIENT-PIPELINE.md, задача З2)."""
 import hashlib
 
 from fastapi.testclient import TestClient
 from helpers import sign_in
+from notify_support import make_article
 from sqlalchemy import select, text
-from test_strategy_api import client_of, sign_boss
+from test_strategy_api import admin_import, client_of, sign_boss, t, topics_body
 from test_strategy_generation_input import H, export, files_of, ready
 from test_strategy_generation_input import url as gen_url
 
+from echo_api import brief as brief_mod
 from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import PlatformAuditLog, StrategyTopicYmyl
+from echo_api.models import Client, PlatformAuditLog, StrategyTopicYmyl
 
 
 def url(cid):
@@ -63,6 +65,12 @@ def test_steps_follow_the_path_and_ymyl_is_the_last_step(web, db, gw, monkeypatc
         assert r.status_code == 200, r.text
     v = r.json()
     assert steps(v)["ymyl"]["done"] and [x["ymyl"] for x in v["plan_topics"]] == ["нет", "нет"]
+    assert steps(v)["ymyl"]["text"] == "ymyl назван у всех тем."
+    # тема с ymyl не «нет»: шаг назван, но не обещает генерацию без специалиста в брифе (ymyl-specialist)
+    v = put_ymyl(boss, cid, keys[0], "медицина").json()
+    assert steps(v)["ymyl"]["done"] and "Специалист: <роль>" in steps(v)["ymyl"]["text"]
+    assert "готов" not in steps(v)["ymyl"]["text"]
+    assert put_ymyl(boss, cid, keys[0], "нет").status_code == 200
     plan = svc.approved_plan(db, cid)
     # в плане и тема, которая в генерацию не идет: ей ymyl не нужен, поля у нее нет
     assert {t["key"]: t.get("ymyl") for t in plan["topics"] if t["key"] in keys} == {k: "нет" for k in keys}
@@ -129,3 +137,68 @@ def test_client_cannot_use_ymyl_route(web, db):
     cid = client_of(db)
     r = web.put(url(cid) + "/strategy-ymyl", json={"key": "k", "ymyl": "нет"}, headers=H)
     assert r.status_code in (401, 403)
+
+
+# ---------- приемка «сломай» PR #833: С1-С3 ----------
+
+def test_written_topics_finish_the_step_and_filtered_topics_ask_for_new_set(web, db, gw, monkeypatch):
+    """С1: статьи по всем темам плана уже есть: шаг готов с этой причиной, а не «клиент действует»; темы, отсеянные из-за
+    короткого актива, ведут к новому набору тем (действует админ)."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    g = boss.get(gen_url(cid)).json()
+    for x in g["topics"]:
+        make_article(db, db.get(Client, cid), title="Статья " + x["slug"], slug=x["slug"])
+    v = view(boss, cid)
+    s = steps(v)["ymyl"]
+    assert s["done"] and "уже есть" in s["text"] and v["current"] is None and v["plan_topics"] == []
+
+
+def test_short_asset_only_plan_points_to_topic_set(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", asset="таблица"))
+    s = steps(view(boss, cid))["ymyl"]
+    assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and "набор тем" in s["text"]
+
+
+def test_ymyl_named_under_old_brief_needs_confirmation(web, db, gw, monkeypatch):
+    """С2: ymyl, названный под прежним брифом, в новый план не переходит: генерация его не видит, экран показывает
+    прежнее значение (`ymyl_prev`), шаг ждет человека."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    keys = [x["key"] for x in view(boss, cid)["plan_topics"]]
+    for k in keys:
+        assert put_ymyl(boss, cid, k, "нет").status_code == 200
+    web.put("/api/brief", json={"data": {"services": "Диваны, кровати и шкафы", "company": "Мебель Плюс"}}, headers=H)
+    sha = boss.get("/api/admin/clients/%s/brief-public" % cid).json()["full_sha"]
+    assert boss.post("/api/admin/clients/%s/brief-public/approve" % cid, json={"sha": sha}, headers=H).status_code == 200
+    topics = (t("кухонный уголок", demand=3000), t("шкаф купе на заказ", asset="калькулятор расхода"),
+              t("диваны с доставкой"))
+    assert admin_import(boss, cid, topics_body(db, cid, *topics)).status_code == 201
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    r = web.post("/api/strategy/approve", json={"version": s["version"], "plan_sha": s["plan_sha"]}, headers=H)
+    assert r.status_code == 200, r.text
+    v = view(boss, cid)
+    assert v["current"] == "ymyl" and "ждет подтверждения" in steps(v)["ymyl"]["text"]
+    assert all(x["ymyl"] is None and x["ymyl_prev"] == "нет" for x in v["plan_topics"] if x["key"] in keys)
+    plan = svc.approved_plan(db, cid)
+    assert all("ymyl" not in x for x in plan["topics"])  # генерация (и канал ech-content) прежнее значение не видит
+    r = export(boss, cid, boss.get(gen_url(cid)).json(), ymyl={})
+    assert (r.status_code, r.json()["error"]) == (422, "ymyl_missing")
+    for x in v["plan_topics"]:
+        assert put_ymyl(boss, cid, x["key"], "нет").status_code == 200  # подтверждение под новым брифом
+    assert steps(view(boss, cid))["ymyl"]["done"]
+
+
+def test_hold_and_public_client_are_not_ready_for_generation(web, db, gw, monkeypatch):
+    """С3: шаги не пишут «готово», когда выгрузка откажет: приостановка обслуживания и клиент Echo AI."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    for k in [x["key"] for x in view(boss, cid)["plan_topics"]]:
+        assert put_ymyl(boss, cid, k, "нет").status_code == 200
+    assert view(boss, cid)["current"] is None
+    db.execute(text("UPDATE client SET status = 'suspended' WHERE id = :c"), {"c": cid})
+    db.commit()
+    s = steps(view(boss, cid))["ymyl"]
+    assert (s["done"], s["who"]) == (False, "admin") and "остановлено" in s["text"]
+    db.execute(text("UPDATE client SET status = 'active' WHERE id = :c"), {"c": cid})
+    db.commit()
+    monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"shop-ru"}))
+    s = steps(view(boss, cid))["ymyl"]
+    assert s["done"] is False and "Echo AI" in s["text"]

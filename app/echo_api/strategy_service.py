@@ -495,16 +495,18 @@ YMYL = ("нет", "медицина", "право", "финансы", "безо�
 
 
 def ymyl_of(db: Session, client_id, site: Site) -> dict:
-    """ymyl тем сайта, названный человеком: {ключ темы: значение}."""
+    """ymyl тем сайта, названный человеком: {ключ темы: (значение, brief_sha плана, при котором назван)}."""
     rows = db.scalars(select(StrategyTopicYmyl).where(StrategyTopicYmyl.client_id == client_id,
                                                       StrategyTopicYmyl.site_id == site.id)).all()
-    return {r.topic_key: r.ymyl for r in rows}
+    return {r.topic_key: (r.ymyl, r.brief_sha) for r in rows}
 
 
 def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
-    """Человек Echo AI называет ymyl темы согласованного плана (PR З2; решение 33: сервер его не угадывает). value None
-    снимает значение. Только тема действующего плана месяца (approved_plan): ymyl нужен plan.tsv генерации, у темы вне
-    плана он ничего не решает. Коммит и журнал платформы делает вызывающий."""
+    """Человек Echo AI называет ymyl темы согласованного плана (PR #833; решения 119 п. 3 и 734 п. 3: сервер его не
+    угадывает). value None снимает значение. Только тема действующего плана месяца (approved_plan): ymyl нужен plan.tsv
+    генерации, у темы вне плана он ничего не решает. Хранится по ключу темы: тема с тем же ключом в следующем плане
+    получает его снова (и после смены брифа), человек видит его на шаге «ymyl» и перепроверяет. Коммит и журнал
+    платформы делает вызывающий."""
     if not isinstance(key, str) or not key or len(key) > 200:
         raise StrategyError("topic_not_found", 404)
     if value is not None and value not in YMYL:
@@ -521,10 +523,11 @@ def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
         if row is not None:
             db.delete(row)
     elif row is None:
-        db.add(StrategyTopicYmyl(client_id=client_id, site_id=site.id, topic_key=key, ymyl=value, decided_at=now(),
+        db.add(StrategyTopicYmyl(client_id=client_id, site_id=site.id, topic_key=key, ymyl=value,
+                                 brief_sha=plan["brief_sha"], decided_at=now(),
                                  decided_by=admin_user.id if admin_user else None))
     else:
-        row.ymyl, row.decided_at = value, now()
+        row.ymyl, row.brief_sha, row.decided_at = value, plan["brief_sha"], now()
         row.decided_by = admin_user.id if admin_user else None
     db.flush()
 
@@ -607,12 +610,22 @@ def approved_plan(db: Session, client_id) -> dict:
                 or (by_key[k].get("rule_decision") == "check" and r.get("decision") != "new"))
 
     excluded = [k for k in keys if dropped(k)]
-    ymyl = ymyl_of(db, client_id, site)
+    brief = row.result.get("brief_sha")
+    named = ymyl_of(db, client_id, site)
+
+    def with_ymyl(card):
+        """Копия карточки с ymyl, названным под бриф этого плана. Названный под прежним брифом не действует: он идет
+        в `ymyl_prev` для показа человеку, генерация его не видит (приемка PR #833, С2)."""
+        value, sha = named.get(card["key"], (None, None))
+        if value is None:
+            return dict(card)
+        return {**card, "ymyl": value} if sha == brief else {**card, "ymyl_prev": value}
+
     return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
             "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": excluded,
-            # копии карточек версии (сама версия неизменна) с ymyl, который назвал человек (PR З2): plan.tsv генерации
+            # копии карточек версии (сама версия неизменна) с ymyl, который назвал человек (PR #833): plan.tsv генерации
             # берет его отсюда; не назван: поля нет, генерация его спросит
-            "topics": [{**by_key[k], **({"ymyl": ymyl[k]} if k in ymyl else {})} for k in keys if k not in excluded]}
+            "topics": [with_ymyl(by_key[k]) for k in keys if k not in excluded]}
 
 
 MAX_OVERRIDE_REASON = 500

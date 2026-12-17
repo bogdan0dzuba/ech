@@ -740,7 +740,7 @@ let demoAdminStrategy: AdminStrategyTopics = {
   plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
 };
 
-/** Шаги экрана «Стратегия» в демо (PR З2): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
+/** Шаги экрана «Стратегия» в демо (PR #833): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
 function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
   const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
   const noYmyl = v.plan_topics.filter((t) => !t.ymyl).length;
@@ -759,7 +759,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
     { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
     noYmyl
       ? { key: "ymyl", title: "Тематика ymyl тем плана", done: false, who: "admin", text: `Тем без ymyl: ${noYmyl}. Назовите по брифу клиента ниже.`, action: "ymyl", at: null }
-      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем: план готов для генерации.", action: null, at: null },
+      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем.", action: null, at: null },
   ];
   const current = raw.find((x) => !x.done)?.key ?? null;
   return { ...v, current, steps: raw.map((x) => ({ ...x, state: x.done ? "done" : x.key === current ? "current" : "pending" })) };

@@ -92,7 +92,12 @@ def _brief_inputs(db: Session, client_id, site: Site) -> tuple[ap.PanelInputs, l
     row = db.get(Brief, client_id)
     data = row.data if row else {}
     services = ap.parse_list(data.get("services"), 20) or ap.parse_list(data.get("topic"), 20)
-    inputs = ap.PanelInputs(domain=domain, company=(data.get("company") or "").strip()[:200],
+    # company бывает описанием в несколько абзацев (предел 5000), а не названием: названием бренда считаем только одну
+    # короткую строку, иначе вопросы «о бренде» и запрещенные формы строились бы из куска описания (и alias_core падал).
+    company = (data.get("company") or "").strip()
+    if "\n" in company or len(company) > aa.MAX_ALIAS:
+        company = ""
+    inputs = ap.PanelInputs(domain=domain, company=company,
                             services=services, regions=ap.parse_list(data.get("regions"), 10))
     return inputs, ap.parse_competitors(data.get("competitors"))
 

@@ -2493,6 +2493,8 @@ export interface ApiErrorData {
   /** Номер темы и поле при отказе загрузки набора тем стратегии (Issue #452). */
   index?: number;
   field?: string;
+  /** Предел в знаках при отказе too_long и too_large брифа. */
+  limit?: number;
   /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
   detail?: string;
 }

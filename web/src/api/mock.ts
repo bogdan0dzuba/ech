@@ -14,6 +14,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { ALL_FIELDS, textLength } from "../brief-fields";
 import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
@@ -393,7 +394,7 @@ function articles(): ArticleDetail[] {
     client_comment: null,
     content_sha256: `mock-${id}-v1`,
     blocks: [
-      { type: "p", text: "Демо-текст статьи. Реальные факты в статьях берутся только из брифа клиента, цены только из файла цен." },
+      { type: "p", text: "Демо-текст статьи. Реальные факты в статьях берутся только из брифа клиента, цены только из цен брифа клиента." },
       { type: "h2", text: "Как посчитать воздухообмен" },
       { type: "p", text: "Объем помещения умножаем на кратность воздухообмена. Таблица кратностей приложена к статье как шаблон." },
       { type: "ul", text: ["Складские помещения без людей: 1–2 обмена в час", "Рабочие зоны: по нормам для вашего вида деятельности"] },
@@ -2356,6 +2357,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async saveBrief(patch: BriefData) {
       need();
       await delay(200);
+      for (const f of ALL_FIELDS) if (typeof patch[f.id] === "string" && textLength(patch[f.id]!) > f.limit) throw new ApiRequestError("too_long", 422, { field: f.id, limit: f.limit }); // как сервер
       state.brief = { data: { ...state.brief.data, ...patch }, updated_at: new Date().toISOString() };
       save();
       return state.brief;

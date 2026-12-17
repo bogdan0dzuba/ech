@@ -607,7 +607,13 @@ def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = De
     try:
         row = brief_svc.save(db, cur.client.id, cur.user.id, body.data)
     except brief_svc.BriefError as e:
-        raise HTTPException(422, e.code) from None
+        # Кроме кода сообщаем поле и предел: кабинет пишет «в поле такое-то не больше N знаков».
+        body = {"error": e.code}
+        if e.field:
+            body["field"] = e.field
+        if e.limit:
+            body["limit"] = e.limit
+        return JSONResponse(body, status_code=422)
     return brief_svc.view(row)
 
 

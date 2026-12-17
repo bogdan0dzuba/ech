@@ -233,13 +233,15 @@ class NotSent(Exception):
     """Соединение с Telegram не установлено: запрос точно не ушел (можно повторять по правилу 4)."""
 
 
-Transport = Callable[[str, bytes], "tuple[int, bytes]"]  # (путь с токеном, тело JSON) -> (HTTP-статус, тело ответа)
+# (путь с токеном, тело запроса[, Content-Type]) -> (HTTP-статус, тело ответа). Третий аргумент передается только при
+# отправке файла (multipart), обычные вызовы двухаргументные: поддельные транспорты тестов остаются прежними.
+Transport = Callable[..., "tuple[int, bytes]"]
 
 
 def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> Transport:
     """http.client без перенаправлений. Сбой до отправки (соединение) это NotSent, сбой после отправки неясен."""
 
-    def post(path: str, body: bytes) -> "tuple[int, bytes]":
+    def post(path: str, body: bytes, content_type: str = "application/json") -> "tuple[int, bytes]":
         if tls:
             conn = http.client.HTTPSConnection(
                 host, port, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context()
@@ -266,7 +268,7 @@ def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> T
             timer.daemon = True
             timer.start()
             try:
-                conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+                conn.request("POST", path, body=body, headers={"Content-Type": content_type})
                 resp = conn.getresponse()
                 data = resp.read(1_000_000)  # ответ Telegram невелик
             finally:
@@ -280,15 +282,38 @@ def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> T
     return post
 
 
+def _multipart(payload: dict, file: tuple) -> "tuple[bytes, str]":
+    """Тело multipart/form-data: поля payload и один файл. Граница случайная; значения без CR LF в заголовках."""
+    field, filename, mime, data = file
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", filename) or not re.fullmatch(r"image/[a-z0-9.+-]{1,20}", mime):
+        raise PostError("Неверное имя или тип файла")
+    boundary = "echo" + uuid.uuid4().hex
+    parts = []
+    for name, value in payload.items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n' % (boundary, name)).encode()
+                     + text.encode("utf-8") + b"\r\n")
+    parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\nContent-Type: %s\r\n\r\n'
+                  % (boundary, field, filename, mime)).encode() + data + b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode())
+    return b"".join(parts), "multipart/form-data; boundary=" + boundary
+
+
 class TelegramApi:
     def __init__(self, config: TelegramConfig, transport: Optional[Transport] = None):
         self._config = config
         self._transport = transport or make_transport()
 
-    def call(self, method: str, payload: dict) -> Reply:
+    def call(self, method: str, payload: dict, file: Optional[tuple] = None) -> Reply:
+        """file: (поле, имя файла, тип, байты): тогда запрос multipart, остальные поля payload строками (вложенные
+        значения JSON-строкой, так хочет Bot API)."""
         token = self._config.token
+        packed = _multipart(payload, file) if file is not None else None  # PostError до запроса: ничего не ушло
         try:
-            status, raw = self._transport("/bot%s/%s" % (token, method), json.dumps(payload).encode("utf-8"))
+            if packed is None:
+                status, raw = self._transport("/bot%s/%s" % (token, method), json.dumps(payload).encode("utf-8"))
+            else:
+                status, raw = self._transport("/bot%s/%s" % (token, method), packed[0], packed[1])
         except NotSent as e:
             return Reply(RETRY, reason="нет соединения: %s" % e, sent=False)
         except Exception as e:  # noqa: BLE001 - таймаут чтения, обрыв, любая неожиданность: пост мог выйти
@@ -314,6 +339,18 @@ class TelegramApi:
             return Reply(REJECTED, code=status, reason="Telegram отказал (%d): %s" % (status, description),
                          description=description, migrate_to_chat_id=migrate)
         return Reply(UNKNOWN_REPLY, code=status, reason="неясный ответ, HTTP %d" % status, description=description)
+
+    def send_photo(self, chat_id: str, photo: bytes, filename: str, mime: str, caption: str,
+                   entities: Optional[list] = None) -> Reply:
+        """Картинка с подписью одним постом. Подпись до CAPTION_LIMIT единиц UTF-16 (после снятия разметки): длиннее
+        Telegram отказывает, поэтому предел проверяется здесь, до запроса. Файл загружается байтами (Telegram не
+        ходит на наш адрес и не получит чужую картинку)."""
+        if tg_len(caption) > CAPTION_LIMIT:
+            raise PostError("Подпись длиннее предела Telegram (%d)" % CAPTION_LIMIT)
+        payload = {"chat_id": chat_id, "caption": caption}
+        if entities:
+            payload["caption_entities"] = entities
+        return self.call("sendPhoto", payload, file=("photo", filename, mime, photo))
 
     def send_message(
         self, chat_id: str, text: str, entities: Optional[list] = None, preview_url: Optional[str] = None

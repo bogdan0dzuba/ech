@@ -408,6 +408,48 @@ class RepoAccess(Base):
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
+TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+              "unexpected", "client", "bot_removed")
+
+
+class TgChannel(Base):
+    """Telegram-канал клиента и бот клиента (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»): токен бота,
+    который клиент создал у BotFather, только зашифрованным (crypto.py, TOKEN_ENC_KEY, в AAD клиент, провайдер и
+    числовой id канала), и канал, где бот администратор с правом публикации. Один на клиента. Отключенный доступ
+    хранит только статус и причину: токен, имя бота и канал стираются."""
+
+    __tablename__ = "tg_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_tg_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_tg_channel_status"),
+        CheckConstraint(
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND chat_id IS NULL) OR "
+            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND chat_id IS NOT NULL)",
+            name="ck_tg_channel_secret",
+        ),
+        CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in TG_REASONS),
+                        name="ck_tg_channel_reason"),
+        # один канал у одного клиента: у отключенного доступа chat_id пуст и индекс его не держит
+        Index("ux_tg_channel_chat", "chat_id", unique=True, postgresql_where=text("chat_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    bot_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chat_id: Mapped[str | None] = mapped_column(String(24), nullable=True)  # числовой -100...: имя канала переходит
+    chat_username: Mapped[str | None] = mapped_column(String(64), nullable=True)  # публичное имя, если есть
+    chat_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Telegram
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
     (crypto.py, TOKEN_ENC_KEY, в AAD клиент, адрес сайта и логин). Один на клиента. Отключенный доступ хранит только

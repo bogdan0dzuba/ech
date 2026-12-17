@@ -353,6 +353,8 @@ ISOLATION = {
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
+    # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
+    "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 
 

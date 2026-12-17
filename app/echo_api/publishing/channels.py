@@ -251,13 +251,16 @@ class TelegramChannel:
     channel = "tg"
     auto_reconcile = False  # у Bot API нет поиска по каналу: unknown решает человек (ARCHITECTURE.md)
 
-    def __init__(self, api, chat_id: str, secret: bytes):
-        """api: telegram_publisher.TelegramApi; chat_id: -100... или @имя из подключения клиента (мастер #110)."""
+    def __init__(self, api, chat_id: str, secret: bytes, on_access_problem=None):
+        """api: telegram_publisher.TelegramApi (бот клиента); chat_id: числовой -100... из подключения клиента
+        (tg_channel). on_access_problem(причина): Telegram отказал по доступу (токен отозван, бот исключен или лишен
+        права): публикатор отметит подключение needs_action, и до починки клиентом строки канала ждут."""
         from echo_api import telegram_publisher as tp
 
         if not isinstance(secret, bytes):
             raise ValueError("секрет: bytes из ECHO_MARKER_SECRET (marker_secret_from_env)")
         self._tp, self._api, self._secret = tp, api, secret
+        self._on_problem = on_access_problem
         self._chat = tp.normalize_chat_id(chat_id)
         tp.idempotency_token("echo-0-0-tg", secret)  # секрет проверяется сразу, а не при первой публикации
 
@@ -280,8 +283,16 @@ class TelegramChannel:
         boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
+        # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью; поле cover
+        # (name, mime, data) появится у Outgoing вместе с картинками, пока его нет, уходит текст с карточкой ссылки
+        cover = getattr(item, "cover", None)
         try:
-            reply = self._api.send_message(self._chat, plain, entities, preview)
+            if cover is not None:
+                reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)
+            else:
+                reply = self._api.send_message(self._chat, plain, entities, preview)
+        except tp.PostError as e:  # подпись или файл не прошли проверку до запроса: ничего не ушло
+            raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         except Exception as e:  # после возможной отправки: пост мог выйти
             raise Unknown("telegram: сбой после отправки: %s" % type(e).__name__) from None
         reason = "telegram: " + tp.redact(reply.reason or "")[:200]
@@ -293,8 +304,28 @@ class TelegramChannel:
         if reply.kind == tp.RETRY:  # 429 или соединение не установлено: пост точно не принят
             raise NotSent(reason, retry_after=reply.retry_after)
         if reply.kind == tp.REJECTED:
+            self._report_problem(reply)
             raise Rejected(reason)
         raise Unknown(reason)
+
+    def _report_problem(self, reply) -> None:
+        """Отказ по доступу, а не по тексту: подключение клиента переводится в needs_action (повторно не стучимся)."""
+        if self._on_problem is None:
+            return
+        description = (reply.description or "").lower()
+        if reply.code == 401:
+            problem = "token_invalid"
+        elif reply.code == 403:
+            problem = "bot_removed"  # бот исключен из канала или заблокирован
+        elif reply.code == 400 and ("chat not found" in description or "not enough rights" in description
+                                    or "have no rights" in description):
+            problem = "channel_not_found" if "chat not found" in description else "no_post_right"
+        else:
+            return
+        try:
+            self._on_problem(problem)
+        except Exception:  # noqa: BLE001 - отметка доступа не должна подменять исход публикации
+            pass
 
     def _post_url(self, message_id: int) -> str:
         if self._chat.startswith("@"):

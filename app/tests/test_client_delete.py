@@ -439,7 +439,7 @@ def test_approve_with_flag_revokes_external_access(boss, db, monkeypatch):
     assert r.status_code == 200, r.text
     state = r.json()["revoke_state"]
     assert state == {"google": "revoked", "yandex": "none", "wordpress": "none", "repo": "none",
-                     "telegram": {"left": 1, "failed": 0, "private": 1}}
+                     "telegram": {"left": 1, "failed": 0, "private": 1}, "tg_channel": "none"}
     assert google.revoked == ["g-refresh"] and tg.left == [("leaveChat", -300)]
     db.expire_all()
     conn = db.scalar(select(Connection).where(Connection.client_id == cid))

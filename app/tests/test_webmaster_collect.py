@@ -813,6 +813,29 @@ def test_connect_statistics_requires_explicit_choice(web, db, gw):
         assert web.post(route, headers=H, json=invalid).status_code in (400, 422)
 
 
+@pytest.mark.parametrize("outcome", ["denied", "partial", "full"])
+def test_statistics_callback_keeps_previous_access_on_refusal(web, db, gw, outcome):
+    setup_client(web, db, gw)
+    before = db.scalar(select(Connection)).access_token_enc
+    url = web.post("/api/connections/yandex/start", headers=H, json={"webmaster_access": "statistics"}).json()["url"]
+    params = {"state": parse_qs(urlsplit(url).query)["state"][0]}
+    if outcome == "denied":
+        params["error"] = "access_denied"
+    else:
+        params["code"] = "code-2"
+        if outcome == "full":
+            gw.scope = VERIFY
+    location = web.get("/auth/yandex/callback", params=params).headers["location"]
+    db.expire_all()
+    saved = db.scalar(select(Connection))
+    if outcome == "full":
+        assert "connected=1" in location and "webmaster:verify" in saved.scopes.split()
+    else:
+        expected = "denied" if outcome == "denied" else "scopes_missing"
+        assert "connect_error=" + expected in location
+        assert saved.access_token_enc == before and "webmaster:verify" not in saved.scopes.split()
+
+
 @pytest.fixture
 def sitemap_consent(monkeypatch):
     # Только прежние сценарии записи моделируют отдельное согласие, которого в продукте пока нет.

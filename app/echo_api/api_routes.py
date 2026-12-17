@@ -213,10 +213,11 @@ class YandexConnectBody(BaseModel):
 def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None = None):
     """Подключить Метрику и Вебмастер (в том числе другим Яндекс-аккаунтом, не меняя вход). Ответ: {url}."""
     # Только отдельное действие владельца. Вход и Метрика сохраняют прежний запрос прав.
-    scopes = (*y.SCOPES, "webmaster:verify") if body is not None else y.SCOPES
+    scopes = y.STATISTICS_SCOPES if body is not None else y.SCOPES
+    ref = (y.STATISTICS_REF if body is not None else "") + str(cur.client.id)
     try:
         url, nonce = y.start(
-            y.state_key(), str(cur.client.id), str(cur.session.id), svc.NoNonceStore(), scopes=scopes
+            y.state_key(), ref, str(cur.session.id), svc.NoNonceStore(), scopes=scopes
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)

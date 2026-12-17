@@ -178,15 +178,23 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
     # проект берется из state (его подписал /connections/yandex/start для проекта вкладки), а не «первый клиент»
     # (решение 107): сначала только членство человека в нем, потом check_state проверяет подпись и совпадение id
     wanted = _peek_ref(query.get("state", ""))
+    statistics = wanted is not None and wanted.startswith(y.STATISTICS_REF)
+    if statistics:
+        wanted = wanted[len(y.STATISTICS_REF):]
     membership = None if wanted is None else svc.client_for_user(db, user, wanted)
     if membership is None or membership[1] != "owner":
         return _back_connect(settings, "oauth_failed")
     client = membership[0]
     try:
         ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
-        if query.get("error") or not query.get("code") or ref != str(client.id):
+        expected = (y.STATISTICS_REF if statistics else "") + str(client.id)
+        if query.get("error") or not query.get("code") or ref != expected:
             raise y.OAuthError("неверный ответ")
-        tokens = gateway.exchange_code(query["code"], required=y.SCOPES)
+        required = y.STATISTICS_SCOPES if statistics else y.SCOPES
+        tokens = gateway.exchange_code(query["code"], required=required)
+        if statistics and tokens.scope is None:
+            # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.
+            tokens.scope = " ".join(required)
         info = gateway.user_info(tokens.access_token)
         connections.save_tokens(db, client.id, user.id, info.uid, tokens)
     except y.ScopesMissing:

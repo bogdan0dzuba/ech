@@ -560,7 +560,7 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   run_py_as_echo "$vid" "$api" -m echo_api.blog export-all >"$work/out" 2>"$work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/blog-export: /' >> "$LOG" || true
   if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "blog-export: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МБ; больше ничего наружу не идет
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
   if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 8388608 ]]; then rm -rf -- "$work"; die "blog-export: вывод не одна строка"; fi
   line=$(<"$work/out"); rm -rf -- "$work"
   [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
@@ -593,7 +593,7 @@ content_input() {  # content_input: вход для тредов в ech-content 
   run_py_as_echo "$vid" "$api" -m echo_api.content_input run "$ci_work/manifest" >"$ci_work/out" 2>"$ci_work/err" </dev/null || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$ci_work/err" | head -c 4096 | sed 's/^/content-input: /' >> "$LOG" || true
   if [[ $rc -ne 0 ]]; then rm -rf -- "$ci_work"; die "content-input: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МБ; больше ничего наружу не идет
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
   if [[ "$(wc -l < "$ci_work/out")" != 1 || "$(stat -c %s "$ci_work/out")" -gt 8388608 ]]; then rm -rf -- "$ci_work"; die "content-input: вывод не одна строка"; fi
   line=$(<"$ci_work/out"); rm -rf -- "$ci_work"
   [[ "$line" == '{"counts":{'*'"schema":1}' ]] || die "content-input: вывод не того вида (ожидался JSON со счетчиками и схемой 1)"

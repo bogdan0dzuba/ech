@@ -70,8 +70,13 @@ def journal(db):
 
 
 def counts_of(out):
-    """Счетчики без фонового клиента владельца платформы (у него нет сайта: blocked_no_site)."""
-    return {k: v for k, v in out["counts"].items() if k not in ("clients", "blocked_no_site")}
+    """Счетчики без фонового клиента владельца платформы (у него нет сайта: он входит в `blocked`)."""
+    c = dict(out["counts"])
+    if c.get("blocked", 0) - 1 > 0:
+        c["blocked"] -= 1
+    else:
+        c.pop("blocked", None)
+    return c
 
 
 def approve(boss, cid, full_sha):
@@ -190,11 +195,53 @@ def test_new_approved_brief_gives_new_brief_and_second_journal_row(full, db):
     # без повторного одобрения бриф не уходит
     v = boss.get("/api/admin/clients/%s/brief-public" % cid).json()
     out = run(db, manifest_of(first))
-    assert out["items"] == [] and out["counts"].get("blocked_not_approved_brief") == 1
+    assert out["items"] == [] and blocked_n(out) == 1
     approve(boss, cid, v["full_sha"])
     out = item_of(run(db, manifest_of(first)))
     assert "brief-public.md" in out["files"] and sha(out["files"]["brief-public.md"]) == v["full_sha"]
     assert journal(db) == 2
+
+
+def test_brief_change_with_marked_plan_in_repo_counts_stale_plan(full, db):
+    """Н2 приемки: после смены брифа прежний план с отметкой лежит рядом с новым брифом: счетчик, не молчание."""
+    boss, cid = full
+    first = item_of(run(db))
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "experience": "Работаем с 2015 года"}
+    db.commit()
+    v = boss.get("/api/admin/clients/%s/brief-public" % cid).json()
+    approve(boss, cid, v["full_sha"])
+    out = run(db, manifest_of(first))
+    assert "brief-public.md" in item_of(out)["files"] and "plan.tsv" not in item_of(out)["files"]
+    assert out["counts"]["plan_stale_brief"] == 1
+    # ручной план этот счетчик не поднимает: человек отвечает за него сам
+    out = run(db, manifest_of(first, skip=("plan.tsv",)) + "shop-ru\tplan.tsv\tmanual\n")
+    assert "plan_stale_brief" not in out["counts"]
+
+
+# ---------- пределы размера: один большой клиент не рушит ответ ----------
+
+def test_too_large_pages_skip_client_before_journal(full, db, monkeypatch):
+    monkeypatch.setattr(ci, "MAX_FILE_BYTES", 10)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"too_large": 1}
+    assert journal(db) == 0  # бриф за пределы не ушел и в журнал не записан
+
+
+def test_too_large_brief_skips_client_but_journal_is_kept(full, db, monkeypatch):
+    real = ci._size
+    monkeypatch.setattr(ci, "_size", lambda t: ci.MAX_FILE_BYTES + 1 if t.startswith("# Облачный бриф") else real(t))
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"too_large": 1}
+    assert journal(db) == 1  # запись консервативна: копия могла уйти
+
+
+def test_total_limit_defers_rest_without_journal(full, db, monkeypatch):
+    monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 0)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"deferred_size": 1} and journal(db) == 0
+    monkeypatch.undo()
+    assert item_of(run(db))["slug"] == "shop-ru"  # следующий запуск выдает
 
 
 # ---------- plan.tsv: человек, ручной файл, отметка ----------
@@ -249,14 +296,15 @@ def test_plan_of_other_brief_is_not_given(full, db):
 
 # ---------- отказы ----------
 
-def blocked_counts(out):
-    return {k: v for k, v in out["counts"].items() if k.startswith("blocked_") and k != "blocked_no_site"}
+def blocked_n(out):
+    """Отказанные клиенты без фонового клиента владельца платформы (у него нет сайта); причины в ответ не идут."""
+    return out["counts"].get("blocked", 0) - 1
 
 
 def test_brief_not_approved_gives_nothing(web, db, gw, monkeypatch):
     ready(web, db, gw, monkeypatch, with_brief=False)
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_not_approved_brief": 1}
+    assert out["items"] == [] and blocked_n(out) == 1
     assert journal(db) == 0
 
 
@@ -270,13 +318,13 @@ def test_no_pages_gives_nothing_and_no_journal(full, db):
 def test_random_slug_gives_nothing(web, db, gw, monkeypatch):
     ready(web, db, gw, monkeypatch, rename=None)
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_slug_random": 1} and journal(db) == 0
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
 def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):
     monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "shop-ru"}))
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_public_client": 1} and journal(db) == 0
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
 @pytest.mark.parametrize("state", ["suspended", "closed", "deleted"])
@@ -284,14 +332,14 @@ def test_service_hold_gives_nothing(full, db, state):
     db.execute(text("UPDATE client SET status = :s WHERE id = :i"), {"s": state, "i": full[1]})
     db.commit()
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_service_hold": 1} and journal(db) == 0
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
 def test_deletion_request_gives_nothing(full, db):
     db.add(DeletionRequest(client_id=full[1], client_ref=str(full[1]), status="new"))
     db.commit()
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_deletion_pending": 1} and journal(db) == 0
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
 def test_pii_in_brief_gives_nothing(full, db):
@@ -299,7 +347,7 @@ def test_pii_in_brief_gives_nothing(full, db):
     row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}
     db.commit()
     out = run(db)
-    assert out["items"] == [] and blocked_counts(out) == {"blocked_pii_found": 1} and journal(db) == 0
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
 # ---------- изоляция и разбор манифеста ----------
@@ -317,7 +365,7 @@ def test_two_clients_files_do_not_mix(web, db, gw, monkeypatch):
     db.commit()
     out = run(db)
     assert [i["slug"] for i in out["items"]] == ["shop-ru"]
-    assert out["counts"]["clients"] == 3 and out["counts"]["blocked_no_site"] == 2
+    assert out["counts"]["blocked"] == 2 and "clients" not in out["counts"]
 
 
 @pytest.mark.parametrize("bad", [
@@ -368,7 +416,8 @@ def test_main_refuses_bad_arguments_and_manifest(tmp_path, capsys):
 
 
 def test_every_count_key_is_whitelisted():
-    for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked_not_approved_brief"):
+    for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked", "too_large",
+              "deferred_size", "plan_stale_brief"):
         assert ci.COUNT_KEY.fullmatch(k)
     for code in list(gen.MESSAGES) + list(brief_mod.BriefError.__dict__.get("codes", [])):
         assert ci.COUNT_KEY.fullmatch("plan_" + code), code

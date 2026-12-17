@@ -51,6 +51,8 @@ SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/
 HEX64 = re.compile(r"[0-9a-f]{64}")
 MARK_PREFIX = "# plan_sha="
 MAX_LINES = 5000
+MAX_FILE_BYTES = 1000000  # раннер пропускает клиента с файлом больше 1 МиБ (scripts/content_input_apply.py)
+MAX_TOTAL_BYTES = 5000000  # текст файлов за один ответ: JSON с экранированием должен уместиться в 8 МиБ (echo-ctl)
 COUNT_KEY = re.compile(r"[a-z_]{1,40}")
 
 
@@ -95,15 +97,24 @@ def plan_text(prep: dict, ymyl: dict) -> str:
     return "%s\n%s%s\n%s" % (head, MARK_PREFIX, prep["plan"]["plan_sha"], rest)
 
 
-def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, counts: Counter) -> str | None:
-    """Текст plan.tsv или None (причина в счетчиках)."""
+def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, counts: Counter,
+               brief_changes: bool = False) -> str | None:
+    """Текст plan.tsv или None (причина в счетчиках). `brief_changes`: в ech-content уйдет новый бриф. Если там лежит
+    план с отметкой, а новый согласованный план под этот бриф не выдать, прежний план остается рядом с новым брифом:
+    счетчик `plan_stale_brief` (нить генерации по такому плану не запускать, пока клиент не согласует новый; бриф
+    придержать нельзя: набор тем строится на новом брифе, из него и берется новый план)."""
+    stale = brief_changes and have not in (None, MANUAL)
     try:
         prep = gen.prepare(db, client)
     except gen.GenerationError as exc:
         counts["plan_" + exc.code] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
         return None
     if prep["plan"]["brief_sha"] != brief_sha:  # план согласован по другому брифу: бриф сменился после согласования
         counts["plan_brief_changed"] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
         return None
     if have == MANUAL:
         counts["plan_manual"] += 1
@@ -116,29 +127,47 @@ def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, co
         ymyl = gen.check_ymyl(prep["rows"], given)
     except gen.GenerationError as exc:
         counts["plan_" + exc.code] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
         return None
     return plan_text(prep, ymyl)
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
 
 
 def build(db: Session, manifest: dict) -> dict:
     """Что выдать: по каждому клиенту только отсутствующие или устаревшие файлы. Журнал брифа и журнал платформы
     пишутся здесь и коммитятся по клиенту до выдачи (копия, возможно, уже ушла: запись консервативна, повтор строк не
-    плодит)."""
+    плодит). Пределы размера: клиент, у которого файл больше MAX_FILE_BYTES, пропускается (счетчик `too_large`), а не
+    рушит весь ответ; когда набрано MAX_TOTAL_BYTES, остальные откладываются до следующего запуска (счетчик
+    `deferred_size`, журнал брифа для них не пишется). В счетчиках причины отказа клиента сложены в `blocked`: имена
+    причин (остановка обслуживания, заявка на удаление) при двух-трех клиентах выдали бы состояние конкретного клиента
+    в публичный журнал."""
     counts: Counter = Counter()
     items = []
+    total = 0
     for client in db.scalars(select(Client).order_by(Client.slug)).all():
-        counts["clients"] += 1
         view = tin.preview(db, client)
         if view["blocked"]:
-            counts["blocked_" + view["blocked"]["code"]] += 1
+            counts["blocked"] += 1
             continue
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать
             continue
+        if total >= MAX_TOTAL_BYTES:
+            counts["deferred_size"] += 1  # до журнала брифа: файл не выдан, значит и записи нет
+            continue
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
+        pages_text = gen.site_pages_tsv(pages)
+        plan = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts, have.get("brief-public.md") != full_sha)
+        if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
+            counts["too_large"] += 1
+            continue
         try:
             exported = brief_mod.export_public(db, client.id, full_sha, None, RECIPIENT, once=True)
         except brief_mod.BriefError as exc:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
@@ -148,12 +177,14 @@ def build(db: Session, manifest: dict) -> dict:
         if exported["journaled"]:
             access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,
                          schema=brief_mod.EXPORT_SCHEMA_VERSION, via="content_input")
+        if _size(exported["text"]) > MAX_FILE_BYTES:
+            db.commit()  # запись журнала уже сделана и консервативна
+            counts["too_large"] += 1
+            continue
         if have.get("brief-public.md") != full_sha:
             files["brief-public.md"] = exported["text"]
-        pages_text = gen.site_pages_tsv(pages)
         if have.get("site-pages.tsv") != sha256(pages_text):
             files["site-pages.tsv"] = pages_text
-        plan = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts)
         if plan is not None:
             files["plan.tsv"] = plan
         if files:
@@ -162,6 +193,7 @@ def build(db: Session, manifest: dict) -> dict:
         if files:
             items.append({"slug": client.slug, "files": files})
             counts["items"] += 1
+            total += sum(_size(t) for t in files.values())
             for name in files:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
         else:

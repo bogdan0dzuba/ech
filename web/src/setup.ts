@@ -141,8 +141,6 @@ function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<strin
   return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
 }
 
-/** GA4 выдан, но не выбран: честно «не подключен», что это такое и что делать. Тот же смысл в шаге Google («Подключения»). */
-export const GA4_TODO_NOTE = "Не подключен, по желанию. GA4 это счетчик посещаемости Google, как Яндекс Метрика: нужен не всем, можно пропустить";
 
 /** Ответ сервера о доступе к репозиторию сайта (GET /api/repo-access): loading и failed дают «нет данных», не «не выдан». */
 export type RepoLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: RepoAccess };
@@ -165,7 +163,11 @@ function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | und
   return { state: "todo", note: "Токен репозитория не выдан: без него статьи на сайт не выйдут" };
 }
 
-/** Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен. */
+/**
+ * Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен.
+ * GA4 необязателен и по умолчанию не предлагается (решение 802): его шаг есть, только когда ресурс GA4 уже выбран
+ * (тогда видно, работает ли он) или когда сервер предлагает один GA4 без Search Console. Невыбранный GA4 не попадает ни в «осталось», ни в «Нужно от вас».
+ */
 function googleSteps(me: Me): SetupStep[] {
   if (!googleVisible(me)) return [];
   const g = google(me);
@@ -178,17 +180,15 @@ function googleSteps(me: Me): SetupStep[] {
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
-    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers)}` };
+    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers, Boolean(site?.ga4_property_id))}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
     if (chosen) return { ...base, state: "done", note: chosenNote };
-    // GA4 по желанию: называем прямо, что это и что можно пропустить (клиент не обязан знать, что такое GA4).
-    return { ...base, state: "todo", note: id === "ga4" ? GA4_TODO_NOTE : "Выберите в мастере подключения" };
+    return { ...base, state: "todo", note: "Выберите в мастере подключения" };
   };
-  return [
-    make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),
-    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`),
-  ];
+  const steps = [make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`)];
+  if (site?.ga4_property_id || (offers.ga4 && !offers.gsc)) steps.push(make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`));
+  return steps;
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */

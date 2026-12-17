@@ -81,7 +81,7 @@ describe("мастер подключений: шаг Google", () => {
   it("не владелец: строки про Google только чтение, без кнопок", async () => {
     await show({ ...base, google_available: true, membership_role: "member", connections: [...base.connections, google] }, "/connect");
     expect(screen.getByText("Search Console: сайт не выбран")).toBeTruthy();
-    expect(screen.getByText("GA4: не подключен (по желанию)")).toBeTruthy();
+    expect(screen.getByText("GA4: не подключен (по желанию, только с вашего согласия)")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -105,14 +105,26 @@ describe("мастер подключений: шаг Google", () => {
     expect((document.querySelector('[data-service="google"]') as HTMLElement).dataset.state).toBe("in_progress");
   });
 
-  it("экран «Подключения»: Search Console выбран, GA4 нет: «Подключено частично» и названа вторая половина, а не общее «Подключено»", async () => {
+  it("экран «Подключения»: Search Console выбран, GA4 нет: «Подключено» с галочкой, GA4 назван «по желанию», счетчик без «частично» (решение 802, случай Лиды 17.12)", async () => {
     await show({ ...base, google_available: true, connections: [...base.connections, google], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }, "/connect");
+    const card = document.querySelector('[data-service="google"]') as HTMLElement;
+    expect(card.dataset.state).toBe("connected");
+    expect(within(card).getByText("Подключено", { exact: true })).toBeTruthy();
+    expect(within(card).queryByText("Подключено частично")).toBeNull();
+    expect(card.querySelector(".cx-ico.ok")).not.toBeNull();
+    expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(screen.queryByText(/частично/)).toBeNull();
+  });
+
+  it("экран «Подключения»: выбранный ресурс GA4 без права: «Подключено частично», без зеленой галочки, счетчик «частично: 1»", async () => {
+    const gscOnly = { ...google, scopes: [GSC_SCOPE] };
+    await show({ ...base, google_available: true, connections: [...base.connections, gscOnly], site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "5" } }, "/connect");
     const card = document.querySelector('[data-service="google"]') as HTMLElement;
     expect(card.dataset.state).toBe("connected");
     expect(within(card).getByText("Подключено частично").className).toContain("st-partial"); // свой класс: на телефоне метку не прячем, как у st-connected
     expect(within(card).queryByText("Подключено", { exact: true })).toBeNull();
     expect(card.querySelector(".cx-ico.ok")).toBeNull(); // зеленой галочки нет
-    expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию)");
+    expect(card.querySelector(".cx-note")!.textContent).toContain("GA4: ресурс №5 выбран, но доступ не выдан");
     expect(screen.getByText(/частично: 1/)).toBeTruthy();
   });
 

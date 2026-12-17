@@ -146,7 +146,7 @@ def put_site(web, url="example.ru"):
 # ---- OAuth без базы -------------------------------------------------------------------------------
 
 def test_start_url_asks_only_read_scopes_and_offline(genv):
-    url, nonce = g.start(b"k" * 40, "c1", "s1", y.MemoryNonceStore())
+    url, nonce = g.start(b"k" * 40, "c1", "s1", y.MemoryNonceStore(), ga4=True)
     q = parse_qs(urlparse(url).query)
     assert url.startswith(g.AUTHORIZE_URL)
     assert q["scope"] == [BOTH]  # без openid, email, profile: личность в Google не запрашиваем
@@ -682,8 +682,8 @@ def test_site_google_selection_validation(genv, web, db, gw, ggw, gapi):
         assert r.status_code == 422 and r.json() == {"error": code}, bad
     for bad in ("12a", "properties/1", "1" * 21, 12):
         assert web.put("/api/site/google", json={"ga4_property_id": bad}, headers=H).status_code == 422
-    r = web.put("/api/site/google", json={"gsc_site_url": "https://www.example.ru/", "ga4_property_id": "111"},
-                headers=H)
+    r = web.put("/api/site/google", json={"gsc_site_url": "https://www.example.ru/", "ga4_property_id": "111",
+                                                "ga4_consent": True}, headers=H)
     assert r.status_code == 200
     assert r.json()["gsc_site_url"] == "https://www.example.ru/" and r.json()["ga4_property_id"] == "111"
     r = web.put("/api/site/google", json={"ga4_property_id": None}, headers=H)  # другое поле не меняется
@@ -700,7 +700,8 @@ def test_site_google_domain_property_survives_subdomain_change(genv, web, db, gw
     sign_in(web)
     put_site(web)
     connect(web)
-    r = web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru", "ga4_property_id": "111"}, headers=H)
+    r = web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru", "ga4_property_id": "111",
+                                                "ga4_consent": True}, headers=H)
     assert r.status_code == 200, r.text
     put_site(web, "shop.example.ru")
     db.expire_all()

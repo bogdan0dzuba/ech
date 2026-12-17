@@ -1,4 +1,5 @@
 import type { BlogPlace, Engine, Site, SiteProbe } from "./api/types";
+import { ENGINE_LABEL } from "./guides";
 import { hostOf, probeIsFor } from "./wizard";
 
 /**
@@ -92,10 +93,12 @@ export function placeFlow(engine: Engine | null | undefined, place: BlogPlace | 
  */
 export function sectionAiTask(blogUrl: string, engineLabel: string | null): string {
   const base = blogUrl.replace(/\/+$/, "") + "/";
+  // «Другое» и «Не знаю» о сайте ничего не говорят: движок называем, только если он известен
+  if (engineLabel === ENGINE_LABEL.other || engineLabel === ENGINE_LABEL.unknown) engineLabel = null;
   return [
     `Задание: помочь Echo AI публиковать статьи в разделе ${base} сайта${engineLabel ? ` (по нашим данным: ${engineLabel})` : ""}`,
     "",
-    "Цель. Echo AI готовит статьи, владелец утверждает их в кабинете Echo AI. Сами класть статьи в раздел сайта Echo AI пока не умеет: каждую утвержденную статью размещает владелец или ты, а Echo AI сверяет, что страница появилась на этом сайте.",
+    "Цель. Echo AI готовит статьи, владелец утверждает их в кабинете Echo AI. Сами класть статьи в раздел сайта Echo AI пока не умеет: каждую утвержденную статью размещает владелец или ты, а Echo AI сверяет, что адрес страницы на этом сайте (саму страницу Echo AI не открывает).",
     "",
     "Что известно. Владелец указал раздел " + base + ". Адрес раздела и движок сайта мы взяли из ответа владельца и автоматической проверки, они могут быть неточными. Как устроен сайт, где лежат страницы раздела и как их добавлять, выясни сам по сайту и по тому доступу, который у тебя уже есть.",
     "Паролей и доступов к сайту в этом задании нет и Echo AI их не просит.",

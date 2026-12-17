@@ -148,13 +148,17 @@ describe("состояния сервисов на экране «Подключ
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще работает/);
-    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("connected");
+    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("configured");
     // начатый, но не подтвержденный или сломанный блог публикатор не использует: статьи не ждут, «ставите вы»
     for (const st of ["unverified", "blocked"] as const) {
-      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("connected");
-      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/статьи ставите вы/);
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("configured");
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/вы или помощник ставите страницу и вносите адрес/);
     }
-    expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: статьи ставите вы/);
+    // не «Подключено»: к сайту мы не подключены и сами не публикуем (решение 804)
+    const note = by(m, none, { blog: blog("not_configured") }).blog.note;
+    expect(note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/\. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес/);
+    expect(badgeOf({ state: "configured" }).label).toBe("Настроено");
+    expect(badgeOf({ state: "configured" }).tone).toBeUndefined();
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
@@ -372,6 +376,16 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
 });
 
 describe("сводка «Подключений» и «Обзора» (connectionsSummary, Issue #568)", () => {
+  it("раздел сайта (настроено, не подключено): не входит в «подключено» и не дает «Все подключено» (решение 804)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const views = serviceViews(m, none, { blog: blog("not_configured") });
+    expect(views.find((v) => v.id === "blog")!.state).toBe("configured");
+    const sum = connectionsSummary(m, views);
+    expect(sum.title).toMatch(/настроено: 1/);
+    expect(sum.title).not.toMatch(/^Все подключено/);
+    expect(sum.connected).toBeLessThan(sum.total);
+  });
+
   const full = me({ connections: [ya()], site: site({ metrika_counter_id: "1", webmaster_host_id: "h" }) });
   it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");

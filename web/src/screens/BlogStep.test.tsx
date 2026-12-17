@@ -263,6 +263,8 @@ describe("вопрос «Где будут выходить статьи?» (р�
     await screen.findByText(/Статьи будут выходить в разделе/);
     expect(screen.getByText(/Статьи выходят:/).textContent).toContain("в разделе вашего сайта https://ventprom.example/blog/");
     const task = screen.getByText(/Задание: помочь Echo AI публиковать статьи в разделе https:\/\/ventprom\.example\/blog\//);
+    expect(task.textContent).not.toMatch(/Другое|Не знаю/); // движок «Другое» и «Не знаю» о сайте ничего не говорит
+    expect(screen.queryByText(/\(Другое\)|\(Не знаю\)/)).toBeNull();
     expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT|пароль приложения/);
     await waitFor(() => expect(api.getBlog).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();

@@ -194,8 +194,10 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
 
 
 def disable(db: Session, client: Client, user_id) -> ClientBlog | None:
-    """Блог выключен: выгрузка скажет «снять», подтверждение владения снимается и имя освобождается."""
-    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update())
+    """Блог выключен: выгрузка скажет «снять», подтверждение владения снимается и имя освобождается.
+    populate_existing: строка могла быть прочитана сессией раньше, а подтверждение зафиксировано другим запросом."""
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
+                     .execution_options(populate_existing=True))
     if blog is None or not blog.enabled:
         return blog
     blog.enabled = False
@@ -205,6 +207,20 @@ def disable(db: Session, client: Client, user_id) -> ClientBlog | None:
     _log(db, client.id, user_id, "blog_disabled", blog.host)
     db.flush()
     return blog
+
+
+def disable_unverified(db: Session, client: Client, user_id) -> bool | None:
+    """Выключает включенный блог, только если имя не подтверждено (проверка под блокировкой строки: подтверждение,
+    пришедшее после чтения, не даст выключить работающий блог).
+    None: блока нет или он выключен; False: подтвержден."""
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if blog is None or not blog.enabled:
+        return None
+    if blog.verified_at is not None:
+        return False
+    disable(db, client, user_id)
+    return True
 
 
 def allow_check(db: Session, blog: ClientBlog) -> bool:

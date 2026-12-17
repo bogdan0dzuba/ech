@@ -1,13 +1,19 @@
 """Где выходят статьи по ответу клиента (решение 768): PUT /api/site/blog-place, поля site.blog_place и site.blog_url."""
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 
+from echo_api import api_routes
+from echo_api import blog as client_blog
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import blog_path_url
+from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AppUser, ClientBlog, Connection, Membership, Site, now
+from echo_api.models import AppUser, Client, ClientBlog, Connection, Membership, Site, now
 
 H = {"Origin": ORIGIN}
 URL = "/api/site/blog-place"
@@ -193,6 +199,64 @@ def test_path_with_bad_url_leaves_unverified_blog_enabled(web, db):
     assert web.put(URL, json={"place": "path", "url": "https://other.example/blog/"}, headers=H).status_code == 422
     db.expire_all()
     assert db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).enabled is True
+
+
+def test_verify_cannot_slip_in_between_check_and_disable(web, db, monkeypatch):
+    """Гонка (приемка «сломай» PR 804, Б1): проверка DNS подтверждает блог другой сессией, пока идет ответ «раздел сайта».
+    Строка блога берется под блокировкой (`run_check` подтверждает под той же), поэтому подтверждение не проходит между
+    проверкой «блог не подтвержден» и выключением: чужая запись ждет блокировку, выключенный блог без подтверждения."""
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True))
+    db.commit()
+    real = api_routes.blog_path_url
+    outcome = {}
+
+    def racing(site_url, raw):  # после проверки blog_active и до выключения: «проверка DNS» пробует подтвердить блог
+        with session_factory()() as other:
+            other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            try:
+                other.execute(update(ClientBlog).where(ClientBlog.client_id == cid)
+                              .values(verified_at=datetime.now(UTC), verify_method="txt", dns_status="ok"))
+                other.commit()
+                outcome["blocked"] = False
+            except OperationalError:
+                other.rollback()
+                outcome["blocked"] = True
+        return real(site_url, raw)
+
+    monkeypatch.setattr(api_routes, "blog_path_url", racing)
+    r = web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H)
+    db.expire_all()
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    assert outcome == {"blocked": True}  # подтверждение ждало блокировку, а не вклинилось
+    assert r.status_code == 200 and blog.enabled is False and blog.verified_at is None and blog.verify_method is None
+
+
+def test_confirmed_blog_is_read_fresh_under_lock(web, db):
+    """Подтверждение, зафиксированное до запроса другой сессией при уже загруженном объекте, видно: 409 blog_active."""
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True,
+                      verified_at=now(), verify_method="txt", dns_status="ok"))
+    db.commit()
+    assert web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H).status_code == 409
+
+
+def test_disable_sees_verification_committed_after_read(web, db):
+    """blog.disable берет строку свежей: подтверждение, зафиксированное после чтения сессией, снимается, имя свободно."""
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True))
+    db.commit()
+    loaded = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    assert loaded.verified_at is None  # объект уже в сессии
+    with session_factory()() as other:
+        other.execute(update(ClientBlog).where(ClientBlog.client_id == cid)
+                      .values(verified_at=datetime.now(UTC), verify_method="txt", dns_status="ok"))
+        other.commit()
+    client_blog.disable(db, db.get(Client, cid), None)
+    db.commit()
+    db.expire_all()
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    assert blog.enabled is False and blog.verified_at is None and blog.verify_method is None
 
 
 def test_long_site_and_path_is_refused_not_500(web, db):

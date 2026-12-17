@@ -49,6 +49,7 @@ function primaryLabel(v: ServiceView): string {
   if (v.id === "site") return v.state === "connected" ? "Изменить" : "Указать сайт";
   switch (v.state) {
     case "connected":
+    case "configured":
       return "Изменить";
     case "in_progress":
       return "Продолжить";
@@ -188,7 +189,7 @@ export function Connections() {
             <h2 id="c-summary">{title}</h2>
             <div className="progress" aria-hidden="true">
               {rows.map((r, i) => (
-                <span key={r.id} className={r.state === "connected" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+                <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
               ))}
             </div>
           </div>
@@ -316,6 +317,10 @@ function ServiceRow({
   const icon =
     state === "connected" && !v?.partial ? (
       <span className="cx-ico ok" aria-hidden="true">
+        {CHECK}
+      </span>
+    ) : state === "configured" ? (
+      <span className="cx-ico" aria-hidden="true">
         {CHECK}
       </span>
     ) : state === "action_required" ? (

@@ -477,11 +477,11 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
     if got["sampled"]:
         raise ya.ApiError("bad_response")  # выборку за точные числа не выдаем
     budget.check()
-    humans = {}
+    humans, humans_ok = {}, False
     try:
         filtered = api.metrika_daily(token, counter, ["ym:s:visits"], first, last, filters=ya.METRIKA_NO_ROBOTS)
         if not filtered["sampled"]:
-            humans = {d: v[0] for d, v in filtered["days"].items()}
+            humans, humans_ok = {d: v[0] for d, v in filtered["days"].items()}, True
     except ya.ApiError as e:
         if e.code != "bad_response":
             raise
@@ -496,13 +496,15 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
         reaches = values[1:]
         leads = None if not count_goals or any(v is None for v in reaches) else sum(reaches)
         visits = values[0]
-        free = humans.get(d.isoformat())
+        # день есть в основном отчете, а в отчете без роботов строки нет: визиты были только роботов, людей 0 (оба
+        # отчета за тот же диапазон с точностью full; решение 805)
+        free = humans.get(d.isoformat(), 0 if humans_ok else None)
         if free is not None and (visits is None or free > visits):
             free = None  # противоречивый ответ: этого числа нет
         out[d] = {"visits": visits, "visits_no_robots": free, "leads": leads,
                   "leads_set": fp if leads is not None else None}
     # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
-    zero = {"visits": 0, "visits_no_robots": 0 if humans else None, "leads": 0 if count_goals else None,
+    zero = {"visits": 0, "visits_no_robots": 0 if humans_ok else None, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
     return zero_gaps(out, zero, known_from)
 

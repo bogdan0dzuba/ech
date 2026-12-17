@@ -359,8 +359,10 @@ def _metric_of(key: str, values: dict, other: dict) -> str | None:
 
 
 def rule_empty_days(ctx, out: dict) -> None:
-    """2 и больше дня подряд без чисел при живом источнике (собран свежо, без сбоя) и прошлой неделе не ниже порога
-    малой выборки: у малого сайта дни без показов и визитов обычны, без этого условия сигнал был бы ложным."""
+    """2 и больше дня подряд без чисел или с нулем по числу правила при живом источнике (собран свежо, без сбоя) и
+    прошлой неделе не ниже порога малой выборки: у малого сайта дни без показов и визитов обычны, без этого условия
+    сигнал был бы ложным. Нулевой день считается: по решению 805 тихий день внутри истории записан нулем сервиса, и
+    провал посреди недели (снят счетчик, сайт выпал из поиска) выглядит как подряд нулевые дни, а не пустые."""
     wr = _wr()
     for key in (k for k in EMPTY_KEYS if _in_scope(ctx, _system_of(k))):
         res = out[("empty_days", _system_of(key))]
@@ -387,7 +389,7 @@ def rule_empty_days(ctx, out: dict) -> None:
         empty = []
         for day in sorted(rows):
             vals = md._values(rows[day], key, ctx.site)
-            if vals is not None and all(v is None for v in vals.values()):
+            if vals is not None and (all(v is None for v in vals.values()) or vals.get(metric) == 0):
                 empty.append(day)
         run = _longest_run(empty)
         if run >= EMPTY_RUN:

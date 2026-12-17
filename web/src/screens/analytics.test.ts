@@ -85,9 +85,16 @@ describe("причины", () => {
   });
   it("periodNotes: числа есть не за весь период (решение 805) и дни еще не собраны", () => {
     const p = { source: "goals", status: "no_data", reason: "history_short", data_from: "2026-10-16", current: { from: "2026-09-18", to: "2026-12-14", days: 90, values: {} }, changes: null } as unknown as MetricPeriods;
-    expect(periodNotes(p).blocked).toMatch(/только с 16\.10\.2026.*выберите период короче/);
+    const p90 = { ...p, period: "90" } as unknown as MetricPeriods;
+    expect(periodNotes(p90).blocked).toMatch(/только с 16\.10\.2026.*Выберите период 28 дней/);
+    // числа меньше 28 дней: совета «короче» нет, его нечем выполнить (приемка PR 805, Д3)
+    const late = { ...p90, data_from: "2026-12-01" } as unknown as MetricPeriods;
+    expect(periodNotes(late).blocked).toMatch(/только с 01\.12\.2026/);
+    expect(periodNotes(late).blocked).not.toMatch(/28 дней/);
+    const p28 = { ...p, period: "28", data_from: "2026-12-01", current: { from: "2026-11-17", to: "2026-12-14", days: 28, values: {} } } as unknown as MetricPeriods;
+    expect(periodNotes(p28).blocked).toMatch(/Итог появится/);
     const q = { ...p, reason: "history_short", data_from: undefined } as unknown as MetricPeriods;
-    expect(periodNotes(q).blocked).toMatch(/выберите период короче/);
+    expect(periodNotes(q).blocked).toMatch(/не за весь период/);
     expect(blockedText("no_data", "days_not_collected_yet", "search")).toMatch(/раз в сутки/);
     expect(blockedText("error", "forbidden", "search")).not.toMatch(/еще не собирались/);
   });

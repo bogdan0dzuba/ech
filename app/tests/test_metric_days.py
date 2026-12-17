@@ -723,3 +723,22 @@ def test_google_quiet_day_inside_answer_is_zero():
     got = md._google_days(Api(), "google_search", "t", "sc-domain:example.ru", d, d + timedelta(days=3))
     assert got[d + timedelta(days=1)] == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
     assert got[d + timedelta(days=3)] is None
+
+
+def test_robot_only_day_gives_zero_humans_not_unknown(web, db, client, gw):
+    """Приемка PR 805, Ж4: день есть в основном отчете Метрики, а в отчете без роботов строки нет (заходили только
+    роботы): людей 0, а не «нет данных», иначе визиты без роботов за период пропадали бы целиком."""
+
+    class RobotDay(FakeYandex):
+        def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+            got = super().metrika_daily(token, counter, metrics, first, last, filters)
+            if filters is not None:
+                got["days"].pop(last.isoformat(), None)  # последний день: только роботы
+            return got
+
+    t = today()
+    run_client(db, client, gw, RobotDay(), day=t)
+    rows = days_rows(db, client)
+    end = t - timedelta(days=3)
+    assert rows[end].data["visits"] == 10 and rows[end].data["visits_no_robots"] == 0
+    assert rows[end - timedelta(days=1)].data["visits_no_robots"] == 9

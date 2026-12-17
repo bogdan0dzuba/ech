@@ -249,6 +249,20 @@ def test_empty_days_two_in_a_row_fires_one_or_split_does_not(db, cid):
     assert record(db, cid, "empty_days", "yandex")["status"] == "counted"
 
 
+def test_empty_days_counts_zero_days_written_by_decision_805(db, cid):
+    """Решение 805: тихий день внутри истории записан нулем сервиса, а не пустым. Провал посреди недели (два дня подряд
+    без кликов при прошлой неделе не ниже порога) сигнал все равно ловит."""
+    zero = {"impressions": 0, "clicks": 0, "avg_position": None}
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: zero if date(2026, 12, 7) + timedelta(days=i) in (date(2026, 12, 22), date(2026, 12, 23)) else SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    fresh_both(db, cid)
+    build(cid)
+    found = rows_of(db, cid, rule="empty_days")
+    assert [r.subject for r in found] == ["search"]
+    assert found[0].numbers["empty_days"] == ["2026-12-22", "2026-12-23"]
+
+
 @pytest.mark.parametrize("empty", [{date(2026, 12, 22)}, {date(2026, 12, 22), date(2026, 12, 24)}])
 def test_empty_days_one_day_or_not_consecutive_is_counted_without_finding(db, cid, empty):
     search_days(db, cid, empty)

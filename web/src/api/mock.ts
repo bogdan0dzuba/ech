@@ -16,6 +16,7 @@
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
+import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -2015,6 +2016,21 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
+    },
+    async getMetricPeriods(source, period) {
+      need();
+      await delay(120);
+      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period);
+    },
+    async getMetricHistory(source, weeks = 13) {
+      need();
+      await delay(150);
+      return demoSeries({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, weeks);
+    },
+    async getTrafficSources(days) {
+      need();
+      await delay(120);
+      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
     },
     async getAiResults(): Promise<AiResults> {
       need();

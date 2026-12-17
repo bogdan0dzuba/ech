@@ -7,6 +7,7 @@ import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import { GA4_TODO_NOTE } from "../setup";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null, ga4_property_id: null };
 const base: Me = {
@@ -33,6 +34,7 @@ function Ready() {
 }
 async function show(me: Me, path = "/") {
   const api = {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(me),
     getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
@@ -48,6 +50,8 @@ async function show(me: Me, path = "/") {
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: /Здравствуйте/ });
+  // Пока идут ответы (бриф, доступ, блог), Главная не решает, показывать ли карточку запуска (не мигает): ждем решения.
+  await waitFor(() => expect(document.querySelector('[data-launch="loading"]')).toBeNull());
 }
 
 describe("обзор: возврат из Google и шаги запуска", () => {

@@ -1,4 +1,23 @@
 // Сценарии e2e. Демо-сценарий сервера выбирается параметром ?mock=...
+// Главная (B14.11): карточка запуска или строка подключений появляются после ответов о брифе, доступе и блоге.
+const homeReady = async (page) => {
+  await page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor();
+  // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
+  await page.locator('[data-launch][data-pending="false"]').first().waitFor();
+};
+/** Кто вошел, видно в кнопке аккаунта: на компьютере в боковом меню, на телефоне в листе «Меню». */
+const accountShows = async (page, text) => {
+  const mobile = await page.locator(".burger").isVisible();
+  if (!mobile) return page.locator(".side .acct").getByText(text).isVisible();
+  await page.getByRole("button", { name: "Открыть меню" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  const seen = await dialog.getByText(text).first().isVisible();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  return seen;
+};
+
 export const scenarios = {
   async login({ page, check, go, noOverflow, noYo, shot }) {
     await go("/?mock=fresh&mock_login=0");
@@ -15,8 +34,11 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
     await noOverflow("обзор");
     await noYo("обзор");
-    check(await page.getByText("Вы вошли как ivan.petrov").isVisible(), "шаг входа готов");
-    check((await page.getByText("Нет данных").count()) >= 1, "бриф: нет данных, а не пусто");
+    // готовый шаг входа на Главной не повторяется (решение 134): кто вошел, видно в кнопке аккаунта
+    check(await accountShows(page, "ivan.petrov"), "вход виден в кнопке аккаунта");
+    // пока ответ о брифе в пути, шаг не мелькает «Нет данных» (B14.11); после ответа на месте с понятным действием
+    await page.locator('[data-step="brief"]').waitFor();
+    check(await page.locator('[data-step="brief"]').getByText(/Расскажите о компании/).isVisible(), "бриф: шаг с действием, а не пусто");
     await shot("2-home-fresh");
     await go("/settings");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
@@ -48,7 +70,7 @@ export const scenarios = {
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText("Вы вошли как ivan@example.ru").isVisible(), "шаг входа: почта");
+    check(await accountShows(page, "ivan@example.ru"), "вход по почте виден в кнопке аккаунта");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
@@ -169,12 +191,13 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    // Метки сайта, Метрики и Вебмастера те же, что на «Подключениях» (Issue #568): «Подключено»; у входа «Готово».
-    const stepBadge = (id) => page.locator(`[data-step="${id}"]`);
+    await homeReady(page);
+    // Главная (решение 134): в карточке запуска только то, что осталось; готовые вход, сайт, Метрика и Вебмастер не повторяются,
+    // их метки на «Подключениях» (Issue #568), а сводка подключений та же
     check(
-      (await stepBadge("login").getByText("Готово", { exact: true }).count()) === 1 &&
-        (await Promise.all(["site", "metrika", "webmaster"].map((id) => stepBadge(id).getByText("Подключено", { exact: true }).count()))).every((n) => n === 1),
-      "на обзоре готовы вход, сайт, Метрика, Вебмастер",
+      (await Promise.all(["login", "site", "metrika", "webmaster"].map((id) => page.locator(`[data-step="${id}"]`).count()))).every((n) => n === 0) &&
+        (await page.getByTestId("conn-summary").isVisible()),
+      "на главной готовые вход, сайт, Метрика, Вебмастер не повторяются, сводка на месте",
     );
   },
 
@@ -456,6 +479,7 @@ export const scenarios = {
     await shot("22-hub-skipped");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeReady(page);
     check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
     // Issue #568: второго списка подключений на обзоре нет, сводка из того же источника, что у экрана «Подключения».
     check(await page.getByTestId("conn-summary").getByText(/пропущено: 1/).isVisible(), "на обзоре сводка подключений с пропуском");
@@ -547,7 +571,9 @@ export const scenarios = {
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
-    await page.getByText("Заполнен").waitFor();
+    await homeReady(page);
+    // заполненный бриф: шаг выполнен, в карточке запуска его больше нет
+    check((await page.locator('[data-step="brief"]').count()) === 0, "бриф заполнен: шага нет среди оставшихся");
   },
 
   async revoke({ page, check, go, shot, start }) {
@@ -1240,14 +1266,15 @@ export const scenarios = {
     await noOverflow("здоровье сайта");
     await noYo("здоровье сайта");
     await shot("38-site-health");
-    // меню ведет на страницу
+    // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("link", { name: "Здоровье сайта" }).click();
-    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    check((await nav.getByRole("link", { name: "Здоровье сайта" }).count()) === 0, "клиенту «Здоровья сайта» в меню нет");
+    await nav.getByRole("link", { name: "Аналитика" }).click();
+    await page.getByRole("heading", { name: "Аналитика", level: 1 }).waitFor();
   },
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");
@@ -1308,7 +1335,11 @@ export const scenarios = {
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
     check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
     check(await page.getByText("Google Analytics 4 (GA4)").first().isVisible(), "шаг GA4 в запуске");
-    check((await page.getByText("По желанию").count()) >= 4, "шаги аналитики помечены «по желанию»");
+    await homeReady(page);
+    check(
+      (await page.locator('[data-step="search_console"]').getByText("По желанию", { exact: true }).count()) === 1 && (await page.locator('[data-step="ga4"]').getByText("По желанию", { exact: true }).count()) === 1,
+      "шаги аналитики помечены «по желанию»",
+    );
     await noOverflow("обзор после возврата из Google");
     await noYo("обзор после возврата из Google");
     await shot("g2-home-google");
@@ -1347,7 +1378,9 @@ export const scenarios = {
     check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).isChecked(), "ресурс GA4 не выбран");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check(await page.getByText("Сайт ventprom.example", { exact: true }).isVisible(), "в запуске выбранный сайт Search Console");
+    await homeReady(page);
+    // выбранный сайт Search Console: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось)
+    check((await page.locator('[data-step="search_console"]').count()) === 0, "в запуске нет выполненного шага Search Console");
     // Search Console выбран, GA4 нет: строка Google «Подключено частично» не ломает сетку на 360, 700, 1024 и 1280 px (приемка PR 752, О2 и О3)
     await go("/connect");
     const row = page.locator('[data-service="google"]');
@@ -1450,7 +1483,8 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Вы не дали доступ в Google/).waitFor();
     check(!page.url().includes("connect_error") && !page.url().includes("provider="), "параметры возврата убраны из адреса");
-    check((await page.getByText(/Яндексе/).count()) === 0, "текст про Google, не про Яндекс");
+    // на Главной есть плитка «Показы в Яндексе» (B14.11): проверяем текст отказа, а не всю страницу
+    check((await page.getByText(/доступ в Яндексе/).count()) === 0, "текст про Google, не про Яндекс");
     await noYo("отказ в согласии Google");
   },
   async googleDisconnect({ page, check, noOverflow, noYo, shot, start }) {

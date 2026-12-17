@@ -9,17 +9,26 @@ import { resultsByArticle } from "./results";
 /** Вышедшие материалы: дата, площадка, ссылка (Issue #317) и результаты по статье на сайте: индексация, показы и клики
  * до и после выхода (Issue #453). Результаты грузятся отдельно: сбой не прячет сам список. */
 export default function Published() {
+  return (
+    <>
+      <PageHead title="Вышедшие материалы" sub="Что вышло и что стало со страницей в поиске." />
+      <PublishedList />
+    </>
+  );
+}
+
+/** Список без шапки: его же показывает вкладка «Страницы и статьи» в Аналитике. */
+export function PublishedList() {
   const api = useApi();
   const q = useAsync(() => api.listPublished(), [api]);
   const res = useAsync(() => api.listPublishedResults(), [api]);
-  if (q.status === "loading") return (<><PageHead title="Вышедшие материалы" /><LoadingBlock rows={4} label="Загружаем вышедшие материалы" /></>);
-  if (q.status === "error") return (<><PageHead title="Вышедшие материалы" /><ErrorState title="Не удалось загрузить список" hint={errorText(q.error)} onRetry={q.retry} /></>);
+  if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем вышедшие материалы" />;
+  if (q.status === "error") return <ErrorState title="Не удалось загрузить список" hint={errorText(q.error)} onRetry={q.retry} />;
   const { items } = q.data;
   const results = res.status === "ready" ? res.data : undefined;
   const byArticle = resultsByArticle(results);
   return (
     <>
-      <PageHead title="Вышедшие материалы" sub="Что вышло и что стало со страницей в поиске." />
       {items.length === 0 ? (
         <EmptyState title="Пока ничего не вышло">Как только первая статья выйдет на сайт или в канал, она появится здесь со ссылкой.</EmptyState>
       ) : (

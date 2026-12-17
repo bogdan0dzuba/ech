@@ -1,0 +1,287 @@
+/**
+ * Демо-данные Главной и Аналитики: числа за период, ряд по дням, визиты по источникам. Числа выдуманы и детерминированы
+ * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
+ * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
+ */
+import type { Connection, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, Site, TrafficLine, TrafficSources } from "./types";
+import type { MockScenario } from "./mock";
+import { ApiRequestError } from "./types";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
+
+const TITLES: Record<string, { title: string; origin: string; metrics: { key: string; label: string; unit: string }[] }> = {
+  search: {
+    title: "Показы и клики в Яндексе",
+    origin: "Яндекс Вебмастер",
+    metrics: [
+      { key: "impressions", label: "Показы", unit: "шт." },
+      { key: "clicks", label: "Клики", unit: "шт." },
+      { key: "avg_position", label: "Средняя позиция по данным Вебмастера", unit: "" },
+    ],
+  },
+  goals: {
+    title: "Цели и визиты",
+    origin: "Яндекс Метрика",
+    metrics: [
+      { key: "visits_no_robots", label: "Визиты на сайт без роботов (все источники трафика)", unit: "шт." },
+      { key: "visits", label: "Все визиты на сайт без фильтра роботов (все источники трафика)", unit: "шт." },
+      { key: "leads", label: "Заявки (достижения целей, отмеченных заявками)", unit: "шт." },
+    ],
+  },
+  google_search: {
+    title: "Показы и клики в Google",
+    origin: "Google Search Console",
+    metrics: [
+      { key: "impressions", label: "Показы", unit: "шт." },
+      { key: "clicks", label: "Клики", unit: "шт." },
+      { key: "ctr", label: "CTR (доля кликов от показов)", unit: "%" },
+      { key: "avg_position", label: "Средняя позиция по данным Search Console", unit: "" },
+    ],
+  },
+  google_genai: {
+    title: "Показы и клики в генеративном поиске Google",
+    origin: "Google Search Console, генеративный поиск",
+    metrics: [
+      { key: "impressions", label: "Показы", unit: "шт." },
+      { key: "clicks", label: "Клики", unit: "шт." },
+    ],
+  },
+  google_traffic: {
+    title: "Визиты по данным Google Analytics 4",
+    origin: "Google Analytics 4",
+    metrics: [
+      { key: "sessions", label: "Сеансы", unit: "шт." },
+      { key: "users", label: "Пользователи", unit: "шт." },
+    ],
+  },
+  indexing: {
+    title: "Индексация статей",
+    origin: "Яндекс Вебмастер",
+    metrics: [
+      { key: "articles_published", label: "Статей опубликовано", unit: "шт." },
+      { key: "articles_in_search", label: "Из них в поиске", unit: "шт." },
+      { key: "articles_not_in_search_14d", label: "Не в поиске дольше 14 дней", unit: "шт." },
+      { key: "pages_in_search", label: "Страниц сайта в поиске", unit: "шт." },
+    ],
+  },
+};
+
+/** Число одного дня (детерминированно): медленный рост и недельная волна. */
+function daily(source: string, key: string, dayIndex: number): number {
+  const base: Record<string, number> = {
+    "search:impressions": 420,
+    "search:clicks": 14,
+    "google_search:impressions": 260,
+    "google_search:clicks": 9,
+    "google_genai:impressions": 18,
+    "google_genai:clicks": 1,
+    "google_traffic:sessions": 21,
+    "goals:visits_no_robots": 38,
+    "goals:visits": 44,
+    "goals:leads": 1,
+  };
+  const b = base[`${source}:${key}`] ?? 0;
+  const growth = 1 + dayIndex / 400;
+  const wave = 1 + 0.18 * Math.sin((dayIndex * 2 * Math.PI) / 7);
+  const v = b * growth * wave;
+  return key === "leads" ? (dayIndex % 3 === 0 ? 1 : 0) + (dayIndex % 11 === 0 ? 1 : 0) : Math.round(v);
+}
+
+const DAY_MS = 86_400_000;
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+/** Последний собранный день: вчера по Москве (как у сервера, сбор раз в сутки). */
+function lastDay(): Date {
+  const now = new Date(Date.now() + 3 * 3_600_000);
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - DAY_MS);
+}
+/** Индекс дня от начала демо-истории (200 дней назад). */
+const START_BACK = 200;
+
+function windowSum(source: MetricDaySource, endIndex: number, length: number): Record<string, number | null> {
+  const meta = TITLES[source];
+  const out: Record<string, number | null> = {};
+  for (const m of meta.metrics) {
+    if (m.key === "avg_position") {
+      out[m.key] = source === "search" ? 11.4 - endIndex / 100 : 17.2 - endIndex / 120;
+      out[m.key] = Math.round((out[m.key] as number) * 100) / 100;
+      continue;
+    }
+    if (m.key === "users" || m.key === "ctr") {
+      out[m.key] = null;
+      continue;
+    }
+    let s = 0;
+    for (let i = endIndex - length + 1; i <= endIndex; i++) s += daily(source, m.key, i);
+    out[m.key] = s;
+  }
+  if (source === "google_search") {
+    const shows = out.impressions ?? 0;
+    out.ctr = shows ? Math.round(((out.clicks ?? 0) * 10000) / shows) / 100 : null;
+  }
+  return out;
+}
+
+function changes(source: string, cur: MetricWindow, prev: MetricWindow) {
+  const out: Record<string, { delta: number | null; pct: number | null }> = {};
+  for (const m of TITLES[source].metrics) {
+    const a = cur.values[m.key];
+    const b = prev.values[m.key];
+    if (a == null || b == null) {
+      out[m.key] = { delta: null, pct: null };
+      continue;
+    }
+    const integer = m.key !== "avg_position" && m.key !== "ctr";
+    out[m.key] = { delta: integer ? a - b : Math.round((a - b) * 100) / 100, pct: integer && b > 0 ? Math.round(((a - b) * 1000) / b) / 10 : null };
+  }
+  return out;
+}
+
+export interface MockAnalyticsState {
+  scenario: MockScenario;
+  site: Site | null;
+  connection: Connection["status"];
+  google: Connection | null;
+  /** support: режим поддержки, числа Google скрыты (решение 110). */
+  support?: boolean;
+}
+
+/** Закрыто ли (как site_health.gate): статус и причина или null, если числа можно показывать. */
+function gate(st: MockAnalyticsState, source: string): { status: MetricPeriods["status"]; reason: string } | null {
+  if (!st.site) return { status: "no_data", reason: "site_missing" };
+  const google = source.startsWith("google_");
+  if (google) {
+    const g = st.google;
+    if (!g || g.status === "revoked" || g.status === "not_connected") return { status: "no_data", reason: "google_not_connected" };
+    if (g.status === "action_required") return { status: "action_required", reason: `google_${g.reason ?? "unknown"}` };
+    const scope = source === "google_traffic" ? GA4_SCOPE : GSC_SCOPE;
+    if (!g.scopes.includes(scope)) return { status: "no_data", reason: "google_scope_not_granted" };
+  } else if (st.connection === "revoked") return { status: "not_connected", reason: "yandex_revoked" };
+  if (st.scenario === "expired" && !google) return { status: "action_required", reason: "refresh_rejected" };
+  if (st.scenario === "fresh" || st.scenario === "empty") return { status: "no_data", reason: "not_collected_yet" };
+  if (st.scenario === "failing") return { status: "error", reason: "yandex_unavailable" };
+  if (google && st.support) return { status: "no_data", reason: "support_hidden" };
+  return null;
+}
+
+export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, period: MetricPeriod): MetricPeriods {
+  const meta = TITLES[source];
+  const body: MetricPeriods = {
+    source, title: meta.title, origin: meta.origin, period, status: "no_data", reason: null, metrics: meta.metrics,
+    current: null, previous: null, changes: null, compare_reason: null, no_control: null,
+  };
+  const closed = gate(st, source);
+  if (closed) return { ...body, ...closed };
+  const last = lastDay();
+  const endIndex = START_BACK;
+  const win = (end: number, len: number): MetricWindow => ({
+    from: iso(new Date(last.getTime() - (endIndex - end + len - 1) * DAY_MS)),
+    to: iso(new Date(last.getTime() - (endIndex - end) * DAY_MS)),
+    days: len,
+    values: windowSum(source, end, len),
+  });
+  if (period === "start") {
+    // работа началась 120 дней назад; исходный срез есть только у Яндекса и Метрики (как у сервера)
+    const len = 120;
+    const cur = win(endIndex, len);
+    for (const k of Object.keys(cur.values)) {
+      const v = cur.values[k];
+      if (v != null && k !== "avg_position" && k !== "ctr") cur.values[k] = Math.round((v * 30) / len);
+    }
+    const scaled: MetricWindow = { ...cur, scale: "month", days_missing: 0, days_empty: 0, days_backfilled: 30 };
+    if (source !== "search" && source !== "goals") return { ...body, status: "ok", current: scaled, compare_reason: "no_baseline", no_control: true };
+    const base = win(endIndex - len, 28);
+    for (const k of Object.keys(base.values)) {
+      const v = base.values[k];
+      if (v != null && k !== "avg_position" && k !== "ctr") base.values[k] = Math.round((v * 30) / 28 * 0.7);
+    }
+    return { ...body, status: "ok", current: scaled, previous: base, changes: changes(source, scaled, base), no_control: true };
+  }
+  const n = period === "90" ? 90 : 28;
+  const cur = { ...win(endIndex, n), days_missing: 0, days_empty: 0, days_backfilled: n === 90 ? 40 : 0 };
+  const prev = win(endIndex - n, n);
+  return { ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev) };
+}
+
+export function demoSeries(st: MockAnalyticsState, source: string, weeks: number): MetricSeries {
+  const meta = TITLES[source];
+  if (!meta) throw new ApiRequestError("unknown_source", 422);
+  const last = new Date(lastDay().getTime() + DAY_MS);
+  const days = weeks * 7;
+  const first = new Date(last.getTime() - (days - 1) * DAY_MS);
+  const empty = (i: number) => ({ day: iso(new Date(first.getTime() + i * DAY_MS)), values: null, period: null, fetched_at: null, origin: null });
+  const body: MetricSeries = {
+    source, title: meta.title, origin: meta.origin, status: "no_data", reason: null, kind: source === "indexing" ? "snapshot" : "window", weeks,
+    from: iso(first), to: iso(last), metrics: meta.metrics, points: Array.from({ length: days }, (_, i) => empty(i)),
+  };
+  const closed = gate(st, source);
+  if (closed) return { ...body, ...closed };
+  body.status = "ok";
+  body.points = body.points.map((p, i) => {
+    const endIndex = START_BACK - (days - 1 - i) - 1;
+    // пропуски сбора: два дня без точки (линия графика рвется), последний день еще не собран
+    if (i === days - 1 || i === Math.floor(days * 0.6) || i === Math.floor(days * 0.6) + 1) return p;
+    if (source === "indexing") {
+      const published = 10 + Math.floor(i / 9);
+      return { ...p, values: { articles_published: published, articles_in_search: published - 2, articles_not_in_search_14d: 1, pages_in_search: 280 + Math.floor(i / 3) }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };
+    }
+    if (source === "google_traffic") {
+      return { ...p, values: { sessions: windowSum("google_traffic", endIndex, 28).sessions ?? null }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };
+    }
+    const values = windowSum(source as MetricDaySource, endIndex, 28);
+    const to = new Date(new Date(`${p.day}T00:00:00Z`).getTime() - DAY_MS);
+    return { ...p, values, period: { from: iso(new Date(to.getTime() - 27 * DAY_MS)), to: iso(to) }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };
+  });
+  return body;
+}
+
+const TRAFFIC_ROWS: [string, string, number, number][] = [
+  ["search_yandex", "Поиск Яндекса", 410, 9],
+  ["search_google", "Поиск Google", 230, 5],
+  ["search_other", "Другие поисковые системы", 12, 0],
+  ["ai", "Нейросети (переход по ссылке из ответа)", 9, 1],
+  ["ads", "Реклама", 180, 6],
+  ["direct", "Прямые заходы", 260, 4],
+  ["links", "Ссылки и соцсети", 75, 1],
+  ["other", "Прочее (рассылки, внутренние переходы, не определено)", 30, 0],
+];
+const AI_ROWS: [string, string, number][] = [
+  ["chatgpt", "ChatGPT", 5],
+  ["perplexity", "Perplexity", 2],
+  ["alice", "Алиса (отдельное приложение)", 1],
+  ["deepseek", "DeepSeek", 1],
+];
+
+export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): TrafficSources {
+  const body: TrafficSources = {
+    status: "no_data", reason: null, days, period: null, previous_period: null, previous_reason: null, data_from: null, fetched_at: null,
+    leads: null, leads_text: null, rows: [], ai: [], total: null,
+    notes: ["Заявка считается один раз, по источнику визита, в котором она случилась.", "Только цели, отмеченные как заявки."],
+  };
+  const closed = gate(st, "goals");
+  if (closed) return { ...body, ...closed };
+  const k = days / 28;
+  const line = (key: string, label: string, v: number, l: number | null): TrafficLine => {
+    const visits = Math.round(v * k);
+    const leads = l === null ? null : Math.round(l * k);
+    const pv = Math.round(visits * 0.86);
+    const pl = leads === null ? null : Math.max(0, leads - 1);
+    const ch = (a: number | null, b: number | null) => (a === null || b === null ? { delta: null, pct: null } : { delta: a - b, pct: b > 0 ? Math.round(((a - b) * 1000) / b) / 10 : null });
+    return { key, label, visits, leads, previous: { visits: pv, leads: pl }, change: { visits: ch(visits, pv), leads: ch(leads, pl) } };
+  };
+  const last = lastDay();
+  const first = new Date(last.getTime() - (days - 1) * DAY_MS);
+  const prevLast = new Date(first.getTime() - DAY_MS);
+  const rows = TRAFFIC_ROWS.map(([key, label, v, l]) => line(key, label, v, l));
+  const totalV = TRAFFIC_ROWS.reduce((s, r) => s + r[2], 0);
+  const totalL = TRAFFIC_ROWS.reduce((s, r) => s + r[3], 0);
+  return {
+    ...body,
+    status: "ok",
+    period: { from: iso(first), to: iso(last) },
+    previous_period: { from: iso(new Date(prevLast.getTime() - (days - 1) * DAY_MS)), to: iso(prevLast) },
+    fetched_at: `${iso(new Date(last.getTime() + DAY_MS))}T03:00:00Z`,
+    leads: "ok",
+    rows,
+    ai: AI_ROWS.map(([key, label, v]) => line(key, label, v, key === "chatgpt" ? 1 : 0)),
+    total: line("total", "Все источники", totalV, totalL),
+  };
+}

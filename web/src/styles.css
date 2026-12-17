@@ -547,3 +547,33 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .field-note { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
 .field-note.warn { background: var(--warn-soft); }
 .field-note span { min-width: 0; overflow-wrap: anywhere; }
+/* Главная (B14.11): плитки результатов, полоса пакета по месяцам, лучшие статьи */
+.home-conn { padding: 4px 2px; }
+.home-tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+.home-tile { background: var(--surface); border-radius: var(--r-sm); padding: 12px 14px; display: grid; gap: 4px; align-content: start; min-width: 0; overflow-wrap: anywhere; transition: opacity .2s; }
+.home-val { font-size: 26px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.home-val.muted { font-size: 16px; font-weight: 500; }
+.home-stale { opacity: .55; }
+.home-months { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.home-month-bar { display: block; height: 10px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.home-month-bar > span { display: block; height: 100%; background: var(--accent); }
+.home-month.is-current .home-month-bar { outline: 2px solid var(--accent); outline-offset: 1px; }
+.home-month.is-future .home-month-bar { background: none; border: 1px dashed var(--line-strong); }
+.home-top-title { overflow-wrap: anywhere; }
+.home-pair { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+@media (max-width: 520px) { .home-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .home-tile { padding: 10px 12px; } .home-val { font-size: 22px; } .home-top { flex-wrap: nowrap !important; } }
+
+/* Аналитика (B14.13) */
+.an-h { font-size: 16px; }
+.an-filters { flex-wrap: wrap; gap: 12px; }
+.an-tilegrid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.an-tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.an-tile { background: var(--surface); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
+.an-val { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.an-table th.an-group { text-align: left; font-weight: 600; color: var(--fg); white-space: normal; }
+@media (max-width: 520px) {
+  .an-tilegrid { grid-template-columns: minmax(0, 1fr); }
+  .an-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .an-table { min-width: 520px; }
+}
+.chart { position: relative; overflow: hidden; }

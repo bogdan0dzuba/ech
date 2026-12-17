@@ -1579,6 +1579,105 @@ export interface SiteHealth {
 }
 
 /**
+ * Числа источника за период (GET /api/site/health/periods, Issue #643, решение 148): только из чисел одного дня.
+ * Ключи источников с числами по дням: search (Яндекс), goals (Метрика), google_search, google_genai, google_traffic.
+ * Период: 28, 90 или start («с начала сотрудничества», средний месяц против исходного среза, no_control = true).
+ * null у числа = «нет данных», не ноль.
+ */
+export type MetricPeriod = "28" | "90" | "start";
+export type MetricDaySource = "search" | "goals" | "google_search" | "google_genai" | "google_traffic";
+export interface MetricChange {
+  delta: number | null;
+  pct: number | null;
+}
+export interface MetricWindow {
+  from: string;
+  to: string;
+  days: number;
+  values: Record<string, number | null>;
+  /** Дни без точки (не собирали, сбой): число с таким днем = null. Есть только у нынешнего окна. */
+  days_missing?: number;
+  /** Дни, за которые сервис строки не прислал: «проверено, чисел нет». */
+  days_empty?: number;
+  days_backfilled?: number;
+  /** month: счетные числа приведены к среднему месяцу (период start). */
+  scale?: "month";
+}
+export interface MetricPeriods {
+  source: string;
+  title: string;
+  origin: string;
+  period: MetricPeriod;
+  /** ok: числа есть; иначе причина в reason (not_collected_yet, start_unknown, too_early, incomplete_period, support_hidden...). */
+  status: HealthStatus;
+  reason: string | null;
+  metrics: { key: string; label: string; unit: string }[];
+  current: MetricWindow | null;
+  /** Прежний период той же длины; у start исходный срез (нулевая точка). */
+  previous: MetricWindow | null;
+  changes: Record<string, MetricChange> | null;
+  /** Почему сравнения нет: no_previous_period, no_baseline. */
+  compare_reason: string | null;
+  /** true: сравнение без контрольной группы (период start), нашей заслугой не называется. */
+  no_control: boolean | null;
+}
+
+/**
+ * Ряд источника по дням (GET /api/site/health/history, Issue #602, решение 136). У источников с периодом точка дня это
+ * сумма за окно сборщика (28 дней), закончившееся в этот день, а не число одного дня. День без сбора: values = null.
+ */
+export interface MetricPoint {
+  day: string;
+  values: Record<string, number | null> | null;
+  period: { from: string; to: string } | null;
+  fetched_at: string | null;
+  origin: "observed" | "backfilled" | null;
+}
+export interface MetricSeries {
+  source: string;
+  title: string;
+  origin: string;
+  status: HealthStatus;
+  reason: string | null;
+  /** window: точка = сумма за 28 дней; snapshot: точка = состояние на день (индексация). */
+  kind: "window" | "snapshot";
+  weeks: number;
+  from: string | null;
+  to: string | null;
+  metrics: { key: string; label: string; unit: string }[];
+  points: MetricPoint[];
+}
+
+/** Визиты и заявки по источнику визита (GET /api/site/traffic-sources?days=28|90, Issue #613, решение 149). */
+export interface TrafficLine {
+  key: string;
+  label: string;
+  visits: number | null;
+  /** null: заявок нет данных (цели не выбраны или посчитаны по другому набору). */
+  leads: number | null;
+  previous: { visits: number | null; leads: number | null } | null;
+  change: { visits: MetricChange; leads: MetricChange } | null;
+}
+export interface TrafficSources {
+  status: HealthStatus;
+  reason: string | null;
+  days: 28 | 90;
+  period: { from: string; to: string } | null;
+  previous_period: { from: string; to: string } | null;
+  previous_reason: string | null;
+  /** Первый день с визитами, если он позже начала окна: экран подписывает «данные с ...». */
+  data_from: string | null;
+  fetched_at: string | null;
+  /** ok, not_chosen (цели-заявки не выбраны), no_data; null: окна нет. */
+  leads: "ok" | "not_chosen" | "no_data" | null;
+  leads_text: string | null;
+  rows: TrafficLine[];
+  ai: TrafficLine[];
+  total: TrafficLine | null;
+  notes: string[];
+}
+
+/**
  * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
  * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
  */
@@ -2112,6 +2211,12 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/site/health/periods: числа источника за 28 или 90 дней или «с начала» и сравнение. 422 not_daily_source, bad_period. */
+  getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
+  /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
+  getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
+  /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
+  getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */

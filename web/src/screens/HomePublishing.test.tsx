@@ -7,6 +7,7 @@ import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Connect from "./Connect";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 // Issue #568, повторный E2E 16.12 (#558): у Лиды на WordPress подключены Метрика, Вебмастер, Search Console и GA4, пароль приложения
 // не выдан, статья утверждена. «Подключения» говорили «5 из 6, доступ не подключен», статья «Ждет доступа к сайту», а «Обзор»
@@ -28,6 +29,7 @@ const approvedNoAccess: ArticleSummary = { id: "a1", slug: "a1", title: "Ста�
 
 function api(over: Record<string, unknown> = {}) {
   return {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(lida),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([approvedNoAccess]),
@@ -88,7 +90,11 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), listArticles: vi.fn().mockResolvedValue([{ ...approvedNoAccess, publish_target: { ready: true, kind: "wordpress", reason: null } }]) }), "home");
     await screen.findByText("Все обязательные шаги запуска пройдены.");
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
-    expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("Подключено")).toBeTruthy();
+    // Обязательные шаги пройдены: вместо карточки запуска одна строка «Подключения: ...» со ссылкой (B14.11), шагов нет.
+    expect(document.querySelector('[data-launch="line"]')).toBeTruthy();
+    expect(document.querySelector("[data-step]")).toBeNull();
+    expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: все подключено.");
+    expect(screen.getByRole("link", { name: "Все подключения" }).getAttribute("href")).toBe("/connect");
   });
 
   it("ответ о доступе не получен: «нет данных» по имени шага, не «все пройдены» и не «не выдан»", async () => {
@@ -122,7 +128,9 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
     expect(within(need).getByText("Доступ к сайту для публикации")).toBeTruthy();
     expect(within(need).getByText(/статьи на сайт не выйдут/)).toBeTruthy();
-    expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("Пропущено")).toBeTruthy();
+    // Пропущенный шаг публикации большую карточку не держит (B14.11): о нем говорят шапка и «Нужно от вас», карточка свернута в строку.
+    expect(document.querySelector('[data-launch="line"]')).toBeTruthy();
+    expect(screen.getByTestId("conn-summary").textContent).toMatch(/пропущено: 1/);
   });
 
   it("сбой ответа о доступе при пропуске: одно утверждение «Пропущено», без «нет данных»", async () => {

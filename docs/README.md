@@ -46,6 +46,7 @@
 | Независимые копии: схема, объем, стоимость, рекомендация (предложение, Issue #303, #631) | [research/backup-independent-2026-12.md](research/backup-independent-2026-12.md) | предложение |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
+| Публикация в Дзен: есть ли официальный способ, RSS, предложение (17.12, вторичные источники, проверка первоисточника по #137)  | [research/dzen-publication-2026-12.md](research/dzen-publication-2026-12.md) | предложение |
 | Вордстат для набора тем клиента: что есть, официальные пути, цена, план (исследование 16.12, Issue #769) | [research/wordstat-topics-2026-12.md](research/wordstat-topics-2026-12.md) | предложение |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |
@@ -54,7 +55,7 @@
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Бесплатный аудит: видимость в нейросетях (каркас, платный режим выключен) | [AUDIT-AI.md](AUDIT-AI.md) | проект решения |
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
-| Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот с публикацией, решение 54) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
+| Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот на сводки и оповещения, решение 54; публикацию в канал клиента делает бот клиента, решение 810) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
 | Публикация в Telegram-канал клиента (адаптер публикатора; токен и общий бот см. выше) | [TELEGRAM.md](TELEGRAM.md) | справка |
 | Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | прототип |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |

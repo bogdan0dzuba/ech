@@ -31,8 +31,9 @@ from echo_api.models import AuditLog, TgChannel, now
 from echo_api.telegram_publisher import OK, REJECTED, TOKEN_RE, TelegramApi, TelegramConfig
 
 PROVIDER = "telegram"
-# версия текста согласия из кабинета (web/src/tgChannel.ts): меняется вместе с текстом; сохранение с другой версией
-# отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
+# версия текста согласия из сборки кабинета (web/src/tgChannel.ts, появится с экраном подключения, B4.9): меняется
+# вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в
+# журнал. Экран берет версию из своей сборки, не из GET
 CONSENT_VERSION = "2026-12-17.1"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4

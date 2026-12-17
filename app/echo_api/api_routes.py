@@ -37,7 +37,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, Site, now
+from echo_api.models import AppUser, Client, ClientBlog, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -536,13 +536,23 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
             raise HTTPException(422, "blog_url_needed")
         # работающий блог на поддомене публикатор выбирает раньше ответа (site_target, LiveSource): пока он включен и
         # подтвержден, статьи продолжат уходить в него, а кабинет писал бы «ставите вы». Сначала выключить блог.
-        live = client_blog.get(db, cur.client.id)
+        # строка блога берется под блокировкой и свежей (populate_existing): проверка DNS (`run_check`) подтверждает под
+        # той же блокировкой, поэтому подтверждение не проскочит между этой проверкой и выключением ниже
+        live = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cur.client.id).with_for_update()
+                         .execution_options(populate_existing=True))
         if live is not None and live.enabled and live.verified_at is not None:
             raise HTTPException(409, "blog_active")
         try:
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+        # Начатый, но не подтвержденный блог (остаток прежнего выбора по умолчанию) никогда не работал: ответ
+        # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
+        # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
+        # заново), в журнале blog_disabled.
+        # False: строку вставила и подтвердила другая транзакция между двумя чтениями (защита на всякий случай)
+        if client_blog.disable_unverified(db, cur.client, cur.user.id) is False:
+            raise HTTPException(409, "blog_active")  # подтвердили между чтением и блокировкой
     elif repo_access.state(db, cur.client.id) != "none":
         # доступ к репозиторию сайта публикатор выбирает раньше блога: статьи продолжат уходить PR в репозиторий
         raise HTTPException(409, "repo_active")

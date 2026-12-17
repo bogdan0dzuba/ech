@@ -418,6 +418,17 @@ describe("экран «Подключения»", () => {
     expect(primaries()).toHaveLength(0);
   });
 
+  it("раздел сайта (настроено, не подключено): строка не раскрыта как текущий шаг, синей кнопки нет, сводка «Шаги пройдены» (решение 804)", async () => {
+    await show({ ...baseMe, site: { ...site, engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" } }, "/connect", {
+      getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
+    });
+    expect(await screen.findByRole("heading", { name: /^Шаги пройдены, настроено: 1/, level: 2 })).toBeTruthy();
+    expect(within(card("blog")).getByText("Настроено")).toBeTruthy();
+    expect(within(card("blog")).queryByText("Подключено")).toBeNull();
+    expect(card("blog").classList.contains("is-open")).toBe(false);
+    expect(primaries()).toHaveLength(0);
+  });
+
   it("Тильда: синяя кнопка раскрытой строки блога ведет в помощник на шаге «Доступ», а не на step=blog", async () => {
     await show({ ...baseMe, site: { ...site, engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
     await waitFor(() => expect(card("blog").classList.contains("is-open")).toBe(true));

@@ -11,7 +11,7 @@
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
-#   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
+#   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
@@ -123,8 +123,13 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
     case "$t" in
-      d) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]] || die "content: недопустимый каталог $rel" ;;
-      f) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]] || die "content: недопустимый файл $rel" ;;
+      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4в)
+      d) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :
+         else die "content: недопустимый каталог $rel"; fi ;;
+      f) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$ ]]; then :
+         else die "content: недопустимый файл $rel"; fi ;;
       *) die "content: ссылка или не обычный файл: $rel" ;;
     esac
   done < <(find "$d" -mindepth 1 -printf '%y %P\0')
@@ -288,7 +293,7 @@ content_import_ext() {  # content_import_ext SHA CT
   log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
   # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
   set +e
-  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES
+  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1
     snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
   rc=$?
   set -e
@@ -297,7 +302,7 @@ content_import_ext() {  # content_import_ext SHA CT
   chgrp echo "$work" || die "не удалось передать рабочий каталог импорта группе echo"   # процессов идентификатора копирования уже нет (kill_content_procs)
   trap '' PIPE   # обрыв SSH не должен убить импорт и запись отметки
   rc=0
-  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" --topic-sets >"$work/out.txt" 2>&1 || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | sed "s/^/content-import-ext $sha: /" >> "$LOG" || true
   missing=$(grep -c $'^skipped\t[^\t]*\t[^\t]*\t[^\t]*\tclient_missing$' "$work/out.txt" || true)
   [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999

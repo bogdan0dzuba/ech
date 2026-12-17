@@ -5,7 +5,7 @@
 клиентов, файлов и текст статей в журнал Actions не попадают (docs/CONTENT-REPO.md, раздел 3).
 
 Отбор тот же, что у deploy.yml и check_content_tree (ops/echo-ctl): обычные файлы
-content/<клиент>/<ГГГГ-ММ>[/channels]/<имя>.md, без ссылок (ни сам файл, ни каталог на пути), и только клиенты не из
+content/<клиент>/<ГГГГ-ММ>[/channels]/<имя>.md и content/<клиент>/topics/<ГГГГ-ММ-ДД>.json (набор тем), без ссылок (ни сам файл, ни каталог на пути), и только клиенты не из
 PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клиента импортирует релиз кода. Пределы те же, что проверяет
 сервер для ech-content (EXT_MAX_ENTRIES и EXT_MAX_BYTES в ops/echo-ctl): записей (файлы и каталоги, как считает find) не
 больше 50000, 1 МБ на файл, сумма размеров файлов не больше 250 МБ, иначе сервер откажет целиком всем клиентам.
@@ -31,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  один список публичных клиентов на весь репозиторий
 
 FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$")
+# наборы тем (З5, docs/CONTENT-REPO.md, раздел 4в): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, их загружает echo-ctl content-import-ext
+TOPICS_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$")
 MAX_ENTRIES = 50000          # EXT_MAX_ENTRIES в ops/echo-ctl
 MAX_FILE = 1024 * 1024       # check_content_tree: -size +1024k
 MAX_TOTAL = 262144000        # EXT_MAX_BYTES в ops/echo-ctl
@@ -48,7 +50,7 @@ def select(root: Path) -> tuple[list[str], int]:
         for name in filenames:
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
-            m = FILE_RE.fullmatch(rel)
+            m = FILE_RE.fullmatch(rel) or TOPICS_RE.fullmatch(rel)
             if m and m.group(1) in PUBLIC_CLIENTS:
                 continue
             if not m:

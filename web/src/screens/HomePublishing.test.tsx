@@ -80,10 +80,10 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   it("сводка подключений на «Обзоре» та же, что на экране «Подключения»", async () => {
     const a = api();
     const home = show(a, "home");
-    await waitFor(() => expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: подключено 5 из 6."));
+    await waitFor(() => expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: подключено 4 из 5."));
     home.unmount();
     show(a, "connect", "/connect");
-    expect(await screen.findByRole("heading", { name: "Подключено 5 из 6" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Подключено 4 из 5" })).toBeTruthy();
   });
 
   it("доступ выдан, статьи в порядке: «все пройдены», блока «Нужно от вас» нет", async () => {

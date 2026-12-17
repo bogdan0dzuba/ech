@@ -144,6 +144,41 @@ describe("состояния сервисов на экране «Подключ
     expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
   });
 
+  it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {
+    const v = by(me({ site: site() }));
+    expect(badgeOf(v.site).label).toBe("Адрес указан");
+    const m = me({ site: site({ engine: "other", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const b = by(m, none, { blog: blog("not_configured") }).blog;
+    expect(b.state).toBe("configured"); // шаг пройден: клиент ответил, где выходят статьи; мы не публикуем сами
+    expect(badgeOf(b).label).toBe("Настроено");
+    expect(b.note).toMatch(/Мы не публикуем сами/);
+    // блог на поддомене ведем мы: там «Подключено» честное
+    const sub = by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) }), none, { blog: blog("ready", "blog.ventprom.example") }).blog;
+    expect(badgeOf(sub).label).toBe("Подключено");
+    // проблемное своей меткой не закрывается
+    expect(badgeOf({ ...v.site, state: "action_required" }).label).toBe("Нужно действие");
+  });
+
+  it("сводка: раздел сайта, где статьи ставит клиент, не дает «Все подключено» (решения 804, 809)", () => {
+    const full = { metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
+    const m = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", ...full }) });
+    const s = connectionsSummary(m, serviceViews(m, none, { blog: blog("not_configured") }));
+    expect(s.title).toBe("Шаги пройдены, настроено: 1");
+    expect(s.connected).toBe(s.total - 1);
+    // блог на поддомене ведем мы: там «Все подключено» честное
+    const sub = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "subdomain", ...full }) });
+    expect(connectionsSummary(sub, serviceViews(sub, none, { blog: blog("ready", "blog.ventprom.example") })).title).toBe("Все подключено");
+    // указанный адрес сайта в счет «подключено» не входит
+    const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, настроено: 1");
+    // адрес не указан: шаг сайта не пройден, «Все подключено» невозможно даже при пропущенных остальных
+    const noSite = me({ connections: [ya()] });
+    const skippedAll = new Set<ServiceId>(["metrika", "webmaster", "access", "blog"]);
+    const t = connectionsSummary(noSite, serviceViews(noSite, skippedAll)).title;
+    expect(t).not.toMatch(/Все подключено/);
+    expect(t).toMatch(/^Подключено 1 из \d+/);
+  });
+
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
@@ -395,7 +430,7 @@ describe("сводка «Подключений» и «Обзора» (connectio
   it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
-    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 3 из 4");
   });
   it("Search Console есть, GA4 нет: «Все подключено», GA4 не делает Google частичным (решение 802, случай Лиды 17.12)", () => {
     const g: Connection = { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null };

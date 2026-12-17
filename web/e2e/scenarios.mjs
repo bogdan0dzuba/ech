@@ -287,6 +287,19 @@ export const scenarios = {
     await noOverflow(page, "раздел сайта");
     await noYo(page, "раздел сайта");
     await shot("blog-section-manual");
+    // решения 804 и 809: строки «Адрес указан» и «Настроено» (раздел сайта) видны и на телефоне (не прячутся как «Подключено»), у раздела нет зеленой галочки, сводка не «Все подключено»
+    await go("/connect");
+    const blogRow = page.locator('[data-service="blog"]');
+    await blogRow.waitFor();
+    for (const [id, label] of [["site", "Адрес указан"], ["blog", "Настроено"]]) {
+      const b = page.locator(`[data-service="${id}"] .badge`);
+      const seen = await b.evaluate((el) => { const cs = getComputedStyle(el); return { text: el.textContent, hidden: cs.position === "absolute" || cs.clip !== "auto" }; });
+      check(seen.text === label && !seen.hidden, `метка «${label}» видна (${JSON.stringify(seen)})`);
+    }
+    check((await blogRow.locator(".cx-ico.ok").count()) === 0, "у раздела, где статьи ставит клиент, нет зеленой галочки");
+    check(!/Все подключено/.test(await page.getByRole("heading", { level: 2 }).first().innerText()), "сводка не «Все подключено»");
+    await go("/connect?step=access&guided=1");
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
     await page.getByRole("button", { name: "Да, сайт из репозитория GitHub" }).click();
     await page.getByText(/статья приходит в ваш репозиторий запросом на слияние/).waitFor();
     check(await page.getByText(/в раздел https:\/\/cloudflare\.example\/blog\//).first().isVisible(), "у сайта из GitHub назван раздел");

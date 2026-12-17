@@ -130,13 +130,21 @@ export interface ServiceView {
    * и подключается только с согласия клиента (решение 802).
    */
   partial?: boolean;
+  /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан» (решение 809). */
+  badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
   /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
   longNote?: boolean;
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
 export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Подключено частично", tone: "accent" };
-export function badgeOf(v: Pick<ServiceView, "state" | "partial">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+/**
+ * Правило честности публикации (17.12.2026): «Подключено» только там, где Echo AI сам что-то делает. Указанный адрес сайта
+ * не дает нам публиковать, а раздел сайта, где статьи ставит клиент (решение 94), не публикация Echo AI.
+ */
+export const SITE_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Адрес указан", tone: "ok" };
+export function badgeOf(v: Pick<ServiceView, "state" | "partial" | "badge">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+  if (v.state === "connected" && v.badge) return v.badge;
   return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
 }
 
@@ -183,9 +191,10 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и движок. От него зависят остальные подключения.",
+    about: "Адрес сайта и движок. От него зависят остальные подключения. Сам адрес не дает нам публиковать: способ публикации ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
+    badge: SITE_LABEL,
     needsSite: false,
     skippable: false,
     canDisconnect: false,
@@ -406,8 +415,12 @@ export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; not
  */
 export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number; partial: number } {
   const ya = yandexRow(me, views);
-  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views.map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
-  rows.splice(1, 0, { id: "yandex", state: ya.state });
+  // Указанный адрес сайта в счет «подключено» не входит (решение 809, правило 1): это условие остальных строк, а не подключение.
+  // Не указанный адрес остается непройденным шагом: без него «Все подключено» невозможно.
+  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views
+    .filter((v) => v.id !== "site" || !me.site)
+    .map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
+  rows.splice(me.site ? 0 : 1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;

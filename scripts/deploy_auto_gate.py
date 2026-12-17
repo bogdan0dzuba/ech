@@ -146,6 +146,7 @@ def check_rollback(api, repo, own_run):
                    "сначала revert-коммит в main, затем ручной выкат main" % rid)
     if kind is None:
         raise Stop("false", 1, "среди %d последних запусков «Выкат» нет ни выката, ни отката" % RUNS_LOOKBACK)
+    return rid
 
 
 def compare(api, repo, a, b):
@@ -158,13 +159,16 @@ def decide(sha, prev, api, repo, own_run, stage):
     if not SHA_RE.match(sha or ""):
         raise Stop("false", 1, "нужен полный sha, получено '%s'" % sha)
     check_freeze(api, repo)
-    check_rollback(api, repo, own_run)
+    last_run = check_rollback(api, repo, own_run)
     if not prev:
         raise Stop("false", 1, "не удалось прочитать текущий релиз")
     if not SHA_RE.match(prev):
         raise Stop("false", 1, "текущий релиз '%s' не sha коммита" % prev[:60])
     if prev == sha:
-        raise Stop("false", 0, "%s уже на сервере" % sha)
+        # Называем запуск, который переключил релиз последним: без этого пропуск читается как сбой автовыката
+        # (17.12: ручной запуск через 17 с после слияния занял очередь раньше push-запуска того же коммита)
+        raise Stop("false", 0, "%s уже на сервере: последним релиз переключил запуск «Выкат» %s, этот запуск "
+                   "ничего не меняет" % (sha, last_run))
     try:
         status, files = compare(api, repo, prev, sha)
     except Exception as e:  # noqa: BLE001

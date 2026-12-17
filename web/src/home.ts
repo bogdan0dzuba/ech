@@ -109,10 +109,20 @@ export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "sourc
   const google = p.source.startsWith("google_");
   const link = p.status === "not_connected" || p.status === "action_required" || CONNECT_REASONS.includes(p.reason ?? "") ? (google ? "/connect?step=google" : "/connect") : null;
   if (p.status === "error") return { text: "Источник не ответил", link: null };
-  if (p.status === "not_connected") return { text: "Яндекс не подключен", link };
+  if (p.status === "not_connected") return { text: google ? "Google не подключен" : "Яндекс не подключен", link };
   if (p.reason && SHORT_REASON[p.reason]) return { text: SHORT_REASON[p.reason], link };
   const long = reasonText({ status: p.status, reason: p.reason, key: p.source });
   return { text: long ?? "Нет данных", link };
+}
+
+/**
+ * Причина внутри фразы («Google: линии нет, <причина>.»): первая буква строчная, кроме причин, которые начинаются с
+ * названия системы или сервиса (Google, Search Console, Яндекс, Вебмастер, Метрика): «google не подключен» неверно (#760).
+ */
+export function reasonInline(text: string): string {
+  const first = text.split(/[\s.,:]/, 1)[0];
+  if (/^[A-Z]/.test(first) || /^(Яндекс|Вебмастер|Метрик)/.test(first)) return text;
+  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 /** Даты окна коротко: «17.11 – 14.12», год только если окно переходит через год. */

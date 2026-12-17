@@ -176,7 +176,9 @@ describe("Главная: график переходов", () => {
     await screen.findByText("сумма за 28 дней на каждую дату сбора");
     expect(screen.getByText("Яндекс", { selector: "figcaption span" })).toBeTruthy();
     expect(screen.queryByText("Google", { selector: "figcaption span" })).toBeNull();
-    expect(screen.getByText(/Google: линии нет, google не подключен|Google: линии нет/)).toBeTruthy();
+    // название системы в причине с заглавной (#760): «google не подключен» было ошибкой
+    const note = document.querySelector('[data-chart-note="Google"]');
+    expect(note?.textContent).toMatch(/^Google: линии нет, Google не подключен\./);
     // пропуск рвет линию: точка-одиночка и отрезок, не ноль
     expect(document.querySelectorAll("figure polyline").length + document.querySelectorAll("figure circle").length).toBe(2);
   });

@@ -164,6 +164,9 @@ class GateTests(unittest.TestCase):
 
     def test_same_or_older_release_skips(self):
         self.assertSkip(self.decide(prev=B), "уже на сервере")
+        # пропуск называет запуск, который переключил релиз (свой запуск не считается)
+        self.api.runs = [(12, deployed()), (11, [job(g.DEPLOY_JOB, "success", switch="skipped")]), (10, deployed())]
+        self.assertSkip(self.decide(prev=B, own="12"), "переключил запуск «Выкат» 10")
         self.api.set_cmp(A, B, "behind", "web/src/App.tsx")
         self.assertSkip(self.decide(), "более новый релиз")
         self.api.cmp["%s...%s" % (A, B)] = {"status": "identical", "files": None}
@@ -363,6 +366,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(d["permissions"].get("actions"), "read")
         self.assertEqual(d["permissions"].get("issues"), "read")
         self.assertEqual(d["outputs"]["switched"].replace(" ", ""), "${{steps.switch.outcome=='success'}}")
+
+    def test_journal_marks_skipped_when_gate_stopped(self):
+        j = step(self.jobs, "deploy", lambda s: s.get("name") == "Журнал выката на сервере")
+        self.assertIn('[ "${GO:-1}" = 1 ] || res="skipped"', j["run"])
+        self.assertIn("result=$res", j["run"])
 
     def test_queue_keeps_every_waiting_run(self):
         for name in ("deploy", "rollback"):

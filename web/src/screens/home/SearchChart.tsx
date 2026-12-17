@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { MetricPeriods } from "../../api/types";
-import { alignPoints, periodReason, seriesPoints, seriesUsable } from "../../home";
+import { alignPoints, periodReason, reasonInline, seriesPoints, seriesUsable } from "../../home";
 import { LineChart, type ChartSeries } from "../../ui/LineChart";
 import { BlockError, BlockLoading, useBlock } from "./block";
 
@@ -63,7 +63,7 @@ export default function SearchChart({ google }: { google: boolean }) {
           )}
           {notes.map((n) => (
             <p key={n.who} className="small muted" data-chart-note={n.who}>
-              {n.who}: линии нет, {n.text.charAt(0).toLowerCase() + n.text.slice(1)}.
+              {n.who}: линии нет, {reasonInline(n.text)}.
               {n.link && (
                 <>
                   {" "}

@@ -175,7 +175,9 @@ export function ReconnectBanner() {
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
   const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
-  const startGoogle = () => beginGoogleConnect(api).catch((e) => toast(googleErrorText(e)));
+  // Право на GA4, уже выданное, повторное согласие не отнимает (решение 802, решение 103, п. 2)
+  // GA4 сервер попросит сам, если ресурс GA4 выбран; иначе только Search Console (решение 802: GA4 только по согласию клиента).
+  const startGoogle = () => beginGoogleConnect(api, null).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (

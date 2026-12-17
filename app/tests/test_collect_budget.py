@@ -12,6 +12,7 @@ from helpers import sign_in
 from notify_support import make_published
 from sqlalchemy import select
 from test_webmaster_collect import (
+    sitemap_consent,
     HOST,
     SITE,
     SM_URL,
@@ -319,7 +320,7 @@ def test_slow_client_does_not_read_rights_twice_or_spend_other_clients_time(web,
     assert api.names() == ["host_verified"] and counts["client_timeout"] == 1  # права прочитаны, числа в следующий раз
 
 
-def test_without_timeouts_nothing_changes(web, db, gw, clock):
+def test_without_timeouts_nothing_changes(web, db, gw, clock, sitemap_consent):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), SlowSite(clock, 1)
     counts = collect(gw, api, fetch=site, hard_stop=clock.t + 3600)
@@ -330,7 +331,7 @@ def test_without_timeouts_nothing_changes(web, db, gw, clock):
 # ---- Вебмастер: повторная отправка карты не позже, чем придет следующий суточный запуск ---------------------------
 
 
-def test_submit_interval_survives_the_timer_jitter(web, db, gw):
+def test_submit_interval_survives_the_timer_jitter(web, db, gw, sitemap_consent):
     """Ж1 приемки PR 510: запуск с разбросом на 15 минут раньше прошлого не откладывает отправку на следующие сутки."""
     from echo_api import webmaster_sitemap as sm
 

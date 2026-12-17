@@ -277,6 +277,7 @@ MERGE_RULES = {
     "brief": BLOCK,
     "article": BLOCK,
     "article_variant": BLOCK,
+    "article_media": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
     "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result

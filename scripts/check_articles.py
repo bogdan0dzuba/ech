@@ -31,6 +31,7 @@ import bisect
 import datetime as dt
 import hashlib
 import html
+import importlib.util
 import os
 import re
 import subprocess
@@ -1062,6 +1063,68 @@ def check_link_schemes(doc: "Doc", out: list):
                                f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
 
 
+_MEDIA_MODULE = None
+_MEDIA_FILE = ROOT / "app" / "echo_api" / "publishing" / "media.py"
+_IMAGE_SYNTAX = re.compile(r"!\[|^\s*\[[^\]]+\]:", re.M)
+
+
+def media_module():
+    """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
+    и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
+    global _MEDIA_MODULE
+    if _MEDIA_MODULE is None:
+        spec = importlib.util.spec_from_file_location("echo_article_media", _MEDIA_FILE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _MEDIA_MODULE = mod
+    return _MEDIA_MODULE
+
+
+def check_media(doc: Doc, out: list):
+    """Картинки статьи (контракт Issue #806): каталог `<stem>.media` рядом со статьей, подписи alt, обложка, пределы файлов.
+    Статья без картинок, обложки и каталога не затрагивается и не требует Pillow."""
+    mdir = doc.path.parent / (doc.path.stem + ".media")
+    wants = os.path.lexists(mdir) or "cover" in doc.meta or "cover_alt" in doc.meta or bool(_IMAGE_SYNTAX.search(doc.body))
+    if not wants:
+        return
+    try:
+        mod = media_module()
+    except ImportError as e:
+        out.append(Finding("error", doc.rel, "media-tool", f"нет библиотеки для проверки картинок ({e.name}): "
+                                                          "pip install --require-hashes -r scripts/requirements-articles.txt"))
+        return
+    try:
+        files = mod.load_dir(mdir)
+        mod.uses(doc.path.stem, doc.meta, doc.body, files)
+    except mod.MediaError as e:
+        out.append(Finding("error", doc.rel, e.code.replace("_", "-"), str(e)))
+
+
+MEDIA_PATH = re.compile(r"^(.*/\d{4}-\d{2}/[^/]+)\.media/.+$")
+
+
+def media_articles(changed: set) -> set:
+    """Статьи, у которых изменился, добавился или удален файл картинки: проверяются заново, хотя сам файл статьи не менялся."""
+    out = set()
+    for x in changed:
+        m = MEDIA_PATH.match(x)
+        if m:
+            out.add(m.group(1) + ".md")
+    return out
+
+
+def check_orphan_media(c: Client, changed: set | None, repo: Path | None, out: list):
+    """Каталог `<stem>.media` без статьи `<stem>.md`: файлы сервер не импортирует, они лежат зря."""
+    for month in sorted(p for p in c.dir.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}", p.name)):
+        for d in sorted(month.glob("*.media")):
+            if (month / (d.name[: -len(".media")] + ".md")).exists():
+                continue
+            rel = rel_path(d, repo)
+            md_rel = rel_path(month / (d.name[: -len(".media")] + ".md"), repo)  # статью могли удалить, каталог остался
+            if changed is None or md_rel in changed or any(x.startswith(rel + "/") for x in changed):
+                out.append(Finding("error", rel, "media-orphan", "каталог картинок без статьи рядом: удалите его или верните статью"))
+
+
 def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
@@ -1219,6 +1282,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     check_sources(doc, src, cfg, today, c, out, err)
 
     check_link_schemes(doc, out)
+    check_media(doc, out)
 
     # 6. ПДн
     for name in pii_findings(doc.text):
@@ -1553,7 +1617,8 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         return findings
     for cdir in sorted(p for p in content.iterdir() if p.is_dir()):
         c = load_client(cdir, findings, repo)
-        targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed}
+        touched = media_articles(changed) if changed is not None else set()  # изменилась только картинка статьи
+        targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed or a.rel in touched}
         targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
         for a in c.articles:
             if a.rel in targets_a:
@@ -1562,6 +1627,7 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
             if v.rel in targets_v:
                 check_variant(v, c, cfg, findings)
         check_duplicate_slugs(c, targets_a, findings)
+        check_orphan_media(c, changed, repo, findings)
         check_missing_variants(c, targets_a, findings)
         check_prices_files(c, changed, repo, findings)
         check_extra_briefs(c, changed, repo, findings)

@@ -23,7 +23,7 @@ function Ready({ children }: { children: React.ReactNode }) {
 function setup(wrap?: (api: Api) => Api, scenario = "connected") {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
   const api = wrap ? wrap(base) : base;
-  render(
+  return render(
     <ApiProvider api={api}>
       <SessionProvider>
         <Ready>
@@ -215,6 +215,11 @@ describe("утвержденная статья без площадки (Issue #
   });
 });
 
+function render2(status: string, wrap: (api: Api) => Api) {
+  const patched = (api: Api): Api => wrap({ ...api, getArticle: async (id: string) => ({ ...(await api.getArticle(id)), status, publish_target: null }) } as Api);
+  return setup(patched);
+}
+
 describe("статья в канале «репозиторий сайта» (решение 131)", () => {
   const withState = (patch: Record<string, unknown>) => (api: Api): Api => ({
     ...api,
@@ -260,5 +265,24 @@ describe("статья в канале «репозиторий сайта» (р
     expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
     expect(screen.queryByText(/Не выйдет, пока нет доступа/)).toBeNull();
     expect(screen.getAllByText(/Ждет настройки Echo AI/).length).toBeGreaterThan(0);
+  });
+  it("Тильда подключена: ручной блок не грузится ни у утвержденной, ни у failed, ни у published (publish_target пуст)", async () => {
+    for (const status of ["approved", "failed", "published"]) {
+      let manual = 0;
+      const { unmount } = render2(status, (api) => ({
+        ...api,
+        me: async () => { const m = await api.me(); return m && m.site ? { ...m, site: { ...m.site, tilda_connected: true } } : m; },
+        getManualState: async (id: string) => { manual += 1; return api.getManualState(id); },
+      }));
+      await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+      expect(manual, status).toBe(0);
+      unmount();
+    }
+  });
+  it("Тильда и доступ к репозиторию одновременно: кнопки доступа нет, просим написать нам", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "needs_attention" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("link", { name: /Подключить доступ к сайту/ })).toBeNull();
+    expect(await screen.findByText(/напишите нам/)).toBeTruthy();
   });
 });

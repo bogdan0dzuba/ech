@@ -27,11 +27,14 @@ export const TILDA_PAGE_REASON: Record<string, string> = {
 };
 
 export const isTildaWait = (p: Pick<AdminAttentionPublication, "status" | "reason">): boolean =>
-  p.status === "awaiting" && p.reason.startsWith("tilda_page");
+  (p.status === "awaiting" || p.status === "failed") && p.reason.startsWith("tilda_page");
 
 /** Метка и причина строки: у строки Тильды не «Ждет слияния PR», а ожидание страницы. */
 export function publicationStatusView(p: Pick<AdminAttentionPublication, "status" | "reason">): { label: string; tone: "warn" | "crit"; reason: string } {
-  if (isTildaWait(p)) return { label: "Ждет страницы Тильды", tone: "warn", reason: TILDA_PAGE_REASON[p.reason] ?? p.reason };
+  if (isTildaWait(p)) {
+    const reason = TILDA_PAGE_REASON[p.reason] ?? p.reason;
+    return p.status === "failed" ? { label: "Не вышла: страница Тильды не открылась", tone: "crit", reason } : { label: "Ждет страницы Тильды", tone: "warn", reason };
+  }
   return { ...PUBLICATION_STATUS[p.status], reason: p.reason };
 }
 

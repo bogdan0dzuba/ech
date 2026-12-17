@@ -9,6 +9,12 @@ describe("метка строки «Ждет решения» (решение 81
     expect(v.reason).toMatch(/6 часов/);
     expect(v.reason).not.toMatch(/tilda_page/);
   });
+  it("failed через 48 часов: причина словами, метка про страницу", () => {
+    const v = publicationStatusView({ status: "failed", reason: "tilda_page_not_live_48h" });
+    expect(v.tone).toBe("crit");
+    expect(v.label).toMatch(/страница Тильды/);
+    expect(v.reason).toMatch(/48 часов/);
+  });
   it("у репозитория прежняя метка и причина как есть", () => {
     expect(publicationStatusView({ status: "awaiting", reason: "pr_open" })).toMatchObject({ label: "Ждет слияния PR", reason: "pr_open" });
     expect(publicationStatusView({ status: "failed", reason: "x" }).label).toBe("Не вышла");

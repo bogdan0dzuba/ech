@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import type { SetupStep } from "./setup";
-import { formatPending, publishBlocked, publishBlockLink, serverPending } from "./ui/status";
+import { formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -58,6 +58,7 @@ export interface Need {
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
 function blockedNote(a: ArticleSummary): string {
   const t = a.publish_target;
+  if (t?.kind === "tilda" && t.reason !== null) return publishBlockText(t); // у Тильды конфликт и «нужно внимание» значат другое (решение 813)
   if (t?.reason === "place_conflict") return t.kind === "repo" ? "Ответ «на поддомене» спорит с подключенным репозиторием сайта: отключите доступ или поменяйте ответ. До этого статьи ждут." : "Ответ «в разделе сайта» спорит с включенным блогом на поддомене: выключите блог или поменяйте ответ. До этого статьи ждут.";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
   if (t?.kind === "repo") {
@@ -72,6 +73,7 @@ function blockedNote(a: ArticleSummary): string {
 }
 
 function blockedLinkText(t: ArticleSummary["publish_target"]): string {
+  if (t?.kind === "tilda" && t.reason === "needs_attention") return "Открыть шаг «Доступ»";
   if (t?.reason === "place_conflict") return "Открыть «Как будут выходить статьи»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
   if (t?.kind === "repo") return t.reason === "needs_attention" ? "Обновить токен репозитория" : "Подключить репозиторий сайта";

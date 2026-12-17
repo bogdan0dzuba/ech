@@ -287,7 +287,7 @@ def discover(
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
         c["fits"] = resource_match.counter_fits(c, url, probe_ids)
-        # занят, только если подходит к сайту того проекта (решение 811); зеркала нужны и для этой сверки
+        # занят, только если подходит к сайту того проекта (решение 814); зеркала нужны и для этой сверки
         c["in_other_project"] = resource_match.counter_holder(db, others, c)
         c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
         c["selected"] = site is not None and str(site.metrika_counter_id) == c["id"]
@@ -428,7 +428,7 @@ def put_site(
         raise HTTPException(409, "site_changed")  # сверка и снимок устарели (как в put_site_google)
     if verified:
         # под блокировкой человека: два проекта не обгонят друг друга; занимает только проект, к сайту которого
-        # счетчик подходит (решение 811)
+        # счетчик подходит (решение 814)
         if resource_match.counter_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")

@@ -932,7 +932,7 @@ def test_broken_address_is_no_host_and_does_not_break_discover(genv, web, db, gw
     assert {p["property_id"]: p["fits"] for p in r.json()["analytics"]["items"]}["778"] is False
 
 
-# ---- занят только тем проектом, к сайту которого ресурс подходит (решение 811, Лида и Echo AI 17.12.2026) -----------
+# ---- занят только тем проектом, к сайту которого ресурс подходит (решение 814, Лида и Echo AI 17.12.2026) -----------
 
 def metrika_items(web, project):
     r = web.post("/api/connections/yandex/discover", headers=at(project))

@@ -111,7 +111,7 @@ def counter_holder(db: Session, others: dict, counter: dict) -> dict | None:
     None. counter: элемент YandexApi.metrika_counters {id, site, mirrors?}. Занимает только проект, к сайту которого
     счетчик подходит (counter_fits: домен, зеркало или номер в коде его главной). Выбор, сохраненный в проекте другого
     сайта (до правила #494 счетчик не сверялся, Лида и Echo AI 17.12.2026), остается там устаревшим и проект, к сайту
-    которого счетчик относится, не блокирует (решение 811)."""
+    которого счетчик относится, не блокирует (решение 814)."""
     for cid, name, url in others["metrika"].get(str(counter.get("id")), ()):
         if counter_fits(counter, url, probe_counter_ids(db, cid, url)):
             return {"name": name}
@@ -120,7 +120,7 @@ def counter_holder(db: Session, others: dict, counter: dict) -> dict | None:
 
 def ga4_holder(db: Session, others: dict, prop: dict) -> dict | None:
     """То же для ресурса GA4 (prop: элемент GoogleApi.ga4_properties). Потоки не читались (ga4_fits None): сверить
-    нечем, ресурс считается занятым, как до решения 811 (нет данных не освобождает)."""
+    нечем, ресурс считается занятым, как до решения 814 (нет данных не освобождает)."""
     for cid, name, url in others["ga4"].get(prop.get("property_id"), ()):
         if ga4_fits(prop, url, probe_ga4_ids(db, cid, url)) is not False:
             return {"name": name}

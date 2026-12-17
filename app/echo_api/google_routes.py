@@ -345,7 +345,7 @@ def put_site_google(
         if site.url != checked_url:  # адрес сайта сменили, пока шла сверка: она относилась к прежнему
             db.rollback()
             raise HTTPException(409, "site_changed")
-        # занимает только проект, к сайту которого ресурс подходит (решение 811)
+        # занимает только проект, к сайту которого ресурс подходит (решение 814)
         if resource_match.ga4_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")

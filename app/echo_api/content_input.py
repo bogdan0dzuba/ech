@@ -1,0 +1,233 @@
+"""Канал входа в ech-content: сервер сам готовит файлы для тредов (PR 829, З6 docs/CLIENT-PIPELINE.md, решение 829).
+
+Раньше владелец скачивал архив «Выгрузить вход для набора тем» (topics_input) и «Выгрузить для генерации»
+(generation_input) и переносил его в ech-content руками. Теперь работа `content-input.yml` (окружение production, ключ
+записи ech-content) берет у сервера через `echo-ctl content-input` ТОЛЬКО то, чего в ech-content еще нет, и коммитит в
+`content/<slug>/`:
+  brief-public.md  облачный бриф последней одобренной владельцем версии, побайтно (текст как у выгрузки из админки);
+                   запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
+  site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input)
+  plan.tsv         темы согласованного клиентом плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
+
+Что решает человек и что не меняется:
+- облачный бриф уходит только после одобрения владельцем (одобрение это согласие, решения 20 и 87): без него отказ;
+- вход (бриф и страницы) выдается вместе, когда у клиента есть хотя бы одна своя страница: пустой список дал бы каждой
+  теме «нужна проверка»; до этого бриф за пределы России не уходит;
+- `ymyl` темы называет человек (решения 33 и 734), сервер его не угадывает: plan.tsv идет, только если у КАЖДОЙ темы
+  согласованного плана есть явное значение `ymyl` в карточке темы; нет: файл не выдается, причина в счетчике
+  `plan_ymyl_missing`, ручной путь «Выгрузить для генерации» остается;
+- файл plan.tsv без отметки `# plan_sha=` считается ручным (его положил человек) и не перезаписывается; файл с отметкой
+  заменяется только новым согласованным планом (другой хеш); правки человека в файле того же плана сохраняются;
+- публичный клиент Echo AI, клиент с остановленным обслуживанием, заявкой на удаление, случайным slug без читаемого
+  имени из адреса сайта (решение 825), без сайта или без одобренного брифа не выдается (правила
+  topics_input.preview: один источник причин);
+- чисел Search Console и GA4, запросов Яндекса и контактов брифа в файлах нет (решения 100 и 110, #679): источники те
+  же, что у выгрузок из админки.
+
+Вход: манифест того, что УЖЕ лежит в ech-content (строки `slug<TAB>файл<TAB>признак`: sha256 файла; у plan.tsv значение
+отметки `# plan_sha=` или `manual`). Выдается только отличающееся: повторный запуск без изменений ничего не выдает и
+не пишет в журнал. Выход одной строкой JSON: {"schema": 1, "items": [{"slug", "files": {имя: текст}}], "counts": {...}}.
+В счетчиках только фиксированные имена и числа, без имен клиентов: их печатает workflow в публичный журнал.
+"""
+import hashlib
+import json
+import re
+import sys
+from collections import Counter
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import access, client_slug
+from echo_api import brief as brief_mod
+from echo_api import generation_input as gen
+from echo_api import topics_input as tin
+from echo_api.models import Client
+
+SCHEMA = 1
+RECIPIENT = gen.RECIPIENT  # ech-content
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv")
+MANUAL = "manual"
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/check_content_range.py
+HEX64 = re.compile(r"[0-9a-f]{64}")
+MARK_PREFIX = "# plan_sha="
+MAX_LINES = 5000
+MAX_FILE_BYTES = 1000000  # раннер пропускает клиента с файлом больше 1 МиБ (scripts/content_input_apply.py)
+MAX_TOTAL_BYTES = 5000000  # текст файлов за один ответ: JSON с экранированием должен уместиться в 8 МиБ (echo-ctl)
+COUNT_KEY = re.compile(r"[a-z_]{1,40}")
+
+
+class ManifestError(ValueError):
+    pass
+
+
+def parse_manifest(text: str) -> dict:
+    """{slug: {имя файла: признак}}. Строгий разбор: любая неверная строка отвергает весь манифест (не «пропустить
+    плохое»): иначе файл показался бы отсутствующим и был бы перезаписан."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) > MAX_LINES:
+        raise ManifestError("слишком много строк")
+    out: dict = {}
+    for n, line in enumerate(lines, 1):
+        parts = line.split("\t")
+        if len(parts) != 3:
+            raise ManifestError("строка %d: нужно три поля через табуляцию" % n)
+        slug, name, token = parts
+        if not SLUG_RE.fullmatch(slug):
+            raise ManifestError("строка %d: slug" % n)
+        if name not in FILES:
+            raise ManifestError("строка %d: имя файла" % n)
+        if not (HEX64.fullmatch(token) or (name == "plan.tsv" and token == MANUAL)):
+            raise ManifestError("строка %d: признак файла" % n)
+        if name in out.setdefault(slug, {}):
+            raise ManifestError("строка %d: повтор" % n)
+        out[slug][name] = token
+    return out
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def plan_text(prep: dict, ymyl: dict) -> str:
+    """plan.tsv с отметкой плана второй строкой: комментарии `#` читают и генерация, и проверка статей."""
+    body = gen.plan_tsv(prep["rows"], ymyl)
+    head, _, rest = body.partition("\n")
+    return "%s\n%s%s\n%s" % (head, MARK_PREFIX, prep["plan"]["plan_sha"], rest)
+
+
+def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, counts: Counter,
+               brief_changes: bool = False) -> str | None:
+    """Текст plan.tsv или None (причина в счетчиках). `brief_changes`: в ech-content уйдет новый бриф. Если там лежит
+    план с отметкой, а новый согласованный план под этот бриф не выдать, прежний план остается рядом с новым брифом:
+    счетчик `plan_stale_brief` (нить генерации по такому плану не запускать, пока клиент не согласует новый; бриф
+    придержать нельзя: набор тем строится на новом брифе, из него и берется новый план)."""
+    stale = brief_changes and have not in (None, MANUAL)
+    try:
+        prep = gen.prepare(db, client)
+    except gen.GenerationError as exc:
+        counts["plan_" + exc.code] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
+        return None
+    if prep["plan"]["brief_sha"] != brief_sha:  # план согласован по другому брифу: бриф сменился после согласования
+        counts["plan_brief_changed"] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
+        return None
+    if have == MANUAL:
+        counts["plan_manual"] += 1
+        return None
+    if have == prep["plan"]["plan_sha"]:
+        return None  # этот план уже в ech-content: правки человека в нем сохраняются
+    cards = {t["key"]: t for t in prep["plan"]["topics"]}
+    given = {r["key"]: (cards.get(r["key"]) or {}).get("ymyl") for r in prep["rows"]}
+    try:
+        ymyl = gen.check_ymyl(prep["rows"], given)
+    except gen.GenerationError as exc:
+        counts["plan_" + exc.code] += 1
+        if stale:
+            counts["plan_stale_brief"] += 1
+        return None
+    return plan_text(prep, ymyl)
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def build(db: Session, manifest: dict) -> dict:
+    """Что выдать: по каждому клиенту только отсутствующие или устаревшие файлы. Журнал брифа и журнал платформы
+    пишутся здесь и коммитятся по клиенту до выдачи (копия, возможно, уже ушла: запись консервативна, повтор строк не
+    плодит). Пределы размера: клиент, у которого файл больше MAX_FILE_BYTES, пропускается (счетчик `too_large`), а не
+    рушит весь ответ; когда набрано MAX_TOTAL_BYTES, остальные откладываются до следующего запуска (счетчик
+    `deferred_size`, журнал брифа для них не пишется). В счетчиках причины отказа клиента сложены в `blocked`: имена
+    причин (остановка обслуживания, заявка на удаление) при двух-трех клиентах выдали бы состояние конкретного клиента
+    в публичный журнал."""
+    counts: Counter = Counter()
+    items = []
+    total = 0
+    for client in db.scalars(select(Client).order_by(Client.slug)).all():
+        view = tin.preview(db, client)
+        if view["blocked"]:
+            counts["blocked"] += 1
+            continue
+        # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
+        # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
+        if client_slug.auto_assign(db, client.id):
+            db.commit()
+        pages = gen.site_pages(db, client.id)
+        if not pages:
+            counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать
+            continue
+        if total >= MAX_TOTAL_BYTES:
+            counts["deferred_size"] += 1  # до журнала брифа: файл не выдан, значит и записи нет
+            continue
+        have = manifest.get(client.slug, {})
+        full_sha = view["brief"]["full_sha"]
+        files: dict = {}
+        pages_text = gen.site_pages_tsv(pages)
+        plan = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts, have.get("brief-public.md") != full_sha)
+        if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
+            counts["too_large"] += 1
+            continue
+        try:
+            exported = brief_mod.export_public(db, client.id, full_sha, None, RECIPIENT, once=True)
+        except brief_mod.BriefError:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
+            db.rollback()
+            counts["blocked"] += 1  # причина в публичный журнал не идет: тот же счетчик, что у отказа выше
+            continue
+        if exported["journaled"]:
+            access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,
+                         schema=brief_mod.EXPORT_SCHEMA_VERSION, via="content_input")
+        if _size(exported["text"]) > MAX_FILE_BYTES:
+            db.commit()  # запись журнала уже сделана и консервативна
+            counts["too_large"] += 1
+            continue
+        if have.get("brief-public.md") != full_sha:
+            files["brief-public.md"] = exported["text"]
+        if have.get("site-pages.tsv") != sha256(pages_text):
+            files["site-pages.tsv"] = pages_text
+        if plan is not None:
+            files["plan.tsv"] = plan
+        if files:
+            access.audit(db, None, "content_input.export", client.id, files=sorted(files))
+        db.commit()
+        if files:
+            items.append({"slug": client.slug, "files": files})
+            counts["items"] += 1
+            total += sum(_size(t) for t in files.values())
+            for name in files:
+                counts["file_" + name.split(".")[0].replace("-", "_")] += 1
+        else:
+            counts["unchanged"] += 1
+    return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
+
+
+def main(argv=None) -> int:
+    """python -m echo_api.content_input run <манифест>: JSON одной строкой в stdout. Код 2: аргументы или манифест."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 2 or argv[0] != "run":
+        print("использование: python -m echo_api.content_input run <файл манифеста>", file=sys.stderr)
+        return 2
+    try:
+        with open(argv[1], encoding="utf-8") as f:
+            manifest = parse_manifest(f.read())
+    except (OSError, UnicodeError, ManifestError) as exc:
+        print("манифест не принят: %s" % exc, file=sys.stderr)
+        return 2
+    from echo_api.database import session_factory
+
+    with session_factory()() as db:
+        data = build(db, manifest)
+    if not all(COUNT_KEY.fullmatch(k) for k in data["counts"]):
+        print("недопустимое имя счетчика", file=sys.stderr)
+        return 1
+    print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

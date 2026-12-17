@@ -1,0 +1,534 @@
+"""Канал входа в ech-content (PR 829, З6, решение 829): echo_api.content_input.
+
+Проверяется: выдается только отличающееся от манифеста (что уже лежит в ech-content); повтор ничего не выдает и не
+пишет в журнал; журнал выгрузки брифа пишется до выдачи, один раз на версию (после неудачной записи в ech-content
+повтор строку не плодит); отказы те же, что у выгрузки в админке (бриф не одобрен, нет страниц, случайный slug,
+Echo AI, остановка обслуживания, заявка на удаление); `ymyl` называет человек (нет значения в карточке: plan.tsv не
+выдается, бриф и страницы выдаются); ручной plan.tsv не перезаписывается; файлы читают скрипты генерации и проверки
+статей; изоляция клиентов; в выдаче нет контактов брифа и чисел Google. Сеть не вызывается.
+"""
+import hashlib
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import zipfile
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import select, text
+from sqlalchemy.orm.attributes import flag_modified
+from test_strategy_generation_input import load_script, ready
+
+from echo_api import brief as brief_mod
+from echo_api import content_input as ci
+from echo_api import generation_input as gen
+from echo_api import strategy_service as svc
+from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PlatformAuditLog, SitePlan, Strategy
+
+H = {"Origin": ORIGIN}
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def sha(text_):
+    return hashlib.sha256(text_.encode("utf-8")).hexdigest()
+
+
+def give_ymyl(db, cid, value="нет"):
+    """Человек назвал ymyl каждой теме согласованного плана (карточка темы в версии стратегии)."""
+    row = db.scalar(select(Strategy).where(Strategy.client_id == cid).order_by(Strategy.version.desc()).limit(1))
+    for card in row.result["topics"]:
+        card["ymyl"] = value
+    flag_modified(row, "result")
+    db.commit()
+
+
+def run(db, manifest=None):
+    db.expire_all()
+    out = ci.build(db, ci.parse_manifest(manifest or ""))
+    db.expire_all()
+    return out
+
+
+def manifest_of(item, skip=()):
+    """Манифест как его строит workflow по файлам ech-content: sha256 файла, у plan.tsv значение отметки."""
+    lines = []
+    for name, body in item["files"].items():
+        if name in skip:
+            continue
+        token = sha(body)
+        if name == "plan.tsv":
+            token = next(x for x in body.split("\n") if x.startswith(ci.MARK_PREFIX))[len(ci.MARK_PREFIX):]
+        lines.append("%s\t%s\t%s" % (item["slug"], name, token))
+    return "\n".join(lines) + "\n"
+
+
+def journal(db):
+    db.expire_all()
+    return db.scalar(text("SELECT count(*) FROM brief_export"))
+
+
+def counts_of(out):
+    """Счетчики без фонового клиента владельца платформы (у него нет сайта: он входит в `blocked`)."""
+    c = dict(out["counts"])
+    if c.get("blocked", 0) - 1 > 0:
+        c["blocked"] -= 1
+    else:
+        c.pop("blocked", None)
+    return c
+
+
+def approve(boss, cid, full_sha):
+    r = boss.post("/api/admin/clients/%s/brief-public/approve" % cid, json={"sha": full_sha}, headers=H)
+    assert r.status_code == 200, r.text
+
+
+def item_of(out, slug="shop-ru"):
+    found = [i for i in out["items"] if i["slug"] == slug]
+    return found[0] if found else None
+
+
+@pytest.fixture
+def full(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    give_ymyl(db, cid)
+    return boss, cid
+
+
+# ---------- что выдается ----------
+
+def test_first_run_gives_brief_pages_and_plan_and_scripts_read_them(full, db, tmp_path):
+    boss, cid = full
+    out = run(db)
+    item = item_of(out)
+    assert sorted(item["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    assert counts_of(out) == {"file_brief_public": 1, "file_plan": 1, "file_site_pages": 1, "items": 1}
+    brief = item["files"]["brief-public.md"]
+    assert brief == boss.get("/api/admin/clients/%s/brief-public" % cid).json()["text"]
+    assert sha(brief) == svc.cloud_brief_sha(db, cid)
+    cdir = tmp_path / "content" / "shop-ru"
+    cdir.mkdir(parents=True)
+    for name, body in item["files"].items():
+        (cdir / name).write_bytes(body.encode("utf-8"))
+    topics, notes = load_script("generate_articles").load_plan(cdir)
+    assert topics and not notes
+    assert all(t.ymyl == "нет" for t in topics)
+    c = load_script("check_articles").load_client(cdir, [])
+    assert c.plan and c.site_pages and set(c.plan_ymyl.values()) == {"нет"}
+    plan = item["files"]["plan.tsv"]
+    mark = [x for x in plan.split("\n") if x.startswith(ci.MARK_PREFIX)]
+    assert mark == [ci.MARK_PREFIX + svc.approved_plan(db, cid)["plan_sha"]]
+
+
+def test_plan_rows_equal_admin_generation_export(full, db):
+    """Строки темы те же, что у выгрузки «Выгрузить для генерации»: один источник правил (generation_input)."""
+    boss, cid = full
+    item = item_of(run(db))
+    view = boss.get("/api/admin/clients/%s/generation-input" % cid).json()
+    ymyl = {x["key"]: "нет" for x in view["topics"]}
+    r = boss.post("/api/admin/clients/%s/generation-input" % cid, json={"ymyl": ymyl, "plan_sha": view["plan_sha"]},
+                  headers=H)
+    assert r.status_code == 200, r.text
+    admin_plan = zipfile.ZipFile(io.BytesIO(r.content)).read("content/shop-ru/plan.tsv").decode("utf-8")
+    ours = [x for x in item["files"]["plan.tsv"].split("\n") if not x.startswith(ci.MARK_PREFIX)]
+    assert "\n".join(ours) == admin_plan
+
+
+def test_no_contacts_google_numbers_or_queries_in_output(full, db):
+    text_ = json.dumps(run(db), ensure_ascii=False)
+    for secret in ("secret.person@example.org", "+7 912 345-67-89", "Иван Сидоров", "987654", "765432"):
+        assert secret not in text_
+
+
+def test_repeat_with_manifest_gives_nothing_and_writes_no_journal(full, db):
+    first = run(db)
+    n = journal(db)
+    logs = db.scalar(text("SELECT count(*) FROM platform_audit_log"))
+    again = run(db, manifest_of(item_of(first)))
+    assert again["items"] == [] and counts_of(again) == {"unchanged": 1}
+    assert journal(db) == n == 1
+    assert db.scalar(text("SELECT count(*) FROM platform_audit_log")) == logs
+
+
+def test_failed_push_repeats_files_without_second_journal_row(full, db):
+    run(db)
+    again = run(db)  # манифест пуст: прошлая запись в ech-content не дошла
+    assert item_of(again) and len(item_of(again)["files"]) == 3
+    assert journal(db) == 1
+
+
+def test_journal_row_and_platform_log_are_system(full, db):
+    boss, cid = full
+    run(db)
+    row = db.scalar(select(BriefExport))
+    assert (row.recipient, row.path, row.sha) == ("ech-content", "content/shop-ru/brief-public.md",
+                                                  svc.cloud_brief_sha(db, cid))
+    assert row.exported_by is None and row.approved_by is not None
+    acts = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.actor_role, PlatformAuditLog.actor_user_id,
+                             PlatformAuditLog.detail)
+                       .where(PlatformAuditLog.action.in_(("brief.export", "content_input.export")))).all()
+    assert {a[0] for a in acts} == {"brief.export", "content_input.export"}
+    assert all(a[1] == "system" and a[2] is None for a in acts)
+    export_detail = [a[3] for a in acts if a[0] == "content_input.export"][0]
+    assert export_detail == {"files": ["brief-public.md", "plan.tsv", "site-pages.tsv"]}
+
+
+def test_only_changed_pages_are_given(full, db):
+    first = item_of(run(db))
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == full[1]))
+    new = {"url": "https://shop.ru/new", "title": "Новая", "h1": "Н"}
+    row.result = {**row.result, "pages": row.result["pages"] + [new]}
+    flag_modified(row, "result")
+    db.commit()
+    out = item_of(run(db, manifest_of(first)))
+    assert sorted(out["files"]) == ["site-pages.tsv"] and "https://shop.ru/new" in out["files"]["site-pages.tsv"]
+    assert journal(db) == 1
+
+
+def test_new_approved_brief_gives_new_brief_and_second_journal_row(full, db):
+    boss, cid = full
+    first = item_of(run(db))
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "experience": "Работаем с 2015 года"}
+    db.commit()
+    # без повторного одобрения бриф не уходит
+    v = boss.get("/api/admin/clients/%s/brief-public" % cid).json()
+    out = run(db, manifest_of(first))
+    assert out["items"] == [] and blocked_n(out) == 1
+    approve(boss, cid, v["full_sha"])
+    out = item_of(run(db, manifest_of(first)))
+    assert "brief-public.md" in out["files"] and sha(out["files"]["brief-public.md"]) == v["full_sha"]
+    assert journal(db) == 2
+
+
+def test_brief_change_with_marked_plan_in_repo_counts_stale_plan(full, db):
+    """Н2 приемки: после смены брифа прежний план с отметкой лежит рядом с новым брифом: счетчик, не молчание."""
+    boss, cid = full
+    first = item_of(run(db))
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "experience": "Работаем с 2015 года"}
+    db.commit()
+    v = boss.get("/api/admin/clients/%s/brief-public" % cid).json()
+    approve(boss, cid, v["full_sha"])
+    out = run(db, manifest_of(first))
+    assert "brief-public.md" in item_of(out)["files"] and "plan.tsv" not in item_of(out)["files"]
+    assert out["counts"]["plan_stale_brief"] == 1
+    # ручной план этот счетчик не поднимает: человек отвечает за него сам
+    out = run(db, manifest_of(first, skip=("plan.tsv",)) + "shop-ru\tplan.tsv\tmanual\n")
+    assert "plan_stale_brief" not in out["counts"]
+
+
+# ---------- пределы размера: один большой клиент не рушит ответ ----------
+
+def test_too_large_pages_skip_client_before_journal(full, db, monkeypatch):
+    monkeypatch.setattr(ci, "MAX_FILE_BYTES", 10)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"too_large": 1}
+    assert journal(db) == 0  # бриф за пределы не ушел и в журнал не записан
+
+
+def test_too_large_brief_skips_client_but_journal_is_kept(full, db, monkeypatch):
+    real = ci._size
+    monkeypatch.setattr(ci, "_size", lambda t: ci.MAX_FILE_BYTES + 1 if t.startswith("# Облачный бриф") else real(t))
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"too_large": 1}
+    assert journal(db) == 1  # запись консервативна: копия могла уйти
+
+
+def test_brief_race_refusal_goes_to_blocked_without_reason_name(full, db, monkeypatch):
+    def refuse(*a, **k):
+        raise brief_mod.BriefError("deletion_pending")
+
+    monkeypatch.setattr(brief_mod, "export_public", refuse)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"blocked": 1}
+
+
+def test_total_limit_defers_rest_without_journal(full, db, monkeypatch):
+    monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 0)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"deferred_size": 1} and journal(db) == 0
+    monkeypatch.undo()
+    assert item_of(run(db))["slug"] == "shop-ru"  # следующий запуск выдает
+
+
+# ---------- plan.tsv: человек, ручной файл, отметка ----------
+
+def test_plan_without_human_ymyl_is_not_given_but_input_is(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)  # ymyl в карточках нет
+    out = run(db)
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "site-pages.tsv"]
+    assert out["counts"]["plan_ymyl_missing"] == 1
+
+
+def test_bad_ymyl_value_is_not_given(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    give_ymyl(db, cid, "здоровье")
+    out = run(db)
+    assert "plan.tsv" not in item_of(out)["files"] and out["counts"]["plan_ymyl_bad"] == 1
+
+
+def test_manual_plan_file_is_never_overwritten(full, db):
+    first = item_of(run(db))
+    lines = manifest_of(first, skip=("plan.tsv",)) + "shop-ru\tplan.tsv\tmanual\n"
+    out = run(db, lines)
+    assert out["items"] == [] and out["counts"]["plan_manual"] == 1
+
+
+def test_same_plan_keeps_human_edits_and_new_plan_replaces(full, db):
+    boss, cid = full
+    first = item_of(run(db))
+    assert run(db, manifest_of(first))["items"] == []
+    # новая согласованная версия плана: другой plan_sha, файл заменяется
+    plan = svc.approved_plan(db, cid)
+    row = db.scalar(select(Strategy).where(Strategy.client_id == cid).order_by(Strategy.version.desc()).limit(1))
+    row.plan_sha = row.approved_sha = "f" * 64
+    db.commit()
+    assert svc.approved_plan(db, cid)["plan_sha"] != plan["plan_sha"]
+    out = item_of(run(db, manifest_of(first)))
+    assert out is not None and sorted(out["files"]) == ["plan.tsv"]
+    assert ci.MARK_PREFIX + "f" * 64 in out["files"]["plan.tsv"]
+
+
+def test_plan_of_other_brief_is_not_given(full, db):
+    boss, cid = full
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "experience": "Новая версия брифа"}
+    db.commit()
+    v = boss.get("/api/admin/clients/%s/brief-public" % cid).json()
+    approve(boss, cid, v["full_sha"])
+    out = run(db)
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "site-pages.tsv"]
+    assert out["counts"]["plan_brief_changed"] == 1
+
+
+# ---------- отказы ----------
+
+def blocked_n(out):
+    """Отказанные клиенты без фонового клиента владельца платформы (у него нет сайта); причины в ответ не идут."""
+    return out["counts"].get("blocked", 0) - 1
+
+
+def test_brief_not_approved_gives_nothing(web, db, gw, monkeypatch):
+    ready(web, db, gw, monkeypatch, with_brief=False)
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1
+    assert journal(db) == 0
+
+
+def test_no_pages_gives_nothing_and_no_journal(full, db):
+    db.execute(text("DELETE FROM site_plan WHERE client_id = :c"), {"c": full[1]})
+    db.commit()
+    out = run(db)
+    assert out["items"] == [] and out["counts"]["no_pages"] == 1 and journal(db) == 0
+
+
+def test_random_slug_without_usable_name_gives_nothing(web, db, gw, monkeypatch):
+    """Решение 825: случайный slug заменяется читаемым из адреса сайта; отказ только когда имя не назначить."""
+    ready(web, db, gw, monkeypatch, rename="random")
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_random_slug_is_replaced_by_readable_one_before_first_delivery(web, db, gw, monkeypatch):
+    """Приемка PR 829: иначе канал выложил бы папку c-xxxxxxxx и закрепил ее навсегда (журнал брифа с этим путем)."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    out = run(db)
+    assert [i["slug"] for i in out["items"]] == ["shop"] and journal(db) == 1
+    db.expire_all()
+    assert db.get(Client, cid).slug == "shop"
+    row = db.execute(text("SELECT detail FROM platform_audit_log WHERE action = 'client.slug'")).scalars().all()
+    assert any(d["new"] == "shop" and d["source"] == "auto" for d in row)
+    # повтор по манифесту с новой папкой ничего не выдает
+    assert run(db, manifest_of(out["items"][0]))["items"] == []
+
+
+def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db, gw, monkeypatch):
+    """Случайный slug с привязкой (журнал брифа с его путем) остается папкой клиента: имя уже не меняется."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    assert item_of(run(db), "shop")["slug"] == "shop"
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    out = run(db)  # журнал брифа уже есть: blocker, auto_assign ничего не меняет
+    db.expire_all()
+    assert db.get(Client, cid).slug == "c-0000abcd"
+    assert out["items"] == [] or out["items"][0]["slug"] == "c-0000abcd"
+
+
+def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):
+    monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "shop-ru"}))
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+@pytest.mark.parametrize("state", ["suspended", "closed", "deleted"])
+def test_service_hold_gives_nothing(full, db, state):
+    db.execute(text("UPDATE client SET status = :s WHERE id = :i"), {"s": state, "i": full[1]})
+    db.commit()
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_deletion_request_gives_nothing(full, db):
+    db.add(DeletionRequest(client_id=full[1], client_ref=str(full[1]), status="new"))
+    db.commit()
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_pii_in_brief_gives_nothing(full, db):
+    row = db.get(Brief, full[1])
+    row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}
+    db.commit()
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+# ---------- изоляция и разбор манифеста ----------
+
+def test_manifest_of_other_slug_does_not_affect_client(full, db):
+    out = run(db, "other\tbrief-public.md\t%s\n" % ("a" * 64))
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+
+
+def test_two_clients_files_do_not_mix(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    give_ymyl(db, cid)
+    other = Client(name="Другой", slug="other-ru")
+    db.add(other)
+    db.commit()
+    out = run(db)
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"]
+    assert out["counts"]["blocked"] == 2 and "clients" not in out["counts"]
+
+
+@pytest.mark.parametrize("bad", [
+    "shop\tbrief-public.md\n",                       # два поля
+    "shop\tbrief-public.md\t%s\textra\n" % ("a" * 64),
+    "Shop\tbrief-public.md\t%s\n" % ("a" * 64),      # регистр
+    "../x\tbrief-public.md\t%s\n" % ("a" * 64),
+    "shop\tprices.md\t%s\n" % ("a" * 64),            # чужое имя файла
+    "shop\tbrief-public.md\tmanual\n",               # manual только у plan.tsv
+    "shop\tbrief-public.md\t%s\n" % ("A" * 64),      # не строчный hex
+    "shop\tbrief-public.md\t%s\nshop\tbrief-public.md\t%s\n" % ("a" * 64, "b" * 64),   # повтор
+    "shop\tbrief-public.md\t%s\r\n" % ("a" * 64),
+])
+def test_manifest_is_strict(bad):
+    with pytest.raises(ci.ManifestError):
+        ci.parse_manifest(bad)
+
+
+def test_manifest_limits_and_empty():
+    assert ci.parse_manifest("") == {}
+    big = "".join("s%d\tbrief-public.md\t%s\n" % (i, "a" * 64) for i in range(ci.MAX_LINES + 1))
+    with pytest.raises(ci.ManifestError):
+        ci.parse_manifest(big)
+    ok = ci.parse_manifest("shop-ru\tplan.tsv\tmanual\nshop-ru\tsite-pages.tsv\t%s\n" % ("0" * 64))
+    assert ok == {"shop-ru": {"plan.tsv": "manual", "site-pages.tsv": "0" * 64}}
+
+
+# ---------- командная строка ----------
+
+def test_main_prints_one_json_line(full, db, tmp_path, capsys, monkeypatch):
+    m = tmp_path / "m.tsv"
+    m.write_text("", encoding="utf-8")
+    assert ci.main(["run", str(m)]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    data = json.loads(out)
+    assert data["schema"] == 1 and data["items"][0]["slug"] == "shop-ru"
+    assert all(k.replace("_", "").isalpha() for k in data["counts"])
+
+
+def test_main_refuses_bad_arguments_and_manifest(tmp_path, capsys):
+    assert ci.main([]) == 2 and ci.main(["run"]) == 2 and ci.main(["x", "y"]) == 2
+    m = tmp_path / "m.tsv"
+    m.write_text("плохо\n", encoding="utf-8")
+    assert ci.main(["run", str(m)]) == 2
+    assert ci.main(["run", str(tmp_path / "нет")]) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_every_count_key_is_whitelisted():
+    for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked", "too_large",
+              "deferred_size", "plan_stale_brief"):
+        assert ci.COUNT_KEY.fullmatch(k)
+    for code in list(gen.MESSAGES) + list(brief_mod.BriefError.__dict__.get("codes", [])):
+        assert ci.COUNT_KEY.fullmatch("plan_" + code), code
+
+
+# ---------- сквозной ход: ответ сервера -> раннер -> правила статей и граница клиента ----------
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True)
+
+
+def test_server_output_goes_through_runner_rules_and_boundary(full, db, tmp_path):
+    """Ответ сервера кладет раннер, правила статей и граница клиента принимают коммиты, манифест по результату
+    совпадает с тем, что сервер считает «уже есть» (повторный запуск ничего не выдает)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import content_input_apply as cia
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+    assert cia.FILES == ci.FILES and cia.MARK_PREFIX == ci.MARK_PREFIX and cia.MANUAL == ci.MANUAL
+    assert cia.MAX_MANIFEST_LINES == ci.MAX_LINES and cia.SLUG_RE.pattern == ci.SLUG_RE.pattern
+    repo = tmp_path / "ech-content"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    data = json.loads(json.dumps(run(db, cia.build_manifest(repo))))
+    res = cia.apply(repo, data)
+    assert res["clients_committed"] == 1 and res["files_written"] == 3
+    rules = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "check_articles.py"), "--repo", str(repo),
+                            "--config", str(ROOT / "content" / "quality.toml"), "--no-date-past", "--base", base],
+                           capture_output=True, text=True, cwd=ROOT)
+    assert rules.returncode == 0, rules.stdout + rules.stderr
+    assert "Итог: блокирующих 0" in rules.stdout
+    bound = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "check_content_range.py"), "--repo", str(repo),
+                            "--base", base, "--counts-only"], capture_output=True, text=True)
+    assert bound.returncode == 0, bound.stdout
+    # по тому, что лежит в репозитории, сервер больше ничего не выдает и журнал не растет
+    again = run(db, cia.build_manifest(repo))
+    assert again["items"] == [] and counts_of(again) == {"unchanged": 1} and journal(db) == 1
+
+
+# ---------- brief.export_public(once=True) ----------
+
+def test_export_public_default_shape_and_once_flag(full, db):
+    boss, cid = full
+    sha_ = svc.cloud_brief_sha(db, cid)
+    first = brief_mod.export_public(db, cid, sha_, None, "ech-content")
+    assert "journaled" not in first  # ответ кнопки админки не меняется
+    db.commit()
+    again = brief_mod.export_public(db, cid, sha_, None, "ech-content", once=True)
+    assert again["journaled"] is False and again["text"] == first["text"]
+    db.commit()
+    assert journal(db) == 1
+    # копию у получателя удалили: новая выгрузка той же версии пишет новую строку
+    db.execute(text("UPDATE brief_export SET copy_deleted_at = now()"))
+    db.commit()
+    third = brief_mod.export_public(db, cid, sha_, None, "ech-content", once=True)
+    assert third["journaled"] is True
+    db.commit()
+    assert journal(db) == 2
+
+
+@pytest.mark.parametrize("state", ["suspended", "deleted"])
+def test_export_public_once_keeps_all_refusals(full, db, state):
+    boss, cid = full
+    sha_ = svc.cloud_brief_sha(db, cid)
+    brief_mod.export_public(db, cid, sha_, None, "ech-content", once=True)
+    db.commit()
+    db.execute(text("UPDATE client SET status = :s WHERE id = :i"), {"s": state, "i": cid})
+    db.commit()
+    with pytest.raises(brief_mod.BriefError) as e:
+        brief_mod.export_public(db, cid, sha_, None, "ech-content", once=True)  # строка журнала есть, проверки идут
+    assert e.value.code == "service_hold"

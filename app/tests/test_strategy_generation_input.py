@@ -810,8 +810,9 @@ def test_export_assigns_readable_slug_itself(web, db, gw, monkeypatch):
     db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
     db.commit()
     v = boss.get(url(cid)).json()
-    assert v["blocked"] is None and v["slug"] == "c-0000abcd"
+    assert v["blocked"] is None and v["slug"] == "c-0000abcd" and v["slug_auto"] == "shop"
     files = files_of(export(boss, cid, v))
     assert set(files) == {"content/shop/brief-public.md", "content/shop/plan.tsv", "content/shop/site-pages.tsv"}
     db.expire_all()
     assert db.get(Client, uuid.UUID(str(cid))).slug == "shop"
+    assert boss.get(url(cid)).json()["slug_auto"] is None  # имя закреплено выгрузкой

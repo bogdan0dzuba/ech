@@ -168,3 +168,45 @@ def test_auto_assign_on_unknown_client_and_readable_slug_is_noop(db):
     db.commit()
     assert client_slug.auto_assign(db, c.id, "https://other.ru") is None
     assert slug_of(db, c.id) == "est"
+
+
+def test_name_given_then_lost_is_not_reused(web, db, gw, monkeypatch):
+    """Приемка 825 С1: имя, которое клиент получил (поле new журнала) и потерял без переименования, не выдается."""
+    sign_in(web)
+    save_site(web, "https://shop.ru")
+    first = client_id(web)
+    db.execute(text("UPDATE client SET slug = 'deleted-00000001' WHERE id = :i"), {"i": first})
+    db.commit()
+    petr = second_client(gw)
+    save_site(petr, "https://shop.ru")
+    assert slug_of(db, client_id(petr)) == "shop-2"
+
+
+def test_released_name_of_deleted_client_is_not_reused(web, db, gw, monkeypatch):
+    """Приемка 825 С1: исполнение удаления оставляет только sha256 имени (client.slug_released); имя не выдается."""
+    db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action=client_slug.RELEASED, object_id="",
+                            detail={"sha": client_slug.released_sha("shop")}))
+    db.commit()
+    sign_in(web)
+    save_site(web, "https://shop.ru")
+    assert slug_of(db, client_id(web)) == "shop-2"
+
+
+def test_stub_prefix_is_reserved(web, db, gw, monkeypatch):
+    """Заглушка удаленного клиента deleted-... не достается живому клиенту (приемка 825 Ж5)."""
+    with pytest.raises(client_slug.SlugError):
+        client_slug.check_format("deleted-1a2b3c4d")
+    sign_in(web)
+    save_site(web, "https://deleted-1a2b3c4d.ru")
+    assert slug_of(db, client_id(web)).startswith("c-")
+
+
+def test_readable_slug_site_save_takes_no_client_row_lock(web, db, gw, monkeypatch):
+    """Приемка 825 Ж1: при читаемом slug auto_assign не блокирует строку клиента."""
+    sign_in(web)
+    save_site(web, "https://shop.ru")
+    cid = client_id(web)
+    seen = []
+    real = client_slug.rename
+    monkeypatch.setattr(client_slug, "rename", lambda *a, **k: seen.append(a) or real(*a, **k))
+    assert client_slug.auto_assign(db, cid, "https://other.ru") is None and seen == []

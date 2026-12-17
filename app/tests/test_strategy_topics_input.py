@@ -460,3 +460,37 @@ def test_export_assigns_readable_slug_itself(web, db, gw, monkeypatch):
     assert {"old": "c-0000abcd", "new": "shop", "source": "auto"} in logs
     # после выгрузки брифа имя закреплено: повторный просмотр без slug_auto
     assert boss.get(url(cid)).json()["slug_auto"] is None
+
+
+def test_bound_random_slug_exports_under_it(web, db, gw, monkeypatch):
+    """Решение 825: случайный slug с привязкой (бриф уже выгружался под ним) не отказ: папка клиента остается им."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.add(BriefExport(client_id=uuid.UUID(str(cid)), client_ref=str(cid), sha="0" * 64, schema_version=1, fields=[],
+                       recipient="ech-content", path="content/c-0000abcd/brief-public.md"))
+    db.commit()
+    v = boss.get(url(cid)).json()
+    assert v["blocked"] is None and v["slug_auto"] is None and v["slug"] == "c-0000abcd"
+    assert set(files_of(export(boss, cid, v))) == {"content/c-0000abcd/brief-public.md",
+                                                   "content/c-0000abcd/site-pages.tsv"}
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(str(cid))).slug == "c-0000abcd"
+
+
+def test_brief_public_export_assigns_readable_slug(web, db, gw, monkeypatch):
+    """Решение 825: отдельная выгрузка облачного брифа тоже закрепляет путь и поэтому сначала назначает имя."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    sha = boss.get("/api/admin/clients/%s/brief-public" % cid).json()["full_sha"]
+    r = boss.post("/api/admin/clients/%s/brief-public/export" % cid, json={"sha": "0" * 64, "recipient": "ech-content"},
+                  headers=H)
+    assert r.status_code >= 400
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(str(cid))).slug == "c-0000abcd"  # отказ откатил назначение
+    r = boss.post("/api/admin/clients/%s/brief-public/export" % cid, json={"sha": sha, "recipient": "ech-content"},
+                  headers=H)
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(str(cid))).slug == "shop"
+    assert db.scalar(select(BriefExport.path)) == "content/shop/brief-public.md"

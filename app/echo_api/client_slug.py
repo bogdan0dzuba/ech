@@ -9,6 +9,7 @@
 первой статьи»). Смена после первой статьи это отдельная задача с переносом папок и переадресацией. Формат и
 зарезервированные имена здесь, права, свежий вход и журнал в маршруте.
 """
+import hashlib
 import re
 import unicodedata
 from urllib.parse import urlsplit
@@ -22,6 +23,8 @@ from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAu
 
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]")  # 3-32 знака; проверять только fullmatch
 RANDOM_RE = re.compile(r"c-[0-9a-f]{8}")  # форма случайных slug: вручную такое имя не занять
+STUB_RE = re.compile(r"deleted-.*")  # префикс заглушки удаленного клиента (client_delete.STUB_PREFIX): не занять
+RELEASED = "client.slug_released"  # журнал: имя удаленного клиента (только sha256), не выдается другому (решение 825)
 RESERVED = frozenset({"admin", "api", "app", "www", "echo", "content", "clients"})
 
 
@@ -38,7 +41,7 @@ def check_format(slug: str) -> None:
     # публичные клиенты (их папка лежит в открытом репозитории ech): имя другого клиента увело бы туда его бриф и статьи
     if slug in RESERVED or slug in PUBLIC_REPO_CLIENTS:
         raise SlugError("slug_reserved", 409)
-    if RANDOM_RE.fullmatch(slug):
+    if RANDOM_RE.fullmatch(slug) or STUB_RE.fullmatch(slug):
         raise SlugError("slug_reserved", 409)
 
 
@@ -58,12 +61,23 @@ def blocker(db: Session, client: Client) -> str | None:
     return None
 
 
+def released_sha(slug: str) -> str:
+    return hashlib.sha256(slug.encode("utf-8")).hexdigest()
+
+
 def _was_used_by_other(db: Session, client_id, slug: str) -> bool:
-    """Имя раньше носил другой клиент (журнал `client.slug`, поле old). Его файлы, еще не принятые в базу, могли
-    остаться в `content/<имя>/`: новый владелец имени получил бы их публикацию. Свое прежнее имя вернуть можно."""
+    """Имя раньше носил другой клиент: журнал `client.slug` (поле old или new: имя, полученное и потом смененное) или
+    имя удаленного клиента (`client.slug_released`, только sha256 имени, пишет исполнение удаления; решение 825). Его
+    файлы могли остаться в `content/<имя>/`: новый владелец имени получил бы их публикацию. Свое прежнее имя вернуть
+    можно."""
     rows = db.scalars(select(PlatformAuditLog.object_id).where(
-        PlatformAuditLog.action == "client.slug", PlatformAuditLog.detail["old"].as_string() == slug))
-    return any(r != str(client_id) for r in rows)
+        PlatformAuditLog.action == "client.slug",
+        (PlatformAuditLog.detail["old"].as_string() == slug) | (PlatformAuditLog.detail["new"].as_string() == slug)))
+    if any(r != str(client_id) for r in rows):
+        return True
+    return db.scalar(select(PlatformAuditLog.id).where(
+        PlatformAuditLog.action == RELEASED,
+        PlatformAuditLog.detail["sha"].as_string() == released_sha(slug)).limit(1)) is not None
 
 
 def blocked_ids(db: Session, ids: list) -> dict:
@@ -179,6 +193,14 @@ def auto_candidate(db: Session, client: Client) -> str | None:
     return next((c for c in candidates(base) if _free(db, client.id, c)), None)
 
 
+def needs_manual(db: Session, client: Client) -> bool:
+    """Случайный slug, свободный от привязок, которому имя из адреса сайта не назначить (адрес без имени, все варианты
+    заняты): выгрузка отказывает `slug_random`, ручное переименование возможно. Случайный slug с привязками (статья,
+    блог, выгрузка брифа) не «нужно переименовать»: папка уже под ним и больше не меняется, выгрузки идут под ним."""
+    return (RANDOM_RE.fullmatch(client.slug) is not None and blocker(db, client) is None
+            and auto_candidate(db, client) is None)
+
+
 def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
     """Заменить случайный slug читаемым из адреса сайта (решение 825). Только пока slug случайный и к нему ничего не
     привязано (те же правила `blocker`, `check_format`, занятость и журнал прежних имен, что у ручного переименования);
@@ -186,6 +208,10 @@ def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
     по нему `_was_used_by_other` не отдаст имя другому клиенту); журнал клиента не пишется (это не его действие).
     Возвращает новый slug или None. Коммит делает вызывающий; сбой внутри не портит его транзакцию (точка
     сохранения)."""
+    # читаемый slug: без блокировки строки клиента (сохранение сайта не ждет чужих вставок со ссылкой на клиента)
+    current = db.scalar(select(Client.slug).where(Client.id == client_id))
+    if current is None or not RANDOM_RE.fullmatch(current):
+        return None
     client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
                        .execution_options(populate_existing=True))
     if client is None or not RANDOM_RE.fullmatch(client.slug) or blocker(db, client) is not None:

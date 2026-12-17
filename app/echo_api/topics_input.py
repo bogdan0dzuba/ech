@@ -30,9 +30,8 @@ MESSAGES = {
     "no_site": "У клиента не сохранен сайт: набор тем не для чего готовить.",
     "public_client": "Для собственного клиента Echo AI вход пока не выгружается: его папка в публичном репозитории, "
                      "списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
-    "slug_random": "Читаемое имя клиента (папка в ech-content) из адреса сайта не получилось: адрес без имени, все "
-                   "варианты заняты или к случайному имени уже привязаны файлы: переименуйте "
-                   "клиента вручную в списке клиентов.",
+    "slug_random": "Читаемое имя клиента (папка в ech-content) из адреса сайта не назначить: адрес сайта без имени "
+                   "или все варианты заняты: переименуйте клиента вручную в списке клиентов.",
     "service_hold": gen.MESSAGES["service_hold"],
     "no_brief": gen.MESSAGES["no_brief"],
     "brief_stale": "Облачный бриф изменился после просмотра: откройте выгрузку заново.",
@@ -59,8 +58,9 @@ def _check_client(db: Session, client: Client) -> None:
         raise TopicsInputError("no_site")
     if client.slug in brief_mod.PUBLIC_REPO_CLIENTS:
         raise TopicsInputError("public_client")
-    # случайный slug выгрузка заменяет читаемым из адреса сайта (решение 825): отказ, только когда это невозможно
-    if client_slug.RANDOM_RE.fullmatch(client.slug) and client_slug.auto_candidate(db, client) is None:
+    # случайный slug выгрузка заменяет читаемым из адреса сайта (решение 825): отказ, только когда имя не назначить, а
+    # ручное переименование возможно; случайный slug с привязками остается папкой клиента навсегда
+    if client_slug.needs_manual(db, client):
         raise TopicsInputError("slug_random")
 
 
@@ -83,8 +83,7 @@ def preview(db: Session, client: Client) -> dict:
     out = {"slug": client.slug, "slug_auto": None, "blocked": None, "pages": len(gen.site_pages(db, client.id)),
            "brief": {"ready": state["ready"], "approved": state["approved"], "full_sha": state["full_sha"],
                      "deletion_pending": state["deletion_pending"]}}
-    if client_slug.RANDOM_RE.fullmatch(client.slug):
-        out["slug_auto"] = client_slug.auto_candidate(db, client)  # имя, которое выгрузка назначит сама
+    out["slug_auto"] = client_slug.auto_candidate(db, client)  # имя, которое выгрузка назначит сама
     try:
         _check_client(db, client)
         code = _brief_block(state, db.get(Brief, client.id) is not None)

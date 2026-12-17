@@ -257,7 +257,7 @@ export const scenarios = {
     check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
     await page.getByText("Показать текст задания").click();
     const task = await page.locator(".ai-task-text").first().innerText();
-    check(task.includes("Задание: размещать статьи Echo AI в разделе https://cloudflare.example/blog/"), "задание для ИИ про раздел /blog/");
+    check(task.includes("Задание: помочь Echo AI публиковать статьи в разделе https://cloudflare.example/blog/"), "задание для ИИ про раздел /blog/");
     check(!/CNAME|TXT|A-запис/.test(task), "в задании нет записей домена");
     await noOverflow(page, "раздел сайта");
     await noYo(page, "раздел сайта");
@@ -267,6 +267,47 @@ export const scenarios = {
     check(await page.getByText(/в раздел https:\/\/cloudflare\.example\/blog\//).first().isVisible(), "у сайта из GitHub назван раздел");
     await noOverflow(page, "раздел через репозиторий");
     await shot("blog-section-repo");
+  },
+
+  // Решение 768, остаток блога на поддомене (случай Лиды): был начат поддомен, потом клиент ответил «в разделе сайта».
+  // Блока поддомена, статуса «Ждет подтверждения домена» и задания про записи домена нет; обратный ответ возвращает поддомен,
+  // а раздела /blog/ при поддомене нет.
+  async blogLeftover({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1");
+    await page.locator("#site-url").fill("https://nocounter.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    await page.getByRole("button", { name: "Подключить блог" }).click();
+    await page.getByText("Ждет подтверждения домена").waitFor();
+    check((await page.getByText(/в разделе вашего сайта/).count()) === 0, "при поддомене раздела /blog/ нет");
+    await noOverflow(page, "поддомен начат");
+    await shot("blog-leftover-subdomain");
+    // меняем ответ: сначала выключать блог не нужно, он не подтвержден
+    await page.getByRole("button", { name: "Изменить" }).click();
+    await page.getByRole("radio", { name: /В разделе моего сайта/ }).check();
+    await page.getByLabel("Адрес раздела, где выходят статьи").fill("nocounter.example/blog/");
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    check((await page.getByText("Ждет подтверждения домена").count()) === 0, "после ответа «раздел» статуса ожидания домена нет");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "блока поддомена нет");
+    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
+    check((await page.getByText(/blog\.nocounter\.example/).count()) === 0, "поддомена blog.* нет на экране");
+    await noOverflow(page, "раздел после поддомена");
+    await noYo(page, "раздел после поддомена");
+    await shot("blog-leftover-section");
+    // и обратно: поддомен возвращает карточку блога, а раздела нет
+    await page.getByRole("button", { name: "Изменить" }).click();
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    check((await page.getByText(/Статьи будут выходить в разделе/).count()) === 0, "при поддомене блока раздела нет");
+    check((await page.getByText(/https:\/\/nocounter\.example\/blog\//).count()) === 0, "при поддомене адреса раздела /blog/ нет");
   },
 
   // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать для ИИ».

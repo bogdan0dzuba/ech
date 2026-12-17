@@ -262,7 +262,7 @@ describe("вопрос «Где будут выходить статьи?» (р�
     const api = await show(meWith("unknown", "path", "https://ventprom.example/blog/"), "/connect?step=access");
     await screen.findByText(/Статьи будут выходить в разделе/);
     expect(screen.getByText(/Статьи выходят:/).textContent).toContain("в разделе вашего сайта https://ventprom.example/blog/");
-    const task = screen.getByText(/Задание: размещать статьи Echo AI в разделе https:\/\/ventprom\.example\/blog\//);
+    const task = screen.getByText(/Задание: помочь Echo AI публиковать статьи в разделе https:\/\/ventprom\.example\/blog\//);
     expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT|пароль приложения/);
     await waitFor(() => expect(api.getBlog).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
@@ -325,9 +325,17 @@ describe("вопрос «Где будут выходить статьи?» (р�
     await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example" })),
     });
-    expect(await screen.findByText(/Блог на поддомене начат, но не подключен: статьям он не мешает/)).toBeTruthy();
+    const leftover = (await screen.findByText(/Дополнительно: блог на поддомене blog\.ventprom\.example/)).closest("details")!;
+    expect(leftover.hasAttribute("open")).toBe(false); // свернут
+    expect(within(leftover).getByText(/начат, но не подключен и для статей не нужен/)).toBeTruthy();
     expect(screen.queryByText(/статьи ждут/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
+    // не шаг: ни статуса ожидания, ни записей домена, ни задания для ИИ
+    expect(screen.queryByText("Ждет подтверждения домена")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
+    expect(screen.queryByText(/добавьте .*запис/i)).toBeNull();
+    expect(screen.queryByText(/Скопировать для ИИ.*поддомен|blog\.ventprom\.example\/ \(страницы блога/)).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Скопировать для ИИ" }).length).toBe(1); // только задание про раздел сайта
+    expect(within(leftover).getByRole("button", { name: "Выключить блог" })).toBeTruthy();
   });
 
   it("движок сменили с репозитория на Тильду, доступ к репозиторию сохранен: шаг ведет по репозиторию, не «ставите вы»", async () => {

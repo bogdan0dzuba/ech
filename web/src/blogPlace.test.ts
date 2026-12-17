@@ -78,8 +78,9 @@ describe("что показывать по ответу", () => {
 describe("задания для ИИ подставляются по ответу", () => {
   it("раздел сайта без канала: адрес раздела, без записей домена, поддомена и паролей", () => {
     const t = sectionAiTask("https://lida-ai.ru/blog", "Другое");
-    expect(t).toContain("в разделе https://lida-ai.ru/blog/ сайта (Другое)");
-    expect(t).toContain("Адрес вида https://lida-ai.ru/blog/короткое-имя-латиницей/");
+    expect(t).toContain("в разделе https://lida-ai.ru/blog/ сайта (по нашим данным: Другое)");
+    expect(t).toContain("выясни сам"); // универсальное задание: как устроен сайт и где блог, агент клиента определяет сам
+    expect(t).toContain("где на самом деле находится блог");
     expect(t).not.toMatch(/blog\.lida|A-запис|CNAME|TXT|DNS|159\.194/);
     expect(t).toMatch(/Паролей и доступов к сайту в этом задании нет/);
   });

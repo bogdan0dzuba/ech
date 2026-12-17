@@ -537,6 +537,12 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+        # Начатый, но не подтвержденный блог (остаток прежнего выбора по умолчанию) никогда не работал: ответ
+        # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
+        # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
+        # заново), в журнале blog_disabled.
+        if live is not None and live.enabled:
+            client_blog.disable(db, cur.client, cur.user.id)
     elif repo_access.state(db, cur.client.id) != "none":
         # доступ к репозиторию сайта публикатор выбирает раньше блога: статьи продолжат уходить PR в репозиторий
         raise HTTPException(409, "repo_active")

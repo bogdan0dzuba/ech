@@ -173,6 +173,28 @@ def test_path_refused_while_subdomain_blog_works(web, db, enabled, verified, cod
     assert web.put(URL, json={"place": "subdomain"}, headers=H).status_code == 200  # поддомен выбрать можно всегда
 
 
+def test_path_disables_unverified_blog_leftover(web, db):
+    """Ответ «раздел сайта» выключает начатый, но не подтвержденный блог (остаток прежнего выбора): строка остается."""
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True, dns_status="problem"))
+    db.commit()
+    r = web.put(URL, json={"place": "path", "url": "/blog/"}, headers=H)
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    assert blog is not None and blog.enabled is False and blog.dns_status is None
+    assert web.get("/api/blog").json()["state"] == "disabled"
+
+
+def test_path_with_bad_url_leaves_unverified_blog_enabled(web, db):
+    cid = owner_with_site(web, db)
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="a" * 32, enabled=True))
+    db.commit()
+    assert web.put(URL, json={"place": "path", "url": "https://other.example/blog/"}, headers=H).status_code == 422
+    db.expire_all()
+    assert db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).enabled is True
+
+
 def test_long_site_and_path_is_refused_not_500(web, db):
     """Адрес сайта до 263 знаков и путь до 200 вместе длиннее столбца blog_url (300): 422, а не 500."""
     host = "a" * 60 + "." + "b" * 60 + ".ru"

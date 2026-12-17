@@ -1100,7 +1100,7 @@ def check_media(doc: Doc, out: list):
         out.append(Finding("error", doc.rel, e.code.replace("_", "-"), str(e)))
 
 
-MEDIA_PATH = re.compile(r"^(.*/\d{4}-\d{2}/[^/]+)\.media/[^/]+$")
+MEDIA_PATH = re.compile(r"^(.*/\d{4}-\d{2}/[^/]+)\.media/.+$")
 
 
 def media_articles(changed: set) -> set:
@@ -1120,7 +1120,8 @@ def check_orphan_media(c: Client, changed: set | None, repo: Path | None, out: l
             if (month / (d.name[: -len(".media")] + ".md")).exists():
                 continue
             rel = rel_path(d, repo)
-            if changed is None or any(x.startswith(rel + "/") for x in changed):
+            md_rel = rel_path(month / (d.name[: -len(".media")] + ".md"), repo)  # статью могли удалить, каталог остался
+            if changed is None or md_rel in changed or any(x.startswith(rel + "/") for x in changed):
                 out.append(Finding("error", rel, "media-orphan", "каталог картинок без статьи рядом: удалите его или верните статью"))
 
 

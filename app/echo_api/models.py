@@ -1067,7 +1067,7 @@ class ArticleMedia(Base):
                         name="ck_article_media_dims"),
     )
     article_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(70), primary_key=True)
     role: Mapped[str] = mapped_column(String(8), primary_key=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     mime: Mapped[str] = mapped_column(String(16))

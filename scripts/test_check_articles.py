@@ -1942,6 +1942,24 @@ class ArticleMediaChecks(Base):
         (self.r.content / "acme" / "2026-12" / "02-x.media" / "a.png").write_bytes(self.png())
         self.assertIn("media-orphan", codes(self.r.run()))
 
+    def test_nested_directory_change_rechecks_article(self):
+        rel = f"content/acme/2026-12/{self.STEM}.media/sub/x.png"
+        self.assertEqual(ca.media_articles({rel}), {f"content/acme/2026-12/{self.STEM}.md"})
+
+    def test_deleted_article_with_remaining_media_directory_is_orphan(self):
+        self.put("schema.png")
+        md = self.r.content / "acme" / "2026-12" / f"{self.STEM}.md"      # статьи нет, в изменениях PR только ее удаление
+        f = self.r.run(changed={str(md)})
+        self.assertIn("media-orphan", codes(f))
+
+    def test_longest_name_and_invisible_alt(self):
+        name = "a" * 60 + ".png"
+        self.put(name)
+        self.art(line=f"![{self.ALT}]({self.STEM}.media/{name})\n")
+        self.assertEqual(codes(self.r.run()), [])
+        self.art(line=f"![\u200b\u200b\u200b\u200b\u200b\u200b]({self.STEM}.media/{name})\n")
+        self.assertEqual(codes(self.r.run()), ["media-alt"])
+
     def test_article_without_images_does_not_need_pillow(self):
         self.r.art()
         saved = ca._MEDIA_FILE

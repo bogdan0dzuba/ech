@@ -14,11 +14,14 @@ from test_publisher import (
     Source,
     approve,
     make_client,
+    new_article,
+    pub,
     publisher,
 )
 from test_publishing_import import BRIEF_FULL, MERGE, NOW, card, export_brief, pa
 
 from echo_api.models import Article, ArticleMedia, Publication
+from echo_api.publishing import content as c
 from echo_api.publishing import media
 from echo_api.publishing.importer import ImportFileError, import_tree
 from echo_api.publishing.mdrender import render_markdown
@@ -477,3 +480,98 @@ def test_article_without_images_goes_to_any_adapter(db, cid, tmp_path):
     publisher(Source(site=FakeChannel(plat)), clock).run_once()
     assert pub_row(db, a.id).status == "published"
 
+
+
+# ---------- замечания приемки «сломай» (PR 812) ----------
+
+def test_longest_allowed_name_imports_into_database(db, cid, tmp_path):
+    name = "a" * 60 + ".jpeg"                                                  # 65 знаков: предел NAME_RE
+    write_article(tmp_path, inline(name), {name: image_bytes("JPEG")}, date=PAST)
+    run_import(tmp_path)
+    assert [r.name for r in media_rows(db, stored(db).id)] == [name]
+
+
+def test_reimport_with_same_hash_restores_lost_media_rows(db, cid, tmp_path):
+    write_article(tmp_path, inline(), {"schema.webp": image_bytes(), "hero.jpg": image_bytes("JPEG")}, cover="hero.jpg",
+                  cover_alt="Кухня в светлых тонах", date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    db.execute(ArticleMedia.__table__.delete().where(ArticleMedia.article_id == a.id))   # как после downgrade 0072
+    db.commit()
+    [result] = run_import(tmp_path)
+    assert result.status == "unchanged"
+    db.expire_all()
+    assert [(r.role, r.name) for r in media_rows(db, a.id)] == [("cover", "hero.jpg"), ("inline", "schema.webp")]
+    assert stored(db).approved_sha256 == stored(db).content_sha256            # согласование не сброшено
+
+
+def test_cover_only_article_is_not_sent_to_adapter_without_media_support_after_reimport(db, cid, tmp_path):
+    write_article(tmp_path, "Текст без картинок в теле.\n", {"hero.jpg": image_bytes("JPEG")}, cover="hero.jpg",
+                  cover_alt="Кухня в светлых тонах", date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    db.execute(ArticleMedia.__table__.delete().where(ArticleMedia.article_id == a.id))
+    db.commit()
+    run_import(tmp_path)
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    row = pub_row(db, a.id)
+    assert plat.calls == 0 and row.status == "failed" and row.last_reason.startswith("media_unsupported")
+
+
+def test_literal_scheme_word_in_text_of_article_without_images_does_not_block_publication(db, cid, tmp_path):
+    write_article(tmp_path, "Ссылку пишем так: `echo-media:foo.png` и просто echo-media:bar.png в тексте.\n", date=PAST)
+    run_import(tmp_path)
+    a = stored(db)
+    approve(db, cid, a.id)
+    plat, clock = Platform(), FakeClock()
+    channel = FakeChannel(plat)
+    publisher(Source(site=channel), clock).run_once()
+    assert pub_row(db, a.id).status == "published" and "echo-media:foo.png" in channel.items[0].body
+
+
+def test_substitute_replaces_only_image_sources_not_text():
+    html = '<p>слово echo-media:x.png</p><img src="echo-media:a.webp" alt="b">'
+    assert media.names_in(html) == ["a.webp"]
+    out = media.substitute(html, {"a.webp": "https://s.ru/u/a.webp"})
+    assert 'src="https://s.ru/u/a.webp"' in out and "слово echo-media:x.png" in out
+
+
+def test_invisible_characters_are_not_an_alt():
+    assert media.check_alt("\u200b" * 6, "a.webp") and media.check_alt("\u00ad" * 8, "a.webp")
+    assert media.check_alt("12345", "a.webp") == ""
+    assert media.check_alt("!!!!!!", "a.webp")                                  # ни одной буквы или цифры
+
+
+def test_xmp_gps_is_refused():
+    xmp = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+           b'<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="55,45.0N" '
+           b'exif:GPSLongitude="37,37.0E"/></rdf:RDF></x:xmpmeta>')
+    for fmt, name in (("JPEG", "a.jpg"), ("WEBP", "a.webp")):
+        with pytest.raises(media.MediaError) as e:
+            media.inspect(name, image_bytes(fmt, xmp=xmp))
+        assert e.value.code == "media_gps"
+
+
+def test_put_media_refuses_bytes_that_do_not_match_hash(db, cid):
+    from echo_api.publishing.content import ContentError, ImportedMedia
+
+    bad = ImportedMedia(name="a.webp", role="inline", mime="image/webp", width=800, height=600, size=3,
+                        sha256="0" * 64, alt=ALT, data=b"abc")
+    with pytest.raises(ContentError):
+        c._put_media(db, cid, __import__("uuid").uuid4(), (bad,), NOW)
+
+
+def test_manual_publication_refused_for_article_with_images(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.add(ArticleMedia(article_id=aid, client_id=cid, name="a.webp", role="inline", mime="image/webp", width=800,
+                        height=600, size=3, sha256="0" * 64, alt=ALT, data=b"abc", created_at=NOW))
+    db.commit()
+    with pytest.raises(c.ManualError) as e:
+        c.take_manual(db, cid, pub(db, aid).id, user_id=None, role="client", now=NOW)
+    assert e.value.code == "media_manual_unsupported"
+    db.rollback()
+    assert pub(db, aid).mode == "auto"

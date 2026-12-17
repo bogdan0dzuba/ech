@@ -20,6 +20,7 @@ import io
 import os
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,7 +39,10 @@ SCHEME = "echo-media:"
 INLINE, COVER = "inline", "cover"
 _ALT_BAD = re.compile(r"[<>\[\]\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _GPS_IFD = 0x8825
-_MEDIA_REF = re.compile(re.escape(SCHEME) + r"[^\"'<>\s]*")
+# только значение атрибута src, который ставит mdrender: слово `echo-media:` в тексте статьи ссылкой не считается
+_MEDIA_REF = re.compile(r'(?<= src=")' + re.escape(SCHEME) + r"[^\"'<>\s]*")
+_SRC_LEFT = " src=\"" + SCHEME
+_XMP_GPS = re.compile(r"GPS(?:Latitude|Longitude|Position)", re.IGNORECASE)
 
 
 class MediaError(ValueError):
@@ -79,7 +83,8 @@ def media_dir_name(stem: str) -> str:
 def check_alt(alt: str, name: str) -> str:
     """Причина отказа подписи или пустая строка."""
     alt = (alt or "").strip()
-    if not ALT_MIN <= len(alt) <= ALT_MAX:
+    shown = "".join(ch for ch in alt if unicodedata.category(ch) != "Cf")  # нулевой ширины, мягкий перенос и т. п. не считаются
+    if not ALT_MIN <= len(shown.strip()) <= ALT_MAX or not re.search(r"\w", shown):
         return "подпись картинки %s: от %d до %d знаков" % (name, ALT_MIN, ALT_MAX)
     if _ALT_BAD.search(alt):
         return "подпись картинки %s: без знаков < > [ ] и управляющих" % name
@@ -97,7 +102,7 @@ def inspect(name: str, data: bytes) -> MediaFile:
         raise MediaError("media_size", "файл %s больше 1 МБ" % name)
     ext = name.rsplit(".", 1)[1]
     try:
-        img = Image.open(io.BytesIO(data))
+        img = Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"])
         fmt, (width, height) = img.format, img.size
     except Exception:  # noqa: BLE001 - не картинка, повреждена, бомба распаковки: тип ошибки в отчет не идет
         raise MediaError("media_format", "файл %s не открывается как картинка" % name) from None
@@ -109,8 +114,10 @@ def inspect(name: str, data: bytes) -> MediaFile:
         if getattr(img, "n_frames", 1) > 1 or getattr(img, "is_animated", False):
             raise MediaError("media_animated", "файл %s анимирован" % name)
         img.load()  # обрезанный или испорченный файл падает здесь, размеры уже в пределах (не больше 16 млн пикселей)
-        if img.getexif().get_ifd(_GPS_IFD):
-            raise MediaError("media_gps", "в файле %s есть GPS-координаты: удалите EXIF" % name)
+        if img.getexif().get_ifd(_GPS_IFD) or any(
+                isinstance(v, (bytes, str)) and _XMP_GPS.search(v.decode("latin-1") if isinstance(v, bytes) else v)
+                for v in img.info.values()):  # EXIF и XMP (PNG iTXt, JPEG, WebP): координаты в любом из них
+            raise MediaError("media_gps", "в файле %s есть GPS-координаты: удалите EXIF и XMP" % name)
     except MediaError:
         raise
     except Exception:  # noqa: BLE001
@@ -224,7 +231,7 @@ def substitute(html: str, urls: dict[str, str]) -> str:
         return htmllib.escape(urls[name], quote=True)
 
     out = _MEDIA_REF.sub(one, html)
-    if SCHEME in out:
+    if _SRC_LEFT in out:
         raise MediaUnresolved("в теле осталась ссылка на картинку")
     return out
 

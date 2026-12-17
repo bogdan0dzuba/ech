@@ -2,7 +2,7 @@
 
 Расширяющая: новая таблица и новая колонка с пустым значением по умолчанию. Прежний код (откат релиза) колонку и таблицу
 не знает и не использует: статьи без картинок работают как раньше. Строки article_media при откате остаются нетронутыми.
-Откат (downgrade) удаляет таблицу и колонку (картинки возвращаются следующим импортом из main, текст статьи тоже).
+Откат (downgrade) удаляет таблицу и колонку (картинки возвращаются следующим импортом из main (повторный импорт с прежним хешем восстанавливает строки), текст статьи тоже).
 
 Составной внешний ключ (article_id, client_id) на article повторяет решение 88: картинка и статья одного клиента, база
 не примет строку чужого клиента. Номер 0073 предварительный: перед слиянием родитель равен голове main на момент
@@ -28,7 +28,7 @@ def upgrade() -> None:
     op.create_table(
         'article_media',
         sa.Column('article_id', sa.Uuid(), nullable=False),
-        sa.Column('name', sa.String(length=64), nullable=False),
+        sa.Column('name', sa.String(length=70), nullable=False),
         sa.Column('role', sa.String(length=8), nullable=False),
         sa.Column('client_id', sa.Uuid(), nullable=False),
         sa.Column('mime', sa.String(length=16), nullable=False),

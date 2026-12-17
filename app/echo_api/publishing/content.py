@@ -184,8 +184,13 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
-    elif art.body_md != item.body_md:
-        art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
+    else:
+        if art.body_md != item.body_md:
+            art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
+        if _media_differs(db, client_id, art.id, item.media):
+            # тот же хеш, а набор картинок в базе другой (строки потеряны, например откатом миграции 0073): хеш версии
+            # включает картинки, значит в main те же файлы; восстанавливаем строки, согласование не трогаем
+            _put_media(db, client_id, art.id, item.media, now)
     readmitted = art.withdrawn_at is not None
     if site is not None and (site.merge_tries or 0) >= MERGE_STOPPED and (article_changed or readmitted):
         site.merge_tries = 0  # новый текст принят (публикация не начата): автослияние снова возможно
@@ -213,6 +218,13 @@ def _put_media(db: Session, client_id, article_id, media: tuple[ImportedMedia, .
         db.add(ArticleMedia(article_id=article_id, client_id=client_id, name=m.name, role=m.role, mime=m.mime,
                             width=m.width, height=m.height, size=m.size, sha256=m.sha256, alt=m.alt, data=m.data,
                             created_at=now))
+
+
+def _media_differs(db: Session, client_id, article_id, media: tuple[ImportedMedia, ...]) -> bool:
+    have = {(r[0], r[1], r[2], r[3]) for r in db.execute(
+        select(ArticleMedia.name, ArticleMedia.role, ArticleMedia.sha256, ArticleMedia.alt)
+        .where(ArticleMedia.article_id == article_id, ArticleMedia.client_id == client_id)).all()}
+    return have != {(m.name, m.role, m.sha256, m.alt) for m in media}
 
 
 def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -> None:
@@ -600,6 +612,10 @@ def site_ready(db: Session, client_id, art: Article) -> None:
         raise ManualError(gate, "нет запечатанного исходного среза показателей сайта")
     if sha256_text(art.html) != art.html_sha256:
         raise ManualError("text_changed", "текст статьи изменен мимо импорта")
+    if db.scalar(select(ArticleMedia.name).where(ArticleMedia.article_id == art.id,
+                                                 ArticleMedia.client_id == client_id).limit(1)) is not None:
+        # у статьи есть картинки: «Скопировать текст» отдал бы ссылки echo-media:, на сайте клиента их нет (решение 812)
+        raise ManualError("media_manual_unsupported", "у статьи есть картинки: вручную их не выложить, нужна площадка с картинками")
 
 
 def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:

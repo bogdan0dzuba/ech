@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, StrictStr
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from echo_api import repo_access
 from echo_api.api_routes import Current, current, owner
@@ -116,7 +116,7 @@ class _Blocks(HTMLParser):
             if src.startswith(MEDIA_SCHEME) and self._table is None and self._depth == 0 and not self._skip:
                 # картинка статьи из нашей базы (Issue #806): отдельный блок; адрес файла в карточку добавляет _detail
                 self._flush()
-                self.blocks.append({"type": "image", "name": src[len(MEDIA_SCHEME):][:64], "alt": alt,
+                self.blocks.append({"type": "image", "name": src[len(MEDIA_SCHEME):][:70], "alt": alt,
                                     "width": _int(data.get("width")), "height": _int(data.get("height"))})
             else:
                 self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
@@ -294,7 +294,7 @@ def _site_pub(db: Session, article_id) -> Publication | None:
 
 
 def _cover(db: Session, art: Article) -> ArticleMedia | None:
-    return db.scalar(select(ArticleMedia).where(
+    return db.scalar(select(ArticleMedia).options(defer(ArticleMedia.data)).where(
         ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == "cover"))
 
 

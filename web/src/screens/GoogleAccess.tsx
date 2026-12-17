@@ -50,7 +50,7 @@ function useGoogleConnect(back?: string | null) {
     window.addEventListener("pageshow", back);
     return () => window.removeEventListener("pageshow", back);
   }, []);
-  /** ga4: просить и право на GA4 (клиент согласился или право уже выдано и терять его нельзя, решение GA4_DECISION). */
+  /** ga4: просить и право на GA4 (клиент согласился или право уже выдано и терять его нельзя, решение 802). */
   async function start(ga4 = false) {
     setBusy(true);
     setError(null);
@@ -69,7 +69,7 @@ function GrantList({ conn, offers }: { conn: ReturnType<typeof google>; offers: 
   const g = googleGrants(conn);
   // Сервис, который сервер не предлагает, и не выдан: это не «не выдан клиентом», а «пока не подключаем».
   const word = (v: boolean | null, offered: boolean) => (v === null ? "нет данных" : v ? "доступ выдан" : offered ? "доступ не выдан" : "пока не подключаем");
-  // GA4 необязателен (решение GA4_DECISION): невыданное право на него не недостача, а «по желанию».
+  // GA4 необязателен (решение 802): невыданное право на него не недостача, а «по желанию».
   const gaWord = g.ga4 === false && offers.ga4 ? "не подключен (по желанию, только с вашего согласия)" : word(g.ga4, offers.ga4);
   return (
     <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
@@ -572,7 +572,7 @@ export function GoogleStep({
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState<"gsc" | "ga4" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // GA4 необязателен (решение GA4_DECISION): блок выбора GA4 открывается только явным согласием клиента или если ресурс GA4 уже выбран.
+  // GA4 необязателен (решение 802): блок выбора GA4 открывается только явным согласием клиента или если ресурс GA4 уже выбран.
   // Согласие переживает переход в Google и обратно («Подключить Google с доступом к GA4»): иначе после возврата клиента просили бы отметить его еще раз.
   // Хранится только в этой вкладке и только для этого сайта (несколько сайтов в аккаунте), снимается после сохранения ресурса или снятием галочки.
   const consentKey = `echo.ga4Consent:${me.site?.url ?? ""}`;

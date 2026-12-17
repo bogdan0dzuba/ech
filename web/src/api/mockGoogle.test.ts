@@ -24,7 +24,7 @@ describe("демо-API Google", () => {
     await expect(off.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
   });
 
-  it("подключение: возврат ?connected=google; без согласия на GA4 только Search Console, с согласием оба права (решение GA4_DECISION)", async () => {
+  it("подключение: возврат ?connected=google; без согласия на GA4 только Search Console, с согласием оба права (решение 802)", async () => {
     const { api } = await open();
     expect(await api.startGoogleConnect()).toMatch(/\/\?connected=google$/);
     expect((await api.me())?.connections.find((c) => c.provider === "google")).toMatchObject({ status: "connected", scopes: [GSC_SCOPE] });
@@ -71,7 +71,7 @@ describe("демо-API Google", () => {
     const { api } = await open("&mock_google=connected");
     let site = await api.saveGoogleSite({ gsc_site_url: "sc-domain:ventprom.example" });
     expect(site).toMatchObject({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: null });
-    // новый ресурс GA4 только с явным согласием, как на сервере (решение GA4_DECISION)
+    // новый ресурс GA4 только с явным согласием, как на сервере (решение 802)
     await expect(api.saveGoogleSite({ ga4_property_id: "123456789" })).rejects.toMatchObject({ code: "ga4_consent_required", status: 422 });
     site = await api.saveGoogleSite({ ga4_property_id: "123456789", ga4_consent: true });
     expect(site).toMatchObject({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "123456789" });

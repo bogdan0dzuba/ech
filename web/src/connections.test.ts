@@ -196,7 +196,7 @@ describe("состояния сервисов на экране «Подключ
     expect(about).not.toMatch(/позици|трафик.*обещ|гарант/i);
     expect(GOOGLE_NOW).toContain("выводятся на «Главной» и в «Аналитике»");
     expect(GOOGLE_NOW).toContain("не обещаем");
-    // выбран только Search Console, GA4 выдан и предлагается: это полное подключение, GA4 назван «по желанию» (решение GA4_DECISION)
+    // выбран только Search Console, GA4 выдан и предлагается: это полное подключение, GA4 назван «по желанию» (решение 802)
     const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));
     expect(gscNoGa.state).toBe("connected");
     expect(gscNoGa.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
@@ -380,7 +380,7 @@ describe("сводка «Подключений» и «Обзора» (connectio
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
   });
-  it("Search Console есть, GA4 нет: «Все подключено», GA4 не делает Google частичным (решение GA4_DECISION, случай Лиды 17.12)", () => {
+  it("Search Console есть, GA4 нет: «Все подключено», GA4 не делает Google частичным (решение 802, случай Лиды 17.12)", () => {
     const g: Connection = { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null };
     const sc = me({ google_available: true, connections: [ya(), g], site: site({ metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: "sc-domain:a.ru" }) });
     expect(connectionsSummary(sc, serviceViews(sc, none, { wordpress: wp("connected") })).title).toBe("Все подключено");

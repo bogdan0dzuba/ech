@@ -219,7 +219,7 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(screen.queryByRole("heading", { name: "Google", level: 2 })).toBeNull();
   });
 
-  it("причины Google названы простыми словами без кодов и ведут на «Подключения»; невыбранный GA4 не зовет выбрать (решение GA4_DECISION)", () => {
+  it("причины Google названы простыми словами без кодов и ведут на «Подключения»; невыбранный GA4 не зовет выбрать (решение 802)", () => {
     for (const reason of ["google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected"]) {
       expect(reasonText({ status: "no_data", reason })).toBeTruthy();
       expect(reasonText({ status: "no_data", reason })).not.toContain(reason);

@@ -84,7 +84,7 @@ describe("шаги запуска: Google и «по желанию»", () => {
   const ids = (me: Me) => computeSteps(me, { briefFilled: false }).map((s) => s.id);
 
   const ga4Site = { ...site, ga4_property_id: "123" };
-  it("Метрика, Вебмастер и Search Console помечены «по желанию», вход, сайт, доступ и бриф нет; невыбранного GA4 шагом нет (решение GA4_DECISION)", () => {
+  it("Метрика, Вебмастер и Search Console помечены «по желанию», вход, сайт, доступ и бриф нет; невыбранного GA4 шагом нет (решение 802)", () => {
     const steps = computeSteps({ ...base, google_available: true }, { briefFilled: false });
     expect(steps.filter((s) => s.optional).map((s) => s.id)).toEqual(["metrika", "webmaster", "search_console"]);
     expect(steps.filter((s) => !s.optional).map((s) => s.id)).toEqual(["login", "site", "access", "brief"]);

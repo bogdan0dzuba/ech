@@ -146,7 +146,7 @@ export function setupText(sources: Pick<HealthSource, "status" | "reason" | "ite
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.reason?.startsWith("sitemap_")) return false; // карту сайта исправляют на сайте, а не в «Интеграциях»
   if (s.status === "not_connected" || s.status === "action_required") return true;
-  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"].includes(s.reason ?? ""); // GA4 необязателен: «выберите ресурс GA4» не зовем (решение GA4_DECISION)
+  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"].includes(s.reason ?? ""); // GA4 необязателен: «выберите ресурс GA4» не зовем (решение 802)
 }
 
 const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });

@@ -125,7 +125,7 @@ export interface ServiceView {
   /**
    * Подключено, но не работает то, что клиент выбрал или что нужно для продвижения (у Google: выбран сервис без права, или выбран только GA4,
    * а Search Console нет). Метка «Подключено частично», а не общее «Подключено». GA4, который не выбран, частичным не делает: он необязателен
-   * и подключается только с согласия клиента (решение GA4_DECISION).
+   * и подключается только с согласия клиента (решение 802).
    */
   partial?: boolean;
   /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
@@ -300,7 +300,7 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
     if (ga4 === false) addStale(`GA4: ${what}`, "ga4");
     else chosen.push(ga4 === null ? `GA4: ${what}` : `GA4: подключен, ${what}`);
   }
-  // Невыбранный сервис назван прямо. GA4 необязателен (решение GA4_DECISION): «не подключен, по желанию», карточку не делает частичной.
+  // Невыбранный сервис назван прямо. GA4 необязателен (решение 802): «не подключен, по желанию», карточку не делает частичной.
   const missing: string[] = [];
   const scOk = Boolean(site?.gsc_site_url) && gsc !== false;
   if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4) missing.push(GA4_NOT_CONNECTED);
@@ -310,7 +310,7 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const incomplete = (offers.gsc && !scOk && gsc !== null) || stale.length > 0;
   // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
   if (chosen.length > 0) return { state: "connected", partial: incomplete, longNote: chosen.length + missing.length + stale.length > 1 || Boolean(partial), note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
-  // Выбирать зовем Search Console; ресурс GA4 только если сервер предлагает один GA4 или клиент сам выдал право на GA4 (решение GA4_DECISION).
+  // Выбирать зовем Search Console; ресурс GA4 только если сервер предлагает один GA4 или клиент сам выдал право на GA4 (решение 802).
   const what = offers.gsc && offers.ga4 && ga4 === true ? "сайт Search Console (GA4 по желанию)" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
   // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом (если сервер его предлагает).

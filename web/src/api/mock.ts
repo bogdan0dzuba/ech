@@ -1873,7 +1873,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
       if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
-      // Как сервер (решение GA4_DECISION): GA4 просится только по согласию клиента или при уже выбранном ресурсе GA4.
+      // Как сервер (решение 802): GA4 просится только по согласию клиента или при уже выбранном ресурсе GA4.
       const askGa4 = Boolean(opts?.ga4) || Boolean(state.site?.ga4_property_id);
       const scopes = state.googleMode === "partial" || state.googleMode === "gsc" || !askGa4 ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
       state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
@@ -1910,7 +1910,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if ("ga4_property_id" in input) {
         const v = input.ga4_property_id || null;
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
-        // как сервер: новый ресурс GA4 только с явным согласием клиента (решение GA4_DECISION)
+        // как сервер: новый ресурс GA4 только с явным согласием клиента (решение 802)
         if (v !== null && v !== site.ga4_property_id && input.ga4_consent !== true) throw new ApiRequestError("ga4_consent_required", 422);
         // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
         if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);

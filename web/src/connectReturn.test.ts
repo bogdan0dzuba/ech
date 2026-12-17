@@ -87,7 +87,7 @@ describe("плашка после подключения: выбор проси�
   });
 
   it("Google на «Обзоре»: просим только невыбранное", () => {
-    // GA4 необязателен: выбрать ресурс GA4 не зовем даже при выданном праве (решение GA4_DECISION)
+    // GA4 необязателен: выбрать ресурс GA4 не зовем даже при выданном праве (решение 802)
     expect(googleReturnText(me({}, [g]), "home").text).toBe("Google подключен. Теперь выберите сайт Search Console в мастере подключения.");
     expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example" }, [g]), "home").text).toBe("Google подключен. Выбранное раньше сохранено, выбирать его заново не нужно.");
     expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example", ga4_property_id: "5" }, [g]), "home").text).toContain("выбирать его заново не нужно");

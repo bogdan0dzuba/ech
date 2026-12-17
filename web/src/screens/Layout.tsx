@@ -175,7 +175,7 @@ export function ReconnectBanner() {
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
   const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
-  // Право на GA4, уже выданное, повторное согласие не отнимает (решение GA4_DECISION, решение 103, п. 2)
+  // Право на GA4, уже выданное, повторное согласие не отнимает (решение 802, решение 103, п. 2)
   const startGoogle = () => beginGoogleConnect(api, null, googleGrants(google(me)).ga4 === true).catch((e) => toast(googleErrorText(e)));
   return (
     <>

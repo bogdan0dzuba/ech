@@ -37,7 +37,7 @@ describe("неполное согласие", () => {
     expect(googleGrants(undefined)).toEqual({ gsc: null, ga4: null });
   });
   it("одно право из двух: честно называем, какого сервиса нет", () => {
-    // выдан только Search Console: полное подключение, GA4 необязателен (решение GA4_DECISION)
+    // выдан только Search Console: полное подключение, GA4 необязателен (решение 802)
     expect(googlePartialText(conn({ scopes: [GSC_SCOPE] }))).toBeNull();
     expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }))).toContain("только к GA4");
     expect(googlePartialText(conn({}))).toBeNull();
@@ -115,7 +115,7 @@ describe("набор прав сервера (google_offered)", () => {
     expect(googleOffers({ google_offered: ["ga4"] })).toEqual({ gsc: false, ga4: true });
     expect(googleOffers({ google_offered: ["gsc", "ga4"] })).toEqual({ gsc: true, ga4: true });
   });
-  it("выдан только Search Console: не «частично» и без совета подключить заново при любом наборе сервера (решение GA4_DECISION)", () => {
+  it("выдан только Search Console: не «частично» и без совета подключить заново при любом наборе сервера (решение 802)", () => {
     const c = conn({ scopes: [GSC_SCOPE] });
     expect(googlePartialText(c)).toBeNull();
     expect(googlePartialText(c, { gsc: true, ga4: true })).toBeNull();
@@ -167,7 +167,7 @@ describe("набор прав сервера (google_offered)", () => {
     expect(n.ok).toBe(true);
     expect(n.text).not.toContain("частично");
     expect(n.text).not.toContain("GA4");
-    // тот же состав прав, а сервер предлагает оба: тоже не «частично», GA4 необязателен (решение GA4_DECISION)
+    // тот же состав прав, а сервер предлагает оба: тоже не «частично», GA4 необязателен (решение 802)
     expect(googleReturnNotice(withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] })).text).not.toContain("частично");
   });
   it("возврат из Google: ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: «частично», без «выбирать заново не нужно»", () => {

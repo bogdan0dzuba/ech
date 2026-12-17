@@ -105,7 +105,7 @@ describe("мастер подключений: шаг Google", () => {
     expect((document.querySelector('[data-service="google"]') as HTMLElement).dataset.state).toBe("in_progress");
   });
 
-  it("экран «Подключения»: Search Console выбран, GA4 нет: «Подключено» с галочкой, GA4 назван «по желанию», счетчик без «частично» (решение GA4_DECISION, случай Лиды 17.12)", async () => {
+  it("экран «Подключения»: Search Console выбран, GA4 нет: «Подключено» с галочкой, GA4 назван «по желанию», счетчик без «частично» (решение 802, случай Лиды 17.12)", async () => {
     await show({ ...base, google_available: true, connections: [...base.connections, google], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }, "/connect");
     const card = document.querySelector('[data-service="google"]') as HTMLElement;
     expect(card.dataset.state).toBe("connected");

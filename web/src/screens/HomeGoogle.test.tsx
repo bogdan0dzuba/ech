@@ -55,7 +55,7 @@ async function show(me: Me, path = "/") {
 
 describe("обзор: возврат из Google и шаги запуска", () => {
   afterEach(() => window.localStorage.clear());
-  it("?connected=google при полном согласии: подключено, выберите сайт (GA4 выбрать не зовем, решение GA4_DECISION), параметры убраны", async () => {
+  it("?connected=google при полном согласии: подключено, выберите сайт (GA4 выбрать не зовем, решение 802), параметры убраны", async () => {
     await show({ ...base, google_available: true, connections: [google()] }, "/?connected=google");
     await screen.findByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения\./);
     await waitFor(() => expect(screen.getByTestId("search").textContent).toBe(""));
@@ -94,7 +94,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     // Шапка называет только обязательные шаги: по желанию в «осталось» не входят.
     expect(await screen.findByText(/^Осталось шагов до запуска: 1 \(Бриф о компании\)\./)).toBeTruthy();
     expect(screen.getByText("Google Search Console")).toBeTruthy();
-    // GA4 необязателен и по умолчанию не предлагается: шага нет, пока ресурс не выбран (решение GA4_DECISION)
+    // GA4 необязателен и по умолчанию не предлагается: шага нет, пока ресурс не выбран (решение 802)
     expect(screen.queryByText("Google Analytics 4 (GA4)")).toBeNull();
   });
 
@@ -142,7 +142,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(ga4.querySelector("a")).toBeNull();
   });
 
-  it("на главной невыбранный GA4 не предлагается: ни шага, ни «Нужно от вас», ни «частично» (решение GA4_DECISION); без «Изменить» и второго списка", async () => {
+  it("на главной невыбранный GA4 не предлагается: ни шага, ни «Нужно от вас», ни «частично» (решение 802); без «Изменить» и второго списка", async () => {
     const me: Me = { ...base, google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
     await show(me);
     expect(screen.queryByText("Google Analytics 4 (GA4)")).toBeNull();

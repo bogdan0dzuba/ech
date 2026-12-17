@@ -36,7 +36,7 @@ PROVIDER = connections.GOOGLE
 
 
 class GoogleStartBody(BaseModel):
-    # клиент явно согласился подключить GA4 (кабинет показал, зачем он и почему подходит не всем; решение GA4_DECISION)
+    # клиент явно согласился подключить GA4 (кабинет показал, зачем он и почему подходит не всем; решение 802)
     ga4: StrictBool = False
 
 
@@ -294,7 +294,7 @@ def disconnect(
 class GoogleSiteBody(BaseModel):
     gsc_site_url: Annotated[StrictStr, Field(max_length=300)] | None = None
     ga4_property_id: Annotated[StrictStr, Field(max_length=20)] | None = None
-    # новый ресурс GA4 сохраняется только с явным согласием клиента (решение GA4_DECISION); снятие выбора его не требует
+    # новый ресурс GA4 сохраняется только с явным согласием клиента (решение 802); снятие выбора его не требует
     ga4_consent: StrictBool = False
 
 
@@ -312,7 +312,7 @@ def put_site_google(
     409 resource_in_other_project (уже в другом проекте этого аккаунта), 409 not_connected, ga4_not_granted (нет права
     GA4) и resource_unverifiable (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча
     не снимается. Новый или другой ресурс GA4 без ga4_consent=true: 422 ga4_consent_required (GA4 необязателен и
-    подключается только после явного согласия клиента, решение GA4_DECISION)."""
+    подключается только после явного согласия клиента, решение 802)."""
     site = _site(db, cur.client.id)
     if site is None:
         raise HTTPException(409, "no_site")

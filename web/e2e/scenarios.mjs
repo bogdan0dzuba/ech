@@ -1355,7 +1355,7 @@ export const scenarios = {
     await noOverflow("настройки, Google не подключен");
     await noYo("настройки, Google не подключен");
     await shot("g1-settings-google");
-    // GA4 необязателен и подключается только с согласия клиента (решение GA4_DECISION): первое подключение просит один Search Console
+    // GA4 необязателен и подключается только с согласия клиента (решение 802): первое подключение просит один Search Console
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
@@ -1477,7 +1477,7 @@ export const scenarios = {
     await noOverflow("настройки, gsc, GA4 выдан раньше");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
-    // GA4 по-прежнему только с согласия клиента (решение GA4_DECISION): после согласия читается и выбирается
+    // GA4 по-прежнему только с согласия клиента (решение 802): после согласия читается и выбирается
     await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
     check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
@@ -1499,7 +1499,7 @@ export const scenarios = {
     check((await page.locator('[data-service="google"]').count()) === 0, "карточки Google на экране подключений нет");
     await noYo("без Google");
   },
-  // Выдан только Search Console (Google дал снять галочку GA4): это полное подключение, GA4 по желанию (решение GA4_DECISION)
+  // Выдан только Search Console (Google дал снять галочку GA4): это полное подключение, GA4 по желанию (решение 802)
   async googlePartial({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=partial");
     await page.getByRole("button", { name: "Подключить Google" }).click();

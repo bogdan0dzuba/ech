@@ -61,7 +61,7 @@ export function googleNotOfferedText(service: "gsc" | "ga4"): string {
 }
 
 /**
- * GA4 необязателен (решение GA4_DECISION): по умолчанию не предлагаем и не просим, подключаем только уже установленный счетчик клиента
+ * GA4 необязателен (решение 802): по умолчанию не предлагаем и не просим, подключаем только уже установленный счетчик клиента
  * и только после его явного согласия. Тексты осторожные: юридических выводов и гарантий не даем, решение о счетчике за клиентом.
  */
 export const GA4_ABOUT =
@@ -116,7 +116,7 @@ export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers)
 export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH): string | null {
   if (c?.status !== "connected") return null;
   const { gsc, ga4 } = googleGrants(c);
-  // Search Console без GA4 это полное подключение: GA4 необязателен и подключается только по согласию клиента (решение GA4_DECISION).
+  // Search Console без GA4 это полное подключение: GA4 необязателен и подключается только по согласию клиента (решение 802).
   if (gsc === true && ga4 === false) return null;
   if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. ${googleAddAdvice(c, offers)}` : null;
   return null;
@@ -169,12 +169,12 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   if (g.status !== "connected") return { ok: false, text: googleReasonText(g.reason, offers) };
   const part = googlePartialText(g, googleOffers(me)); // предлагаемое, а не доступное: совет «подключите заново» считается по тому, что просит новое согласие
   if (part) return { ok: true, text: `Google подключен частично. ${part} Сайт и ресурс можно выбрать в мастере подключения.` };
-  // Ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: числа GA4 не собираются, это и есть «частично» (решение GA4_DECISION).
+  // Ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: числа GA4 не собираются, это и есть «частично» (решение 802).
   if (me.site?.ga4_property_id && googleGrants(g).ga4 === false && offers.ga4) {
     return { ok: true, text: "Google подключен частично. Ресурс GA4 у вас выбран, но доступ к GA4 в этот раз не выдан, поэтому числа GA4 не собираются. Подключите Google еще раз и отметьте доступ к GA4 или снимите выбор GA4 в мастере подключения." };
   }
   // Просим выбрать только то, чего еще не выбрано: после переподключения прежний выбор остается (Issue #577).
-  // Ресурс GA4 выбрать не зовем: он необязателен и выбирается в блоке «Дополнительно» после согласия (решение GA4_DECISION).
+  // Ресурс GA4 выбрать не зовем: он необязателен и выбирается в блоке «Дополнительно» после согласия (решение 802).
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
   if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? "Google подключен. Выбранное раньше сохранено, выбирать его заново не нужно." : "Google подключен." };

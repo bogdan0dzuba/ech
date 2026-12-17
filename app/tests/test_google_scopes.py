@@ -115,7 +115,7 @@ def scope_of(url):
 
 
 def test_start_default_asks_only_search_console(genv):
-    # GA4 необязателен и просится только по явному согласию (решение GA4_DECISION)
+    # GA4 необязателен и просится только по явному согласию (решение 802)
     url, _ = g.start(b"k" * 40, "c1", "s1", y.MemoryNonceStore())
     assert scope_of(url) == g.GSC_SCOPE
 
@@ -160,7 +160,8 @@ def test_start_route_asks_ga4_only_with_consent_or_a_chosen_property(genv, web, 
     put_site(web)
     assert scope_of(web.post("/api/connections/google/start", headers=H).json()["url"]) == g.GSC_SCOPE
     assert scope_of(web.post("/api/connections/google/start", json={}, headers=H).json()["url"]) == g.GSC_SCOPE
-    assert scope_of(web.post("/api/connections/google/start", json={"ga4": False}, headers=H).json()["url"]) == g.GSC_SCOPE
+    url = web.post("/api/connections/google/start", json={"ga4": False}, headers=H).json()["url"]
+    assert scope_of(url) == g.GSC_SCOPE
     assert scope_of(web.post("/api/connections/google/start", json={"ga4": True}, headers=H).json()["url"]) == BOTH
     for bad in ({"ga4": "yes"}, {"ga4": 1}):
         assert web.post("/api/connections/google/start", json=bad, headers=H).status_code == 422
@@ -181,7 +182,8 @@ def test_put_site_google_new_ga4_property_needs_explicit_consent(genv, web, db, 
     for body in ({"ga4_property_id": "111"}, {"ga4_property_id": "111", "ga4_consent": False}):
         r = web.put("/api/site/google", json=body, headers=H)
         assert r.status_code == 422 and r.json() == {"error": "ga4_consent_required"}, body
-    assert web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": "true"}, headers=H).status_code == 422
+    loose = {"ga4_property_id": "111", "ga4_consent": "true"}  # строка вместо true: StrictBool не принимает
+    assert web.put("/api/site/google", json=loose, headers=H).status_code == 422
     # Search Console согласия на GA4 не требует
     assert web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru"}, headers=H).status_code == 200
     r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": True}, headers=H)

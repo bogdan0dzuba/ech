@@ -101,7 +101,7 @@ describe("шаги Google «как в панели»", () => {
     expect(task).not.toContain("Google Analytics 4");
   });
 
-  it("ресурса GA4 нет: шагов «создайте ресурс» и «поставьте тег» нет никогда, даже после согласия на GA4 (решение GA4_DECISION)", () => {
+  it("ресурса GA4 нет: шагов «создайте ресурс» и «поставьте тег» нет никогда, даже после согласия на GA4 (решение 802)", () => {
     for (const ga4 of [false, true]) {
       show({ search_console: sc([verified]), analytics: ga([gaForeign]) }, vi.fn(), false, ga4);
       expect(document.querySelector("[data-google-setup]")).toBeNull();

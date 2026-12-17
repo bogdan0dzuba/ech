@@ -714,7 +714,8 @@ let demoAdminStrategy: AdminStrategyTopics = {
   topic_set: null,
   month_articles: null,
   month_articles_source: "none",
-  month_articles_manual: null,
+  month_tariff: null,
+  month_override: null,
   brief_sha: "d".repeat(64),
   review: {
     version: 1,
@@ -3034,10 +3035,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: null } : t)) } };
       return demoAdminStrategy;
     },
-    async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
+    async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value, month_articles_manual: value, month_articles_source: value === null ? "none" : "manual" };
+      if (value !== null && !(reason ?? "").trim()) throw new ApiRequestError("reason_required", 422);
+      const tariff = demoAdminStrategy.month_tariff;
+      demoAdminStrategy = {
+        ...demoAdminStrategy,
+        month_articles: value ?? (tariff && tariff.started ? tariff.articles_per_month : null),
+        month_articles_source: value !== null ? "override" : tariff && tariff.started ? "package" : "none",
+        month_override: value === null ? null : { articles: value, reason: (reason ?? "").trim(), set_at: new Date().toISOString() },
+      };
       return demoAdminStrategy;
     },
     async renameClientSlug(clientId: string, slug: string) {

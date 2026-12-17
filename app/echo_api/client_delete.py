@@ -447,6 +447,8 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     client.publishing_paused_at = client.publishing_paused_reason = None
     client.publishing_paused_by = client.publishing_paused_role = None
     client.strategy_month_articles = None
+    client.strategy_month_override = client.strategy_month_override_reason = None  # причина свободный текст (З3, 0077)
+    client.strategy_month_override_at = client.strategy_month_override_by = None
     done["client"] = 1
     db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="deletion.executed",
                             object_id=client_ref, detail={"request_id": str(request_id)}))

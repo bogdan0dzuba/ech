@@ -78,7 +78,7 @@ def ready(web, db, gw, monkeypatch, *topics, rename="shop-ru", with_brief=True):
     topics = topics or (t("кухонный уголок", demand=3000), t("шкаф купе на заказ", asset="калькулятор расхода"),
                         t("диваны с доставкой"), t("стул", asset=""))
     assert admin_import(boss, cid, topics_body(db, cid, *topics)).status_code == 201
-    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H).status_code == 200
     if rename:
@@ -165,7 +165,7 @@ def test_article_update_and_page_update_are_not_exported(web, db, gw, monkeypatc
     make_article(db, db.get(Client, cid), title="Кухонный уголок: таблица размеров", slug="ugolok")
     body = topics_body(db, cid, t("кухонный уголок"), t("диваны с доставкой"), t("обеденный стол раздвижной", asset="таблица размеров стола"))
     assert admin_import(boss, cid, body).status_code == 201
-    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H)
     sha = boss.get("/api/admin/clients/%s/brief-public" % cid).json()["full_sha"]
@@ -189,7 +189,7 @@ def test_topic_with_existing_article_slug_is_not_exported_twice(web, db, gw, mon
     assert boss.post("/api/admin/clients/%s/slug" % cid, json={"slug": "shop-ru"}, headers=H).status_code == 200
     make_article(db, db.get(Client, cid), title="Совсем другая статья", slug="shkaf-kupe-na-zakaz")
     assert admin_import(boss, cid, topics_body(db, cid, t("шкаф купе на заказ", asset="калькулятор расхода"))).status_code == 201
-    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H)
     view = boss.get(url(cid)).json()
@@ -574,7 +574,7 @@ def test_suffix_slug_through_api(web, db, gw, monkeypatch):
     make_article(db, db.get(Client, cid), title="Старая статья про мэров", slug="mer-goroda-2")
     body = topics_body(db, cid, t("мэр города", asset="таблица мэров по годам"), t("мер города", asset="таблица мер длины"))
     assert admin_import(boss, cid, body).status_code == 201
-    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H)
     slugs = [x["slug"] for x in boss.get(url(cid)).json()["topics"]]
@@ -768,13 +768,13 @@ def test_handed_state_follows_the_latest_export_not_an_older_one_with_same_hash(
     month = "/api/admin/clients/%s/strategy-month" % cid
     sha1 = web.get("/api/strategy").json()["strategy"]["plan_sha"]
     assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
-    boss.put(month, json={"month_articles": 1}, headers=H)
+    boss.put(month, json={"month_articles": 1, "reason": "по договору"}, headers=H)
     s2 = web.post("/api/strategy", headers=H).json()["strategy"]
     assert s2["plan_sha"] != sha1
     assert web.post("/api/strategy/approve", json={"version": s2["version"], "plan_sha": s2["plan_sha"]}, headers=H).status_code == 200
     assert gen_state(web)["state"] == "waiting"
     assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
-    boss.put(month, json={"month_articles": 5}, headers=H)
+    boss.put(month, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     s3 = web.post("/api/strategy", headers=H).json()["strategy"]
     assert s3["plan_sha"] == sha1 and s3["version"] == 3
     assert web.post("/api/strategy/approve", json={"version": 3, "plan_sha": sha1}, headers=H).status_code == 200

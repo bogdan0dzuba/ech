@@ -89,6 +89,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const [view, setView] = useState<AdminStrategyTopics | null>(null);
   const [text, setText] = useState("");
   const [month, setMonth] = useState<string | null>(null);
+  const [monthReason, setMonthReason] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -100,8 +101,9 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить набор тем" hint={strategyTopicsErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
-  const manual = v.month_articles_manual;
-  const monthValue = month ?? (manual === null ? "" : String(manual));
+  const override = v.month_override;
+  const monthValue = month ?? (override === null ? "" : String(override.articles));
+  const reasonValue = monthReason ?? (override === null ? "" : override.reason);
 
   async function run(fn: () => Promise<AdminStrategyTopics>, ok: string) {
     setBusy(true);
@@ -129,12 +131,22 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   }
 
   function saveMonth() {
-    const n = monthValue.trim() === "" ? null : Number(monthValue);
-    if (n !== null && (!Number.isInteger(n) || n < 1 || n > 60)) {
-      setError("Потолок статей: целое число от 1 до 60 или пусто.");
+    const n = Number(monthValue);
+    if (monthValue.trim() === "" || !Number.isInteger(n) || n < 1 || n > 60) {
+      setError("Исключение из тарифа: целое число статей от 1 до 60.");
       return;
     }
-    void run(() => api.setClientStrategyMonth(clientId, n), "Потолок сохранен.");
+    if (reasonValue.trim() === "") {
+      setError("Исключение из тарифа требует причину.");
+      return;
+    }
+    void run(() => api.setClientStrategyMonth(clientId, n, reasonValue.trim()), "Исключение сохранено.");
+  }
+
+  function clearMonth() {
+    setMonth(null);
+    setMonthReason(null);
+    void run(() => api.setClientStrategyMonth(clientId, null), "Исключение снято: потолок берется из тарифа.");
   }
 
   async function openGeneration() {
@@ -234,16 +246,30 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       </p>
       <WebmasterQueries clientId={clientId} />
       <div className="row">
+        <p className="small" data-testid="month-cap">
+          Потолок статей в месяц (потолок, а не цель):{" "}
+          {v.month_articles_source === "override" && `${v.month_articles}, исключение из тарифа`}
+          {v.month_articles_source === "package" && `${v.month_articles}, из тарифа «${v.month_tariff?.title ?? ""}»`}
+          {v.month_articles_source === "none" && (v.month_tariff ? `нет данных: тариф «${v.month_tariff.title}» начнется ${v.month_tariff.started_on}` : "нет данных: нет тарифа")}
+          {v.month_articles_source === "override" && v.month_tariff && ` (по тарифу ${v.month_tariff.articles_per_month}${v.month_tariff.started ? "" : `, начнется ${v.month_tariff.started_on}`})`}
+          .
+        </p>
         <label className="small" htmlFor={`st-month-${clientId}`}>
-          Потолок статей в месяц (по договору; это потолок, а не цель)
+          Исключение из тарифа: статей в месяц
         </label>
-        {v.month_articles_source === "package" && (
-          <span className="small muted">Сейчас действует потолок открытого пакета услуги ({v.month_articles}); ручное значение ({manual ?? "не задано"}) вступит в силу, когда пакета не будет.</span>
-        )}
         <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
+        <label className="small" htmlFor={`st-month-reason-${clientId}`}>
+          Причина исключения
+        </label>
+        <input id={`st-month-reason-${clientId}`} value={reasonValue} maxLength={500} onChange={(e) => setMonthReason(e.target.value)} />
         <button className="btn sm" disabled={busy} onClick={saveMonth}>
-          Сохранить потолок
+          Сохранить исключение
         </button>
+        {override !== null && (
+          <button className="btn sm" disabled={busy} onClick={clearMonth}>
+            Снять исключение
+          </button>
+        )}
       </div>
       <label className="small" htmlFor={`st-json-${clientId}`}>
         Набор тем в JSON (формат: docs/STRATEGY.md, раздел 4). Неверное поле отклоняет весь набор.

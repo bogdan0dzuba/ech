@@ -567,12 +567,30 @@ def approved_plan(db: Session, client_id) -> dict:
             "topics": [by_key[k] for k in keys if k not in excluded]}
 
 
-def set_month(db: Session, client_id, value) -> None:
-    """Потолок статей в месяц из карточки клиента (админ). None: не задан."""
+MAX_OVERRIDE_REASON = 500
+
+
+def set_month(db: Session, client_id, value, reason=None, admin=None) -> None:
+    """Исключение из тарифа: потолок статей в месяц, отличный от тарифа (Issue #825, З3; решение 134). Число 1-60 и
+    причина обязательны вместе (без причины reason_required); value None снимает исключение и причину, потолок снова
+    берется из тарифа. Прежнее поле `strategy_month_articles` не пишется (миграция 0077)."""
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 60):
         raise StrategyError("bad_value", 422)
-    client = db.get(Client, client_id)
+    client = db.get(Client, client_id, with_for_update=True)
     if client is None:
         raise StrategyError("not_found", 404)
-    client.strategy_month_articles = value
+    if value is None:
+        client.strategy_month_override = client.strategy_month_override_reason = None
+        client.strategy_month_override_at = client.strategy_month_override_by = None
+        db.flush()
+        return
+    text = reason.replace("\x00", "").strip() if isinstance(reason, str) else ""
+    if not text:
+        raise StrategyError("reason_required", 422)
+    if len(text) > MAX_OVERRIDE_REASON:
+        raise StrategyError("reason_too_long", 422)
+    client.strategy_month_override = value
+    client.strategy_month_override_reason = text
+    client.strategy_month_override_at = now()
+    client.strategy_month_override_by = admin.id if admin is not None else None
     db.flush()

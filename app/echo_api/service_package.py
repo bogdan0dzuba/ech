@@ -145,14 +145,38 @@ def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage |
 
 
 def month_cap(db: Session, client_id) -> tuple[int | None, str]:
-    """Потолок статей в плане месяца: из открытого и уже начавшегося пакета, иначе прежний ручной
-    (`client.strategy_month_articles`).
-    Второе значение: источник, `package`, `manual` или `none`. Перенос недостающих потолок не повышает."""
+    """Потолок статей в плане месяца (Issue #825, З3; решения 134, 145): из тарифа клиента, то есть из открытого и уже
+    начавшегося пакета; отличие от тарифа только явным исключением с причиной (`client.strategy_month_override`).
+    Второе значение: источник, `override` (исключение, оно сильнее тарифа и действует без пакета), `package` или
+    `none` (нет ни исключения, ни начавшегося пакета: плана месяца нет, причина «нет тарифа»).
+    Прежнее ручное число (`client.strategy_month_articles`) не читается: миграция 0077 перенесла его в исключение.
+    Перенос недостающих потолок не повышает."""
+    override = db.scalar(select(Client.strategy_month_override).where(Client.id == client_id))
+    if override is not None:
+        return override, "override"
     pkg = open_package(db, client_id)
     if pkg is not None and pkg.started_on <= today():  # пакет с будущей датой начала планирование еще не ограничивает
         return pkg.articles_per_month, "package"
-    manual = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
-    return manual, "manual" if manual is not None else "none"
+    return None, "none"
+
+
+def month_cap_view(db: Session, client_id) -> dict:
+    """Потолок для экрана админа: действующее значение и источник, тариф (если есть пакет) и исключение с причиной.
+    Нет данных это None, не ноль. Тариф отдается и тогда, когда его перекрывает исключение или пакет еще не начался
+    (`started` ложь): экран показывает «по тарифу N, действует исключение M»."""
+    value, source = month_cap(db, client_id)
+    row = db.execute(select(Client.strategy_month_override, Client.strategy_month_override_reason,
+                            Client.strategy_month_override_at).where(Client.id == client_id)).one_or_none()
+    pkg = open_package(db, client_id)
+    tariff = None
+    if pkg is not None:
+        tariff = {"title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
+                  "started_on": pkg.started_on.isoformat(), "started": pkg.started_on <= today()}
+    override = None
+    if row is not None and row.strategy_month_override is not None:
+        override = {"articles": row.strategy_month_override, "reason": row.strategy_month_override_reason,
+                    "set_at": row.strategy_month_override_at.isoformat() if row.strategy_month_override_at else None}
+    return {"value": value, "source": source, "tariff": tariff, "override": override}
 
 
 def work_started_on(db: Session, client_id) -> date | None:

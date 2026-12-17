@@ -511,7 +511,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         plan = {"status": "no_data", "reason": "набор тем сделан по прежней версии анкеты: нужен новый набор",
                 "month_articles": month_articles, "topics": []}
     elif month_articles is None:
-        plan = {"status": "no_data", "reason": "потолок статей в месяц еще не задан (задает Echo AI по договору)", "month_articles": None,
+        plan = {"status": "no_data", "reason": "нет тарифа: потолок статей в месяц берется из тарифа клиента", "month_articles": None,
                 "topics": []}
     elif not admitted:
         plan = {"status": "no_data", "reason": "нет допущенных тем", "month_articles": month_articles, "topics": []}

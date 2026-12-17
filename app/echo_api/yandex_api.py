@@ -516,7 +516,7 @@ class YandexApi:
         return {"values": clean, "sampled": data.get("sampled") is True}
 
     def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
-                      limit=METRIKA_TABLE_LIMIT, include_undefined=True):
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort=False):
         """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
@@ -549,10 +549,12 @@ class YandexApi:
                   "offset": offset, "limit": limit}
         if include_undefined:
             # по справочнику API отчетов Метрики параметр включает строки с неопределенным значением ПЕРВОЙ группировки
-            # (визит без ссылающейся страницы: ее вызывающий ставит первой); без него таких строк в ответе нет, а итог
-            # отчета их содержит, и сумма строк не сходится с итогом (Issue #759). Живой проверки нет: подтвердит
-            # `echo-ctl numbers` после выката
+            # (визит без ссылающейся страницы: ее вызывающий ставит первой). У Лиды и Echo AI он расхождение сумм не
+            # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
+            # оставлен, он безвреден
             params["include_undefined"] = "true"
+        if sort:
+            params["sort"] = ",".join(dimensions)  # порядок строк между страницами не плавает (offset)
         if filters is not None:
             params["filters"] = filters
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))

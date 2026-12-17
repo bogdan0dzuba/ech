@@ -54,7 +54,7 @@ class MediaError(ValueError):
 
 
 class MediaUnresolved(ValueError):
-    """В теле осталась ссылка `echo-media:`: адаптер не подставил адрес картинки (публикатор переводит это в `failed media_unresolved`; адаптер вызывает `substitute` до сетевых вызовов)."""
+    """В теле осталась ссылка `echo-media:`: адаптер не подставил адрес картинки (публикатор переводит это в `failed media_unresolved`; адаптер поднимает его только до запроса, создающего или меняющего запись на площадке: после него `failed` дал бы повтор и дубль)."""
 
 
 @dataclass(frozen=True)

@@ -79,8 +79,8 @@ class Client(Base):
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
     # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
-    # читает и не пишет: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение
-    # ниже. Столбец остается для отката миграции и стирается при удалении данных клиента (client_delete).
+    # читает: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение ниже. Пишется
+    # только зеркалом исключения (strategy_service.set_month) для отката релиза; стирается при удалении данных клиента.
     strategy_month_articles: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     # исключение из тарифа: потолок статей в месяц, отличный от тарифа (1-60), всегда с причиной (миграция 0077).
     # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»). NULL: исключения нет.

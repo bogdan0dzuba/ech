@@ -1,4 +1,4 @@
-"""Наборы тем из ech-content при доставке (задача З5 docs/CLIENT-PIPELINE.md, docs/CONTENT-REPO.md, раздел 4в).
+"""Наборы тем из ech-content при доставке (задача З5 docs/CLIENT-PIPELINE.md, docs/CONTENT-REPO.md, раздел 4, пункт 7).
 
 Тред набора тем (решение 130) кладет JSON формата docs/STRATEGY.md, раздел 4, в `content/<slug>/topics/<ГГГГ-ММ-ДД>.json`.
 Доставка уже забирает статьи этого репозитория и вызывает `echo_api.publishing import-release --topic-sets`: здесь для каждого
@@ -6,7 +6,10 @@
 (`strategy_service.import_delivered_topic_set`). Журнал платформы пишет `strategy.topics_delivery` (id, число тем, хеши).
 
 Статусы отчета: `topics_loaded` (набор загружен), `topics_unchanged` (такой набор у сайта уже был), `topics_skipped`
-(остановка клиента, #627, или сайта у клиента еще нет), `topics_refused` (набор не принят: нужен человек, код 3 команды),
+(остановка клиента, #627, сайта у клиента еще нет, набор сделан по прежней версии брифа или исчерпан предел наборов в сутки (его считают и ручные
+загрузки админа): код команды не меняется и код 3 по статьям не прячется; набор подхватит следующий коммит ech-content или
+ручной запуск с `reimport`), `topics_refused` (набор не принят из-за формата, `source`, ПДн или даты: код 3 команды, каждый следующий
+запуск с этим файлом красный, пока не появится набор с более поздней датой),
 `topics_error` (сбой базы: следующий запуск повторит, код 1). В отчете коды причин без текста запросов и без адресов.
 Только последний файл по дате: старые наборы в каталоге ничего не значат, а удаление файла набор в базе не снимает.
 """
@@ -86,9 +89,7 @@ def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge
                 ts, new = svc.import_delivered_topic_set(db, client_id, body, merge_sha=merge_sha)
             except svc.StrategyError as exc:
                 db.rollback()
-                if exc.code == "rate_limited":
-                    return [FileReport(rel, "topics_error", exc.code)]  # сутки пройдут: следующий запуск повторит
-                if exc.code == "no_site":
+                if exc.code in ("no_site", "brief_mismatch", "rate_limited"):  # не загружен и не нужен человеку по каждому коммиту: ждем нового набора
                     return [FileReport(rel, "topics_skipped", exc.code)]
                 where = "".join(":%s" % x for x in (exc.extra.get("index"), exc.extra.get("field")) if x is not None)
                 return [FileReport(rel, "topics_refused", exc.code + where)]

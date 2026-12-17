@@ -1,4 +1,5 @@
-"""Доставка наборов тем из ech-content (З5, docs/CONTENT-REPO.md, раздел 4в): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json.
+"""Доставка наборов тем из ech-content (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7):
+content/<клиент>/topics/<ГГГГ-ММ-ДД>.json.
 
 Тесты на настоящем PostgreSQL. Проверяется то же, что у ручной вставки (validate_topic_set, brief_sha), и то, что у
 доставки сверх нее: source только model, ПДн, только последний файл по дате, повтор и ручная загрузка не затираются,
@@ -125,7 +126,7 @@ def test_bad_json_or_shape_is_refused(db, tmp_path, raw, reason):
 
 
 @pytest.mark.parametrize("over,code", [
-    ({"source": "manual"}, "not_model"), ({"source": "x"}, "bad_source"), ({"brief_sha": "a" * 64}, "brief_mismatch"),
+    ({"source": "manual"}, "not_model"), ({"source": "x"}, "bad_source"),
     ({"brief_sha": "abc"}, "bad_value"), ({"topics": []}, "no_topics"), ({"extra": 1}, "bad_body"),
 ])
 def test_same_checks_as_manual_upload(db, tmp_path, over, code):
@@ -155,13 +156,29 @@ def test_pii_in_query_or_asset_is_refused(db, tmp_path):
     assert sets(db, cid) == []
 
 
-def test_brief_changed_after_set_was_made_is_refused(db, tmp_path):
+def test_set_made_for_older_brief_is_skipped_not_refused(db, tmp_path):
+    """Набор по прежней версии брифа не грузится, но и не код 3: иначе доставка краснела бы на каждом коммите."""
     cid = make(db)
     put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid))
     brief = db.get(Brief, cid)
     brief.data = {"services": "Кухни и шкафы", "goal": "заявки", "regions": "Москва"}
     db.commit()
-    assert status(run(tmp_path)) == [("topics_refused", "brief_mismatch")]
+    assert status(run(tmp_path)) == [("topics_skipped", "brief_mismatch")]
+    assert sets(db, cid) == []
+
+
+def test_loaded_set_stays_unchanged_after_brief_changed(db, tmp_path):
+    cid = make(db)
+    put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid))
+    assert run(tmp_path)[0].status == "topics_loaded"
+    brief = db.get(Brief, cid)
+    brief.data = {"services": "Кухни и шкафы", "goal": "заявки", "regions": "Москва"}
+    db.commit()
+    assert status(run(tmp_path)) == [("topics_unchanged", "")]
+    assert len(sets(db, cid)) == 1
+    # набор по новой версии брифа загружается как обычно
+    put(tmp_path, "kuhni", "2026-12-18.json", body_of(db, cid, topic("как выбрать шкаф для кухни")))
+    assert run(tmp_path)[0].status == "topics_loaded" and len(sets(db, cid)) == 2
 
 
 def test_future_date_in_name_is_refused(db, tmp_path):
@@ -213,7 +230,7 @@ def test_clients_are_isolated(db, tmp_path):
     # набор клиента okna сделан по брифу kuhni: не принимается (brief_sha другого клиента)
     put(tmp_path, "okna", "2026-12-17.json", body_of(db, a, topic("как выбрать окно")))
     assert run(tmp_path, "kuhni")[0].status == "topics_loaded"
-    assert status(run(tmp_path, "okna")) == [("topics_refused", "brief_mismatch")]
+    assert status(run(tmp_path, "okna")) == [("topics_skipped", "brief_mismatch")]
     assert [ts.topics[0]["query"] for ts in sets(db, a)] == ["как выбрать кухню"] and sets(db, b) == []
 
 
@@ -239,14 +256,14 @@ def test_dry_run_changes_nothing(db, tmp_path):
     assert sets(db, cid) == [] and db.scalar(select(func.count()).select_from(PlatformAuditLog)) == 0
 
 
-def test_rate_limit_is_error_to_retry(db, tmp_path):
+def test_rate_limit_is_skipped_and_does_not_hide_code_3(db, tmp_path):
     cid = make(db)
     for i in range(svc.SETS_PER_DAY):
         own = topic("тема номер %s про кухни" % ("а" * i or "я"))
         svc.import_topic_set(db, cid, None, body_of(db, cid, own, source="manual"))
     db.commit()
     put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, topic("совсем новая тема про шкафы")))
-    assert status(run(tmp_path)) == [("topics_error", "rate_limited")]
+    assert status(run(tmp_path)) == [("topics_skipped", "rate_limited")]
 
 
 def test_release_import_runs_topics_only_when_asked(db, tmp_path):

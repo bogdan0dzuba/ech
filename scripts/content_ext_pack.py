@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  один список публичных клиентов на весь репозиторий
 
 FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$")
-# наборы тем (З5, docs/CONTENT-REPO.md, раздел 4в): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, их загружает echo-ctl content-import-ext
+# наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, их загружает echo-ctl content-import-ext
 TOPICS_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$")
 MAX_ENTRIES = 50000          # EXT_MAX_ENTRIES в ops/echo-ctl
 MAX_FILE = 1024 * 1024       # check_content_tree: -size +1024k

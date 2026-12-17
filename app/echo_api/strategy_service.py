@@ -208,12 +208,12 @@ def import_topic_set(db: Session, client_id, admin_user, body) -> StrategyTopicS
 
 
 def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) -> tuple[StrategyTopicSet, bool]:
-    """Набор тем из ech-content (доставка статей, docs/CONTENT-REPO.md, раздел 4в): те же проверки, что у ручной вставки
+    """Набор тем из ech-content (доставка статей, docs/CONTENT-REPO.md, раздел 4, пункт 7): те же проверки, что у ручной вставки
     (validate_topic_set, brief_sha равен текущему облачному брифу, предел наборов в сутки), и сверх них те, что при
     ручном пути делает человек и скрипт check_topic_set: source только `model` (спрос и числа от модели не берутся,
     решение 116), ПДн в запросе и активе (модуль pii). Возвращает (набор, новый). Набор с тем же хешем, который у сайта
-    уже загружался (любой, не только последний), не грузится заново: ручная загрузка после него не затирается файлом,
-    который остался в ech-content. Сайта нет, бриф сменился или набор не принят: StrategyError с кодом. Коммит делает
+    уже загружался (любой, не только последний), не грузится заново и бриф для него не сверяется: ручная загрузка после
+    него не затирается файлом, который остался в ech-content, а смена брифа не делает его отказом. Сайта нет, бриф сменился или набор не принят: StrategyError с кодом. Коммит делает
     вызывающий; журнал платформы: strategy.topics_delivery (id, число тем, хеши, без текста тем)."""
     try:
         clean = st.validate_topic_set(body)
@@ -226,14 +226,14 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
             raise StrategyError("pii", 422, index=i, field="query")
     site = _site_required(db, client_id)
     _lock(db, site)
-    if clean["brief_sha"] != cloud_brief_sha(db, client_id):
-        raise StrategyError("brief_mismatch")
     digest = st.sha(clean)
     known = db.scalar(select(StrategyTopicSet).where(StrategyTopicSet.client_id == client_id,
                                                      StrategyTopicSet.site_id == site.id,
                                                      StrategyTopicSet.sha256 == digest).limit(1))
-    if known is not None:
+    if known is not None:  # раньше сверки брифа: после новой версии брифа уже загруженный набор не становится отказом
         return known, False
+    if clean["brief_sha"] != cloud_brief_sha(db, client_id):
+        raise StrategyError("brief_mismatch")
     if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
         raise StrategyError("rate_limited", 429)
     ts = StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,

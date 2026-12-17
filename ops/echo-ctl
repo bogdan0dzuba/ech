@@ -62,6 +62,7 @@ PUBLIC_CLIENTS="echo-ai"
 # Пределы состава: релиз несет статьи одного коммита ech, а каталог ech-content всю историю всех внешних клиентов (импорт ничего не
 # удаляет, поэтому возить надо все: правка старой статьи тоже доставляется). Такие же пределы в scripts/content_ext_pack.py.
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
+CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 
 install -d -m 0750 -o root -g root "$LOGDIR"
@@ -123,7 +124,7 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
     case "$t" in
-      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4в)
+      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7)
       d) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]]; then :
          elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :
          else die "content: недопустимый каталог $rel"; fi ;;
@@ -225,7 +226,7 @@ content_clients_check() {  # content_clients_check DIR release|ext
   done <<< "$entries"
 }
 # Отметка последнего импорта ech-content (корень $STATE, echo-deploy ее не подделает). Формат: «sha=<40 hex> at=<время UTC> ct=<время коммита> missing=<N> rc=<0|3>».
-# missing: каталогов клиентов без записи в базе (workflow повторяет импорт того же коммита, пока их больше нуля); rc 3: статья уже в публикации.
+# missing: каталогов клиентов без записи в базе (workflow повторяет импорт того же коммита, пока их больше нуля); rc 3: статья уже в публикации или набор тем не принят.
 # ct: время коммита; импорт более старого коммита отвергается (ошибка запуска, а не защита от echo-deploy: время передает он же).
 ext_marker_file() { printf '%s' "$STATE/content-ext-imported"; }
 ext_marker() {  # печатает «SHA CT MISSING RC» из отметки или пусто (нет файла, ссылка, чужой владелец или неверный формат)
@@ -308,7 +309,7 @@ content_import_ext() {  # content_import_ext SHA CT
   [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999
   summary=$(grep -E '^итого: ' "$work/out.txt" | tail -n 1 || true)
   [[ "$summary" =~ ^итого:\ (нет\ файлов|[a-z_]+\ [0-9]+(,\ [a-z_]+\ [0-9]+)*)$ ]] || summary="итого: нет данных (отчет в журнале сервера)"
-  log "content-import-ext $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации), без записи в базе: $missing"
+  log "content-import-ext $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации или набор тем не принят), без записи в базе: $missing"
   # Отметка после 0 и 3 (повтор того же коммита дал бы тот же отказ); после 1 workflow повторит импорт следующим запуском.
   if (( rc == 0 || rc == 3 )); then ext_marker_write "$sha" "$ct" "$missing" "$rc" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта ech-content записать не удалось"; fi
   { printf '%s\n' "$summary"; printf 'клиентов без записи в базе: %s\n' "$missing"; } || true

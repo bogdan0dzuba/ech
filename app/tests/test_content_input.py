@@ -324,10 +324,17 @@ def test_no_pages_gives_nothing_and_no_journal(full, db):
     assert out["items"] == [] and out["counts"]["no_pages"] == 1 and journal(db) == 0
 
 
-def test_random_slug_gives_nothing(web, db, gw, monkeypatch):
-    ready(web, db, gw, monkeypatch, rename=None)
+def test_random_slug_without_usable_name_gives_nothing(web, db, gw, monkeypatch):
+    """Решение 825: случайный slug заменяется читаемым из адреса сайта; отказ только когда имя не назначить."""
+    ready(web, db, gw, monkeypatch, rename="random")
     out = run(db)
     assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_random_slug_is_replaced_by_readable_one_from_site_address(web, db, gw, monkeypatch):
+    ready(web, db, gw, monkeypatch, rename=None)
+    out = run(db)
+    assert [i["slug"] for i in out["items"]] == ["shop"] and journal(db) == 1
 
 
 def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):

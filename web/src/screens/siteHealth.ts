@@ -75,10 +75,10 @@ const REASON: Record<string, string> = {
   no_refresh_token: "Доступ к Яндексу перестал работать. Подключите Яндекс заново.",
   token_expiring: "Доступ к Яндексу скоро истечет, и продлить его не удалось. Подключите Яндекс заново, пока он еще работает.",
   api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите Яндекс заново.",
-  google_not_connected: "Google не подключен. Подключите Search Console и Google Analytics 4 на странице «Подключения»: это по желанию, Яндекс работает и без них.",
+  google_not_connected: "Google не подключен. Подключите Search Console на странице «Подключения»: это по желанию, Яндекс работает и без него. Google Analytics 4 необязателен и подключается только с согласия клиента.",
   google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Как добавить этот доступ, написано на странице «Подключения»: там видно, что выдано сейчас и что изменится после повторного подключения.",
   gsc_not_selected: "Не выбран сайт в Google Search Console. Выберите его на странице «Подключения».",
-  ga4_not_selected: "Не выбран ресурс Google Analytics 4. Выберите его на странице «Подключения».",
+  ga4_not_selected: "Google Analytics 4 не подключен. Он необязателен и подключается только с согласия клиента (шаг Google, блок «Дополнительно»).",
   google_scopes_missing: "При подключении Google выданы не все права. Подключите Google заново.",
   google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
   google_no_refresh_token: "Доступ к Google перестал работать. Подключите Google заново.",
@@ -148,7 +148,7 @@ export function setupText(sources: Pick<HealthSource, "status" | "reason" | "ite
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.reason?.startsWith("sitemap_")) return false; // карту сайта исправляют на сайте, а не в «Интеграциях»
   if (s.status === "not_connected" || s.status === "action_required") return true;
-  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected"].includes(s.reason ?? "");
+  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"].includes(s.reason ?? ""); // GA4 необязателен: «выберите ресурс GA4» не зовем (решение 802)
 }
 
 const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });

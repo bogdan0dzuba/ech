@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
-import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
+import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
 import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 
@@ -122,8 +122,14 @@ export interface ServiceView {
   skippable: boolean;
   /** Есть что отключить на нашей стороне (выбранный счетчик или сайт Вебмастера). */
   canDisconnect: boolean;
-  /** Подключено, но не все, что предлагается (у Google: Search Console есть, GA4 нет). Метка «Подключено частично», а не общее «Подключено». */
+  /**
+   * Подключено, но не работает то, что клиент выбрал или что нужно для продвижения (у Google: выбран сервис без права, или выбран только GA4,
+   * а Search Console нет). Метка «Подключено частично», а не общее «Подключено». GA4, который не выбран, частичным не делает: он необязателен
+   * и подключается только с согласия клиента (решение 802).
+   */
   partial?: boolean;
+  /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
+  longNote?: boolean;
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
@@ -258,7 +264,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 }
 
 /** Google по ответу сервера: подключение (`me.connections`) и выбранные сайт Search Console и ресурс GA4 (`me.site`). */
-function googleState(me: Me): { state: ConnState; note: string; partial?: boolean } {
+function googleState(me: Me): { state: ConnState; note: string; partial?: boolean; longNote?: boolean } {
   const g = google(me);
   const st = g?.status;
   // Приложение Google на сервере выключено: кнопки «подключить» нет, говорим прямо (отключить можно в настройках).
@@ -268,7 +274,9 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const site = me.site;
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
-  const partial = googlePartialText(g, googleOffers(me));
+  // Новое согласие просит GA4 только при выбранном ресурсе (решение 802): по этому и совет «отметьте оба права» или «это право».
+  const askGa4 = Boolean(me.site?.ga4_property_id);
+  const partial = googlePartialText(g, googleOffers(me), askGa4);
   const { gsc, ga4 } = googleGrants(g);
   // Выбор считается, только если право не снято: после переподключения с меньшим набором прав прежний выбор остается в базе, но данные по нему не собираются.
   const chosen: string[] = [];
@@ -294,25 +302,24 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
     if (ga4 === false) addStale(`GA4: ${what}`, "ga4");
     else chosen.push(ga4 === null ? `GA4: ${what}` : `GA4: подключен, ${what}`);
   }
-  // Выбрана только половина: вторая названа прямо («не подключен, по желанию»), а общая метка карточки «Подключено частично», не «Подключено».
+  // Невыбранный сервис назван прямо. GA4 необязателен (решение 802): «не подключен, по желанию», карточку не делает частичной.
   const missing: string[] = [];
   const scOk = Boolean(site?.gsc_site_url) && gsc !== false;
-  const gaOk = Boolean(site?.ga4_property_id) && ga4 !== false;
-  if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push("GA4: не подключен (по желанию)");
-  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: не подключен (по желанию)");
-  // Неполным считаем, если из предлагаемого или уже выданного сервиса работает не каждый: выбора нет, право не выдано или снято,
-  // и выбранный сервис без права (stale) тоже: клиент его выбрал, а он не работает. Права неизвестны (null) недостающим не считаем: это «нет данных».
-  const incomplete = (offers.gsc && !scOk && gsc !== null) || (offers.ga4 && !gaOk && ga4 !== null) || stale.length > 0;
+  if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4) missing.push(GA4_NOT_CONNECTED);
+  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: не подключен, выберите сайт в шаге Google");
+  // Неполным считаем, только если не работает то, что клиент выбрал (сервис без права, stale), или нужное для продвижения: Search Console
+  // (предлагается или уже выдан), а у клиента его нет (не выбран, право не выдано или снято). Права неизвестны (null): это «нет данных», не недостача.
+  const incomplete = (offers.gsc && !scOk && gsc !== null) || stale.length > 0;
   // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
-  if (chosen.length > 0) return { state: "connected", partial: incomplete, note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
-  // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
-  const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
+  if (chosen.length > 0) return { state: "connected", partial: incomplete, longNote: chosen.length + missing.length + stale.length > 1 || Boolean(partial), note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
+  // Выбирать зовем Search Console; ресурс GA4 только если сервер предлагает один GA4 или клиент сам выдал право на GA4 (решение 802).
+  const what = offers.gsc && offers.ga4 && ga4 === true ? "сайт Search Console (GA4 по желанию)" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
   // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом (если сервер его предлагает).
   if (stale.length > 0) {
     // Повторное подключение отнимает выданное, чего сервер сейчас не предлагает (Issue #561): так не советуем, говорим честно.
     const lost = googleReconnectLoses(g, asked).map((x) => (x === "gsc" ? "Search Console" : "GA4")).join(" и ");
-    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
+    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 && askGa4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
@@ -401,7 +408,7 @@ export function connectionsSummary(me: Me, views: ServiceView[]): { title: strin
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
-  // Частично подключенное (Search Console есть, GA4 нет) в «подключено» не входит: называется отдельно, чтобы «Все подключено» не было неправдой.
+  // Частично подключенное (выбранное не работает, например ресурс GA4 без права; невыбранный GA4 не в счет) в «подключено» не входит: называется отдельно, чтобы «Все подключено» не было неправдой.
   const partialN = rows.filter((r) => r.state === "connected" && r.partial).length;
   const connected = rows.filter((r) => r.state === "connected" && !r.partial).length;
   const skipped = rows.filter((r) => r.state === "skipped").length;

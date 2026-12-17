@@ -219,12 +219,13 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(screen.queryByRole("heading", { name: "Google", level: 2 })).toBeNull();
   });
 
-  it("причины Google названы простыми словами без кодов и ведут на «Подключения»", () => {
+  it("причины Google названы простыми словами без кодов и ведут на «Подключения»; невыбранный GA4 не зовет выбрать (решение 802)", () => {
     for (const reason of ["google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected"]) {
       expect(reasonText({ status: "no_data", reason })).toBeTruthy();
       expect(reasonText({ status: "no_data", reason })).not.toContain(reason);
-      expect(needsConnectLink({ status: "no_data", reason })).toBe(true);
+      expect(needsConnectLink({ status: "no_data", reason })).toBe(reason !== "ga4_not_selected");
     }
+    expect(reasonText({ status: "no_data", reason: "ga4_not_selected" })).toMatch(/необязателен.*согласия/);
     // выдан не тот сервис: совет «подключите заново» может отнять выданное (Issue #561), ведем на «Подключения»
     expect(reasonText({ status: "no_data", reason: "google_scope_not_granted" })).not.toMatch(/Подключите Google заново/);
     expect(reasonText({ status: "action_required", reason: "google_refresh_rejected" })).toMatch(/Подключите Google заново/);

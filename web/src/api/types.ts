@@ -55,6 +55,8 @@ export interface Site {
   blog_url?: string | null;
   /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
   repo_kept?: boolean;
+  /** админ Echo AI подключил блог на Тильде: у ответа path статьи ставим мы, клиент их не ставит (Issue #807); проекта и адреса потока нет */
+  tilda_connected?: boolean;
 }
 
 export type BlogPlace = "path" | "subdomain" | "none";
@@ -424,6 +426,7 @@ export type ArticleStatus =
   | "approved"
   | "scheduled"
   | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+  | "awaiting_page" // запись в потоке блога на Тильде есть, публичная страница еще не подтверждена (Issue #807)
   | "published"
   | "revision_requested"
   | "rejected"
@@ -556,17 +559,18 @@ export interface ArticleSummary {
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
+  | { kind: "awaiting_page"; mismatch: boolean; stuck: boolean } // Тильда: страница не открылась (mismatch: открылась, но текст не тот; stuck: 6 часов без подтверждения)
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
-  kind: "wordpress" | "blog" | "repo";
+  kind: "wordpress" | "blog" | "repo" | "tilda"; // tilda: наша учетка пишет в поток блога на Тильде (Issue #807)
   /**
    * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
    * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
-   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат.
+   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
    */
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | null;
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
@@ -2564,7 +2568,8 @@ export type PackageReason =
   | "publishing_paused"
   | "publishing_paused_client"
   | "revision_requested"
-  | "no_publish_target";
+  | "no_publish_target"
+  | "tilda_setup_pending";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
 export interface PackageView {

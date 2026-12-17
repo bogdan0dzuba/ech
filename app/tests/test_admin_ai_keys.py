@@ -138,6 +138,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/repo-access", "GET"),
               ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
               ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
+              # подключение Тильды у клиента (Issue #807): раздел «clients»
+              ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
+              ("/api/admin/clients/{client_id}/tilda", "DELETE"),
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),
               ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
               ("/api/admin/clients/{client_id}/baseline/seal", "POST"),

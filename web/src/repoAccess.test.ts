@@ -40,6 +40,16 @@ describe("состояние для списков", () => {
   });
 });
 
+describe("статья в канале Тильды", () => {
+  it("запись есть, страницы нет: проверяем сами, без слов про слияние и обещаний «вышла»", () => {
+    const wait = articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: false })!;
+    expect(wait).toMatch(/ждем, когда ее страница откроется/);
+    expect(wait).not.toMatch(/слиян|репозитор/);
+    expect(articleSiteNote({ kind: "awaiting_page", mismatch: true, stuck: false })).toMatch(/не такие, как в согласованной/);
+    expect(articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: true })).toMatch(/за 6 часов не подтвердилась/);
+  });
+});
+
 describe("статья в канале репозитория", () => {
   it("открытый и слитый запрос, правки владельца", () => {
     expect(articleSiteNote({ kind: "awaiting", merged: false })).toBe("Ждет слияния в вашем репозитории");

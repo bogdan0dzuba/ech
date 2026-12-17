@@ -284,6 +284,10 @@ class Site(Base):
         # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
         CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
                         name="ck_site_blog_url_path"),
+        # подключение Тильды (Issue #807, миграция 0075): проект и адрес потока вместе или ни одного
+        CheckConstraint("(tilda_project_id IS NULL) = (tilda_feed_url IS NULL) AND "
+                        "(tilda_project_id IS NULL OR tilda_project_id ~ '^[1-9][0-9]{0,11}$')", name="ck_site_tilda"),
+        UniqueConstraint("tilda_project_id", name="uq_site_tilda_project"),  # один проект Тильды у одного клиента
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -312,6 +316,11 @@ class Site(Base):
     # не предлагается
     blog_place: Mapped[str | None] = mapped_column(String(12), nullable=True)
     blog_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # публикатор Тильды (Issue #807, миграция 0075): номер проекта и адрес потока в админке Тильды. Задает только админ
+    # Echo AI после проверки, что наша учетка соавтора видит проект клиента; NULL у обоих = канала Тильды нет. Публичный
+    # адрес блога на Тильде это blog_url (ответ клиента «В разделе моего сайта»)
+    tilda_project_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    tilda_feed_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

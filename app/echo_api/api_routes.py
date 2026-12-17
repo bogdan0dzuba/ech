@@ -153,6 +153,8 @@ def _site_view(site, db=None):
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
         "blog_place": site.blog_place,
         "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
+        # блог на Тильде подключен админом (#807): при ответе path статьи ставим мы; проект и адрес не отдаем
+        "tilda_connected": site.tilda_project_id is not None,
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
@@ -463,6 +465,8 @@ def put_site(
     if host_of(site.url or "") != host_of(url):
         # ответ «где выходят статьи» относился к прежнему сайту (адрес раздела там другой): спросим заново
         site.blog_place, site.blog_url = None, None
+        # подключение Тильды (Issue #807) тоже относилось к прежнему сайту: проект и поток другого сайта не подойдут
+        site.tilda_project_id, site.tilda_feed_url = None, None
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host

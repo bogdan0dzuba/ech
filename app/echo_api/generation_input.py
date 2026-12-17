@@ -126,8 +126,10 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     used: set = set()
     rows, skipped = [], []
 
-    def skip(card, why):
-        skipped.append({"key": card.get("key"), "query": card.get("query"), "reason": why})
+    def skip(card, why, kind="not_new"):
+        # kind: not_new (не «новая»: обновление, отказ), topic_set (тема отсеяна, нужен исправленный набор тем),
+        # written (статья по теме уже есть); по нему шаг «ymyl» экрана «Стратегия» называет причину (PR #833)
+        skipped.append({"key": card.get("key"), "query": card.get("query"), "reason": why, "kind": kind})
 
     for card in plan_topics:
         query, asset = field(card.get("query")), field(card.get("asset"))
@@ -142,21 +144,21 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             skip(card, "%s: в генерацию не идет" % st.DECISIONS.get(card.get("decision"), "решение не принято"))
             continue
         if not query:
-            skip(card, "пустой запрос")
+            skip(card, "пустой запрос", "topic_set")
             continue
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)))
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
-            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found))
+            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
         if len(asset) < ASSET_MIN:
-            skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN)
+            skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN, "topic_set")
             continue
         base = translit(query)
         if not base:
-            skip(card, "из запроса не получился slug")
+            skip(card, "из запроса не получился slug", "topic_set")
             continue
         if base in taken:  # статья уже есть: генерация пропустила бы тему, а суффикс породил бы дубль статьи
-            skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base)
+            skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base, "written")
             continue
         slug, n = base, 1
         while slug in used or slug in taken:  # суффикс не совпадает ни с темой плана, ни со статьей клиента
@@ -217,6 +219,11 @@ def site_pages_tsv(pages: list) -> str:
     return "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
+def stored_ymyl(prep: dict) -> dict:
+    """ymyl, который человек назвал на экране «Стратегия» (PR #833): approved_plan несет его в карточке темы."""
+    return {t["key"]: t["ymyl"] for t in prep["plan"]["topics"] if t.get("ymyl")}
+
+
 def check_ymyl(rows: list, given) -> dict:
     """ymyl по ключу темы; нет значения у темы: отказ с номером темы (с нуля, как index в других ответах)."""
     given = given if isinstance(given, dict) else {}
@@ -259,7 +266,8 @@ def preview(db: Session, client: Client) -> dict:
     plan = prep["plan"]
     out["version"], out["approved_at"], out["plan_sha"] = plan["version"], plan["approved_at"], plan["plan_sha"]
     shown = ("key", "slug", "primary_query", "decision", "closest", "demand")
-    out["topics"] = [{k: r[k] for k in shown} for r in prep["rows"]]
+    named = stored_ymyl(prep)
+    out["topics"] = [{**{k: r[k] for k in shown}, "ymyl": named.get(r["key"])} for r in prep["rows"]]
     out["skipped"] = prep["skipped"]
     code = ("deletion_pending" if state["deletion_pending"] else "incomplete" if state["missing"]
             else "pii_found" if state["findings"] else None if state["approved"] else "not_approved_brief")
@@ -277,7 +285,10 @@ def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tup
     prep = prepare(db, client)
     if plan_sha != prep["plan"]["plan_sha"]:  # между просмотром и выгрузкой согласован другой план
         raise GenerationError("stale")
-    ymyl = check_ymyl(prep["rows"], ymyl_given)
+    given = ymyl_given if isinstance(ymyl_given, dict) else {}
+    named = stored_ymyl(prep)
+    # выбранное в выгрузке сильнее названного на экране «Стратегия»; не выбрано: берется названное (PR #833)
+    ymyl = check_ymyl(prep["rows"], {r["key"]: given.get(r["key"]) or named.get(r["key"]) for r in prep["rows"]})
     full_sha = brief_mod.public_state(db, client.id)["full_sha"]
     try:
         exported = brief_mod.export_public(db, client.id, full_sha, admin_user.id, RECIPIENT)

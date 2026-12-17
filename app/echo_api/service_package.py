@@ -216,8 +216,9 @@ def _stoppers(db: Session, client_id, queued: int) -> list[str]:
                         .where(Client.id == client_id)).one_or_none()
     if paused is not None and paused.publishing_paused_at is not None:  # паузу ставит клиент или команда: слова разные
         out.append("publishing_paused_client" if paused.publishing_paused_role == "client" else "publishing_paused")
-    if queued and not site_target(db, client_id)["ready"]:
-        out.append("no_publish_target")
+    target = site_target(db, client_id) if queued else {"ready": True}
+    if not target["ready"]:  # Тильда: учетку на сервере настраиваем мы, клиенту ничего не нужно (решение 813)
+        out.append("tilda_setup_pending" if target.get("reason") == "server_pending" else "no_publish_target")
     return out
 
 

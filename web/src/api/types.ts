@@ -2553,7 +2553,8 @@ export type PackageReason =
   | "publishing_paused"
   | "publishing_paused_client"
   | "revision_requested"
-  | "no_publish_target";
+  | "no_publish_target"
+  | "tilda_setup_pending";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
 export interface PackageView {

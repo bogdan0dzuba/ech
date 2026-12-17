@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import type { SetupStep } from "./setup";
-import { formatPending, publishBlocked, publishBlockLink } from "./ui/status";
+import { formatPending, publishBlocked, publishBlockLink, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -26,6 +26,11 @@ export function blockedArticles(articles: ArticlesLoad): ArticleSummary[] {
 /** Утвержденные статьи, которые ждут не клиента, а нас: формат статьи канала «репозиторий сайта» еще не подтвердила команда Echo AI. */
 export function formatPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
   return articles.status === "ready" ? articles.data.filter((a) => formatPending(a.status, a.publish_target)) : [];
+}
+
+/** Утвержденные статьи, которые ждут нас: подключение блога на Тильде на сервере еще настраиваем мы (решение 813). */
+export function serverPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
+  return articles.status === "ready" ? articles.data.filter((a) => serverPending(a.status, a.publish_target)) : [];
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -138,6 +143,8 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
   const waitingForUs = formatPendingArticles(articles).length;
   if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
+  const tildaWaiting = serverPendingArticles(articles).length;
+  if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
   const skippedPub = steps.find(isSkippedPublishing);
   if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";

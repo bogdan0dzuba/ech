@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArticleStatus } from "../api/types";
-import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText } from "./status";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./status";
 
 const fmt = (iso: string) => `d(${iso})`;
 const D = "2026-12-20T09:00:00Z";
@@ -77,6 +77,15 @@ describe("канал Тильды: статусы и подписи (Issue #807)
     }
     expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
     expect(publishBlockText(t("place_unknown"))).toMatch(/где выходят статьи/);
+  });
+  it("server_pending: ждем мы, это не блок доступа: свой бейдж и подпись, без «нет доступа»", () => {
+    const target = t("server_pending");
+    expect(publishBlocked("approved", target)).toBe(false);
+    expect(articleBadge("approved", target).label).toBe("Ждет настройки Echo AI");
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).toMatch(/команда Echo AI настроит/);
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).not.toMatch(/доступ/);
+    expect(serverPending("approved", target)).toBe(true);
+    expect(serverPending("published", target)).toBe(false);
   });
   it("учетка Тильды на сервере еще не настроена: честный текст без просьбы ставить статью самим", () => {
     const text = publishBlockText(t("server_pending"));

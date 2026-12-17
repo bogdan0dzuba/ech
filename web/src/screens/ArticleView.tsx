@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
@@ -162,7 +162,9 @@ export default function ArticleView() {
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
-            {isOwner(me) ? (
+            {a.publish_target.kind === "tilda" && a.publish_target.reason === "needs_attention" ? (
+              "Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее."
+            ) : isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
                 {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Ответить, где выходят статьи" : a.publish_target.reason === "place_conflict" ? "Открыть «Как будут выходить статьи»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
@@ -170,6 +172,11 @@ export default function ArticleView() {
               "Подключить доступ может владелец проекта."
             )}
           </p>
+        </Banner>
+      )}
+      {serverPending(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
       {formatPending(a.status, a.publish_target) && (
@@ -201,7 +208,7 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.publish_target?.kind !== "tilda" && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+      {a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
       {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
     </>
   );

@@ -18,6 +18,23 @@ export const PUBLICATION_STATUS: Record<AdminAttentionPublication["status"], { l
   awaiting: { label: "Ждет слияния PR", tone: "warn" },
 };
 
+/** Тильда ведет `awaiting` без PR: строка ждет открытия публичной страницы (решение 813), причина кодом `tilda_page_*`. */
+export const TILDA_PAGE_REASON: Record<string, string> = {
+  tilda_page_wait: "страница статьи в блоге Тильды еще не открывается",
+  tilda_page_mismatch: "страница открывается, но заголовок или начало текста не совпали с нашей статьей",
+  tilda_page_not_live_6h: "страница не открылась за 6 часов: проверьте запись в потоке Тильды",
+  tilda_page_not_live_48h: "страница не открылась за 48 часов: запись в потоке есть, повторный импорт не запускается",
+};
+
+export const isTildaWait = (p: Pick<AdminAttentionPublication, "status" | "reason">): boolean =>
+  p.status === "awaiting" && p.reason.startsWith("tilda_page");
+
+/** Метка и причина строки: у строки Тильды не «Ждет слияния PR», а ожидание страницы. */
+export function publicationStatusView(p: Pick<AdminAttentionPublication, "status" | "reason">): { label: string; tone: "warn" | "crit"; reason: string } {
+  if (isTildaWait(p)) return { label: "Ждет страницы Тильды", tone: "warn", reason: TILDA_PAGE_REASON[p.reason] ?? p.reason };
+  return { ...PUBLICATION_STATUS[p.status], reason: p.reason };
+}
+
 export const ARTICLE_STATUS: Record<AdminAttentionArticle["status"], { label: string; tone: "warn" | "crit" }> = {
   revision_requested: { label: "Просит правки", tone: "warn" },
   rejected: { label: "Отказ", tone: "crit" },

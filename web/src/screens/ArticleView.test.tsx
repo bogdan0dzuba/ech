@@ -253,4 +253,12 @@ describe("статья в канале «репозиторий сайта» (р
     setup((api) => ({ ...withState({ status: "approved", publish_target: { ready: true, kind: "repo", reason: null } })(api), getManualState: async (id: string) => { calls.repo += 1; return api.getManualState(id); } }));
     await vi.waitFor(() => expect(calls.repo).toBeGreaterThan(0)); // контроль: у другой площадки блок грузится
   });
+  it("Тильда настраивается нами: одна честная плашка, без «нет доступа» и кнопки доступа", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "server_pending" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect((await screen.findByText(/мы еще настраиваем/)).closest("[data-server-pending]")).not.toBeNull();
+    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+    expect(screen.queryByText(/Не выйдет, пока нет доступа/)).toBeNull();
+    expect(screen.getAllByText(/Ждет настройки Echo AI/).length).toBeGreaterThan(0);
+  });
 });

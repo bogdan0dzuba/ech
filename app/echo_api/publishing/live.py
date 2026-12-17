@@ -64,6 +64,15 @@ def _place(db, client_id) -> str | None:
 _NO_TILDA = object()
 
 
+def tilda_reason(site: Site, repo_state: str) -> str | None:
+    """Что видят кабинет и админка: `tilda_blocker` или `server_pending` (публикатор учетку видит сам, API нет: без
+    ECHO_TILDA_SERVER=on «выйдет» не обещаем). Одно правило для `site_target` и маршрута админки."""
+    reason = tilda_blocker(site, repo_state)
+    if reason is None and not get_settings().tilda_server:
+        return "server_pending"
+    return reason
+
+
 def tilda_blocker(site: Site, repo_state: str) -> str | None:
     """Почему у клиента с подключенной Тильдой канал не работает (одно правило для публикатора и кабинета), или None.
     engine_changed: движок сайта не Тильда; place_unknown: клиент не ответил, где выходят статьи; place_conflict: ответил
@@ -214,9 +223,7 @@ def site_target(db, client_id) -> dict:
     place = site.blog_place if site is not None else None
     repo_state = repo_access.state(db, client_id)
     if site is not None and site.tilda_project_id is not None:  # Тильда подключена админом (Issue #807): как в LiveSource.get
-        reason = tilda_blocker(site, repo_state)
-        if reason is None and not get_settings().tilda_server:
-            reason = "server_pending"  # публикатор учетку видит сам, API нет: без ECHO_TILDA_SERVER=on «выйдет» не обещаем
+        reason = tilda_reason(site, repo_state)
         return {"ready": reason is None, "kind": "tilda", "reason": reason}
     if repo_state != "none" and place_conflict(place, "repo"):
         return {"ready": False, "kind": "repo", "reason": "place_conflict"}

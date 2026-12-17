@@ -1661,6 +1661,7 @@ const PACKAGE_REASONS: PackageReason[] = [
   "publishing_paused_client",
   "revision_requested",
   "no_publish_target",
+  "tilda_setup_pending",
 ];
 
 export function normalizePlans(raw: unknown): ServicePlan[] {

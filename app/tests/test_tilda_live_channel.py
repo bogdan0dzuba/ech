@@ -120,6 +120,31 @@ def test_cabinet_does_not_promise_without_server_account(db, tmp_path, monkeypat
     assert src.get(db, cid, "site") is not None  # публикатор решает по своему окружению (TILDA_*), а не по выключателю
 
 
+def test_blocked_tilda_never_falls_through_to_blog(db, tmp_path, monkeypatch):
+    """Подключенный канал не подменяется молча другим (решение 120): при блокере Тильды блог на поддомене не берется."""
+    from echo_api.publishing import live
+    monkeypatch.setattr(live, "blog_channel_for", lambda _db, _cid: object())
+    src, _ = source(tmp_path, Feed())
+    for i, kw in enumerate(({"engine": "wordpress"}, {"place": None}, {"place": "subdomain"})):
+        cid = tilda_client(db, slug="kl%d" % i, project=str(5100 + i), **kw)
+        assert src.get(db, cid, "site") is None
+
+
+def test_awaiting_page_rejects_foreign_slug(db, tmp_path):
+    """Адрес записи с чужим slug не становится адресом нашей страницы."""
+    from types import SimpleNamespace
+
+    from echo_api.publishing.base import Unknown
+    cid = tilda_client(db)
+    src, _ = source(tmp_path, Feed())
+    ch = src.get(db, cid, "site")
+    item = SimpleNamespace(slug=SLUG)
+    ok = ch._awaiting_page(item, SimpleNamespace(url="/blog/tpost/abc123-" + SLUG, external_id="abc123"))
+    assert ok.url == BLOG.rstrip("/") + "/tpost/abc123-" + SLUG
+    with pytest.raises(Unknown):
+        ch._awaiting_page(item, SimpleNamespace(url="/blog/tpost/abc123-chuzhoy", external_id="abc123"))
+
+
 def test_without_connection_nothing_changes(db, tmp_path):
     cid = tilda_client(db, project=None, feed=None)
     src, f = source(tmp_path, Feed())
@@ -291,6 +316,31 @@ def test_admin_connect_get_disconnect(admin, db):  # noqa: F811
     r = admin.delete(url, headers=H)
     assert r.status_code == 200 and r.json()["connected"] is False
     assert db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.action == "tilda.disconnect")) is not None
+
+
+def test_admin_view_names_the_same_blocker_as_the_cabinet(admin, db, monkeypatch):  # noqa: F811
+    """Одно правило: админ видит ту же причину, что клиент (репозиторий и выключатель учетки тоже)."""
+    from echo_api.models import RepoAccess
+    from echo_api.models import now as _now
+    cid = _site_of(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.blog_place, site.blog_url = "path", BLOG
+    db.commit()
+    url = "/api/admin/clients/%s/tilda" % cid
+    assert admin.put(url, json={"project_id": "5001", "feed_url": FEED}, headers=H).json()["missing"] == []
+    monkeypatch.delenv("ECHO_TILDA_SERVER")
+    body = admin.get(url).json()
+    assert body["blocker"] == "server_pending" and body["missing"] == ["server"]
+    db.expire_all()
+    assert site_target(db, cid)["reason"] == "server_pending"
+    monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    db.add(RepoAccess(client_id=cid, status="needs_action", reason="token_invalid", token_enc=b"x", token_last4="abcd",
+                      repo="o/r", consented_at=_now(), created_at=_now(), updated_at=_now()))
+    db.commit()
+    body = admin.get(url).json()
+    assert body["blocker"] == "needs_attention" and body["missing"] == ["repo"]
+    db.expire_all()
+    assert site_target(db, cid)["reason"] == "needs_attention"
 
 
 @pytest.mark.parametrize("payload", [

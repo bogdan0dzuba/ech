@@ -134,6 +134,42 @@ def test_only_site_published_not_withdrawn_counts(db):
     assert v["reasons"] == ["waiting_site_merge", "publication_problem"]
 
 
+def test_tilda_awaiting_row_is_queue_not_merge(db):
+    """Запись Тильды ждет открытия страницы, а не слияния PR (решение 813): это очередь, слияние не называется."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = publish(db, client, date(2026, 10, 6), status="awaiting")
+    row = db.scalar(select(Publication).where(Publication.article_id == art.id))
+    row.target = "tilda:5001"
+    db.commit()
+    v = sp.view(db, pkg, date(2026, 11, 20))
+    assert v["pipeline"]["awaiting_site_merge"] == 0 and v["pipeline"]["queued"] == 1
+    assert "waiting_site_merge" not in v["reasons"]
+    row.target = "github:o/r"  # контроль: у репозитория то же состояние называется слиянием
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 11, 20))["pipeline"]["awaiting_site_merge"] == 1
+
+
+def test_tilda_server_pending_is_not_a_missing_access(db, monkeypatch):
+    """Тильда подключена, учетку на сервере настраиваем мы: причина своя, «доступ к сайту не подключен» не пишем."""
+    from echo_api.models import Site
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = make_article(db, client, title="Статья", status="approved", approved=True)
+    art.created_at = at(date(2026, 10, 5))
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    if site is None:
+        site = Site(client_id=client.id, url="https://shop.ru")
+        db.add(site)
+    site.engine, site.blog_place, site.blog_url = "tilda", "path", "https://shop.ru/blog/"
+    site.tilda_project_id, site.tilda_feed_url = "5001", "https://tilda.cc/projects/feeds/?projectid=5001"
+    db.commit()
+    monkeypatch.delenv("ECHO_TILDA_SERVER", raising=False)
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue", "tilda_setup_pending"]
+    monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue"]
+
+
 def test_reasons_come_only_from_facts(db):
     client, _ = make_client(db)
     pkg = make_pkg(db, client)

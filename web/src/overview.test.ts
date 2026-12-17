@@ -75,6 +75,10 @@ describe("шапка «Обзора»", () => {
     expect(headline(allDone, ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
     expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Утвержденные статьи не выходят: 1.");
     expect(headline(allDone, { status: "failed" }, false)).toBe("Нет данных о статьях.");
+    // Тильда: подключение к блогу еще настраиваем мы (решение 813): не «не выходят», не просим доступ
+    const pending = ready(art("approved", { ready: false, kind: "tilda", reason: "server_pending" }));
+    expect(headline(allDone, pending, false)).toBe("Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет 1.");
+    expect(needFromYou(allDone, pending, false)).toBeNull();
     expect(headline(allDone, { status: "loading" }, false)).toBe("Загружаем…");
   });
   it("оставшиеся и без данных называются по имени; по желанию не считаются", () => {

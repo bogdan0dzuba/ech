@@ -144,34 +144,33 @@ describe("состояния сервисов на экране «Подключ
     expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
   });
 
-  it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Ставите вы», а не «Подключено» (17.12.2026)", () => {
+  it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {
     const v = by(me({ site: site() }));
     expect(badgeOf(v.site).label).toBe("Адрес указан");
     const m = me({ site: site({ engine: "other", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     const b = by(m, none, { blog: blog("not_configured") }).blog;
-    expect(b.state).toBe("connected"); // шаг пройден: клиент ответил, где выходят статьи
-    expect(badgeOf(b).label).toBe("Ставите вы");
-    expect(b.note).toMatch(/Echo AI сам сюда не публикует/);
+    expect(b.state).toBe("configured"); // шаг пройден: клиент ответил, где выходят статьи; мы не публикуем сами
+    expect(badgeOf(b).label).toBe("Настроено");
+    expect(b.note).toMatch(/Мы не публикуем сами/);
     // блог на поддомене ведем мы: там «Подключено» честное
     const sub = by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) }), none, { blog: blog("ready", "blog.ventprom.example") }).blog;
     expect(badgeOf(sub).label).toBe("Подключено");
-    // пропущенное и проблемное своей меткой не закрываются
+    // проблемное своей меткой не закрывается
     expect(badgeOf({ ...v.site, state: "action_required" }).label).toBe("Нужно действие");
   });
 
-  it("сводка: раздел сайта, где статьи ставит клиент, не дает «Все подключено» (решение 809, правило 1)", () => {
+  it("сводка: раздел сайта, где статьи ставит клиент, не дает «Все подключено» (решения 804, 809)", () => {
     const full = { metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
     const m = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", ...full }) });
     const s = connectionsSummary(m, serviceViews(m, none, { blog: blog("not_configured") }));
-    expect(s.title).toBe("Шаги пройдены, статьи на сайт ставите вы");
-    expect(s.title).not.toMatch(/Все подключено/);
+    expect(s.title).toBe("Шаги пройдены, настроено: 1");
     expect(s.connected).toBe(s.total - 1);
     // блог на поддомене ведем мы: там «Все подключено» честное
     const sub = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "subdomain", ...full }) });
     expect(connectionsSummary(sub, serviceViews(sub, none, { blog: blog("ready", "blog.ventprom.example") })).title).toBe("Все подключено");
-    // не все шаги пройдены: «ставите вы» в хвосте, в счет «подключено» не входит
+    // указанный адрес сайта в счет «подключено» не входит
     const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
-    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, статьи на сайт ставите вы");
+    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, настроено: 1");
     // адрес не указан: шаг сайта не пройден, «Все подключено» невозможно даже при пропущенных остальных
     const noSite = me({ connections: [ya()] });
     const skippedAll = new Set<ServiceId>(["metrika", "webmaster", "access", "blog"]);
@@ -184,13 +183,17 @@ describe("состояния сервисов на экране «Подключ
     const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
     expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще работает/);
-    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("connected");
+    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("configured");
     // начатый, но не подтвержденный или сломанный блог публикатор не использует: статьи не ждут, «ставите вы»
     for (const st of ["unverified", "blocked"] as const) {
-      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("connected");
-      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/статьи ставите вы/);
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("configured");
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/вы или помощник ставите страницу и вносите адрес/);
     }
-    expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: Echo AI сам сюда не публикует, статьи ставите вы/);
+    // не «Подключено»: к сайту мы не подключены и сами не публикуем (решение 804)
+    const note = by(m, none, { blog: blog("not_configured") }).blog.note;
+    expect(note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/\. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес/);
+    expect(badgeOf({ state: "configured" }).label).toBe("Настроено");
+    expect(badgeOf({ state: "configured" }).tone).toBeUndefined();
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
@@ -413,6 +416,16 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
 });
 
 describe("сводка «Подключений» и «Обзора» (connectionsSummary, Issue #568)", () => {
+  it("раздел сайта (настроено, не подключено): не входит в «подключено» и не дает «Все подключено» (решение 804)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const views = serviceViews(m, none, { blog: blog("not_configured") });
+    expect(views.find((v) => v.id === "blog")!.state).toBe("configured");
+    const sum = connectionsSummary(m, views);
+    expect(sum.title).toMatch(/настроено: 1/);
+    expect(sum.title).not.toMatch(/^Все подключено/);
+    expect(sum.connected).toBeLessThan(sum.total);
+  });
+
   const full = me({ connections: [ya()], site: site({ metrika_counter_id: "1", webmaster_host_id: "h" }) });
   it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");

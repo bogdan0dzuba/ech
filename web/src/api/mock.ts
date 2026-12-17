@@ -393,6 +393,7 @@ function articles(): ArticleDetail[] {
     meta_description: "Как выбрать приточную вентиляцию для склада: расчет воздухообмена, шаблон таблицы и частые ошибки.",
     client_comment: null,
     content_sha256: `mock-${id}-v1`,
+    cover: null,
     blocks: [
       { type: "p", text: "Демо-текст статьи. Реальные факты в статьях берутся только из брифа клиента, цены только из цен брифа клиента." },
       { type: "h2", text: "Как посчитать воздухообмен" },
@@ -404,7 +405,14 @@ function articles(): ArticleDetail[] {
   });
   return [
     mk("a1", "raschet-vozdukhoobmena-sklada", "Расчет воздухообмена склада: таблица и пример", "in_review", null),
-    mk("a2", "kak-vybrat-pritochnuyu-ventilyaciyu", "Как выбрать приточную вентиляцию для цеха", "in_review", null),
+    mk("a2", "kak-vybrat-pritochnuyu-ventilyaciyu", "Как выбрать приточную вентиляцию для цеха", "in_review", null, {
+      cover: { name: "cover.webp", alt: "Приточная вентиляция в цехе с воздуховодами под потолком", width: 1200, height: 630 },
+      blocks: [
+        { type: "p", text: "Демо-статья с картинкой: подпись нужна и поиску, и людям." },
+        { type: "image", name: "scheme.webp", alt: "Схема подачи воздуха в цехе: приток сверху, вытяжка у пола", width: 1000, height: 600 },
+        { type: "p", text: "Текст после картинки." },
+      ],
+    }),
     mk("a3", "shablon-tz-na-ventilyaciyu", "Шаблон технического задания на вентиляцию", "revision_requested", null, { client_comment: "Уточните единицы измерения в таблице." }),
     mk("a4", "kogda-menyat-filtry", "Когда менять фильтры вентиляции: график обслуживания", "scheduled", "2026-12-15T09:00:00Z", { publish_target: { ready: true, kind: "wordpress", reason: null } }),
     mk("a5", "zvukoizolyaciya-ventilyatsii", "Шум вентиляции: как снизить без замены оборудования", "published", "2026-12-01T09:00:00Z"),
@@ -1974,6 +1982,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         const path = u.pathname.replace(/\/+$/, "");
         if (!path || u.search || u.hash) throw new ApiRequestError("bad_blog_url", 422);
         blogUrl = state.site.url.replace(/\/+$/, "") + path + "/";
+        // как сервер: начатый, но не подтвержденный блог на поддомене ответ «раздел сайта» выключает сам
+        if (blog?.enabled && !blog.verified) blog.enabled = false;
       }
       state.site = { ...state.site, blog_place: place, blog_url: blogUrl };
       save();
@@ -2382,6 +2392,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
       return a;
+    },
+    async getArticleMedia(id, name) {
+      need();
+      await delay(100);
+      const a = state.articles.find((x) => x.id === id);
+      const known = a && (a.cover?.name === name || a.blocks.some((b) => b.type === "image" && b.name === name));
+      if (!known) throw new ApiRequestError("not_found", 404);
+      return new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600"><rect width="1000" height="600" fill="#dfe8f3"/></svg>'], { type: "image/svg+xml" });
     },
     async decideArticle(id, d: ArticleDecision) {
       need();

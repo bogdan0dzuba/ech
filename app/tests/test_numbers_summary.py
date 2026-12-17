@@ -407,3 +407,46 @@ def test_database_error_of_one_client_does_not_break_the_next(db, monkeypatch):
     out = summary(db)
     assert "client 1: summary failed (programmingerror)" in out
     assert "client 2 internal=no" in out and second.id
+
+
+def test_days_lines_show_period_codes_and_missing_days_without_values(db):
+    """Решение 805: строки days дают итог периодов «Аналитики» и число несобранных дней; Google как у поддержки."""
+    from echo_api import metric_days as md
+
+    client = full_lida(db)
+    end = md._today() - timedelta(days=3)
+    days = {end - timedelta(days=i): {"visits": 5, "visits_no_robots": 4} for i in range(60)}
+    md.remember_days(db, client.id, "goals", str(COUNTER), days, "backfilled", now())
+    md.remember_days(db, client.id, "goals", str(COUNTER), {end - timedelta(days=i): None for i in range(60, 90)},
+                     "backfilled", now())
+    gdays = {end - timedelta(days=i): {"impressions": 3, "clicks": 1} for i in range(28)}
+    md.remember_days(db, client.id, "google_search", GSC, gdays, "backfilled", now())
+    db.commit()
+    out = summary(db)
+    goals = lines_of(out, "days goals:")[0]
+    since = (end - timedelta(days=59)).strftime("%Y-%m-%d")
+    assert goals == "  days goals: p28=ok/- p90=no_data/history_short missing90=0 empty90=30 since=%s" % since, goals
+    google = lines_of(out, "days google_search:")[0]
+    assert google.startswith("  days google_search: p28=no_data/support_hidden p90=no_data/"), google
+    assert "empty90" not in google and "since" not in google
+    search = lines_of(out, "days search:")[0]
+    assert "p28=no_data/days_not_collected_yet" in search, search  # Вебмастер собирает, дней еще нет
+    for secret in FORBIDDEN:
+        assert secret not in out, secret
+    assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in out.splitlines()), out
+
+
+def test_day_period_reason_is_the_collection_refusal_not_never_collected(db):
+    """Карточка «Поиск Яндекса» у Лиды: Вебмастер подключен, Яндекс отказал в чтении (403). Причина периода это отказ,
+    а не «сбор не подключен»."""
+    from echo_api import metric_days as md
+
+    client = new_client(db)
+    add_site(db, client, wm_state="VERIFIED", wm_checked_at=now())
+    yandex_conn(db, client)
+    sh.record_error(db, client.id, "search", sh.subject_of("search", db.scalar(select(Site))), "forbidden")
+    db.commit()
+    got = md.periods(db, client.id, "search", "90")
+    assert (got["status"], got["reason"]) == ("error", "forbidden")
+    got = md.periods(db, client.id, "goals", "90")  # Метрику еще не собирали вовсе
+    assert (got["status"], got["reason"]) == ("no_data", "not_collected_yet")

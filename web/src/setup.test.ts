@@ -25,7 +25,7 @@ describe("шаги запуска", () => {
     const step = get(me, "access");
     expect(step.title).toBe("Статьи в разделе сайта");
     expect(step.state).toBe("done");
-    expect(step.note).toBe("Статьи в разделе https://a.ru/blog/: Echo AI сам сюда не публикует, ставите их вы и указываете адрес страницы");
+    expect(step.note).toBe("Статьи в разделе https://a.ru/blog/. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес");
   });
   it("сайт и счетчик выбраны: шаги готовы", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };

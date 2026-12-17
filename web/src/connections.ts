@@ -13,14 +13,16 @@ import { webmasterHostName } from "./domain/url";
 export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
 
 /**
- * connected: подключено. in_progress: начато, не закончено (Яндекс подключен, счетчик не выбран; домен блога ждет проверки).
+ * connected: подключено. configured: настроено, но подключать нечего (раздел сайта: статьи ставит клиент, мы не публикуем сами;
+ * не «подключено» и не считается подключенным доступом, решение 804). in_progress: начато, не закончено (Яндекс подключен, счетчик не выбран; домен блога ждет проверки).
  * not_connected: не подключено. skipped: клиент отложил. action_required: нужно действие клиента (доступ отозван или перестал работать).
  * error: ошибка подключения, которую сервер назвал ошибкой. no_data: сервер этого не сообщает. loading: ответ еще идет.
  */
-export type ConnState = "connected" | "in_progress" | "not_connected" | "skipped" | "action_required" | "error" | "no_data" | "loading";
+export type ConnState = "connected" | "configured" | "in_progress" | "not_connected" | "skipped" | "action_required" | "error" | "no_data" | "loading";
 
 export const STATE_LABEL: Record<ConnState, { label: string; tone?: "ok" | "warn" | "crit" | "accent" }> = {
   connected: { label: "Подключено", tone: "ok" },
+  configured: { label: "Настроено" },
   in_progress: { label: "В процессе", tone: "accent" },
   not_connected: { label: "Не подключено" },
   skipped: { label: "Пропущено" },
@@ -128,10 +130,8 @@ export interface ServiceView {
    * и подключается только с согласия клиента (решение 802).
    */
   partial?: boolean;
-  /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан», у раздела, где статьи ставит клиент, «Ставите вы». */
+  /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан» (решение 809). */
   badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
-  /** Шаг пройден, но публикует не Echo AI, а клиент (раздел сайта, решение 94): сводка не считает строку «подключено». */
-  manual?: boolean;
   /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
   longNote?: boolean;
 }
@@ -143,7 +143,6 @@ export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "ac
  * не дает нам публиковать, а раздел сайта, где статьи ставит клиент (решение 94), не публикация Echo AI.
  */
 export const SITE_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Адрес указан", tone: "ok" };
-export const MANUAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Ставите вы", tone: "accent" };
 export function badgeOf(v: Pick<ServiceView, "state" | "partial" | "badge">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
   if (v.state === "connected" && v.badge) return v.badge;
   return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
@@ -267,8 +266,6 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
             ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
-      badge: place === "path" ? MANUAL_LABEL : undefined,
-      manual: place === "path",
       needsSite: !site,
       skippable: true,
       canDisconnect: false,
@@ -372,7 +369,8 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
     if (blog?.status === "ready" && blog.data.state === "ready") {
       return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще работает: статьи ждут. Выключите блог или поменяйте ответ" };
     }
-    return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: Echo AI сам сюда не публикует, статьи ставите вы и указываете адрес страницы` };
+    // не «подключено»: к сайту мы не подключены и сами не публикуем (решение 804)
+    return { state: "configured", note: `Раздел ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
@@ -419,23 +417,23 @@ export function connectionsSummary(me: Me, views: ServiceView[]): { title: strin
   const ya = yandexRow(me, views);
   // Указанный адрес сайта в счет «подключено» не входит (решение 809, правило 1): это условие остальных строк, а не подключение.
   // Не указанный адрес остается непройденным шагом: без него «Все подключено» невозможно.
-  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean; manual?: boolean }[] = views
+  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views
     .filter((v) => v.id !== "site" || !me.site)
-    .map((v) => ({ id: v.id, state: v.state, partial: v.partial, manual: v.manual }));
+    .map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
   rows.splice(me.site ? 0 : 1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
   // Частично подключенное (выбранное не работает, например ресурс GA4 без права; невыбранный GA4 не в счет) в «подключено» не входит: называется отдельно, чтобы «Все подключено» не было неправдой.
   const partialN = rows.filter((r) => r.state === "connected" && r.partial).length;
-  // Раздел сайта, где статьи ставит клиент (решение 809, правило 1): шаг пройден, но это не публикация Echo AI и не «подключено».
-  const manualN = rows.filter((r) => r.state === "connected" && r.manual).length;
-  const connected = rows.filter((r) => r.state === "connected" && !r.partial && !r.manual).length;
+  const connected = rows.filter((r) => r.state === "connected" && !r.partial).length;
+  // Настроено без подключения (раздел сайта: статьи ставит клиент): шаг пройден, но подключенным доступом не считается
+  const configuredN = rows.filter((r) => r.state === "configured").length;
   const skipped = rows.filter((r) => r.state === "skipped").length;
   const noData = rows.filter((r) => r.state === "no_data").length;
-  const tail = `${partialN ? `, частично: ${partialN}` : ""}${manualN ? ", статьи на сайт ставите вы" : ""}${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
-  const allDone = connected + partialN + manualN + skipped + noData === rows.length;
-  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData || manualN ? "Шаги пройдены" : partialN ? "Подключено" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
+  const tail = `${partialN ? `, частично: ${partialN}` : ""}${configuredN ? `, настроено: ${configuredN}` : ""}${skipped ? `, пропущено: ${skipped}` : ""}${noData ? `, нет данных: ${noData}` : ""}`;
+  const allDone = connected + partialN + configuredN + skipped + noData === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noData || configuredN ? "Шаги пройдены" : partialN ? "Подключено" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
   return { title, connected, total: rows.length, skipped, noData, bad, partial: partialN };
 }
 
@@ -452,7 +450,7 @@ export function firstOpenService(views: ServiceView[]): ServiceId | null {
   const order: ServiceId[] = ["site", "metrika", "webmaster", "google"];
   for (const id of order) {
     const v = views.find((x) => x.id === id);
-    if (v && v.state !== "connected" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;
+    if (v && v.state !== "connected" && v.state !== "configured" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;
   }
   return null;
 }
@@ -468,6 +466,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан, сливаете запросы вы",
+      configured: "доступ настроен",
       action_required: "доступ перестал работать, проверьте или выдайте заново",
       not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "токен пока не выдан, без него статьи на сайт не выйдут",
       loading: "состояние доступа: нет данных",
@@ -482,6 +481,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     const wp = accessState(me, extras.wordpress);
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан",
+      configured: "доступ настроен",
       action_required: "доступ перестал работать, выдайте заново",
       not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "доступ пока не выдан, без него статьи на сайт не выйдут",
       loading: "состояние доступа: нет данных",

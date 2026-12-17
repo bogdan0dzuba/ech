@@ -11,6 +11,8 @@
   умолчанию выключено), не чаще раза в 20 часов (webmaster_queries, docs/STRATEGY.md, раздел 12);
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify;
+- probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
+  (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
   за две недели, дни сайта и наших статей (article_results.record_search), отрезки after7 и after28 статей
   (article_results.close_spans, только при установленном пороге окончательности дня). Счетчики qa_* без значений.
@@ -23,6 +25,7 @@
 - сбой одного источника не прячет другие: каждый под своим try, результат записан как error с кодом из закрытого списка;
   общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
 - нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
+- пауза MIN_GAP после сбоя источника не действует, если Яндекс выдал новые токены позже попытки (переподключение);
 - ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
 - у клиента свой предел времени (collect_budget, Issue #523, решение 124): новое чтение карты, страница выборки
   адресов и следующий источник не начинаются после срока; источник записывает сбой `timeout` (прежние числа остаются);
@@ -48,6 +51,7 @@ from echo_api import crypto, service_hold
 from echo_api import metric_days as md
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
+from echo_api import webmaster_probe as wp
 from echo_api import webmaster_queries as wq
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
@@ -114,6 +118,7 @@ class ClientRun:
         self._scopes = frozenset()
         self._stop = None
         self._after = None  # действие после удачной записи источника (журнал клиента)
+        self._forbidden = False  # в этом прогоне Яндекс ответил отказом 403: после чтений идет проба методов
 
     # ---- токен и блокировка ----
 
@@ -197,6 +202,7 @@ class ClientRun:
 
     def _failed(self, source: str, e: ApiError, started: datetime) -> None:
         code = CODE_MAP.get(e.code, "error")
+        self._forbidden = self._forbidden or e.code == "forbidden"
         self._error(source, code, started)
         self.counts["%s_%s" % (source, code)] += 1
         self._detail("%s_%s" % (source, code), e)
@@ -219,6 +225,9 @@ class ClientRun:
             with self.factory() as db:
                 last = db.get(SiteMetric, (self.client_id, source))
                 recent = last is not None and last.subject == self.subject and started - last.attempted_at < MIN_GAP
+                if recent and last.status == "error" and self._renewed_after(db, last.attempted_at):
+                    recent = False  # после сбоя клиент заново подключил Яндекс: читаем сразу (решение 805, (6))
+                    self.counts["renewed"] += 1
             if recent and not self.force:
                 self.counts["recent"] += 1
                 return
@@ -250,6 +259,13 @@ class ClientRun:
                     after()  # сигнал в журнал только после того, как числа легли
             else:
                 self.counts[source + "_older"] += 1
+
+    def _renewed_after(self, db: Session, at: datetime) -> bool:
+        """Яндекс выдал новые токены (повторное подключение или обновление) после попытки at: пауза MIN_GAP после
+        сбоя к новому токену не относится, иначе чтение после переподключения ждало бы до 6 часов."""
+        renewed = db.scalar(select(Connection.refreshed_at).where(Connection.client_id == self.client_id,
+                                                                  Connection.provider == conns.PROVIDER))
+        return renewed is not None and renewed > at
 
     # ---- источники ----
 
@@ -627,6 +643,7 @@ class ClientRun:
         except ApiError as e:
             self.counts["rights_" + e.code] += 1
             self._detail("rights_" + e.code, e)
+            self._forbidden = self._forbidden or e.code == "forbidden"
             if e.code == "rate_limited":
                 self._hold(e.retry_after)
                 self._stop = "rate_limited"
@@ -678,16 +695,46 @@ class ClientRun:
         if self.waiting():
             self.counts["rate_limit_wait"] += 1
             return
-        if not self.rights():
+        if self.rights():
+            self.stored("indexing", self.indexing)
+            self.stored("search", self.search)
+            self.stored("diagnostics", self.diagnostics)
+            if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
+                self.queries()
+            if ar.yandex_enabled():
+                self.article_search()
+            self.sitemap()  # запись в Вебмастер последней: чтение важнее
+        if self._forbidden:
+            self.probe()
+
+    def probe(self) -> None:
+        """Проба методов чтения Вебмастера после отказа 403 в этом прогоне (решение 805, раздел (6); webmaster_probe):
+        HTTP-статус, код ошибки Яндекса и имена полей тела ошибки по каждому методу идут в строку итога (p_*), чтобы
+        отличить нехватку права у приложения от недоступности Яндекса без ручных шагов. На строки источников не влияет.
+        429 и отвергнутый токен останавливают клиента, как у источников; вышло время клиента: проба обрывается, это не
+        сбой прогона (probe_timeout)."""
+        token = self.token()
+        try:
+            results = wp.probe(self.api, token, self.host_id, self.clock().date(), check=self.budget.check)
+        except wp.Halt as halt:
+            self._probed(halt.partial)
+            if halt.why == "rate_limited":
+                self._hold(halt.retry_after)
+            self._stop = halt.why
+            raise Stop(self._stop) from None
+        except ClientTimeout as e:
+            self._probed(getattr(e, "partial", []))
+            self.counts["probe_timeout"] += 1
             return
-        self.stored("indexing", self.indexing)
-        self.stored("search", self.search)
-        self.stored("diagnostics", self.diagnostics)
-        if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
-            self.queries()
-        if ar.yandex_enabled():
-            self.article_search()
-        self.sitemap()  # запись в Вебмастер последней: чтение важнее
+        except ApiError as e:  # номер сайта не прошел проверку формы
+            self.counts["probe_" + e.code] += 1
+            return
+        self._probed(results)
+
+    def _probed(self, results) -> None:
+        self.counts["probe_clients"] += 1
+        for key, value in wp.counters(results).items():
+            self.counts[key] = value  # статус это значение, не сумма (webmaster_probe.counters)
 
 
 def eligible(db: Session, only_slug: str | None = None):

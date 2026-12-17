@@ -1028,6 +1028,9 @@ class Article(Base):
     title: Mapped[str] = mapped_column(String(300))
     html: Mapped[str] = mapped_column(Text)
     html_sha256: Mapped[str] = mapped_column(String(64))  # хеш html при импорте: публикатор сверяет перед отправкой
+    # текст статьи после front matter, как в файле (Issue #806): каналам, где тело уходит в markdown. Пусто у статей,
+    # импортированных до миграции 0073: заполняется следующим импортом (хеш версии при этом не меняется)
+    body_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     content_sha256: Mapped[str] = mapped_column(String(64))
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -1047,6 +1050,34 @@ class Article(Base):
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ArticleMedia(Base):
+    """Картинка статьи: байты и подпись версии из каталога `<stem>.media/` (Issue #806, docs/ARTICLE-MEDIA.md).
+    Одна строка на файл и роль: inline (в тексте) или cover (обложка); файл и в тексте, и обложкой лежит двумя
+    строками. Заменяется целиком при новой версии статьи. Байты те же, что в main: sha256 сверяет публикатор."""
+
+    __tablename__ = "article_media"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_article_media_article"),
+        CheckConstraint("role IN ('inline', 'cover')", name="ck_article_media_role"),
+        CheckConstraint("mime IN ('image/webp', 'image/jpeg', 'image/png')", name="ck_article_media_mime"),
+        CheckConstraint("width BETWEEN 1 AND 4000 AND height BETWEEN 1 AND 4000 AND size BETWEEN 1 AND 1000000",
+                        name="ck_article_media_dims"),
+    )
+    article_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(70), primary_key=True)
+    role: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    mime: Mapped[str] = mapped_column(String(16))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    alt: Mapped[str] = mapped_column(String(200))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class ArticleVariant(Base):

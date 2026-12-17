@@ -103,6 +103,7 @@ DELETION_RULES: dict[str, Rule] = {
     # Е. Статьи и публикации
     "article": Rule(DELETE, "Е", "статьи"),
     "article_variant": Rule(DELETE, "Е", "варианты статей для каналов"),
+    "article_media": Rule(DELETE, "Е", "картинки статей: файлы и подписи (Issue 806)"),
     "publication": Rule(DELETE, "Е", "публикации"),
     # Ж. Журналы и служебное: журнал и входы поддержки сначала выгружаются в акт
     "audit_log": Rule(DELETE, "Ж", "журнал действий клиента"),
@@ -141,7 +142,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_query", "wm_sync", "wp_credential",
     "yandex_qa_day",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
-    "ai_panel", "publication", "article_variant", "site", "article",
+    "ai_panel", "publication", "article_variant", "article_media", "site", "article",
 )
 
 # Данные человека удаляются в этом порядке; app_user последним (остальные ссылки на него обнуляет SET NULL).

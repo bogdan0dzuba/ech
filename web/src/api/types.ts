@@ -571,8 +571,10 @@ export interface PublishTarget {
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
   meta_description: string;
-  /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
+  /** Блоки: h2, h3, p, ul, table, image. Текст без разметки, экранируется при показе. */
   blocks: ArticleBlock[];
+  /** Обложка записи (Issue #806): файл берется методом getArticleMedia. null: обложки нет. */
+  cover: ArticleCover | null;
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
@@ -582,7 +584,10 @@ export interface ArticleDetail extends ArticleSummary {
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
 export type ArticleBlock =
   | { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }
-  | { type: "table"; header: boolean; rows: string[][] };
+  | { type: "table"; header: boolean; rows: string[][] }
+  /** Картинка статьи (Issue #806): name это имя файла для getArticleMedia, alt подпись для поиска и людей. */
+  | { type: "image"; name: string; alt: string; width: number; height: number };
+export interface ArticleCover { name: string; alt: string; width: number; height: number }
 export type ArticleDecisionBody =
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
@@ -2271,6 +2276,8 @@ export interface Api {
   getBriefPublic(): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
+  /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
+  getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;

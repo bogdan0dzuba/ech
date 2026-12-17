@@ -375,9 +375,12 @@ def test_visits_without_referer_come_from_the_base_report_even_if_metrika_drops_
     assert (s1.unknown_engines, s1.ai_ads) == (s2.unknown_engines, s2.ai_ads)
 
 
-def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world):
-    """Живой сбор 17.12.2026: у обоих клиентов остаток есть и в referral (источник «переход по ссылке» без страницы).
-    Это не сбой, визиты идут в «Ссылки» без домена, источник виден в счетчике rest_referral (решение 792)."""
+@pytest.mark.parametrize("dropped,big", [("both", True), ("perplexity", False)])
+def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world, dropped, big):
+    """Живой сбор 17.12.2026: у обоих клиентов остаток есть и в referral. Причина не установлена (визит без страницы или
+    строка, потерянная отчетом со страницей), поэтому это не сбой: визиты идут в «Ссылки» без домена, источник виден в
+    rest_referral, а при остатке от половины визитов источника еще и в rest_big_referral. Занижение меньше порога
+    не видно совсем (решение 792)."""
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
     real = world.table
@@ -385,7 +388,9 @@ def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world):
     def table(c_, p):
         got = real(c_, p)
         if p["dimensions"].startswith("ym:s:referer"):
-            got["data"] = [r for r in got["data"] if r["dimensions"][2]["id"] != "referral"]
+            got["data"] = [r for r in got["data"] if not (
+                r["dimensions"][2]["id"] == "referral"
+                and (dropped == "both" or "perplexity" in (r["dimensions"][0]["name"] or "")))]
             got["total_rows"] = len(got["data"])
         return got
 
@@ -393,8 +398,20 @@ def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world):
     notes = Counter()
     assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
     assert notes["rest_referral"] == 1 and db.get(SiteTrafficState, cid).error is None
+    assert notes["rest_big_referral"] == (1 if big else 0)
     body = report(db, cid)
     assert body["status"] == "ok" and line(body, "links")["visits"] > 0
+
+
+def test_old_referer_lost_record_reads_as_plain_bad_response(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    state = db.get(SiteTrafficState, cid)
+    state.status, state.error = "error", "bad_response:referer_lost"  # запись выката 788, кода больше нет
+    db.commit()
+    assert "sources=error:bad_response " in _goals_line()
+    assert ts.unpack("bad_response:referer_lost") == ("bad_response", None)
 
 
 def test_duplicate_report_row_is_refused(db, gw, world):
@@ -426,7 +443,8 @@ def test_sources_with_rest_are_counted_without_values(db, gw, world):
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS), drop_undefined="always")
     notes = Counter()
     assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
-    assert dict(notes) == {"rest_direct": 1, "rest_email": 1, "rest_organic": 1}
+    assert dict(notes) == {"rest_direct": 1, "rest_email": 1, "rest_organic": 1,
+                           "rest_big_direct": 1, "rest_big_email": 1}  # прямые и письма без страницы целиком
     full = make_client(db, 2, token="TOKEN-B", counter=222)
     world.add(222, "TOKEN-B", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
     notes = Counter()

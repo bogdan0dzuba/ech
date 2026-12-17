@@ -77,6 +77,20 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(init.body as string)).toEqual({ consent: true });
   });
 
+  it("подключение Google: без согласия на GA4 тела нет, с согласием тело {ga4: true} (решение 802)", async () => {
+    const u = "https://accounts.google.com/o/oauth2/v2/auth?x=1";
+    const f = vi.fn().mockImplementation(async () => json({ url: u }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.startGoogleConnect()).toBe(u);
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/connections/google/start");
+    expect(init.method).toBe("POST");
+    expect(init.body === undefined || JSON.parse(String(init.body)).ga4 !== true).toBe(true);
+    await api.startGoogleConnect({ ga4: true });
+    const [, init2] = f.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(init2.body as string)).toEqual({ ga4: true });
+  });
+
   it.each(["https://evil.example/yandex.ru", "http://oauth.yandex.ru/a", "javascript:alert(1)", "https://notyandex.ru/a"])("чужой адрес входа %s не открываем", async (u) => {
     const f = vi.fn().mockResolvedValue(json({ url: u }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).rejects.toMatchObject({ code: "bad_login_url" });

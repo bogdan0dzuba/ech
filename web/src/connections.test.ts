@@ -200,14 +200,13 @@ describe("состояния сервисов на экране «Подключ
     expect(about).not.toMatch(/позици|трафик.*обещ|гарант/i);
     expect(GOOGLE_NOW).toContain("выводятся на «Главной» и в «Аналитике»");
     expect(GOOGLE_NOW).toContain("не обещаем");
-    // выбран только Search Console, GA4 выдан и предлагается: подключено, но видно, что ресурс не выбран
+    // выбран только Search Console, GA4 выдан и предлагается: это полное подключение, GA4 назван «по желанию» (решение 802)
     const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));
     expect(gscNoGa.state).toBe("connected");
-    expect(gscNoGa.note).toContain("Search Console: подключен, сайт a.ru");
-    expect(gscNoGa.note).toContain("GA4: не подключен (по желанию)");
-    // неполное названо: метка «Подключено частично», а не общее «Подключено»; у полного выбора метка прежняя
-    expect(gscNoGa.partial).toBe(true);
-    expect(badgeOf(gscNoGa).label).toBe("Подключено частично");
+    expect(gscNoGa.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(gscNoGa.partial).toBeFalsy();
+    expect(gscNoGa.longNote).toBe(true); // две части заметки: на широком списке второй строкой, строка про GA4 не уходит в многоточие
+    expect(badgeOf(gscNoGa).label).toBe("Подключено");
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "123" }), connections: [g()] })).partial).toBeFalsy();
     expect(badgeOf(chosen).label).toBe("Подключено");
     // GA4 сервер не предлагает и он не выдан: Search Console одна и это полное подключение
@@ -218,27 +217,35 @@ describe("состояния сервисов на экране «Подключ
     const gaNoGsc = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, connections: [g()] }));
     expect(gaNoGsc.state).toBe("connected");
     expect(gaNoGsc.note).toContain("GA4: подключен, ресурс №123456");
-    expect(gaNoGsc.note).toContain("Search Console: не подключен (по желанию)");
+    // выбран только GA4, Search Console нет: Search Console нужен для продвижения, это «частично»
+    expect(gaNoGsc.note).toContain("Search Console: не подключен, выберите сайт в шаге Google");
     expect(gaNoGsc.partial).toBe(true);
-    // право GA4 не выдано: прежний текст про частичный доступ, без «ресурс не выбран»
+    expect(badgeOf(gaNoGsc).label).toBe("Подключено частично");
+    // право GA4 не выдано (выдан только Search Console, как у Лиды): «Подключено», без совета подключить заново
     const noGrant = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(noGrant.state).toBe("connected");
-    expect(noGrant.note).toContain("Выдан доступ только к Search Console");
-    expect(noGrant.note).not.toContain("не подключен (по желанию)");
-    expect(noGrant.partial).toBe(true);
+    expect(noGrant.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(noGrant.partial).toBeFalsy();
+    // выбранный ресурс GA4 без права: выбранное клиентом не работает, это «частично»
+    const stale = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(stale.partial).toBe(true);
+    expect(stale.note).toContain("GA4: ресурс №5 выбран, но доступ не выдан");
     // роль без права менять (участник): тот же текст, имени кнопки нет нигде
     const asMember = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, membership_role: "member", connections: [g()] }));
-    expect(asMember.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию)");
+    expect(asMember.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
     expect(gscNoGa.note).not.toContain("Изменить");
     // выбор без права (переподключили с меньшим набором): не «Подключено» и не «выбран» без оговорки
     const staleGsc = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGsc.state).toBe("in_progress");
     expect(staleGsc.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
-    expect(staleGsc.note).toContain("Подключите Google заново и отметьте оба права");
+    // ресурс GA4 не выбран: новое согласие попросит только Search Console (решение 802), поэтому «это право», а не «оба»
+    expect(staleGsc.note).toContain("Подключите Google заново и отметьте это право");
+    const staleBoth = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(staleBoth.note).toContain("подключите Google заново и отметьте оба права");
     expect(staleGsc.note).not.toContain("осталось выбрать");
     // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
-    expect(staleGsc.note).toContain("GA4: не подключен (по желанию)");
-    expect(staleGsc.note).toContain("отметьте оба права");
+    expect(staleGsc.note).toContain("GA4: не подключен (по желанию");
+    expect(staleGsc.note).toContain("отметьте это право");
     // выдан только GA4, сервер предлагает только Search Console: «подключите заново» отнимет GA4 (Issue #561), так не советуем
     const lossy = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(lossy.note).toContain("только вместо GA4");
@@ -252,14 +259,14 @@ describe("состояния сервисов на экране «Подключ
     expect(staleGa.note).toContain("GA4 появится позже");
     expect(staleGa.note).not.toContain("Подключите Google заново");
     expect(staleGa.note).not.toContain("..");
-    expect(staleGa.note).toContain("Search Console: не подключен (по желанию)");
+    expect(staleGa.note).toContain("Search Console: не подключен, выберите сайт в шаге Google");
     // зеркально: сервер предлагает только GA4, выдан только GA4, выбран сайт Search Console без права
     const staleGscMirror = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["ga4"], connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGscMirror.state).toBe("in_progress");
     expect(staleGscMirror.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
     expect(staleGscMirror.note).toContain("Search Console появится позже");
     expect(staleGscMirror.note).not.toContain("Подключите Google заново");
-    expect(staleGscMirror.note).toContain("GA4: не подключен (по желанию)");
+    expect(staleGscMirror.note).toContain("GA4: не подключен (по желанию");
     // оба права сняты и оба предлагаются: «эти права»
     expect(gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: ["openid"] })] })).note).toContain("отметьте оба права");
     // у выданной половины выбор остается подключенным, у снятой оговорка
@@ -281,11 +288,9 @@ describe("состояния сервисов на экране «Подключ
     expect(badgeOf(kept).label).toBe("Подключено частично");
     // GA4 не предлагается и не выдан: молчим про него
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
-    // список прав не пришел: не гадаем
-    expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] })).note).not.toContain("не подключен (по желанию)");
-    // права неизвестны: нет данных, а не «не подключен»; «подключен» без источника не пишем, метки «частично» не ставим
+    // права неизвестны: «подключен» без источника не пишем, метки «частично» не ставим; GA4 не выбран, это факт выбора, а не прав
     const unknown = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] }));
-    expect(unknown.note).toBe("Search Console: сайт a.ru");
+    expect(unknown.note).toBe("Search Console: сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
     expect(unknown.partial).toBe(false);
     expect(badgeOf(unknown).label).toBe("Подключено");
     // выбраны оба: лишнего нет
@@ -295,10 +300,10 @@ describe("состояния сервисов на экране «Подключ
     expect(gscOnly.state).toBe("in_progress");
     expect(gscOnly.note).toContain("осталось выбрать сайт Search Console");
     expect(gscOnly.note).not.toMatch(/GA4|оба права|заново/);
-    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, выбирать можно и сайт, и ресурс, «только Search Console» не пишем
+    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, зовем выбрать сайт, GA4 назван «по желанию», «только Search Console» не пишем
     const gscKeptGa4 = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g()] }));
     expect(gscKeptGa4.state).toBe("in_progress");
-    expect(gscKeptGa4.note).toContain("осталось выбрать сайт и ресурс");
+    expect(gscKeptGa4.note).toContain("осталось выбрать сайт Search Console (GA4 по желанию)");
     expect(gscKeptGa4.note).not.toMatch(/только Search Console|оба права/);
     // Google выключен на сервере, у клиента «нужно действие»: честно, что подключить нельзя
     expect(gv(me({ site: site(), google_available: false, connections: [g({ status: "action_required" })] })).note).toContain("отключить Google можно в настройках");
@@ -392,13 +397,16 @@ describe("сводка «Подключений» и «Обзора» (connectio
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
   });
-  it("Google подключен частично (Search Console есть, GA4 нет): «Все подключено» не пишем, называем «частично»", () => {
+  it("Search Console есть, GA4 нет: «Все подключено», GA4 не делает Google частичным (решение 802, случай Лиды 17.12)", () => {
     const g: Connection = { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null };
-    const part = me({ google_available: true, connections: [ya(), g], site: site({ metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: "sc-domain:a.ru" }) });
-    expect(connectionsSummary(part, serviceViews(part, none, { wordpress: wp("connected") })).title).toBe("Подключено, частично: 1");
-    expect(connectionsSummary(part, serviceViews(part, none, { wordpress: wp("connected") })).partial).toBe(1);
-    const both = { ...part, site: { ...part.site!, ga4_property_id: "5" } };
+    const sc = me({ google_available: true, connections: [ya(), g], site: site({ metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: "sc-domain:a.ru" }) });
+    expect(connectionsSummary(sc, serviceViews(sc, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
+    expect(connectionsSummary(sc, serviceViews(sc, none, { wordpress: wp("connected") })).partial).toBe(0);
+    const both = { ...sc, site: { ...sc.site!, ga4_property_id: "5" } };
     expect(connectionsSummary(both, serviceViews(both, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
+    // выбранный ресурс GA4 без права: выбранное не работает, честно «частично»
+    const stale = { ...both, connections: [ya(), { ...g, scopes: [GSC_SCOPE] }] };
+    expect(connectionsSummary(stale, serviceViews(stale, none, { wordpress: wp("connected") })).title).toBe("Подключено, частично: 1");
   });
   it("Метрика и Вебмастер сломаны из-за Яндекса: одно действие", () => {
     const bad = { ...full, connections: [ya("action_required")] };

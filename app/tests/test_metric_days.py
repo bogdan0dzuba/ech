@@ -787,3 +787,19 @@ def test_hide_google_drops_data_from_at_any_status():
     out = md.hide_google(body)
     assert "data_from" not in out and out["current"] is None and out["reason"] == "history_short"
     assert md.hide_google(dict(body, source="goals"))["data_from"] == "2026-10-01"  # Яндекс не скрывается
+
+
+def test_empty_filtered_report_does_not_turn_humans_into_zero(web, db, client, gw):
+    """Приемка PR 805, «сломай» Ж2: отчет без роботов пришел пустым при визитах: людей «нет данных», не 0."""
+
+    class EmptyFiltered(FakeYandex):
+        def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+            got = super().metrika_daily(token, counter, metrics, first, last, filters)
+            if filters is not None:
+                got["days"] = {}
+            return got
+
+    t = today()
+    run_client(db, client, gw, EmptyFiltered(), day=t)
+    rows = days_rows(db, client)
+    assert rows and all(r.data.get("visits_no_robots") is None for r in rows.values() if r.data)

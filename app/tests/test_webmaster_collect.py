@@ -1616,3 +1616,24 @@ def test_new_tokens_after_failure_lift_the_pause(web, db, gw):
     # отказ был только у indexing (summary); search и diagnostics в первом прогоне прочитались: у них пауза остается
     assert counts["renewed"] == 1 and counts["indexing_ok"] == 1 and counts["recent"] == 2
     assert metric(db, cid, "indexing").status == "ok"
+
+
+def test_probe_keys_are_capped_and_status_kept():
+    """Приемка PR 805, Ж9: строка итога пропускает до 200 счетчиков; ключей пробы не больше MAX_KEYS, поля тела ошибки
+    отбрасываются первыми, статус каждого метода остается."""
+    fields = tuple("field_%s" % c for c in "abcdefghij")[:wp.MAX_FIELDS]
+    results = [(label, "403", "ACCESS_FORBIDDEN", fields) for label, *_ in wp.METHODS]
+    got = wp.counters(results)
+    assert len(results) * (2 + len(fields)) > wp.MAX_KEYS  # без предела ключей было бы больше
+    assert len(got) <= wp.MAX_KEYS + 2 * len(results)
+    assert all(got["p_%s_http" % r[0]] == 403 and got["p_%s_access_forbidden" % r[0]] == 1 for r in results)
+    assert len([k for k in got if "_f_" in k]) < len(results) * len(fields)
+
+
+def test_probe_user_call_with_rejected_token_is_401(web, db, gw):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    api.fail["user"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["p_user_http"] == 401 and counts["stopped_token_rejected"] == 1

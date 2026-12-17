@@ -263,6 +263,18 @@ def test_empty_days_counts_zero_days_written_by_decision_805(db, cid):
     assert found[0].numbers["empty_days"] == ["2026-12-22", "2026-12-23"]
 
 
+def test_empty_days_ignores_days_with_impressions_but_no_clicks(db, cid):
+    """Приемка PR 805, С3: выходные малого сайта с показами и без кликов это настоящие числа сервиса, не пустые дни."""
+    no_clicks = {"impressions": 100, "clicks": 0, "avg_position": 6.0}
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: no_clicks if date(2026, 12, 7) + timedelta(days=i) in (date(2026, 12, 22), date(2026, 12, 23))
+         else SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    fresh_both(db, cid)
+    build(cid)
+    assert rows_of(db, cid, rule="empty_days") == []
+
+
 @pytest.mark.parametrize("empty", [{date(2026, 12, 22)}, {date(2026, 12, 22), date(2026, 12, 24)}])
 def test_empty_days_one_day_or_not_consecutive_is_counted_without_finding(db, cid, empty):
     search_days(db, cid, empty)

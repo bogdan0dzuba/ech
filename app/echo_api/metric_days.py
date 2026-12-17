@@ -483,7 +483,9 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
     try:
         filtered = api.metrika_daily(token, counter, ["ym:s:visits"], first, last, filters=ya.METRIKA_NO_ROBOTS)
         if not filtered["sampled"]:
-            humans, humans_ok = {d: v[0] for d, v in filtered["days"].items()}, True
+            humans = {d: v[0] for d, v in filtered["days"].items()}
+            # пустой отчет с фильтром при визитах ничего не доказывает: 0 людей ставим, только если строки в нем есть
+            humans_ok = bool(humans)
     except ya.ApiError as e:
         if e.code != "bad_response":
             raise

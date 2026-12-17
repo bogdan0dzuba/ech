@@ -65,7 +65,7 @@ describe("статья, которой некуда выйти (Issue #574)", ()
 });
 
 describe("канал Тильды: статусы и подписи (Issue #807)", () => {
-  const t = (reason: "place_conflict" | "engine_changed" | "needs_attention" | "place_unknown") => ({ ready: false, kind: "tilda", reason }) as const;
+  const t = (reason: "place_conflict" | "engine_changed" | "needs_attention" | "place_unknown" | "server_pending") => ({ ready: false, kind: "tilda", reason }) as const;
   it("«ждет открытия страницы» известный статус, а не «вышла» и не «ждет слияния»", () => {
     expect(articleBadge("awaiting_page", null).label).toBe("Ждет открытия страницы");
   });
@@ -77,6 +77,11 @@ describe("канал Тильды: статусы и подписи (Issue #807)
     }
     expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
     expect(publishBlockText(t("place_unknown"))).toMatch(/где выходят статьи/);
+  });
+  it("учетка Тильды на сервере еще не настроена: честный текст без просьбы ставить статью самим", () => {
+    const text = publishBlockText(t("server_pending"));
+    expect(text).toMatch(/Тильд/);
+    expect(text).toMatch(/ставить статью самим не надо/);
   });
 });
 

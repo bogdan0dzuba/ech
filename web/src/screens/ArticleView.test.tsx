@@ -245,4 +245,12 @@ describe("статья в канале «репозиторий сайта» (р
     expect((await screen.findAllByText(/Echo AI/)).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
   });
+  it("Тильда подключена: блок ручной публикации не грузится, чтобы статья не вышла дважды", async () => {
+    const calls = { tilda: 0, repo: 0 };
+    setup((api) => ({ ...withState({ status: "approved", publish_target: { ready: true, kind: "tilda", reason: null } })(api), getManualState: async (id: string) => { calls.tilda += 1; return api.getManualState(id); } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(calls.tilda).toBe(0);
+    setup((api) => ({ ...withState({ status: "approved", publish_target: { ready: true, kind: "repo", reason: null } })(api), getManualState: async (id: string) => { calls.repo += 1; return api.getManualState(id); } }));
+    await vi.waitFor(() => expect(calls.repo).toBeGreaterThan(0)); // контроль: у другой площадки блок грузится
+  });
 });

@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import repo_access, wp_credentials
 from echo_api.blog import blog_channel_for
+from echo_api.config import get_settings
 from echo_api.models import Site
 from echo_api.publishers.tilda_config import TildaConfigError
 
@@ -66,16 +67,14 @@ _NO_TILDA = object()
 def tilda_blocker(site: Site, repo_state: str) -> str | None:
     """Почему у клиента с подключенной Тильдой канал не работает (одно правило для публикатора и кабинета), или None.
     engine_changed: движок сайта не Тильда; place_unknown: клиент не ответил, где выходят статьи; place_conflict: ответил
-    «на поддомене» или «блога нет», а Тильда подключена; manual_section: раздел сайта без адреса (старая строка);
-    needs_attention: одновременно подключен доступ к репозиторию сайта."""
+    «на поддомене» или «блога нет», а Тильда подключена; needs_attention: одновременно подключен доступ к репозиторию сайта."""
     if site.engine != "tilda":
         return "engine_changed"
     if site.blog_place is None:
         return "place_unknown"
     if site.blog_place in ("subdomain", "none"):
         return "place_conflict"
-    if site.blog_place != "path" or not site.blog_url:
-        return "manual_section"
+    # blog_place path без blog_url база не допускает (ck_site_blog_url_path), отдельной причины для него нет
     if repo_state != "none":
         return "needs_attention"
     return None
@@ -199,7 +198,8 @@ def site_target(db, client_id) -> dict:
     format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
     определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет; place_unknown:
     клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент;
-    place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет)."""
+    place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет; server_pending: у Тильды
+    учетка на сервере еще не объявлена выключателем ECHO_TILDA_SERVER=on, кабинет выход не обещает)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
@@ -215,6 +215,8 @@ def site_target(db, client_id) -> dict:
     repo_state = repo_access.state(db, client_id)
     if site is not None and site.tilda_project_id is not None:  # Тильда подключена админом (Issue #807): как в LiveSource.get
         reason = tilda_blocker(site, repo_state)
+        if reason is None and not get_settings().tilda_server:
+            reason = "server_pending"  # публикатор учетку видит сам, API нет: без ECHO_TILDA_SERVER=on «выйдет» не обещаем
         return {"ready": reason is None, "kind": "tilda", "reason": reason}
     if repo_state != "none" and place_conflict(place, "repo"):
         return {"ready": False, "kind": "repo", "reason": "place_conflict"}

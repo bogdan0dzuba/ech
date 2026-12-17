@@ -55,6 +55,8 @@ export interface Site {
   blog_url?: string | null;
   /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
   repo_kept?: boolean;
+  /** админ Echo AI подключил блог на Тильде: у ответа path статьи ставим мы, клиент их не ставит (Issue #807); проекта и адреса потока нет */
+  tilda_connected?: boolean;
 }
 
 export type BlogPlace = "path" | "subdomain" | "none";
@@ -564,9 +566,9 @@ export interface PublishTarget {
    * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
    * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
-   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат.
+   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
    */
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | null;
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {

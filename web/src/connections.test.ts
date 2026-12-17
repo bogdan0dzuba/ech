@@ -157,6 +157,14 @@ describe("состояния сервисов на экране «Подключ
     expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: статьи ставите вы/);
   });
 
+  it("Тильда подключена админом: раздел сайта ведем мы, «ставите вы» не пишем (решение 813)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", tilda_connected: true }) });
+    const v = by(m, none, { blog: blog("not_configured") }).blog;
+    expect(v.about).toMatch(/ставим мы/);
+    expect(v.about).not.toMatch(/ставите их вы/);
+    expect(v.note).toMatch(/на Тильде ставим мы/);
+  });
+
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
     expect(by(me({ site: site() })).blog).toBeUndefined();
     const m = me({ site: site({ engine: "tilda", blog_place: "subdomain" }) });

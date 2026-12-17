@@ -153,6 +153,8 @@ def _site_view(site, db=None):
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
         "blog_place": site.blog_place,
         "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
+        # блог на Тильде подключен админом (#807): при ответе path статьи ставим мы; проект и адрес не отдаем
+        "tilda_connected": site.tilda_project_id is not None,
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),

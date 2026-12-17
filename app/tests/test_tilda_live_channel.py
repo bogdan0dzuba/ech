@@ -30,6 +30,7 @@ def _keys(monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)
     monkeypatch.setenv("TILDA_SESSION_KEY", "C" * 43)
     monkeypatch.setenv("TILDA_ACCOUNT_NAME", "main")
+    monkeypatch.setenv("ECHO_TILDA_SERVER", "on")  # учетка на сервере объявлена; без нее кабинет выход не обещает
 
 
 class Feed:
@@ -108,6 +109,15 @@ def test_blockers_give_no_channel_and_honest_reason(db, tmp_path, kw, reason):
     src, f = source(tmp_path, Feed())
     assert src.get(db, cid, "site") is None and f.calls == []
     assert site_target(db, cid) == {"ready": False, "kind": "tilda", "reason": reason}
+
+
+def test_cabinet_does_not_promise_without_server_account(db, tmp_path, monkeypatch):
+    """API не видит окружение публикатора: без ECHO_TILDA_SERVER=on кабинет «выйдет» не обещает, канал не меняется."""
+    monkeypatch.delenv("ECHO_TILDA_SERVER")
+    cid = tilda_client(db)
+    assert site_target(db, cid) == {"ready": False, "kind": "tilda", "reason": "server_pending"}
+    src, f = source(tmp_path, Feed())
+    assert src.get(db, cid, "site") is not None  # публикатор решает по своему окружению (TILDA_*), а не по выключателю
 
 
 def test_without_connection_nothing_changes(db, tmp_path):
@@ -288,6 +298,7 @@ def test_admin_connect_get_disconnect(admin, db):  # noqa: F811
     {"project_id": "5001", "feed_url": "https://evil.example/?projectid=5001"},
     {"project_id": "5001", "feed_url": "https://tilda.cc/p?projectid=5002"},
     {"project_id": "5001", "feed_url": "http://tilda.cc/p?projectid=5001"},
+    {"project_id": "5001", "feed_url": "http://127.0.0.1:8000/p?projectid=5001"},  # макет браузерных тестов
     {"project_id": "5001", "feed_url": "https://tilda.cc:99999/p?projectid=5001"},
     {"project_id": "5001", "feed_url": "https://[tilda.cc]/p?projectid=5001"},
 ])
@@ -328,6 +339,19 @@ def test_site_address_change_drops_tilda(web, db):
     assert r.status_code == 200, r.text
     db.expire_all()
     assert db.scalar(select(Site.tilda_project_id)) is None and db.scalar(select(Site.tilda_feed_url)) is None
+
+
+def test_me_tells_cabinet_tilda_is_connected_without_secrets(web, db):
+    from helpers import sign_in
+    sign_in(web)
+    web.put("/api/site", json={"url": "client.example", "engine": "tilda"}, headers=H)
+    assert web.get("/api/me").json()["site"]["tilda_connected"] is False
+    site = db.scalar(select(Site))
+    site.tilda_project_id, site.tilda_feed_url = "5001", FEED
+    db.commit()
+    body = web.get("/api/me").json()
+    assert body["site"]["tilda_connected"] is True
+    assert "5001" not in str(body) and "tilda.cc" not in str(body)
 
 
 def test_database_requires_both_tilda_fields(db):

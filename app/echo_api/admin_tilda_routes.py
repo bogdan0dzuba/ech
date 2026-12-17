@@ -8,6 +8,7 @@ Chromium) эти маршруты не видят. Журнал платформ
 Ответы не кэшируются.
 """
 import uuid
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -75,6 +76,8 @@ def tilda_put(client_id: str, body: TildaIn, admin: Admin = Depends(require_clie
         return reply({"error": "not_found"}, 404)
     try:
         check_project(body.project_id, body.feed_url)
+        if urlsplit(body.feed_url).scheme != "https":  # 127.0.0.1 нужен макету браузерных тестов, не боевому адресу
+            raise TildaConfigError("только https")
     except (TildaConfigError, ValueError):  # ValueError: порт вне диапазона и скобки в адресе (находка Н1 Issue 280)
         return reply({"error": "bad_tilda"}, 422)
     lock_client(db, cid)

@@ -119,6 +119,9 @@ def world(db, tmp_path, monkeypatch):
     owner = AppUser(email="ivan@example.com", display_name="Иван Петров")
     both = AppUser(email="maria@example.com", display_name="Мария")
     admin = AppUser(email="admin@echo.test", display_name="Админ", platform_role="admin")
+    for c in (a, b):  # исключение из тарифа со свободной причиной (З3, 0077): у удаляемого стирается, у соседа цело
+        c.strategy_month_override, c.strategy_month_override_reason = 3, "причина %s" % c.slug
+        c.strategy_month_override_at = AT
     db.add_all([a, b, owner, both, admin])
     db.flush()
     db.add_all([Membership(user_id=owner.id, client_id=a.id, role="owner"),
@@ -244,6 +247,9 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert out["residual"] == {} and out["tables"]["site"] == 1
     stub = db.get(Client, a)
     assert stub.status == "deleted" and stub.slug.startswith("deleted-") and "Иван" not in stub.name
+    assert (stub.strategy_month_override, stub.strategy_month_override_reason, stub.strategy_month_override_at) == (
+        None, None, None)
+    assert db.get(Client, b).strategy_month_override_reason == "причина sosed"
     assert db.get(AppUser, world["owner"]) is None  # владелец был только в A
     assert db.get(AppUser, world["both"]) is not None  # участник состоит в B: уходит только членство в A
     assert n(db, Membership, user_id=world["both"], client_id=b) == 1

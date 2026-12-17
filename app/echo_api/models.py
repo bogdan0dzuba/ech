@@ -51,6 +51,14 @@ class Client(Base):
                         name="ck_client_status"),
         CheckConstraint("strategy_month_articles IS NULL OR strategy_month_articles BETWEEN 1 AND 60",
                         name="ck_client_strategy_month"),
+        CheckConstraint("strategy_month_override IS NULL OR strategy_month_override BETWEEN 1 AND 60",
+                        name="ck_client_month_override_range"),
+        # исключение целиком или ничего: число, причина и время задаются вместе (миграция 0077, PR #825 З3)
+        CheckConstraint("(strategy_month_override IS NULL AND strategy_month_override_reason IS NULL "
+                        "AND strategy_month_override_at IS NULL) OR (strategy_month_override IS NOT NULL "
+                        "AND strategy_month_override_reason IS NOT NULL "
+                        "AND length(btrim(strategy_month_override_reason)) > 0 "
+                        "AND strategy_month_override_at IS NOT NULL)", name="ck_client_month_override"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -70,9 +78,21 @@ class Client(Base):
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
-    # потолок статей в месяц по договору (Issue #452, docs/STRATEGY.md): меняет админ, не генератор тем; NULL: не задан.
-    # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»)
+    # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
+    # читает: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение ниже. Пишется
+    # только зеркалом исключения (strategy_service.set_month) для отката релиза; стирается при удалении данных клиента.
     strategy_month_articles: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    # исключение из тарифа: потолок статей в месяц, отличный от тарифа (1-60), всегда с причиной (миграция 0077).
+    # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»). NULL: исключения нет.
+    strategy_month_override: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    strategy_month_override_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    strategy_month_override_at: Mapped[datetime | None] = _ts(nullable=True)
+    # перенесенное миграцией 0077 ручное число (причина «задано вручную до тарифов»): действует, пока нет начавшегося
+    # пакета, как прежнее ручное число (решение 145), и уступает тарифу, когда пакет начался; исключение, заданное
+    # админом сейчас, всегда сильнее тарифа и это поле сбрасывает
+    strategy_month_override_legacy: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    strategy_month_override_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_month_override_by"), nullable=True)
 
 
 class AppUser(Base):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Сторона раннера канала входа в ech-content (Issue #826, З6, решение 826, docs/CONTENT-REPO.md, раздел 6а).
+"""Сторона раннера канала входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md, раздел 6а).
 
 Работа `content-input.yml` вызывает два действия над рабочей копией закрытого репозитория содержимого:
   manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv): строки

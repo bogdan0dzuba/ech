@@ -1,4 +1,4 @@
-"""Канал входа в ech-content: сервер сам готовит файлы для тредов (Issue #826, З6 docs/CLIENT-PIPELINE.md, решение 826).
+"""Канал входа в ech-content: сервер сам готовит файлы для тредов (PR 829, З6 docs/CLIENT-PIPELINE.md, решение 829).
 
 Раньше владелец скачивал архив «Выгрузить вход для набора тем» (topics_input) и «Выгрузить для генерации»
 (generation_input) и переносил его в ech-content руками. Теперь работа `content-input.yml` (окружение production, ключ

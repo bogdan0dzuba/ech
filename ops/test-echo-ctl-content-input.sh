@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Issue 826: echo-ctl content-input (функция content_input, вход для тредов в ech-content): манифест из stdin проверяется строго ДО
+# PR 829: echo-ctl content-input (функция content_input, вход для тредов в ech-content): манифест из stdin проверяется строго ДО
 # python, python получает его файлом и не читает stdin, только текущий релиз, вывод строго одна строка JSON нужного вида, ошибки python
 # только в журнал сервера (канал SSH уходит в публичный журнал Actions), сбой mktemp в контексте `|| rc=$?`, временные файлы не
 # остаются. Root не нужен: python, релиз и chgrp заменены заглушками.

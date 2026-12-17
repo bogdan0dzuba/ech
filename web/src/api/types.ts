@@ -2742,6 +2742,8 @@ export interface GenerationInputPreview {
 /** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
 export interface TopicsInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, которое выгрузка назначит сама (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */

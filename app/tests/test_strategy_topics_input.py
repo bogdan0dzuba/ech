@@ -24,6 +24,7 @@ from sqlalchemy import select, text
 from test_strategy_api import admin_import, client_of, setup_site, sign_boss
 
 from echo_api import brief as brief_mod
+from echo_api import client_slug
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
@@ -58,13 +59,22 @@ def ready(web, db, gw, monkeypatch, rename="shop-ru", approve=True):
     db.add(SiteMetric(client_id=cid, source="google_traffic", subject="https://shop.ru", status="ok",
                       data={"users": GA4_USERS}, fetched_at=now(), period_from=now() - timedelta(days=28), period_to=now()))
     db.commit()
-    if rename:
+    if rename == "random":
+        force_random(db, cid, monkeypatch)
+    elif rename:
         assert boss.post("/api/admin/clients/%s/slug" % cid, json={"slug": rename}, headers=H).status_code == 200
     if approve:
         sha = boss.get("/api/admin/clients/%s/brief-public" % cid).json()["full_sha"]
         assert boss.post("/api/admin/clients/%s/brief-public/approve" % cid, json={"sha": sha}, headers=H).status_code == 200
     return boss, cid
 
+
+
+def force_random(db, cid, monkeypatch):
+    """Случайный slug, который выгрузка не может заменить сама (из адреса не выходит имени, решение 825)."""
+    monkeypatch.setattr(client_slug, "base_from_url", lambda url: None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
 
 def export(boss, cid, view=None, sha=None):
     view = view or boss.get(url(cid)).json()
@@ -255,7 +265,7 @@ def test_refusal_brief_edited_without_new_approval(web, db, gw, monkeypatch):
 
 
 def test_refusal_random_slug(web, db, gw, monkeypatch):
-    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    boss, cid = ready(web, db, gw, monkeypatch, rename="random")
     v = boss.get(url(cid)).json()
     assert v["blocked"]["code"] == "slug_random" and v["slug"].startswith("c-")
     assert "переименуйте" in refusal(boss, cid, "slug_random", sha=v["brief"]["full_sha"])["message"]
@@ -265,6 +275,7 @@ def test_refusal_random_slug(web, db, gw, monkeypatch):
 def test_refusal_own_public_client(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch, rename=None)
     monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "c-" + "0" * 8}))
+    monkeypatch.setattr(client_slug, "PUBLIC_REPO_CLIENTS", frozenset({"echo-ai", "c-" + "0" * 8}))
     db.execute(text("UPDATE client SET slug = 'c-00000000' WHERE id = :i"), {"i": cid})
     db.commit()
     assert boss.get(url(cid)).json()["blocked"]["code"] == "public_client"
@@ -420,10 +431,32 @@ def test_every_message_is_russian_without_yo():
 
 def test_export_function_refuses_without_route(db, web, gw, monkeypatch):
     """Функция модуля держит отказы сама, не только маршрут: случайный slug не выгружается и без HTTP."""
-    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    boss, cid = ready(web, db, gw, monkeypatch, rename="random")
     client = db.get(Client, uuid.UUID(str(cid)))
     with pytest.raises(tin.TopicsInputError) as e:
         tin.export(db, client, None, svc.cloud_brief_sha(db, cid))
     assert e.value.code == "slug_random"
     db.rollback()
     assert journal(db) == 0
+
+
+def test_export_assigns_readable_slug_itself(web, db, gw, monkeypatch):
+    """Решение 825: случайный slug не отказ, выгрузка сама назначает имя из адреса сайта; архив и журнал под ним."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    v = boss.get(url(cid)).json()
+    assert v["blocked"] is None and v["slug"] == "c-0000abcd" and v["slug_auto"] == "shop"
+    # отказ после назначения откатывает и имя
+    refusal(boss, cid, "brief_stale")
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(str(cid))).slug == "c-0000abcd" and journal(db) == 0
+    files = files_of(export(boss, cid, v))
+    assert set(files) == {"content/shop/brief-public.md", "content/shop/site-pages.tsv"}
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(str(cid))).slug == "shop"
+    assert db.scalar(select(BriefExport.path)) == "content/shop/brief-public.md"
+    logs = [r.detail for r in db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "client.slug"))]
+    assert {"old": "c-0000abcd", "new": "shop", "source": "auto"} in logs
+    # после выгрузки брифа имя закреплено: повторный просмотр без slug_auto
+    assert boss.get(url(cid)).json()["slug_auto"] is None

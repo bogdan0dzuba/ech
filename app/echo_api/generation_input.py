@@ -50,7 +50,9 @@ MESSAGES = {
     "site_changed": "План устарел: после согласования сменился адрес сайта. Нужна новая версия плана и согласование.",
     "brief_changed": "План устарел: после согласования изменился облачный бриф. Нужна новая версия и согласование.",
     "no_topics": "В плане нет тем для генерации (обновления страниц и статей, отклоненные темы не выгружаются).",
-    "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка статей это slug).",
+    "slug_random": "Читаемое имя клиента (папка статей) из адреса сайта не получилось: адрес без имени, все варианты "
+                   "заняты или к случайному имени уже привязаны файлы: переименуйте "
+                   "клиента вручную в списке клиентов.",
     "public_client": "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
     "stale": "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
     "ymyl_missing": "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента.",
@@ -182,7 +184,9 @@ def prepare(db: Session, client: Client) -> dict:
     rows, skipped = rows_of(db, client.id, plan["topics"])
     if not rows:
         raise GenerationError("no_topics", skipped=skipped)
-    if client_slug.RANDOM_RE.fullmatch(client.slug):  # после «нет тем»: нечего передавать важнее переименования
+    # после «нет тем»: нечего передавать важнее имени. Случайный slug выгрузка сама заменит читаемым из адреса сайта
+    # (решение 825), отказ только когда это невозможно
+    if client_slug.RANDOM_RE.fullmatch(client.slug) and client_slug.auto_candidate(db, client) is None:
         raise GenerationError("slug_random")
     return {"plan": plan, "rows": rows, "skipped": skipped}
 
@@ -265,7 +269,10 @@ def preview(db: Session, client: Client) -> dict:
 
 def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tuple[bytes, dict]:
     """Собрать архив и записать выгрузку облачного брифа в журнал (тот же brief.export_public, получатель ech-content).
+    Случайный slug сначала заменяется читаемым из адреса сайта (решение 825): архив и журнал копий брифа идут уже под
+    ним; отказ дальше откатывает и смену имени (вызывающий делает rollback).
     Коммит делает вызывающий. Возвращает (zip, сводка для журнала платформы)."""
+    client_slug.auto_assign(db, client.id)
     prep = prepare(db, client)
     if plan_sha != prep["plan"]["plan_sha"]:  # между просмотром и выгрузкой согласован другой план
         raise GenerationError("stale")

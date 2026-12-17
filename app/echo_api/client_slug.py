@@ -1,18 +1,24 @@
-"""Читаемый slug клиента: переименование суперадмином, пока к slug ничего не привязано (Issue #457).
+"""Читаемый slug клиента: автоматически из адреса сайта (решение 825) и переименование суперадмином, пока к slug
+ничего не привязано (Issue #457).
 
-Новый клиент получает случайный slug `c-xxxxxxxx` (auth_service._new_slug). По slug привязаны каталог содержимого
+Новый клиент получает случайный slug `c-xxxxxxxx` (auth_service._new_slug). Как только у клиента есть сайт, slug
+заменяется читаемым из адреса сайта (`auto_assign`: сохранение сайта, создание проекта с сайтом, выгрузки входа набора
+тем и генерации) по тем же правилам и блокировкам, что ручное переименование. По slug привязаны каталог содержимого
 `content/<slug>/` в репозитории статей, импорт, выгрузка блога и путь файла облачного брифа. Поэтому переименовать
 можно только клиента, у которого еще нет статей, блога на поддомене и выгрузок облачного брифа (случай «Лида до
 первой статьи»). Смена после первой статьи это отдельная задача с переносом папок и переадресацией. Формат и
 зарезервированные имена здесь, права, свежий вход и журнал в маршруте.
 """
 import re
+import unicodedata
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api.brief import PUBLIC_REPO_CLIENTS
-from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog
+from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog, Site
 
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]")  # 3-32 знака; проверять только fullmatch
 RANDOM_RE = re.compile(r"c-[0-9a-f]{8}")  # форма случайных slug: вручную такое имя не занять
@@ -97,3 +103,107 @@ def rename(db: Session, client_id, new_slug: str) -> tuple[str, str]:
     old, client.slug = client.slug, new_slug
     db.flush()  # уникальный индекс: гонку двух переименований ловит маршрут (IntegrityError, ответ slug_taken)
     return old, new_slug
+
+
+# ---- slug из адреса сайта (решение 825) ---------------------------------------------------------------------------
+
+# вторые уровни, которые сами по себе не имя (shop.co.uk -> shop, firma.msk.ru -> firma)
+_SECOND_LEVEL = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "biz", "info", "pp", "msk", "spb"})
+_TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+BASE_MAX = 28  # место под суффикс -NN в пределе 32 знаков
+SUFFIX_MAX = 20  # base, base-2 ... base-20
+
+
+def _label(label: str) -> str:
+    if label.startswith("xn--"):
+        try:
+            label = label.encode("ascii").decode("idna")
+        except UnicodeError:
+            return ""
+    label = unicodedata.normalize("NFKC", label).lower()
+    return "".join(_TRANSLIT.get(ch, ch) for ch in label)
+
+
+def base_from_url(url: str | None) -> str | None:
+    """Основа slug из адреса сайта: имя хоста без www и зоны, метки через дефис, кириллица латиницей. Адрес без имени
+    (IP, пусто, нет латиницы и цифр): None, slug остается случайным."""
+    try:
+        host = (urlsplit(url or "").hostname or "").rstrip(".")
+    except ValueError:
+        return None
+    if not host or ":" in host or re.fullmatch(r"[0-9.]+", host):
+        return None
+    labels = host.split(".")
+    if labels[0] == "www":
+        labels = labels[1:]
+    if len(labels) >= 2:
+        labels = labels[:-1]  # зона
+    if len(labels) >= 2 and labels[-1] in _SECOND_LEVEL:
+        labels = labels[:-1]
+    name = re.sub(r"[^a-z0-9]+", "-", "-".join(_label(x) for x in labels)).strip("-")
+    name = name[:BASE_MAX].strip("-")
+    if not name:
+        return None
+    if len(name) < 3:
+        name += "-site"
+    return name
+
+
+def candidates(base: str):
+    yield base
+    for n in range(2, SUFFIX_MAX + 1):
+        yield f"{base}-{n}"
+
+
+def _free(db: Session, client_id, slug: str) -> bool:
+    try:
+        check_format(slug)
+    except SlugError:
+        return False
+    if db.scalar(select(Client.id).where(Client.slug == slug)) is not None:
+        return False
+    return not _was_used_by_other(db, client_id, slug)
+
+
+def auto_candidate(db: Session, client: Client) -> str | None:
+    """Какой slug получит клиент автоматически (только чтение, для просмотра в админке). None: slug уже читаемый,
+    к нему что-то привязано, у клиента нет сайта или из адреса не выходит имени."""
+    if not RANDOM_RE.fullmatch(client.slug) or blocker(db, client) is not None:
+        return None
+    url = db.scalar(select(Site.url).where(Site.client_id == client.id))
+    base = base_from_url(url)
+    if base is None:
+        return None
+    return next((c for c in candidates(base) if _free(db, client.id, c)), None)
+
+
+def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
+    """Заменить случайный slug читаемым из адреса сайта (решение 825). Только пока slug случайный и к нему ничего не
+    привязано (те же правила `blocker`, `check_format`, занятость и журнал прежних имен, что у ручного переименования);
+    ни одно имя не подошло: slug остается случайным, отказа нет. Пишет журнал платформы (`client.slug`, source auto:
+    по нему `_was_used_by_other` не отдаст имя другому клиенту); журнал клиента не пишется (это не его действие).
+    Возвращает новый slug или None. Коммит делает вызывающий; сбой внутри не портит его транзакцию (точка
+    сохранения)."""
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
+                       .execution_options(populate_existing=True))
+    if client is None or not RANDOM_RE.fullmatch(client.slug) or blocker(db, client) is not None:
+        return None
+    if url is None:
+        url = db.scalar(select(Site.url).where(Site.client_id == client.id))
+    base = base_from_url(url)
+    if base is None:
+        return None
+    for slug in candidates(base):
+        if not _free(db, client.id, slug):
+            continue
+        try:
+            with db.begin_nested():
+                old, new = rename(db, client.id, slug)
+        except (SlugError, IntegrityError):  # гонка за имя с другим клиентом: следующее
+            continue
+        db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="client.slug",
+                                object_id=str(client.id), detail={"old": old, "new": new, "source": "auto"}))
+        return new
+    return None

@@ -42,6 +42,7 @@ _GPS_IFD = 0x8825
 # только значение атрибута src, который ставит mdrender: слово `echo-media:` в тексте статьи ссылкой не считается
 _MEDIA_REF = re.compile(r'(?<= src=")' + re.escape(SCHEME) + r"[^\"'<>\s]*")
 _SRC_LEFT = " src=\"" + SCHEME
+_FILLERS = frozenset("\u3164\u115f\u1160\uffa0\u2800")  # «пустые» буквы: выглядят как пробел
 _XMP_GPS = re.compile(r"GPS(?:Latitude|Longitude|Position)", re.IGNORECASE)
 
 
@@ -84,7 +85,9 @@ def check_alt(alt: str, name: str) -> str:
     """Причина отказа подписи или пустая строка."""
     alt = (alt or "").strip()
     shown = "".join(ch for ch in alt if unicodedata.category(ch) != "Cf")  # нулевой ширины, мягкий перенос и т. п. не считаются
-    if not ALT_MIN <= len(shown.strip()) <= ALT_MAX or not re.search(r"\w", shown):
+    letters = sum(1 for ch in shown if unicodedata.category(ch)[0] in "LN" and ch not in _FILLERS)
+    # длина и по видимым знакам (не меньше предела), и по сохраняемой строке (колонка в базе на ALT_MAX знаков)
+    if letters < ALT_MIN or len(alt) > ALT_MAX:
         return "подпись картинки %s: от %d до %d знаков" % (name, ALT_MIN, ALT_MAX)
     if _ALT_BAD.search(alt):
         return "подпись картинки %s: без знаков < > [ ] и управляющих" % name
@@ -92,6 +95,23 @@ def check_alt(alt: str, name: str) -> str:
     if alt.lower() in (name.lower(), base):
         return "подпись картинки %s не должна повторять имя файла" % name
     return ""
+
+
+def _xmp_gps(img) -> bool:
+    """GPS в XMP: любой текстовый блок файла (UTF-8, Latin-1 и UTF-16 читаются) и сегменты APP1 JPEG, в том числе расширенный
+    XMP (`xmp/extension/`: координаты могли уйти в его часть, поэтому он отклоняется целиком)."""
+    blobs = [v for v in img.info.values() if isinstance(v, (bytes, str))]
+    for marker, payload in getattr(img, "applist", None) or []:
+        if b"http://ns.adobe.com/xmp/extension/" in payload:
+            return True
+        blobs.append(payload)
+    for v in blobs:
+        raw = v if isinstance(v, bytes) else v.encode("utf-8", "ignore")
+        for text in (raw.decode("latin-1"), raw.decode("utf-16-le", "ignore"), raw[1:].decode("utf-16-le", "ignore"),
+                     raw.decode("utf-16-be", "ignore"), raw[1:].decode("utf-16-be", "ignore")):
+            if _XMP_GPS.search(text):
+                return True
+    return False
 
 
 def inspect(name: str, data: bytes) -> MediaFile:
@@ -114,9 +134,7 @@ def inspect(name: str, data: bytes) -> MediaFile:
         if getattr(img, "n_frames", 1) > 1 or getattr(img, "is_animated", False):
             raise MediaError("media_animated", "файл %s анимирован" % name)
         img.load()  # обрезанный или испорченный файл падает здесь, размеры уже в пределах (не больше 16 млн пикселей)
-        if img.getexif().get_ifd(_GPS_IFD) or any(
-                isinstance(v, (bytes, str)) and _XMP_GPS.search(v.decode("latin-1") if isinstance(v, bytes) else v)
-                for v in img.info.values()):  # EXIF и XMP (PNG iTXt, JPEG, WebP): координаты в любом из них
+        if img.getexif().get_ifd(_GPS_IFD) or _xmp_gps(img):  # EXIF и XMP (PNG iTXt, JPEG, WebP): координаты в любом из них
             raise MediaError("media_gps", "в файле %s есть GPS-координаты: удалите EXIF и XMP" % name)
     except MediaError:
         raise

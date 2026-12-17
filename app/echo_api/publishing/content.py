@@ -612,8 +612,8 @@ def site_ready(db: Session, client_id, art: Article) -> None:
         raise ManualError(gate, "нет запечатанного исходного среза показателей сайта")
     if sha256_text(art.html) != art.html_sha256:
         raise ManualError("text_changed", "текст статьи изменен мимо импорта")
-    if db.scalar(select(ArticleMedia.name).where(ArticleMedia.article_id == art.id,
-                                                 ArticleMedia.client_id == client_id).limit(1)) is not None:
+    if " src=\"echo-media:" in art.html or db.scalar(select(ArticleMedia.name).where(
+            ArticleMedia.article_id == art.id, ArticleMedia.client_id == client_id).limit(1)) is not None:
         # у статьи есть картинки: «Скопировать текст» отдал бы ссылки echo-media:, на сайте клиента их нет (решение 812)
         raise ManualError("media_manual_unsupported", "у статьи есть картинки: вручную их не выложить, нужна площадка с картинками")
 

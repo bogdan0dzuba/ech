@@ -95,3 +95,20 @@ def test_decision_card_keeps_cover(owner, db):
     r = web.post("%s/%s/decision" % (URL, aid), json={"decision": "approve", "content_sha256": card["content_sha256"]},
                  headers=HEADERS)
     assert r.status_code == 200 and r.json()["cover"]["name"] == "hero.jpg"
+
+
+def test_card_and_file_with_longest_allowed_name(owner, db):
+    web, client = owner
+    name = "a" * 60 + ".jpeg"
+    data = image_bytes("JPEG")
+    html = '<p><img src="%s%s" alt="%s" width="800" height="600"></p>' % (SCHEME, name, ALT)
+    item = c.ImportedArticle(
+        slug="dlinnoe-imya", title="Как выбрать кухню: таблица размеров", html=html,
+        content_sha256=hashlib.sha256(html.encode()).hexdigest(), merge_sha=MERGE,
+        media=(c.ImportedMedia(name=name, role="inline", alt=ALT, mime="image/jpeg", width=800, height=600,
+                               size=len(data), sha256=hashlib.sha256(data).hexdigest(), data=data),))
+    aid = c.import_article(db, client.id, item, now=T0).article_id
+    db.commit()
+    card = web.get("%s/%s" % (URL, aid)).json()
+    assert card["blocks"][0]["name"] == name
+    assert web.get("%s/%s/media/%s" % (URL, aid, name)).content == data

@@ -575,3 +575,60 @@ def test_manual_publication_refused_for_article_with_images(db):
     assert e.value.code == "media_manual_unsupported"
     db.rollback()
     assert pub(db, aid).mode == "auto"
+
+
+# ---------- дельта-приемка «сломай» (PR 812, head 1df6651) ----------
+
+@pytest.mark.parametrize("invisible", ["\u200b", "\u00ad"])
+def test_longest_alt_with_invisible_characters_never_reaches_database_as_too_long(db, cid, tmp_path, invisible):
+    alt = "а" * 200 + invisible * 3
+    write_article(tmp_path, inline(alt=alt), {"schema.webp": image_bytes()}, date=PAST)
+    [result] = run_import(tmp_path)
+    assert result.status == "error" and "подпись" in result.reason and "DataError" not in result.reason
+    ok = "а" * 197 + invisible * 3                                             # вместе с невидимыми знаками 200
+    write_article(tmp_path, inline(alt=ok), {"schema.webp": image_bytes()}, date=PAST)
+    [result] = run_import(tmp_path)
+    assert result.status in ("created", "updated")
+    assert [r.alt for r in media_rows(db, stored(db).id)] == [ok]
+
+
+def test_cover_alt_with_invisible_characters_is_checked_by_stored_length():
+    assert media.check_alt("а" * 200 + "\u00ad" * 5, "hero.jpg")
+    assert media.check_alt("а" * 195 + "\u00ad" * 5, "hero.jpg") == ""
+
+
+def test_visible_letters_are_required_in_alt():
+    assert media.check_alt("abcd" + "\u200b", "a.webp")                       # четыре видимых знака
+    assert media.check_alt("\u3164" * 8, "a.webp")                            # заполнитель выглядит как пробел
+    assert media.check_alt("a" + "\u0301" * 8, "a.webp")                      # одна буква и комбинирующие знаки
+    assert media.check_alt("abcde", "a.webp") == ""
+
+
+def test_xmp_gps_in_utf16_and_extended_xmp_are_refused():
+    xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+           '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="55,45.0N"/>'
+           '</rdf:RDF></x:xmpmeta>')
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.jpg", image_bytes("JPEG", xmp=xmp.encode("utf-16")))
+    assert e.value.code == "media_gps"
+    base = image_bytes("JPEG")
+    seg = b"http://ns.adobe.com/xmp/extension/\x00" + b"0" * 70
+    ext = base[:2] + b"\xff\xe1" + (len(seg) + 2).to_bytes(2, "big") + seg + base[2:]
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.jpg", ext)
+    assert e.value.code == "media_gps"
+
+
+def test_other_image_formats_are_not_opened(tmp_path):
+    for fmt in ("TIFF", "BMP", "GIF"):
+        with pytest.raises(media.MediaError) as e:
+            media.inspect("a.png", image_bytes(fmt, size=(600, 100)))
+        assert e.value.code == "media_format"
+
+
+def test_manual_publication_refused_when_text_points_to_images_even_without_rows(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, body='<img src="echo-media:a.webp" alt="Подпись картинки">')
+    with pytest.raises(c.ManualError) as e:
+        c.take_manual(db, cid, pub(db, aid).id, user_id=None, role="client", now=NOW)
+    assert e.value.code == "media_manual_unsupported"

@@ -208,7 +208,7 @@ def discover(
         p["suggested"] = bool(wanted) and any(host_of(st["uri"]) == wanted for st in streams if st["uri"])
         # fits: единое правило resource_match; null у ресурса, чьи потоки не читались (нет данных, не «не подходит»)
         p["fits"] = resource_match.ga4_fits(p, url, probe_ids)
-        p["in_other_project"] = resource_match.in_other(others["ga4"], p["property_id"])
+        p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
     return {"search_console": gsc, "analytics": ga4}
 
@@ -220,7 +220,8 @@ def _verify_property(db, cur, gateway, api, property_id, url):
     отвергнут, потоки не прочитались): нет данных не равно «не подходит», сохраненное значение не трогается;
     422 resource_mismatch: ресурса нет у клиента или его потоки другого сайта.
     Ресурс вне списка (список обрезан MAX_ITEMS) или с непрочитанными потоками (после MAX_STREAM_LOOKUPS, медленный
-    Google) проверяется одним точечным запросом его потоков (api.ga4_property, Issue #494); discover его не делает."""
+    Google) проверяется одним точечным запросом его потоков (api.ga4_property, Issue #494); discover его не делает.
+    Возвращает ресурс с потоками (из списка или точечного запроса): по нему сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
@@ -262,6 +263,7 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         raise HTTPException(409, "resource_unverifiable")
     if not fits:
         raise HTTPException(422, "resource_mismatch")
+    return found
 
 
 @router.delete("/api/connections/google")
@@ -334,8 +336,10 @@ def put_site_google(
     ga4_changed = ga4_value is not None and ga4_value != site.ga4_property_id
     if ga4_changed and not body.ga4_consent:
         raise HTTPException(422, "ga4_consent_required")
+    found = None
     if ga4_changed:
-        _verify_property(db, cur, gateway, api, ga4_value, checked_url)  # до блокировок: вызов Google не держит строки
+        # до блокировок: вызов Google не держит строки
+        found = _verify_property(db, cur, gateway, api, ga4_value, checked_url)
     # блокировки в том же порядке, что в put_site: строка человека, потом строка сайта
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
     site = db.scalar(
@@ -359,7 +363,8 @@ def put_site_google(
         if site.url != checked_url:  # адрес сайта сменили, пока шла сверка: она относилась к прежнему
             db.rollback()
             raise HTTPException(409, "site_changed")
-        if ga4_value in resource_match.other_projects(db, cur.user, cur.client.id)["ga4"]:
+        # занимает только проект, к сайту которого ресурс подходит (решение 814)
+        if resource_match.ga4_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")
     if "gsc_site_url" in fields:

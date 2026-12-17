@@ -130,13 +130,21 @@ export interface ServiceView {
    * и подключается только с согласия клиента (решение 802).
    */
   partial?: boolean;
+  /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан» (решение 809). */
+  badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
   /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
   longNote?: boolean;
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
 export const PARTIAL_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Подключено частично", tone: "accent" };
-export function badgeOf(v: Pick<ServiceView, "state" | "partial">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+/**
+ * Правило честности публикации (17.12.2026): «Подключено» только там, где Echo AI сам что-то делает. Указанный адрес сайта
+ * не дает нам публиковать, а раздел сайта, где статьи ставит клиент (решение 94), не публикация Echo AI.
+ */
+export const SITE_LABEL: { label: string; tone?: "ok" | "warn" | "crit" | "accent" } = { label: "Адрес указан", tone: "ok" };
+export function badgeOf(v: Pick<ServiceView, "state" | "partial" | "badge">): { label: string; tone?: "ok" | "warn" | "crit" | "accent" } {
+  if (v.state === "connected" && v.badge) return v.badge;
   return v.state === "connected" && v.partial ? PARTIAL_LABEL : STATE_LABEL[v.state];
 }
 
@@ -183,9 +191,10 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и движок. От него зависят остальные подключения.",
+    about: "Адрес сайта и движок. От него зависят остальные подключения. Сам адрес не дает нам публиковать: способ публикации ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
+    badge: SITE_LABEL,
     needsSite: false,
     skippable: false,
     canDisconnect: false,
@@ -252,7 +261,9 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
       title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Где выходят статьи" : "Блог на поддомене",
       about:
         place === "path"
-          ? "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
+          ? site?.tilda_connected
+            ? "Статьи выходят в блоге вашего сайта на Тильде: их ставим мы со своей учетки, ставить статьи самим не нужно."
+            : "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
           : place === null
             ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
@@ -360,6 +371,7 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
     if (blog?.status === "ready" && blog.data.state === "ready") {
       return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще работает: статьи ждут. Выключите блог или поменяйте ответ" };
     }
+    if (me.site.tilda_connected) return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи на Тильде ставим мы` };
     // не «подключено»: к сайту мы не подключены и сами не публикуем (решение 804)
     return { state: "configured", note: `Раздел ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   }
@@ -406,8 +418,12 @@ export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; not
  */
 export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number; partial: number } {
   const ya = yandexRow(me, views);
-  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views.map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
-  rows.splice(1, 0, { id: "yandex", state: ya.state });
+  // Указанный адрес сайта в счет «подключено» не входит (решение 809, правило 1): это условие остальных строк, а не подключение.
+  // Не указанный адрес остается непройденным шагом: без него «Все подключено» невозможно.
+  const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean }[] = views
+    .filter((v) => v.id !== "site" || !me.site)
+    .map((v) => ({ id: v.id, state: v.state, partial: v.partial }));
+  rows.splice(me.site ? 0 : 1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;
@@ -480,6 +496,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
   }
   if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Как будут выходить статьи»";
+  if (site.blog_place === "path" && site.tilda_connected) return `Статьи: выходят в блоге ${site.blog_url ?? "вашего сайта"} на Тильде, их ставим мы`;
   if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы и указываете адрес страницы`;
   const b = blogState(me, extras.blog);
   const host = extras.blog?.status === "ready" && extras.blog.data.host ? ` ${extras.blog.data.host}` : "";

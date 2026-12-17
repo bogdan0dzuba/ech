@@ -1022,8 +1022,13 @@ function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engin
           <RepoAccess />
         </>
       )}
+      {flow === "manual" && blogUrl && me.site?.tilda_connected && (
+        <section className="card stack" aria-label="Статьи в блоге на Тильде">
+          <p className="muted" style={{ margin: 0 }}>Статьи будут выходить в блоге <b>{blogUrl}</b> на Тильде: их ставим мы со своей учетки, вам ставить статьи самим не нужно.</p>
+        </section>
+      )}
       {/* «Другое» и «Не знаю» в скобках ничего не говорят о сайте: движок называем, только если он известен (Тильда, Битрикс) */}
-      {flow === "manual" && blogUrl && <ManualSection blogUrl={blogUrl} engineLabel={engine === "tilda" || engine === "bitrix" ? label : null} />}
+      {flow === "manual" && blogUrl && !me.site?.tilda_connected && <ManualSection blogUrl={blogUrl} engineLabel={engine === "tilda" || engine === "bitrix" ? label : null} />}
       {/* ответ «раздел сайта» при включенном блоге на поддомене: блог виден и выключаем, публикатор ждет (решение 768) */}
       {site?.blog_place === "path" && <BlogCard onlyIfEnabled />}
       {flow === "blog" && (
@@ -1056,7 +1061,9 @@ function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engin
           {flow === "ask"
             ? "Пока вы не ответили, где выходят статьи, мы ничего не настраиваем. Ответить можно позже, на экране «Подключения»."
             : flow === "manual"
-              ? "Статьи готовятся и согласуются в кабинете, на сайт их ставите вы."
+              ? me.site?.tilda_connected
+                ? "Статьи готовятся и согласуются в кабинете, в блог на Тильде их ставим мы."
+                : "Статьи готовятся и согласуются в кабинете, на сайт их ставите вы."
               : flow === "repo"
                 ? "Пока доступ не выдан, статьи на сайт не выйдут. Выдать его можно позже, на экране «Подключения»."
                 : "Пока блог не подключен, статьи в вашем блоге не выйдут. Подключить его можно позже, на экране «Подключения»."}

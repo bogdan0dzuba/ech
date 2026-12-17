@@ -15,6 +15,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   approved: { label: "Утверждена", tone: "ok" },
   scheduled: { label: "В расписании", tone: "accent" },
   awaiting_merge: { label: "Ждет слияния", tone: "accent" },
+  awaiting_page: { label: "Ждет открытия страницы", tone: "accent" },
   published: { label: "Опубликована", tone: "ok" },
   revision_requested: { label: "Отправлена на правки", tone: "accent" },
   rejected: { label: "Отклонена" },
@@ -24,7 +25,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
 
 /** Утвержденная или запланированная статья, которой выйти некуда: площадки нет или доступ не работает (Issue #574). Нет данных о площадке: не блокируем. */
 export const publishBlocked = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
-  (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending" && target.reason !== "manual_section";
+  (status === "approved" || status === "scheduled") && target?.ready === false && target.reason !== "format_pending" && target.reason !== "server_pending" && target.reason !== "manual_section";
 
 /** Статьи выходят в разделе сайта, куда их ставит сам клиент (решение 768, решение 94): не блок доступа, а ручная публикация. */
 export const manualSection = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
@@ -34,15 +35,26 @@ export const manualSection = (status: ArticleStatus, target: PublishTarget | nul
 export const formatPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "format_pending";
 
+/** Тильда подключена, а подключение на сервере еще настраиваем мы (решение 813): ждем мы, клиенту делать нечего, доступ просить не надо. */
+export const serverPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
+  (status === "approved" || status === "scheduled") && target?.reason === "server_pending";
+
 /** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
 export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {
   if (formatPending(status, target)) return { label: "Ждет настройки формата", tone: "accent" };
+  if (serverPending(status, target)) return { label: "Ждет настройки Echo AI", tone: "accent" };
   if (manualSection(status, target)) return { label: "Поставьте на сайт", tone: "accent" };
   return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
 }
 
 /** Почему статья не выйдет и что сделать. Без обещаний сверх известного: пауза и другие условия публикатора здесь не видны. */
 export function publishBlockText(target: PublishTarget): string {
+  if (target.kind === "tilda") {
+    if (target.reason === "server_pending") return "Подключение к блогу на Тильде мы еще настраиваем. От вас ничего не нужно, ставить статью самим не надо: она выйдет, когда мы закончим настройку.";
+    if (target.reason === "place_conflict") return "Статья утверждена, но не выйдет: вы ответили, что статьи выходят не в разделе вашего сайта, а подключение к блогу на Тильде включено. Мы ждем: поменяйте ответ на «В разделе моего сайта» на шаге «Как будут выходить статьи» или напишите нам, и мы отключим Тильду.";
+    if (target.reason === "engine_changed") return "Статья утверждена, но не выйдет: движок сайта изменился, а подключение к блогу на Тильде осталось. Проверьте движок на шаге «Сайт»; если сайт теперь не на Тильде, напишите нам, и мы отключим подключение.";
+    if (target.reason === "needs_attention") return "Статья утверждена, но не выйдет: у вас одновременно доступ к репозиторию сайта и подключение к блогу на Тильде. Напишите нам, какой способ оставить: мы отключим лишний.";
+  }
   if (target.reason === "place_conflict") return "Статья утверждена, но не выйдет: " + (target.kind === "repo" ? "вы ответили, что статьи выходят на поддомене, а доступ к репозиторию сайта еще подключен. Мы ждем: отключите доступ к репозиторию на шаге «Как будут выходить статьи» или поменяйте ответ на «В разделе моего сайта»." : "вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще включен. Чтобы не было двух одинаковых статей, мы ждем: выключите блог в его карточке на шаге «Как будут выходить статьи» или поменяйте ответ.");
   if (target.kind === "repo") {
     return target.reason === "needs_attention"
@@ -66,6 +78,7 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
 export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null): string | null {
+  if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
   if (formatPending(status, target)) return "Выйдет после того, как команда Echo AI настроит формат статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
   if (!publishAt || status === "rejected") return null;

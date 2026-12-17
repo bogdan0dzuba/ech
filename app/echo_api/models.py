@@ -284,6 +284,10 @@ class Site(Base):
         # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
         CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
                         name="ck_site_blog_url_path"),
+        # подключение Тильды (Issue #807, миграция 0075): проект и адрес потока вместе или ни одного
+        CheckConstraint("(tilda_project_id IS NULL) = (tilda_feed_url IS NULL) AND "
+                        "(tilda_project_id IS NULL OR tilda_project_id ~ '^[1-9][0-9]{0,11}$')", name="ck_site_tilda"),
+        UniqueConstraint("tilda_project_id", name="uq_site_tilda_project"),  # один проект Тильды у одного клиента
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -312,6 +316,11 @@ class Site(Base):
     # не предлагается
     blog_place: Mapped[str | None] = mapped_column(String(12), nullable=True)
     blog_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # публикатор Тильды (Issue #807, миграция 0075): номер проекта и адрес потока в админке Тильды. Задает только админ
+    # Echo AI после проверки, что наша учетка соавтора видит проект клиента; NULL у обоих = канала Тильды нет. Публичный
+    # адрес блога на Тильде это blog_url (ответ клиента «В разделе моего сайта»)
+    tilda_project_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    tilda_feed_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -422,6 +431,48 @@ class RepoAccess(Base):
     # согласие клиента «сливать статьи автоматически» (Issue #755): когда и с какой версией текста; пусто = выключено
     auto_merge_at: Mapped[datetime | None] = _ts(nullable=True)
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+              "unexpected", "client", "bot_removed", "channel_released")
+
+
+class TgChannel(Base):
+    """Telegram-канал клиента и бот клиента (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»): токен бота,
+    который клиент создал у BotFather, только зашифрованным (crypto.py, TOKEN_ENC_KEY, в AAD клиент, провайдер и
+    числовой id канала), и канал, где бот администратор с правом публикации. Один на клиента. Отключенный доступ
+    хранит только статус и причину: токен, имя бота и канал стираются."""
+
+    __tablename__ = "tg_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_tg_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_tg_channel_status"),
+        CheckConstraint(
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND chat_id IS NULL) OR "
+            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND chat_id IS NOT NULL)",
+            name="ck_tg_channel_secret",
+        ),
+        CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in TG_REASONS),
+                        name="ck_tg_channel_reason"),
+        # один канал у одного клиента: у отключенного доступа chat_id пуст и индекс его не держит
+        Index("ux_tg_channel_chat", "chat_id", unique=True, postgresql_where=text("chat_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    bot_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chat_id: Mapped[str | None] = mapped_column(String(24), nullable=True)  # числовой -100...: имя канала переходит
+    chat_username: Mapped[str | None] = mapped_column(String(64), nullable=True)  # публичное имя, если есть
+    chat_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Telegram
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class WpCredential(Base):

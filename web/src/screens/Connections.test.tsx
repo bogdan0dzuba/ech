@@ -111,7 +111,7 @@ describe("экран «Подключения»", () => {
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
     await userEvent.click(within(card("site")).getByRole("button", { name: "Сохранить сайт" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null }));
-    await waitFor(() => expect(within(card("site")).getByText("Подключено")).toBeTruthy());
+    await waitFor(() => expect(within(card("site")).getByText("Адрес указан")).toBeTruthy());
     expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
     // после сохранения фокус на заголовке строки сайта, а не на body
     await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));
@@ -120,7 +120,7 @@ describe("экран «Подключения»", () => {
   it("сводка и полоса: подключено N из M, текущий шаг раскрыт, сегменты скрыты от чтения с экрана", async () => {
     await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 3 из 5")).toBeTruthy(); // сайт, Яндекс, Метрика
+    expect(screen.getByText("Подключено 2 из 4")).toBeTruthy(); // Яндекс и Метрика; адрес сайта в счет не входит (решение 809)
     // первый не подключенный: Вебмастер (в процессе); он раскрыт, у него одна синяя кнопка на помощника
     expect(card("webmaster").classList.contains("is-open")).toBe(true);
     const bar = document.querySelector(".progress")!;

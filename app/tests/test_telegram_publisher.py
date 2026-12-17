@@ -51,7 +51,7 @@ class FakeTelegram:
         self.paths.append(path)
         method = path.rsplit("/", 1)[-1]
         payload = json.loads(body)
-        assert method == "sendMessage"  # getUpdates не вызывается никогда (решение 54)
+        assert method == "sendMessage"  # getUpdates не вызывается никогда (сверки нет, решение 810)
         with self.lock:
             self.payloads.append(payload)
             self.calls.append((payload["chat_id"], payload["text"]))
@@ -144,7 +144,7 @@ def test_invariant1_timeout_after_accept_one_post_and_no_auto_retry():
         assert again.skipped and not again.sent and again.status == UNKNOWN
     assert len(fake.calls) == 1 and len(fake.posts) == 1
     assert len(alerts) == 1 and KEY in alerts[0] and "unknown" in alerts[0]
-    # сверки нет (решение 54), состояние не меняет
+    # сверки нет (решение 810), состояние не меняет
     assert pub.reconcile(KEY).state == "no_data"
     assert store.get(KEY).status == UNKNOWN
     assert send(pub).skipped and len(fake.posts) == 1
@@ -619,7 +619,7 @@ def test_reconcile_is_always_no_data_and_never_calls_telegram():
 
     pub._api._transport = spy
     hint = pub.reconcile(KEY)
-    assert hint.state == "no_data" and hint.message_ids == () and "webhook" in hint.note
+    assert hint.state == "no_data" and hint.message_ids == () and "автосверки нет" in hint.note
     assert seen == [] and store.get(KEY).status == UNKNOWN  # запросов нет, состояние не тронуто
 
 

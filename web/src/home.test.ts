@@ -3,7 +3,7 @@ import type { SetupStep } from "./setup";
 import type { AiResults, AiRunRow, MetricWindow } from "./api/types";
 
 const win = (values: Record<string, number | null>): MetricWindow => ({ from: "2026-11-01", to: "2026-11-28", days: 28, values });
-import { aiSummary, alignPoints, planSummary, changeText, launchMode, launchProgress, monthFill, periodReason, rangeText, signed, siteHost, valueText } from "./home";
+import { aiSummary, alignPoints, planSummary, changeText, launchMode, launchProgress, monthFill, periodReason, rangeText, reasonInline, signed, siteHost, valueText } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
@@ -47,8 +47,21 @@ describe("home.ts", () => {
     expect(periodReason({ status: "no_data", reason: "google_not_connected", source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "error", reason: "internal", source: "goals" })).toEqual({ text: "Источник не ответил", link: null });
     expect(periodReason({ status: "not_connected", reason: null, source: "search" })).toEqual({ text: "Яндекс не подключен", link: "/connect" });
+    expect(periodReason({ status: "not_connected", reason: null, source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "action_required", reason: "refresh_rejected", source: "search" }).link).toBe("/connect");
     expect(periodReason({ status: "no_data", reason: "something_new", source: "search" }).text).toBe("Нет данных");
+  });
+
+  it("причина внутри фразы: строчная буква, кроме названий систем (#760)", () => {
+    expect(reasonInline("Google не подключен")).toBe("Google не подключен");
+    expect(reasonInline("Доступ к Search Console не выдан")).toBe("доступ к Search Console не выдан");
+    expect(reasonInline("Яндекс не подключен")).toBe("Яндекс не подключен");
+    expect(reasonInline("Вебмастер не ответил")).toBe("Вебмастер не ответил");
+    expect(reasonInline("Метрика: счетчик не выбран")).toBe("Метрика: счетчик не выбран");
+    expect(reasonInline("Числа появятся после первого сбора")).toBe("числа появятся после первого сбора");
+    expect(reasonInline("Не выбран сайт в Вебмастере")).toBe("не выбран сайт в Вебмастере");
+    expect(reasonInline("")).toBe("");
+    expect(reasonInline("Выдайте доступ на странице «Подключения».")).toBe("выдайте доступ на странице «Подключения»");
   });
 
   it("ряды на одну ось дат: недостающий день = null", () => {

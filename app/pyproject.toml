@@ -35,6 +35,7 @@ select = ["E", "F", "I"]
 "echo_api/weekly_signals.py" = ["E501"]  # длинные русские тексты причин и пояснений
 "echo_api/search_updates.py" = ["E501"]
 "tests/test_weekly_report*.py" = ["E501", "F811"]
+"tests/test_notify_report.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом
 "tests/test_weekly_signals.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом
 # безопасная правка сайта клиента (Issue #365): длинные русские тексты ответов и пояснений
 "echo_api/site_edit*.py" = ["E501"]

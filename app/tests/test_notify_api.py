@@ -20,7 +20,7 @@ from notify_support import (
 from sqlalchemy import select, text
 
 from echo_api.main import app
-from echo_api.models import AuditLog, NotifyLinkCode, NotifyMessage
+from echo_api.models import AuditLog, NotifyLinkCode, NotifyMessage, NotifyReportMessage
 from echo_api.notify.link import code_hash
 
 URL = "/api/notify/telegram"
@@ -70,7 +70,8 @@ def test_overview_lists_bot_options_and_only_own_chats(owner, db):
     assert data["configured"] is True and data["bot"] == "@" + BOT
     assert data["frequencies"] == ["daily1", "daily2", "daily3", "weekly"]
     assert data["kinds"] == [{"kind": "published", "available": True}, {"kind": "awaiting", "available": True},
-                             {"kind": "connections", "available": True}, {"kind": "positions", "available": False}]
+                             {"kind": "connections", "available": True}, {"kind": "weekly_report", "available": True},
+                                {"kind": "positions", "available": False}]
     (chat,) = data["chats"]
     assert chat["title"] == "Мой чат" and chat["status"] == "active" and chat["kinds"] == ["published"]
     assert set(chat) == {"id", "chat_type", "title", "thread_id", "status", "status_reason", "needs_relink",
@@ -243,3 +244,66 @@ def test_cabinet_responses_and_audit_never_contain_bot_token(owner, db, caplog, 
     out = capsys.readouterr()
     for blob in [r.text for r in shown] + [dump, caplog.text, out.out, out.err]:
         assert TOKEN not in blob and TOKEN.split(":")[1] not in blob and TOKEN[-4:] not in blob
+
+
+def report_row(db, client, chat, status="pending"):
+    monday = NOW.date() - timedelta(days=NOW.weekday())
+    db.add(NotifyReportMessage(client_id=client.id, chat_id=chat.id, week_start=monday, text="отчет",
+                               text_sha256="0" * 64, status=status, expires_at=NOW + timedelta(hours=48),
+                               created_at=NOW))
+    db.commit()
+
+
+def report_states(db):
+    db.expire_all()
+    return [(r.status, r.error) for r in db.scalars(select(NotifyReportMessage))]
+
+
+def test_weekly_report_is_off_by_default_and_ticking_it_is_the_consent(owner, db):
+    """Недельный отчет (Issue #722): по умолчанию выключен, галочка в кабинете это согласие на отправку чисел в чат."""
+    web, client = owner
+    chat = make_chat(db, client, 1001, kinds=(), consent=False)
+    assert chat.kinds == [] and chat.consent_at is None
+    url = "%s/chats/%s" % (URL, chat.id)
+    r = web.patch(url, json={"kinds": ["weekly_report"]}, headers=HEADERS)
+    assert r.status_code == 200 and r.json()["kinds"] == ["weekly_report"] and r.json()["consent_at"]
+    assert audit(db, client) == [("notify.settings", "client")]
+
+
+def test_unticking_weekly_report_cancels_pending_report_but_not_digests(owner, db):
+    web, client = owner
+    chat = make_chat(db, client, 1001, kinds=("published", "weekly_report"))
+    report_row(db, client, chat)
+    db.add(NotifyMessage(client_id=client.id, chat_id=chat.id, slot_at=NOW, window_from=NOW, window_to=NOW, text="x",
+                         text_sha256="0" * 64, status="pending"))
+    db.commit()
+    url = "%s/chats/%s" % (URL, chat.id)
+    r = web.patch(url, json={"kinds": ["published"]}, headers=HEADERS)
+    assert r.json()["kinds"] == ["published"]
+    assert report_states(db) == [("cancelled", "kind_removed")]
+    assert [(m.status, m.error) for m in messages(db)] == [("pending", None)]  # сводка идет по своим видам
+
+
+def test_pause_and_unlink_cancel_pending_report(owner, db):
+    web, client = owner
+    chat = make_chat(db, client, 1001, kinds=("weekly_report",))
+    report_row(db, client, chat)
+    url = "%s/chats/%s" % (URL, chat.id)
+    web.patch(url, json={"paused": True}, headers=HEADERS)
+    assert report_states(db) == [("cancelled", "paused")]
+    other = make_chat(db, client, 1002, kinds=("weekly_report",))
+    db.execute(text("DELETE FROM notify_report_message"))
+    report_row(db, client, other)
+    assert web.delete("%s/chats/%s" % (URL, other.id), headers=HEADERS).status_code == 204
+    assert report_states(db) == [("cancelled", "unlinked")]
+
+
+def test_other_clients_chat_report_is_untouched(owner, db):
+    web, client = owner
+    foreign = web_user_client(db)
+    theirs = make_chat(db, foreign, 2002, kinds=("weekly_report",))
+    report_row(db, foreign, theirs)
+    mine = make_chat(db, client, 1001, kinds=("weekly_report",))
+    web.patch("%s/chats/%s" % (URL, mine.id), json={"kinds": [], "paused": True}, headers=HEADERS)
+    r = web.patch("%s/chats/%s" % (URL, theirs.id), json={"paused": True}, headers=HEADERS)
+    assert r.status_code == 404 and report_states(db) == [("pending", None)]

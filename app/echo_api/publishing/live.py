@@ -19,7 +19,7 @@
 доступа не прошла, возможно временно) блог НЕ заменяет: адаптера нет, строки ждут, а не уходят молча в другую площадку;
 блогу канал отдает только отключение WordPress (статус `revoked`: клиент отключил доступ в кабинете или сменился адрес сайта). Смену площадки у
 строки с попыткой решает человек (`target_changed`, `target_changed_since_attempt`): назначения `wordpress:...` и `blog:...`
-разные. Telegram и Тильда (условия этапа 3 не закрыты) сюда не подключены и получают `None`.
+разные. Канал `tg` (Telegram) идет отдельной веткой: бот клиента в его канале (`tg_channel`, Issue #109), нет подключения: `None`. Тильда (условия этапа 3 не закрыты) сюда не подключена и получает `None`.
 
 Правила:
 - Ошибки ключа (`CryptoError`, `KeyUnavailable`) не превращаются в «нет доступа»: публикатор записывает сбой клиента в журнал
@@ -30,16 +30,18 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import repo_access, wp_credentials
+from echo_api import repo_access, tg_channel, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.models import Site
+from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramError
 
 from . import live_page
-from .channels import WordPressChannel
+from .channels import TelegramChannel, WordPressChannel
 from .github_repo import GitHubClient, RepoChannel
 from .wordpress import WordPressAdapter
 
 CHANNEL_SITE = "site"
+CHANNEL_TG = "tg"
 
 
 def place_conflict(place: str | None, kind: str) -> bool:
@@ -56,7 +58,8 @@ def _place(db, client_id) -> str | None:
 class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
-    def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None):
+    def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None,
+                 telegram_transport=None):
         """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт),
         github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница."""
         if not isinstance(marker_secret, bytes) or not marker_secret:
@@ -64,9 +67,12 @@ class LiveSource:
         self._secret = marker_secret
         self._factory = adapter_factory or (lambda creds: WordPressAdapter(creds, marker_secret=marker_secret))
         self._gh_transport = github_transport
+        self._tg_transport = telegram_transport
         self._live_check = live_check or (lambda url: live_page.check(url))
 
     def get(self, db, client_id, channel):
+        if channel == CHANNEL_TG:
+            return self._telegram(db, client_id)
         if channel != CHANNEL_SITE:
             return None
         engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
@@ -86,6 +92,25 @@ class LiveSource:
         if blog is not None and place_conflict(_place(db, client_id), "blog"):
             return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
         return blog
+
+    def _telegram(self, db, client_id):
+        """Канал `tg`: бот клиента в его канале (tg_channel, Issue #109). Нет действующего подключения: None, строки
+        канала ждут (pending), а не уходят куда-то еще. Сбой ключа идет наружу, как у остальных каналов."""
+        loaded = tg_channel.load(db, client_id)
+        if loaded is None:
+            return None
+        bind = db.get_bind()
+        chat_id = loaded.chat_id
+
+        def on_access_problem(reason: str) -> None:
+            with Session(bind=bind) as own:  # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
+                tg_channel.mark_problem(own, client_id, chat_id, reason)
+
+        try:
+            api = TelegramApi(TelegramConfig(loaded.token), self._tg_transport)
+            return TelegramChannel(api, chat_id, self._secret, on_access_problem=on_access_problem)
+        except (ValueError, TelegramError):  # id или секрет не того вида: запросов не будет
+            return None
 
     def _repo(self, db, client_id):
         loaded = repo_access.load(db, client_id)

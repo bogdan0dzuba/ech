@@ -10,6 +10,7 @@
 | Яндекс | стирание у нас; метода отзыва у Яндекса в коде нет (#137) | erased_client_must_revoke, none |
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
+| Канал клиента | стирание токена бота у нас, у Telegram его отзывает клиент | erased_client_must_revoke, none |
 | Telegram | бот выходит из групп и каналов, чаты отвязываются, сводки отменяются | {left, failed, private}, none |
 
 Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
@@ -23,9 +24,9 @@ from datetime import datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import connections, crypto, repo_access
+from echo_api import connections, crypto, repo_access, tg_channel
 from echo_api import wp_credentials as wpc
-from echo_api.models import AuditLog, Connection, DeletionRequest, NotifyChat, RepoAccess, WpCredential, now
+from echo_api.models import AuditLog, Connection, DeletionRequest, NotifyChat, RepoAccess, TgChannel, WpCredential, now
 from echo_api.notify import bot as notify_bot
 from echo_api.notify import link as notify_link
 from echo_api.telegram_publisher import OK
@@ -33,7 +34,7 @@ from echo_api.telegram_publisher import OK
 log = logging.getLogger(__name__)
 
 NONE = "none"
-KINDS = ("google", "yandex", "wordpress", "repo", "telegram")
+KINDS = ("google", "yandex", "wordpress", "repo", "telegram", "tg_channel")
 
 
 class Gateways:
@@ -155,6 +156,11 @@ def _telegram(db: Session, client_id, gw: Gateways):
     return result
 
 
+def _tg_channel(db: Session, client_id) -> str:
+    """Бот клиента для публикации в его канал: токен стираем у нас; у Telegram отозвать его может только клиент."""
+    return "erased_client_must_revoke" if tg_channel.revoke(db, client_id, None, reason="client") else NONE
+
+
 def _merge(old: dict | None, new: dict) -> dict:
     """Новый итог, но none не затирает прежний итог отзыва того же доступа; итоги Telegram складываются."""
     merged = dict(old or {})
@@ -182,6 +188,7 @@ def live_access(db: Session, client_id) -> list:
     for kind, model, column, gone in (("connection", Connection, Connection.status, "revoked"),
                                       ("wordpress", WpCredential, WpCredential.status, "revoked"),
                                       ("repo", RepoAccess, RepoAccess.status, "revoked"),
+                                      ("tg_channel", TgChannel, TgChannel.status, "revoked"),
                                       ("telegram", NotifyChat, NotifyChat.status, "unlinked")):
         if db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, column != gone)):
             out.append(kind)
@@ -202,7 +209,8 @@ def revoke_all(db: Session, request_id, gw: Gateways | None = None, at: datetime
     db.rollback()
     steps = (("google", lambda: _google(db, client_id, gw)), ("yandex", lambda: _yandex(db, client_id)),
              ("wordpress", lambda: _wordpress(db, client_id, gw)), ("repo", lambda: _repo(db, client_id, gw)),
-             ("telegram", lambda: _telegram(db, client_id, gw)))
+             ("telegram", lambda: _telegram(db, client_id, gw)),
+             ("tg_channel", lambda: _tg_channel(db, client_id)))
     state = {}
     for key, step in steps:
         state[key] = step()

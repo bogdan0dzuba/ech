@@ -108,6 +108,8 @@ const CONNECT_REASONS = ["google_not_connected", "site_missing", "google_scope_n
 export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "source">): { text: string; link: string | null } {
   const google = p.source.startsWith("google_");
   const link = p.status === "not_connected" || p.status === "action_required" || CONNECT_REASONS.includes(p.reason ?? "") ? (google ? "/connect?step=google" : "/connect") : null;
+  // отказ в доступе это ответ сервиса, а не молчание (у Лиды Вебмастер 403 при подтвержденном сайте, решение 805)
+  if (p.status === "error" && p.reason === "forbidden") return { text: "Нет доступа к данным", link: google ? "/connect?step=google" : "/connect" };
   if (p.status === "error") return { text: "Источник не ответил", link: null };
   if (p.status === "not_connected") return { text: google ? "Google не подключен" : "Яндекс не подключен", link };
   if (p.reason && SHORT_REASON[p.reason]) return { text: SHORT_REASON[p.reason], link };

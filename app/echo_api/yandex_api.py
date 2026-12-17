@@ -104,7 +104,9 @@ class ApiError(RuntimeError):
     у Метрики http_bad_request, http_other, shape (Issue #759); у отказа 403 вызова Вебмастера (forbidden) метка кода
     ошибки Яндекса из белого списка, строчными буквами и «_» до 24 знаков (access_forbidden, nocode без кода, у вызова
     номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
-    в итог (ClientRun._detail)."""
+    в итог (ClientRun._detail). Третий вид (решение 805, раздел (6)): у unavailable из ответа 5xx вызова с записью
+    (_http_call) http_<статус>; в цифрах, поэтому шаблон [a-z_] сборщика и список DETAILS разреза источников его не
+    пропускают, читает только проба методов Вебмастера (webmaster_probe)."""
 
     def __init__(self, code, retry_after=None, detail=None):
         super().__init__(code)
@@ -221,8 +223,8 @@ def _http_call(method, url, headers, body=None):
         raise ApiError("unavailable") from None
     if status == 429:
         raise ApiError("rate_limited", _retry_after(raw, retry_header))
-    if status >= 500:
-        raise ApiError("unavailable")
+    if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
+        raise ApiError("unavailable", detail="http_%d" % status if status < 600 else None)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:

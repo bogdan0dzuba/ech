@@ -127,14 +127,14 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByText(/Выдан доступ только к GA4\. Search Console не подключен/)).toBeTruthy();
   });
 
-  it("подключить заново: согласие просит GA4, только если право на него уже выдано (решение 802)", async () => {
+  it("подключить заново в настройках: GA4 кабинет сам не просит, даже если право выдано раньше (решение 802; при выбранном ресурсе его добавит сервер)", async () => {
     const api = await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
     await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
     cleanup();
     const api2 = await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE, GA4_SCOPE] }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
-    await waitFor(() => expect(api2.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
+    await waitFor(() => expect(api2.startGoogleConnect).toHaveBeenCalledWith(undefined));
   });
 
   it("нужно действие: причина и кнопка «Подключить Google заново»", async () => {
@@ -324,6 +324,22 @@ describe("шаг мастера «Google»", () => {
     await consent();
     await screen.findByText(/Доступ к GA4 вы не выдали/);
     expect(document.querySelector("[data-ga4-skip]")).toBeNull();
+  });
+
+  it("шаг: «Подключить Google заново» просит GA4 только по согласию или при выбранном ресурсе, выданное раньше право не в счет (решение 802)", async () => {
+    const broken: Partial<Connection> = { status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE, GA4_SCOPE] };
+    const api = await show(step(), withConn(broken));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Google заново" }));
+    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
+    cleanup();
+    const api2 = await show(step(), withConn(broken));
+    await consent();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Google заново" }));
+    await waitFor(() => expect(api2.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
+    cleanup();
+    const api3 = await show(step(), withConn(broken, { site: { ...base.site!, ga4_property_id: "999" } }));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Google заново" }));
+    await waitFor(() => expect(api3.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
   });
 
   it("согласие на GA4 переживает переход в Google: после возврата галочка стоит, отмечать заново не нужно; снятие галочки забывает его", async () => {

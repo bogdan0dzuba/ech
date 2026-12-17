@@ -274,7 +274,9 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const site = me.site;
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
-  const partial = googlePartialText(g, googleOffers(me));
+  // Новое согласие просит GA4 только при выбранном ресурсе (решение 802): по этому и совет «отметьте оба права» или «это право».
+  const askGa4 = Boolean(me.site?.ga4_property_id);
+  const partial = googlePartialText(g, googleOffers(me), askGa4);
   const { gsc, ga4 } = googleGrants(g);
   // Выбор считается, только если право не снято: после переподключения с меньшим набором прав прежний выбор остается в базе, но данные по нему не собираются.
   const chosen: string[] = [];
@@ -317,7 +319,7 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   if (stale.length > 0) {
     // Повторное подключение отнимает выданное, чего сервер сейчас не предлагает (Issue #561): так не советуем, говорим честно.
     const lost = googleReconnectLoses(g, asked).map((x) => (x === "gsc" ? "Search Console" : "GA4")).join(" и ");
-    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
+    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 && askGa4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };

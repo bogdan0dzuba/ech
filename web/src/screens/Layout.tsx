@@ -8,7 +8,7 @@ import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
-import { google, googleGrants, googleReconnectNotice } from "../google";
+import { googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
@@ -176,7 +176,8 @@ export function ReconnectBanner() {
   if (!notice && !googleNotice) return null;
   const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
   // Право на GA4, уже выданное, повторное согласие не отнимает (решение 802, решение 103, п. 2)
-  const startGoogle = () => beginGoogleConnect(api, null, googleGrants(google(me)).ga4 === true).catch((e) => toast(googleErrorText(e)));
+  // GA4 сервер попросит сам, если ресурс GA4 выбран; иначе только Search Console (решение 802: GA4 только по согласию клиента).
+  const startGoogle = () => beginGoogleConnect(api, null).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (

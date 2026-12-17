@@ -98,14 +98,16 @@ export function googleReconnectLoses(c: Connection | undefined, offers: GoogleOf
 /**
  * Как добавить сервис, на который право не выдано (он предлагается сейчас). Без потерь: «подключите заново и отметьте право».
  * Если повторное подключение отнимет выданное, так не советуем, а говорим честно (Issue #561).
+ * askGa4: попросит ли новое согласие и GA4 (решение 802: только по согласию клиента или при выбранном ресурсе GA4), иначе Google
+ * покажет одно право Search Console и «отметьте оба права» было бы неправдой.
  */
-export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers): string {
+export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers, askGa4 = true): string {
   const lost = googleReconnectLoses(c, offers);
   if (lost.length > 0) {
     const names = lost.map((x) => SERVICE_NAME[x]).join(" и ");
     return `Сейчас его можно подключить только вместо ${names}: после повторного подключения ${names} перестанет собираться.`;
   }
-  return `Чтобы добавить его, подключите Google заново и ${offers.gsc && offers.ga4 ? "отметьте оба права" : "отметьте это право"}.`;
+  return `Чтобы добавить его, подключите Google заново и ${offers.gsc && offers.ga4 && askGa4 ? "отметьте оба права" : "отметьте это право"}.`;
 }
 
 /**
@@ -113,12 +115,12 @@ export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers)
  * Совет «подключите заново» только когда недостающий сервис предлагается и переподключение не отнимает выданное: если сервер его не
  * предлагает, совета нет; если отнимает, говорим об этом (Issue #561).
  */
-export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH): string | null {
+export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH, askGa4 = true): string | null {
   if (c?.status !== "connected") return null;
   const { gsc, ga4 } = googleGrants(c);
   // Search Console без GA4 это полное подключение: GA4 необязателен и подключается только по согласию клиента (решение 802).
   if (gsc === true && ga4 === false) return null;
-  if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. ${googleAddAdvice(c, offers)}` : null;
+  if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. ${googleAddAdvice(c, offers, askGa4)}` : null;
   return null;
 }
 
@@ -167,7 +169,7 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   if (!g || g.status === "revoked" || g.status === "not_connected") return { ok: false, text: "Нет данных о подключении Google. Откройте настройки и проверьте его состояние." };
   const offers = googleAvailable(me);
   if (g.status !== "connected") return { ok: false, text: googleReasonText(g.reason, offers) };
-  const part = googlePartialText(g, googleOffers(me)); // предлагаемое, а не доступное: совет «подключите заново» считается по тому, что просит новое согласие
+  const part = googlePartialText(g, googleOffers(me), Boolean(me.site?.ga4_property_id)); // предлагаемое, а не доступное: совет «подключите заново» считается по тому, что просит новое согласие
   if (part) return { ok: true, text: `Google подключен частично. ${part} Сайт и ресурс можно выбрать в мастере подключения.` };
   // Ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: числа GA4 не собираются, это и есть «частично» (решение 802).
   if (me.site?.ga4_property_id && googleGrants(g).ga4 === false && offers.ga4) {

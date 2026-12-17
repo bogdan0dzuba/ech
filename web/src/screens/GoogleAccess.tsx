@@ -98,8 +98,9 @@ export function GoogleCard() {
   const offers = googleOffers(me);
   // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.
   const reach = googleAvailable(me);
-  const partial = googlePartialText(g, offers);
   const site = me.site;
+  // GA4 новое согласие просит только при выбранном ресурсе (сервер добавит его сам, решение 802); выданное раньше право без ресурса согласием не считается.
+  const partial = googlePartialText(g, offers, Boolean(site?.ga4_property_id));
 
   async function revoke() {
     setBusy(true);
@@ -166,7 +167,7 @@ export function GoogleCard() {
             </Link>
           )}
           {me.google_available && g?.status !== "connected" && (
-            <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(googleGrants(g).ga4 === true)}>
+            <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(false)}>
               {connect.busy ? "Переходим в Google…" : active ? "Подключить Google заново" : "Подключить Google"}
             </button>
           )}
@@ -647,10 +648,12 @@ export function GoogleStep({
 
   const offers = googleOffers(me);
   const reach = googleAvailable(me);
-  const partial = googlePartialText(g, offers);
   const grants = googleGrants(g);
-  // Повторное согласие просит и GA4, если клиент согласился на него сейчас или право уже выдано: иначе выданное GA4 пропало бы (решение 103, п. 2).
-  const askGa4 = ga4Consent || grants.ga4 === true;
+  // Новое согласие просит GA4, только если клиент отметил согласие или ресурс GA4 уже выбран (решение 802). Право GA4, выданное раньше
+  // без выбранного ресурса (до решения 802 оно просилось по умолчанию), согласием не считается: без ресурса GA4 ничего не собирается,
+  // поэтому при повторном подключении без галочки оно не просится и пропадает. Выбранный ресурс сервер сохраняет сам (решение 103, п. 2).
+  const askGa4 = ga4Consent || savedGa !== null;
+  const partial = googlePartialText(g, offers, askGa4);
   // Повторное согласие отнимет выданное (сервер не предлагает Search Console, а он выдан): кнопку «с доступом к GA4» не даем, говорим честно (Issue #561).
   const ga4Loses = googleReconnectLoses(g, offers).length > 0;
   // Выбор ресурса GA4: блок открыт, список получен и право не снято (или ресурс уже выбран: тогда видно, что с ним).
@@ -711,7 +714,7 @@ export function GoogleStep({
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
-            notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers)}</>}
+            notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers, askGa4)}</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
             id={(x) => x.site_url}

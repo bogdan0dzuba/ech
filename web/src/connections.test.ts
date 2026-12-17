@@ -234,11 +234,14 @@ describe("состояния сервисов на экране «Подключ
     const staleGsc = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGsc.state).toBe("in_progress");
     expect(staleGsc.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
-    expect(staleGsc.note).toContain("Подключите Google заново и отметьте оба права");
+    // ресурс GA4 не выбран: новое согласие попросит только Search Console (решение 802), поэтому «это право», а не «оба»
+    expect(staleGsc.note).toContain("Подключите Google заново и отметьте это право");
+    const staleBoth = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(staleBoth.note).toContain("подключите Google заново и отметьте оба права");
     expect(staleGsc.note).not.toContain("осталось выбрать");
     // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
     expect(staleGsc.note).toContain("GA4: не подключен (по желанию");
-    expect(staleGsc.note).toContain("отметьте оба права");
+    expect(staleGsc.note).toContain("отметьте это право");
     // выдан только GA4, сервер предлагает только Search Console: «подключите заново» отнимет GA4 (Issue #561), так не советуем
     const lossy = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(lossy.note).toContain("только вместо GA4");

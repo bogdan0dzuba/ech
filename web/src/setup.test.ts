@@ -123,9 +123,13 @@ describe("шаги запуска: Google и «по желанию»", () => {
     expect(get(me, "ga4").state).toBe("todo");
     expect(get(me, "search_console").state).toBe("not_offered");
   });
-  it("выдан только GA4, предлагаются оба: шаг Search Console просит «оба права», как карточка", () => {
+  it("выдан только GA4, предлагаются оба: шаг Search Console советует то, что попросит новое согласие, как карточка (решение 802)", () => {
+    // ресурс GA4 не выбран: новое согласие попросит только Search Console
     const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GA4_SCOPE] })], site };
-    expect(get(me, "search_console").note).toContain("отметьте оба права");
+    expect(get(me, "search_console").note).toContain("отметьте это право");
+    // ресурс GA4 выбран: сервер попросит оба права
+    const both: Me = { ...me, site: { ...site, ga4_property_id: "123" } };
+    expect(get(both, "search_console").note).toContain("отметьте оба права");
   });
   it("предлагается только Search Console, выдан только GA4: шаг Search Console не советует «подключите заново» (отнимет GA4, Issue #561)", () => {
     const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })], site };

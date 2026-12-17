@@ -688,6 +688,19 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
             </h2>
+            {me.membership_role === "owner" && me.site.webmaster_host_id && (
+              <div className="stack">
+                <p className="small" style={{ margin: 0 }}>
+                  Для статистики поиска и индексации нужно дополнительное разрешение Яндекса.
+                  Оно также позволяет добавлять сайты. При подключении Echo AI только читает данные
+                  и не отправляет карту сайта. Выберите тот же аккаунт Яндекса, что и для Метрики.
+                </p>
+                <button className="btn sm" disabled={busy}
+                  onClick={() => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e)))}>
+                  Разрешить доступ к статистике Вебмастера
+                </button>
+              </div>
+            )}
             {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back).catch((e) => setSaveError(errorText(e))) : undefined} />}
             {rightsProblem && !rightsRead && !rightsSaid && <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
-import { BRIEF_SECTIONS, CHANNEL_LABELS, briefFilled, joinChannels, parseChannels, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
-import { BRIEF_CHANNELS } from "../api/types";
 import { errorText } from "../errors";
+import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, joinChannels, overLimitText, parseChannels, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
+import { BRIEF_CHANNELS } from "../api/types";
 import BriefPublicCard from "./BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 
@@ -25,10 +25,18 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
   const pii: Partial<Record<BriefField, string[]>> = {};
   for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(draft[f.id] ?? "");
   const hasPii = Object.values(pii).some((x) => x && x.length > 0);
+  // Длиннее предела сервера: говорим сразу и у самого поля, а не отказом после нажатия (предел не режем через maxLength:
+  // вставленный длинный текст молча обрезался бы).
+  const over: Partial<Record<BriefField, string>> = {};
+  for (const f of def.fields) {
+    const t = f.channels ? null : overLimitText(f, draft[f.id] ?? "");
+    if (t) over[f.id] = t;
+  }
+  const hasOver = Object.keys(over).length > 0;
 
   async function save() {
     setShowErrors(true);
-    if (hasPii) return;
+    if (hasPii || hasOver) return;
     setBusy(true);
     setError(null);
     try {
@@ -40,7 +48,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
       setShowErrors(false);
       toast(`Сохранено: ${def.title}`);
     } catch (e) {
-      setError(errorText(e));
+      setError(briefErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -57,15 +65,15 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
         {def.fields.map((f) => {
           const id = `f-${f.id}`;
           const found = showErrors ? (pii[f.id] ?? []) : [];
+          const tooLong = over[f.id];
           const common = {
             id,
-            className: `input ${found.length ? "invalid" : ""}`,
+            className: `input ${found.length || tooLong ? "invalid" : ""}`,
             value: draft[f.id] ?? "",
             onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [f.id]: e.target.value }),
             placeholder: f.placeholder,
-            "aria-invalid": found.length > 0,
+            "aria-invalid": found.length > 0 || !!tooLong,
             "aria-describedby": `${id}-d`,
-            maxLength: 4000,
           };
           return (
             <div className="field" key={f.id}>
@@ -99,6 +107,16 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
               ) : f.multiline ? <textarea rows={3} {...common} /> : <input type={f.id === "contact_email" ? "email" : f.id === "contact_phone" ? "tel" : "text"} {...common} />}
               <div id={`${id}-d`}>
                 {f.hint && <span className="hint">{f.hint}</span>}
+                {tooLong && (
+                  <p className="error-text" role="alert">
+                    {tooLong}
+                  </p>
+                )}
+                {!tooLong && !f.channels && textLength(draft[f.id] ?? "") > f.limit * 0.8 && (
+                  <p className="small muted">
+                    {textLength(draft[f.id] ?? "")} из {f.limit} знаков
+                  </p>
+                )}
                 {found.length > 0 && (
                   <p className="error-text" role="alert">
                     Здесь {found.join(", ")}. Это поле читает ИИ-автор, личные данные сюда не пишем. Контакты вносите в блоке «Контакт для связи».
@@ -111,7 +129,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
-        <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty}>
+        <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty || hasOver}>
           {busy ? "Сохраняем…" : "Сохранить раздел"}
         </button>
       </div>

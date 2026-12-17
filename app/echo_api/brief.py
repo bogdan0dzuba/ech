@@ -63,7 +63,10 @@ PII_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == PII)
 # Разрешающий перечень облачного брифа (Issue #16, #371): только поля с классом EXPORT. Автопроверка свободного текста
 # на ПДн и просмотр владельцем остаются обязательными.
 CLOUD_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == EXPORT)
-LIMITS = {"company": 200, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000,
+# Пределы в знаках (кодовых точках). Те же числа в `limit` у полей web/src/brief-fields.ts: их сверяет тест
+# test_limits_match_web_contract. «Чем занимается компания» это описание в несколько абзацев, а не название
+# (по сообщению владельца 17.12 предел 200 не давал сохранить обычный текст), поэтому у company 5000.
+LIMITS = {"company": 5000, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000,
           "topic": 1000, "channels": 60}
 DEFAULT_LIMIT = 5000
 MAX_TOTAL = 40000
@@ -90,11 +93,16 @@ def normalize_channels(value: str) -> str:
 
 
 class BriefError(ValueError):
-    """code: unknown_field, bad_value, too_long, too_large."""
+    """code: unknown_field, bad_value, too_long, too_large.
 
-    def __init__(self, code):
+    field: имя поля брифа из FIELDS (для unknown_field не заполняется: это чужая строка клиента); limit: предел в знаках
+    (у too_long предел поля, у too_large предел всего брифа). Кабинет называет по ним поле и причину."""
+
+    def __init__(self, code, field=None, limit=None):
         super().__init__(code)
         self.code = code
+        self.field = field
+        self.limit = limit
 
 
 def clean(patch) -> dict:
@@ -106,16 +114,20 @@ def clean(patch) -> dict:
         if key not in FIELDS:
             raise BriefError("unknown_field")
         if not isinstance(value, str):
-            raise BriefError("bad_value")
+            raise BriefError("bad_value", key)
         try:
             value.encode("utf-8")  # одиночные суррогаты (\ud800) база не примет
         except UnicodeEncodeError:
-            raise BriefError("bad_value") from None
+            raise BriefError("bad_value", key) from None
         value = pii.unify_lines(pii.strip_invisible(_CONTROL.sub("", value))).strip()
-        if len(value) > LIMITS.get(key, DEFAULT_LIMIT):
-            raise BriefError("too_long")
+        limit = LIMITS.get(key, DEFAULT_LIMIT)
+        if len(value) > limit:
+            raise BriefError("too_long", key, limit)
         if key == "channels":
-            value = normalize_channels(value)
+            try:
+                value = normalize_channels(value)
+            except BriefError:
+                raise BriefError("bad_value", key) from None
         out[key] = value
     return out
 
@@ -140,7 +152,7 @@ def save(db: Session, client_id, user_id, patch) -> Brief:
             else:
                 data.pop(key, None)
         if sum(len(v) for v in data.values()) > MAX_TOTAL:
-            raise BriefError("too_large")
+            raise BriefError("too_large", None, MAX_TOTAL)
         if row is None:
             row = Brief(client_id=client_id, data=data)
             db.add(row)
@@ -191,6 +203,12 @@ REQUIRED = ("company", "services", "regions")
 # Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
 # ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
+# Исключение действует для названия, а не для описания: «Чем занимается компания» может быть текстом в несколько
+# абзацев (предел 5000), и имя человека в нем («Директор Анна Смирнова») должно находиться. У company без словаря имен
+# проверяется только первая строка не длиннее NAME_MAX знаков (название: «Салон Анна»), остальной текст и длинная
+# первая строка проверяются со словарем. Остаток: короткая первая строка с именем человека находки не дает (как и до
+# PR 796).
+NAME_MAX = 100
 SHA_LEN = 12
 
 # Версия схемы выгрузки: состав и порядок разделов, их заголовки, строки domain: и channels:. Пишется в журнал каждой
@@ -299,7 +317,17 @@ def cloud_findings(data: dict) -> list[dict]:
     """Находки автопроверки ПДн по полям облачного брифа: [{field, kind}], без самих фрагментов."""
     out = []
     for key, _ in PUBLIC_SECTIONS:
-        for kind in pii.kinds(data.get(key) or "", names=key not in NAME_FREE_FIELDS):
+        value = data.get(key) or ""
+        if key not in NAME_FREE_FIELDS:
+            kinds = pii.kinds(value, names=True)
+        elif key == "company":
+            first, _, rest = value.partition("\n")
+            kinds = pii.kinds(value, names=False)
+            more = pii.kinds(rest, names=True) if len(first) <= NAME_MAX else pii.kinds(value, names=True)
+            kinds += [k for k in more if k not in kinds]
+        else:
+            kinds = pii.kinds(value, names=False)
+        for kind in kinds:
             out.append({"field": key, "kind": kind})
     return out
 

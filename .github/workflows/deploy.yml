@@ -379,7 +379,10 @@ jobs:
       - name: Журнал выката на сервере
         if: ${{ always() }}
         run: |
-          line="$(date -u +%FT%TZ) run=${{ github.run_id }} sha=$SHA prev=$PREV result=${{ job.status }}"
+          # GO=0 (повторная проверка автовыката не пустила): релиз не переключался, в журнал skipped, а не success (#745 С-Ж3)
+          res='${{ job.status }}'
+          [ "${GO:-1}" = 1 ] || res="skipped"
+          line="$(date -u +%FT%TZ) run=${{ github.run_id }} sha=$SHA prev=$PREV result=$res"
           ssh $SSH_OPTS echo "printf '%s\n' '$line' >> /var/log/echo-deploy/deploy.log" || echo "::warning::журнал на сервере не записан"
       - name: Оставить 5 последних релизов (текущий и предыдущий не трогать)
         if: ${{ success() && env.GO == '1' }}

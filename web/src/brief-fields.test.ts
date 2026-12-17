@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_FIELDS, briefFilled, joinChannels, parseChannels, piiFindings } from "./brief-fields";
+import { ALL_FIELDS, briefFilled, joinChannels, overLimitText, parseChannels, piiFindings, textLength } from "./brief-fields";
 import { BRIEF_FIELDS } from "./api/types";
 
 describe("поля брифа", () => {
@@ -48,5 +48,22 @@ describe("каналы публикации", () => {
     expect(f?.where).toBe("cloud");
     expect(f?.required).toBeFalsy();
     expect(briefFilled({ company: "A", services: "B", regions: "C" })).toBe(true);
+  });
+});
+
+describe("предел длины поля", () => {
+  const company = ALL_FIELDS.find((f) => f.id === "company")!;
+  it("ровно предел проходит, на знак больше нет", () => {
+    expect(overLimitText(company, "я".repeat(company.limit))).toBeNull();
+    expect(overLimitText(company, "я".repeat(company.limit + 1))).toContain("Сократите на 1");
+  });
+  it("пробелы по краям не считаются", () => {
+    expect(overLimitText(company, `  ${"я".repeat(company.limit)}  \n`)).toBeNull();
+  });
+  it("считает как сервер: эмодзи один знак, \\r\\n один знак, невидимое не в счет", () => {
+    expect(textLength("😀😀")).toBe(2);
+    expect(textLength("❤\uFE0F❤\uFE0F")).toBe(2);
+    expect(textLength("а\r\nб")).toBe(3);
+    expect(textLength("а\u200Bб")).toBe(2);
   });
 });

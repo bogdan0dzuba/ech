@@ -33,7 +33,7 @@ def test_save_in_parts_and_clear(web, db, gw):
     [
         ({"nope": "x"}, "unknown_field"),
         ({"client_id": "x"}, "unknown_field"),
-        ({"company": "x" * 201}, "too_long"),
+        ({"company": "x" * 5001}, "too_long"),
         ({"contact_phone": "1" * 51}, "too_long"),
         ({"facts": "x" * 5001}, "too_long"),
     ],
@@ -41,15 +41,53 @@ def test_save_in_parts_and_clear(web, db, gw):
 def test_invalid_brief_rejected(web, db, gw, body, error):
     sign_in(web)
     r = web.put("/api/brief", json={"data": body}, headers=H)
-    assert r.status_code == 422 and r.json() == {"error": error}
+    assert r.status_code == 422 and r.json()["error"] == error
     assert count(db, Brief) == 0
+
+
+def test_error_names_field_and_limit(web, db, gw):
+    """Отказ называет поле и предел: кабинет пишет «в поле такое-то не больше N знаков», а не «проверьте данные»."""
+    sign_in(web)
+    r = web.put("/api/brief", json={"data": {"price_note": "x" * 2001}}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "too_long", "field": "price_note", "limit": 2000}
+    r = web.put("/api/brief", json={"data": {"channels": "telegram"}}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "bad_value", "field": "channels"}
+    r = web.put("/api/brief", json={"data": {"nope": "x"}}, headers=H)  # имя чужое: в ответ не отражается
+    assert r.status_code == 422 and r.json() == {"error": "unknown_field"}
+
+
+def test_long_company_text_with_paragraphs_is_saved(web, db, gw):
+    """Описание компании в несколько абзацев с нумерацией (обращение владельца 17.12: предел 200 не давал сохранить)."""
+    sign_in(web)
+    item = "{}. Услуга {}: подробное описание на пару предложений, чтобы текст был живым."
+    text = "\n\n".join(item.format(i, i) for i in range(1, 13)) * 2
+    assert 1500 < len(text) <= 5000
+    r = web.put("/api/brief", json={"data": {"company": text, "services": text, "regions": "Россия"}}, headers=H)
+    assert r.status_code == 200 and r.json()["data"]["company"] == text.strip()
+    assert web.get("/api/brief").json()["data"]["company"] == text.strip()
+
+
+def test_limits_match_web_contract():
+    """Пределы длины в кабинете (limit у поля) те же, что на сервере: иначе кабинет пропустит лишнее."""
+    import re
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "web/src/brief-fields.ts"
+    if not path.exists():
+        pytest.skip("нет каталога web (сборка только приложения)")
+    ts = path.read_text(encoding="utf-8")
+    web_limits = {m.group(1): int(m.group(2)) for m in re.finditer(r'\{ id: "(\w+)", label:.*?limit: (\d+) \},', ts)}
+    assert set(web_limits) == set(brief_svc.FIELDS)
+    for field in brief_svc.FIELDS:
+        assert web_limits[field] == brief_svc.LIMITS.get(field, brief_svc.DEFAULT_LIMIT), field
+    assert int(re.search(r"BRIEF_TOTAL_LIMIT = (\d+)", ts).group(1)) == brief_svc.MAX_TOTAL
 
 
 def test_lone_surrogate_rejected_not_500(web, db, gw):
     sign_in(web)
     raw = b'{"data": {"facts": "a\\ud800b"}}'  # корректный JSON с одиночным суррогатом, httpx его не закодирует сам
     r = web.put("/api/brief", content=raw, headers={**H, "Content-Type": "application/json"})
-    assert r.status_code == 422 and r.json() == {"error": "bad_value"}
+    assert r.status_code == 422 and r.json() == {"error": "bad_value", "field": "facts"}
     assert count(db, Brief) == 0
 
 
@@ -66,7 +104,7 @@ def test_total_size_limit(web, db, gw):
     ok = {f: "я" * 5000 for f in fields}  # 40000 знаков: ровно предел
     assert web.put("/api/brief", json={"data": ok}, headers=H).status_code == 200
     r = web.put("/api/brief", json={"data": {"company": "еще"}}, headers=H)
-    assert r.status_code == 422 and r.json() == {"error": "too_large"}
+    assert r.status_code == 422 and r.json() == {"error": "too_large", "limit": 40000}
 
 
 def test_control_characters_removed(web, db, gw):

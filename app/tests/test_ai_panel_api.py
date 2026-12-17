@@ -1,4 +1,5 @@
 """Панель контрольных вопросов к нейросетям: API админки и кабинета (Issue #658). Сеть и модели не вызываются."""
+import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select
@@ -154,3 +155,30 @@ def test_support_mode_does_not_open_the_client_panel_route(web, db, gw, monkeypa
     assert b.get("/api/ai-panel").status_code == 403
     assert b.post("/api/ai-panel/suggestions", json={"key": "g01", "text": "Как выбрать диван для семьи?"},
                   headers=H).status_code == 403
+
+
+def test_draft_from_long_company_description_is_not_500(web, db, gw, monkeypatch):
+    """Описание компании в несколько абзацев (предел брифа 5000) не название: бренд пуст, черновик строится (PR 796)."""
+    cid = setup(web, db)
+    text = "\n\n".join("%d. Услуга номер %d: подробное описание на пару предложений." % (i, i) for i in range(1, 13))
+    assert web.put("/api/brief", json={"data": {"company": text}}, headers=H).status_code == 200
+    b = sign_boss(gw, monkeypatch)
+    r = b.post(admin_url(cid) + "/draft", headers=H)
+    assert r.status_code == 201, r.text
+    draft = r.json()["draft"]
+    assert draft["brands"] == [] and draft["domains"] == ["shop.ru"]  # описание брендом не стало
+    assert [q["key"] for q in draft["questions"] if q["kind"] == "branded"] == ["b05"]  # только вопрос по домену
+
+
+@pytest.mark.parametrize("company, brand", [
+    ("Ромашка", True), ("Я" + "я" * 99, True),  # одна строка до 100 знаков: название
+    ("Я" + "я" * 100, False),  # 101 знак: описание
+    ("Ромашка\nдиваны на заказ", False),  # две строки: описание
+])
+def test_company_is_brand_only_when_one_short_line(web, db, gw, monkeypatch, company, brand):
+    cid = setup(web, db)
+    assert web.put("/api/brief", json={"data": {"company": company}}, headers=H).status_code == 200
+    b = sign_boss(gw, monkeypatch)
+    r = b.post(admin_url(cid) + "/draft", headers=H)
+    assert r.status_code == 201, r.text
+    assert (r.json()["draft"]["brands"] == [company]) is brand

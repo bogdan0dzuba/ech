@@ -214,7 +214,7 @@ def test_new_fields_saved_and_limited(web, db, gw):
     r = put(web, {"experience": "Работаем с 2010 года", "sources": "Свой сайт, ГОСТ 12.3", "topic": "вентиляция"})
     assert r.json()["data"]["sources"] == "Свой сайт, ГОСТ 12.3"
     r = web.put("/api/brief", json={"data": {"topic": "я" * 1001}}, headers=H)
-    assert r.status_code == 422 and r.json() == {"error": "too_long"}
+    assert r.status_code == 422 and r.json() == {"error": "too_long", "field": "topic", "limit": 1000}
 
 
 # ---------- клиентский просмотр ----------
@@ -456,6 +456,30 @@ def test_business_names_with_given_names_are_not_pii_in_name_fields(web, db, gw)
     put(web, {"services": "Работает мастер Иван Петров"})  # в остальных полях имя ловится
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("services", "ФИО")}
     put(web, {"services": "Стрижки", "company": "ИП Иванов Иван"})  # предприниматель это ПДн даже в названии
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
+def test_long_company_description_is_checked_for_names(web, db, gw):
+    """Описание компании в несколько абзацев это не название: имя в нем находится (приемка PR 796)."""
+    sign_in(web)
+    put(web, {"company": "Монтаж вентиляции.\n\nДиректор компании Анна Смирнова лично выезжает на объекты.",
+              "services": "Монтаж", "regions": "Казань"})
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Директор Анна Смирнова лично выезжает на объекты " + "и " * 60})  # длинная одна строка
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
+def test_company_name_line_stays_name_free_with_description_below(web, db, gw):
+    """Название в первой строке, описание ниже: «Салон Анна» не находка; граница первой строки 100 и 101 знак."""
+    sign_in(web)
+    put(web, {"company": "Салон Анна\nСтрижки и окрашивание.\nРаботаем с 2010 года", "services": "Стрижки",
+              "regions": "Казань"})
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Салон Анна " + "я" * 89})  # первая строка ровно 100 знаков: название, имя из словаря не ловим
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Директор Анна Смирнова " + "я" * 78})  # 101 знак одной строкой: описание, имя ловится
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Салон Анна\nДиректор Анна Смирнова выезжает"})  # имя человека ниже первой строки
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
 
 

@@ -9,6 +9,7 @@
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
@@ -559,10 +560,43 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   run_py_as_echo "$vid" "$api" -m echo_api.blog export-all >"$work/out" 2>"$work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/blog-export: /' >> "$LOG" || true
   if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "blog-export: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МБ; больше ничего наружу не идет
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
   if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 8388608 ]]; then rm -rf -- "$work"; die "blog-export: вывод не одна строка"; fi
   line=$(<"$work/out"); rm -rf -- "$work"
   [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
+  printf '%s\n' "$line"
+}
+
+content_input() {  # content_input: вход для тредов в ech-content (PR 829, решение 829). stdin: манифест, stdout: одна строка JSON.
+  # Журнал Actions публичный (решение 83): в канал SSH идет только JSON (его раннер пишет в файл и не печатает) и фиксированные сообщения без
+  # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
+  # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
+  local cur api vid heads line rc=0 tab=$'\t'
+  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null </dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  ci_work=$(mktemp -d /var/tmp/echo-cinput.XXXXXX) || die "content-input: не удалось создать временный каталог"
+  [[ -n "$ci_work" && -d "$ci_work" && ! -L "$ci_work" ]] || die "content-input: временный каталог не создан"
+  # манифест: не больше 512 КиБ и 5000 строк, каждая строка строгого вида; плохая строка отвергает весь манифест (иначе файл показался бы
+  # отсутствующим и был бы перезаписан)
+  head -c 524289 > "$ci_work/manifest" || die "content-input: манифест не прочитан"
+  [[ "$(stat -c %s "$ci_work/manifest")" -le 524288 ]] || die "content-input: манифест больше 512 КиБ"
+  [[ "$(wc -l < "$ci_work/manifest")" -le 5000 ]] || die "content-input: в манифесте больше 5000 строк"
+  if [[ -s "$ci_work/manifest" ]]; then
+    [[ "$(tail -c 1 "$ci_work/manifest" | od -An -c | tr -d ' ')" == '\n' ]] || die "content-input: последняя строка манифеста без перевода строки"
+    if [[ "$(LC_ALL=C grep -cvE "$line_re" "$ci_work/manifest" || true)" != 0 ]]; then die "content-input: в манифесте строка неожиданного вида"; fi
+  fi
+  chgrp echo "$ci_work" "$ci_work/manifest" && chmod 0750 "$ci_work" && chmod 0640 "$ci_work/manifest" || die "content-input: права временного каталога"
+  run_py_as_echo "$vid" "$api" -m echo_api.content_input run "$ci_work/manifest" >"$ci_work/out" 2>"$ci_work/err" </dev/null || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$ci_work/err" | head -c 4096 | sed 's/^/content-input: /' >> "$LOG" || true
+  if [[ $rc -ne 0 ]]; then rm -rf -- "$ci_work"; die "content-input: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
+  if [[ "$(wc -l < "$ci_work/out")" != 1 || "$(stat -c %s "$ci_work/out")" -gt 8388608 ]]; then rm -rf -- "$ci_work"; die "content-input: вывод не одна строка"; fi
+  line=$(<"$ci_work/out"); rm -rf -- "$ci_work"
+  [[ "$line" == '{"counts":{'*'"schema":1}' ]] || die "content-input: вывод не того вида (ожидался JSON со счетчиками и схемой 1)"
   printf '%s\n' "$line"
 }
 
@@ -716,6 +750,13 @@ case "$cmd" in
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
+  content-input)
+    [[ $# -eq 1 ]] || die "content-input без аргументов: манифест читается из stdin"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    ci_work=""; trap 'rm -rf -- "${ci_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # временный каталог не остается при сигнале и выходе
+    rc=0; content_input || rc=$?
+    log "content-input: код выхода $rc"
+    exit "$rc" ;;
   numbers)
     [[ $# -eq 1 ]] || die "numbers без аргументов: сводка по всем клиентам"
     trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
@@ -862,5 +903,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | numbers | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

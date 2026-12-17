@@ -9,12 +9,12 @@ ck_repo_access_secret заменяется: у 'token' по-прежнему т�
 клиенте, не на всех). Перед таким откатом поставить на паузу клиентов с method = 'app' (как при откате ниже этапа 2,
 SITE-REPO.md, раздел 7). downgrade удаляет строки 'app' (доступ клиент подключает заново) и возвращает прежние CHECK.
 
-Номер 0076 и родитель 0072 предварительные: голова main на 17.12.2026 09:30 UTC 0072, 0073-0075 заявлены открытыми
-PR #812, #810, #813. Перед слиянием родитель = голова main на момент слияния, голова одна
+Номер 0076 и родитель 0073 предварительные: голова main на 17.12.2026 09:40 UTC 0073 (PR #812), 0074 и 0075 заявлены
+открытыми PR #810, #813. Перед слиянием родитель = голова main на момент слияния, голова одна
 (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0076
-Revises: 0072
+Revises: 0073
 Create Date: 2026-12-17
 """
 from typing import Sequence, Union
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0076'
-down_revision: Union[str, Sequence[str], None] = '0072'
+down_revision: Union[str, Sequence[str], None] = '0073'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

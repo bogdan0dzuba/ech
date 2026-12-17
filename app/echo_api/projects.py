@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
+from echo_api import client_slug
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
@@ -136,6 +137,7 @@ def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Clien
         db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
         if site_url is not None:
             db.add(Site(client_id=client.id, url=site_url, engine="unknown"))
+            client_slug.auto_assign(db, client.id, site_url)  # читаемый slug из адреса сайта (решение 825)
         db.add(AuditLog(client_id=client.id, actor_user_id=user.id, actor_role="client", action="project.create",
                         object_id=str(client.id), detail={}))
         try:

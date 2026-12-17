@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    client_slug,
     connections,
     crypto,
     google_oauth,
@@ -471,6 +472,8 @@ def put_site(
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
+    # случайный slug клиента (папка статей) сразу заменяется читаемым из адреса сайта (решение 825); не вышло: остается
+    client_slug.auto_assign(db, cur.client.id, url)
     db.commit()
     view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)

@@ -15,7 +15,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select
 
 from echo_api import client_delete as cd
-from echo_api import crypto, service_hold
+from echo_api import client_slug, crypto, service_hold
 from echo_api import deletion_routes as dr
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways
@@ -261,7 +261,11 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert all("ivan-petrov" not in p and "old-slug" not in p and stub.slug in p for p in paths.values())
     assert db.scalar(select(BriefExport.path).where(BriefExport.client_id == b)) == "content/sosed/brief-public.md"
     pal = db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id)).all()
-    kept = [r for r in pal if r.detail and r.action != "deletion.executed"]
+    # имена A не освобождаются без следа (решение 825): только sha256 имени, без объекта и без самого имени
+    released = {r.detail["sha"] for r in pal if r.action == client_slug.RELEASED}
+    assert released == {client_slug.released_sha("ivan-petrov"), client_slug.released_sha("old-slug")}
+    assert all(r.object_id == "" and set(r.detail) == {"sha"} for r in pal if r.action == client_slug.RELEASED)
+    kept = [r for r in pal if r.detail and r.action not in ("deletion.executed", client_slug.RELEASED)]
     # у соседа все цело; у A подробности остались только у ввода оплаты (ПДн нет, деньги хранятся)
     assert sorted((r.action, r.object_id == str(b) or r.detail.get("client_id") == str(b)) for r in kept) == [
         ("payment.create", False), ("payment.create", True), ("support.start", True)]

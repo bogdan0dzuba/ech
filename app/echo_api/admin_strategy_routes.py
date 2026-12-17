@@ -26,10 +26,10 @@ from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api import webmaster_queries as wq
-from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
-from echo_api.service_package import month_cap
+from echo_api.service_package import month_cap_view
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
@@ -51,6 +51,7 @@ class KeyIn(BaseModel):
 class MonthIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     month_articles: StrictInt | None = None
+    reason: StrictStr | None = None
 
 
 def _reply(body, status: int = 200) -> JSONResponse:
@@ -67,9 +68,10 @@ def _client_id(db: Session, raw: str):
 
 def _view(db: Session, cid) -> dict:
     out = svc.topic_set_view(db, cid)
-    out["month_articles"], out["month_articles_source"] = month_cap(db, cid)
-    # ручное значение отдельно: пока пакет действует, поле ввода админа держит его, а не потолок пакета
-    out["month_articles_manual"] = db.scalar(select(Client.strategy_month_articles).where(Client.id == cid))
+    # потолок из тарифа, исключение отдельным полем с причиной (PR #825, З3): стабильный ответ для экрана
+    cap = month_cap_view(db, cid)
+    out["month_articles"], out["month_articles_source"] = cap["value"], cap["source"]
+    out["month_tariff"], out["month_override"] = cap["tariff"], cap["override"]
     out["brief_sha"] = svc.cloud_brief_sha(db, cid)
     out["review"] = svc.review_view(db, cid)
     return out
@@ -123,12 +125,23 @@ async def topics_import(client_id: str, request: Request, admin: Admin = Depends
 
 @router.put("/{client_id}/strategy-month")
 def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    if "month_articles" not in body.model_fields_set:  # снятие только явным null, пустое тело не снимает
+        return _reply({"error": "bad_body"}, 422)
+    if body.month_articles is not None:
+        # исключение сильнее тарифа, а тариф назначает раздел «finance» со свежим входом: так же и исключение
+        # (приемка PR 827); снятие исключения (возврат к тарифу) остается за «clients»
+        if admin.user.platform_role != "super_admin" and "finance" not in access.sections_of(db, admin.user):
+            return _reply({"error": "section_closed"}, 403)
+        if fresh_until(admin.session) is None:
+            return _reply({"error": "reauth_required"}, 403)
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)
     try:
-        svc.set_month(db, cid, body.month_articles)
-        access.audit(db, admin.user, "strategy.month", object_id=cid, value=body.month_articles)
+        svc.set_month(db, cid, body.month_articles, body.reason, admin.user)
+        # причина в журнал платформы не пишется (свободный текст): она лежит у клиента и стирается с ним
+        access.audit(db, admin.user, "strategy.month", object_id=cid, value=body.month_articles,
+                     cleared=body.month_articles is None)
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()

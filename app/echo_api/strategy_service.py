@@ -33,7 +33,7 @@ from echo_api.models import (
     StrategyTopicVeto,
     now,
 )
-from echo_api.service_package import month_cap
+from echo_api.service_package import month_cap, month_cap_view
 
 log = logging.getLogger("echo_api.strategy")
 
@@ -286,13 +286,19 @@ def build(db: Session, client_id, user_id) -> Strategy:
     vetoes = _vetoes(db, client_id, site)
     reviews = _reviews(db, client_id, site)
     index = page_index(db, client_id, site)
-    month = month_cap(db, client_id)[0]
+    cap = month_cap_view(db, client_id)
+    month = cap["value"]
+    tariff = cap["tariff"]
+    month_note = None  # тариф назначен, но не начался: клиенту это не «нет тарифа» (честность: своя причина)
+    if month is None and tariff is not None and not tariff["started"]:
+        month_note = "тариф начнется %s: потолок статей в месяц берется из тарифа клиента" % ".".join(
+            reversed(tariff["started_on"].split("-")))
     yandex = webmaster_queries.by_key(db, client_id)
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
-                      page_index=index, reviews=reviews, yandex=yandex)
+                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -607,12 +613,34 @@ def approved_plan(db: Session, client_id) -> dict:
             "topics": [by_key[k] for k in keys if k not in excluded]}
 
 
-def set_month(db: Session, client_id, value) -> None:
-    """Потолок статей в месяц из карточки клиента (админ). None: не задан."""
+MAX_OVERRIDE_REASON = 500
+
+
+def set_month(db: Session, client_id, value, reason=None, admin=None) -> None:
+    """Исключение из тарифа: потолок статей в месяц, отличный от тарифа (PR #825, З3; решения 134, 827). Число 1-60 и
+    причина обязательны вместе (без причины reason_required); value None снимает исключение и причину, потолок снова
+    берется из тарифа. Прежнее поле `strategy_month_articles` только зеркалит значение для отката релиза, код его не читает (миграция 0077)."""
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 60):
         raise StrategyError("bad_value", 422)
-    client = db.get(Client, client_id)
+    client = db.get(Client, client_id, with_for_update=True)
     if client is None:
         raise StrategyError("not_found", 404)
-    client.strategy_month_articles = value
+    if value is None:
+        client.strategy_month_override = client.strategy_month_override_reason = None
+        client.strategy_month_override_at = client.strategy_month_override_by = None
+        client.strategy_month_override_legacy = False
+        client.strategy_month_articles = None  # зеркало для отката релиза: снятое не воскресает (Н2 PR 827)
+        db.flush()
+        return
+    text = reason.replace("\x00", "").strip() if isinstance(reason, str) else ""
+    if not text:
+        raise StrategyError("reason_required", 422)
+    if len(text) > MAX_OVERRIDE_REASON:
+        raise StrategyError("reason_too_long", 422)
+    client.strategy_month_override = value
+    client.strategy_month_override_reason = text
+    client.strategy_month_override_at = now()
+    client.strategy_month_override_by = admin.id if admin is not None else None
+    client.strategy_month_override_legacy = False  # заданное админом сейчас сильнее тарифа
+    client.strategy_month_articles = value  # зеркало для отката релиза (код его не читает)
     db.flush()

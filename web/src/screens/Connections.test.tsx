@@ -94,7 +94,7 @@ describe("экран «Подключения»", () => {
   it("новый клиент без сайта: раскрыта строка сайта с формой, остальные ведут в шаг помощника, «Указать сайт здесь» нет", async () => {
     const api = await show(baseMe);
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 1 из 5")).toBeTruthy();
+    expect(screen.getByText("Подключено 1 из 6")).toBeTruthy();
     expect(card("site").classList.contains("is-open")).toBe(true);
     expect(document.querySelectorAll(".cx-row.is-open")).toHaveLength(1);
     expect(screen.getAllByLabelText("Адрес сайта")).toHaveLength(1);

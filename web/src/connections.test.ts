@@ -172,6 +172,12 @@ describe("состояния сервисов на экране «Подключ
     // не все шаги пройдены: «ставите вы» в хвосте, в счет «подключено» не входит
     const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
     expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, статьи на сайт ставите вы");
+    // адрес не указан: шаг сайта не пройден, «Все подключено» невозможно даже при пропущенных остальных
+    const noSite = me({ connections: [ya()] });
+    const skippedAll = new Set<ServiceId>(["metrika", "webmaster", "access", "blog"]);
+    const t = connectionsSummary(noSite, serviceViews(noSite, skippedAll)).title;
+    expect(t).not.toMatch(/Все подключено/);
+    expect(t).toMatch(/^Подключено 1 из \d+/);
   });
 
   it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {

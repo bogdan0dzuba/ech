@@ -417,11 +417,12 @@ export function yandexRow(me: Me, views: ServiceView[]): { state: ConnState; not
  */
 export function connectionsSummary(me: Me, views: ServiceView[]): { title: string; connected: number; total: number; skipped: number; noData: number; bad: number; partial: number } {
   const ya = yandexRow(me, views);
-  // Адрес сайта в счет не входит (решение 809, правило 1): это условие остальных строк, а не подключение; без адреса они сами «не подключено».
+  // Указанный адрес сайта в счет «подключено» не входит (решение 809, правило 1): это условие остальных строк, а не подключение.
+  // Не указанный адрес остается непройденным шагом: без него «Все подключено» невозможно.
   const rows: { id: ServiceId | "yandex"; state: ConnState; partial?: boolean; manual?: boolean }[] = views
-    .filter((v) => v.id !== "site")
+    .filter((v) => v.id !== "site" || !me.site)
     .map((v) => ({ id: v.id, state: v.state, partial: v.partial, manual: v.manual }));
-  rows.unshift({ id: "yandex", state: ya.state });
+  rows.splice(me.site ? 0 : 1, 0, { id: "yandex", state: ya.state });
   const isBad = (st: ConnState) => st === "action_required" || st === "error";
   const viaYa = (r: { id: string }) => isBad(ya.state) && (r.id === "metrika" || r.id === "webmaster");
   const bad = rows.filter((r) => isBad(r.state) && !viaYa(r)).length;

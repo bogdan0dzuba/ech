@@ -203,6 +203,10 @@ REQUIRED = ("company", "services", "regions")
 # Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
 # ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
+# Исключение действует для названия, а не для описания: «Чем занимается компания» может быть текстом в несколько абзацев
+# (предел 5000), и имя человека в нем («Директор Анна Смирнова») должно находиться. Названием считаем одну строку не
+# длиннее NAME_MAX знаков; длиннее или с переводом строки это описание, словарь имен включается.
+NAME_MAX = 100
 SHA_LEN = 12
 
 # Версия схемы выгрузки: состав и порядок разделов, их заголовки, строки domain: и channels:. Пишется в журнал каждой
@@ -311,7 +315,9 @@ def cloud_findings(data: dict) -> list[dict]:
     """Находки автопроверки ПДн по полям облачного брифа: [{field, kind}], без самих фрагментов."""
     out = []
     for key, _ in PUBLIC_SECTIONS:
-        for kind in pii.kinds(data.get(key) or "", names=key not in NAME_FREE_FIELDS):
+        value = data.get(key) or ""
+        name_free = key in NAME_FREE_FIELDS and not (key == "company" and ("\n" in value or len(value) > NAME_MAX))
+        for kind in pii.kinds(value, names=not name_free):
             out.append({"field": key, "kind": kind})
     return out
 

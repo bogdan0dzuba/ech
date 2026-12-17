@@ -459,6 +459,16 @@ def test_business_names_with_given_names_are_not_pii_in_name_fields(web, db, gw)
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
 
 
+def test_long_company_description_is_checked_for_names(web, db, gw):
+    """Описание компании в несколько абзацев это не название: имя в нем находится (приемка PR 796)."""
+    sign_in(web)
+    put(web, {"company": "Монтаж вентиляции.\n\nДиректор компании Анна Смирнова лично выезжает на объекты.",
+              "services": "Монтаж", "regions": "Казань"})
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Директор Анна Смирнова лично выезжает на объекты " + "и " * 60})  # длинная одна строка
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
 # ---------- повторная приемка PR 311 ----------
 
 def test_strip_invisible_covers_whole_unicode():

@@ -59,6 +59,15 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(init.body as string)).toEqual({ data: { company: "A" } });
   });
 
+  it("отказ брифа несет поле и предел (too_long), чужие значения отбрасываются", async () => {
+    const f = vi.fn().mockResolvedValue(json({ error: "too_long", field: "company", limit: 5000 }, 422));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.saveBrief({ company: "A" })).rejects.toMatchObject({ code: "too_long", status: 422, data: { field: "company", limit: 5000 } });
+    const g = vi.fn().mockResolvedValue(json({ error: "too_long", field: "company", limit: "много" }, 422));
+    const e = await createHttpApi("https://api.test", g as unknown as typeof fetch).saveBrief({ company: "A" }).catch((x) => x);
+    expect(e.data.limit).toBeUndefined();
+  });
+
   it("вход: POST с согласием, переходим только на https-адрес Яндекса", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
     expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).toBe("https://oauth.yandex.ru/authorize?x=1");

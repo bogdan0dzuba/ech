@@ -1998,7 +1998,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
@@ -2006,6 +2006,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
         if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
         if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
+        if (typeof j.limit === "number" && Number.isInteger(j.limit) && j.limit > 0) data.limit = j.limit;
       } catch {
         /* тело не JSON: остается код по статусу */
       }

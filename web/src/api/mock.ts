@@ -14,6 +14,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { ALL_FIELDS, textLength } from "../brief-fields";
 import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
@@ -2356,6 +2357,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async saveBrief(patch: BriefData) {
       need();
       await delay(200);
+      for (const f of ALL_FIELDS) if (typeof patch[f.id] === "string" && textLength(patch[f.id]!) > f.limit) throw new ApiRequestError("too_long", 422, { field: f.id, limit: f.limit }); // как сервер
       state.brief = { data: { ...state.brief.data, ...patch }, updated_at: new Date().toISOString() };
       save();
       return state.brief;

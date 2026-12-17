@@ -214,7 +214,7 @@ def test_new_fields_saved_and_limited(web, db, gw):
     r = put(web, {"experience": "Работаем с 2010 года", "sources": "Свой сайт, ГОСТ 12.3", "topic": "вентиляция"})
     assert r.json()["data"]["sources"] == "Свой сайт, ГОСТ 12.3"
     r = web.put("/api/brief", json={"data": {"topic": "я" * 1001}}, headers=H)
-    assert r.status_code == 422 and r.json() == {"error": "too_long"}
+    assert r.status_code == 422 and r.json() == {"error": "too_long", "field": "topic", "limit": 1000}
 
 
 # ---------- клиентский просмотр ----------

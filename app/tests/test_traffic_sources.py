@@ -378,16 +378,19 @@ def test_visits_without_referer_come_from_the_base_report_even_if_metrika_drops_
 @pytest.mark.parametrize("dropped,big", [("both", True), ("perplexity", False)])
 def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world, dropped, big):
     """Живой сбор 17.12.2026: у обоих клиентов остаток есть и в referral. Причина не установлена (визит без страницы или
-    строка, потерянная отчетом со страницей), поэтому это не сбой: визиты идут в «Ссылки» без домена, источник виден в
-    rest_referral, а при остатке от половины визитов источника еще и в rest_big_referral. Занижение меньше порога
-    не видно совсем (решение 792)."""
-    cid = make_client(db, picked=[1])
-    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
+    строка, потерянная отчетом со страницей), поэтому это не сбой: визиты идут в «Ссылки» без домена, итог окна не
+    теряется, источник виден в rest_referral, а при остатке от половины визитов источника еще и в rest_big_referral.
+    Занижение нейросетей меньше порога не видно совсем, тест закрепляет и сам риск (решение 792)."""
+    full = make_client(db, 1, counter=111, picked=[1])
+    cid = make_client(db, 2, token="TOKEN-B", counter=222, picked=[1])
+    rows = every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS)
+    world.add(111, "TOKEN-A", goals=[1], table=rows)
+    world.add(222, "TOKEN-B", goals=[1], table=rows)
     real = world.table
 
     def table(c_, p):
         got = real(c_, p)
-        if p["dimensions"].startswith("ym:s:referer"):
+        if p["dimensions"].startswith("ym:s:referer") and p["ids"] == "222":
             got["data"] = [r for r in got["data"] if not (
                 r["dimensions"][2]["id"] == "referral"
                 and (dropped == "both" or "perplexity" in (r["dimensions"][0]["name"] or "")))]
@@ -395,12 +398,38 @@ def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world, dro
         return got
 
     world.table = table
+    assert collect(gw, world, full) == "ok"
     notes = Counter()
     assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
     assert notes["rest_referral"] == 1 and db.get(SiteTrafficState, cid).error is None
     assert notes["rest_big_referral"] == (1 if big else 0)
-    body = report(db, cid)
-    assert body["status"] == "ok" and line(body, "links")["visits"] > 0
+    a, b = report(db, full), report(db, cid)
+    assert b["total"] == a["total"]  # визиты без страницы не пропадают из итога
+    ai = {x["key"]: x["visits"] for x in b["ai"]}
+    ai_full = {x["key"]: x["visits"] for x in a["ai"]}
+    assert ai["perplexity"] == 0 and ai_full["perplexity"] > 0  # perplexity потерян в обоих случаях
+    assert ai["chatgpt"] == (0 if dropped == "both" else ai_full["chatgpt"])  # сам риск: нейросеть ушла в «Ссылки»
+    assert line(b, "links")["visits"] > line(a, "links")["visits"]
+
+
+def test_exactly_half_of_a_source_is_big(db, gw, world):
+    """Граница rest_big: остаток ровно половина визитов источника это «много» (не меньше половины)."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: [
+        ("referral", "https://chatgpt.com/", 1, {}), ("referral", "https://news.example/", 1, {})]))
+    real = world.table
+
+    def table(c_, p):
+        got = real(c_, p)
+        if p["dimensions"].startswith("ym:s:referer"):
+            got["data"] = [r for r in got["data"] if "chatgpt" not in (r["dimensions"][0]["name"] or "")]
+            got["total_rows"] = len(got["data"])
+        return got
+
+    world.table = table
+    notes = Counter()
+    assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
+    assert notes["rest_big_referral"] == 1
 
 
 def test_old_referer_lost_record_reads_as_plain_bad_response(db, gw, world):

@@ -230,7 +230,7 @@ describe("выбор репозитория после возврата с GitHu
 
   it("?connected=github&choose=1: список, выбор радиокнопкой, «Подключить выбранный» вызывает choose и подключает", async () => {
     const choose = vi.fn().mockResolvedValue({ ...appRow, status: "no_format", format: null });
-    const choices = vi.fn().mockResolvedValue(items);
+    const choices = vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false });
     markGithubChoose();
     await show({ getGithubAppChoices: choices, chooseGithubAppRepo: choose }, "/connect?step=access&connected=github&choose=1");
     const box = await screen.findByText("Выберите репозиторий сайта");
@@ -250,8 +250,24 @@ describe("выбор репозитория после возврата с GitHu
 
   it("отметка вкладки открывает выбор и без параметров в адресе (адрес уже очищен)", async () => {
     markGithubChoose();
-    await show({ getGithubAppChoices: vi.fn().mockResolvedValue(items) });
+    await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false }) });
     expect(await screen.findByRole("radio", { name: /acme\/site/ })).toBeTruthy();
+  });
+
+  it("неполный список и доступ ко всем репозиториям: обе подсказки про «Only select repositories»", async () => {
+    markGithubChoose();
+    await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: true, wholeAccount: true }) });
+    await screen.findByRole("radio", { name: /acme\/site/ });
+    expect(document.querySelector("[data-whole-account]")?.textContent).toMatch(/All repositories.*Only select repositories/);
+    expect(document.querySelector("[data-more]")?.textContent).toMatch(/Показаны не все/);
+  });
+
+  it("полный список без доступа ко всему аккаунту: подсказок нет", async () => {
+    markGithubChoose();
+    await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false }) });
+    await screen.findByRole("radio", { name: /acme\/site/ });
+    expect(document.querySelector("[data-whole-account]")).toBeNull();
+    expect(document.querySelector("[data-more]")).toBeNull();
   });
 
   it("без параметров и отметки выбора нет и список не запрашивается", async () => {
@@ -275,7 +291,7 @@ describe("выбор репозитория после возврата с GitHu
   it("ошибка выбора: текст на экране, выбор остается", async () => {
     const choose = vi.fn().mockRejectedValue(new ApiRequestError("repo_not_found", 422));
     markGithubChoose();
-    await show({ getGithubAppChoices: vi.fn().mockResolvedValue(items), chooseGithubAppRepo: choose });
+    await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false }), chooseGithubAppRepo: choose });
     await userEvent.click(await screen.findByRole("radio", { name: /acme\/site/ }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить выбранный" }));
     const chooser = document.querySelector("[data-repo-chooser]") as HTMLElement;

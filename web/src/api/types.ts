@@ -2103,6 +2103,12 @@ export interface GithubAppChoice {
   repo: string;
   account: string;
 }
+/** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
+export interface GithubAppChoices {
+  items: GithubAppChoice[];
+  more: boolean;
+  wholeAccount: boolean;
+}
 export interface RepoAccessInput {
   repo: string;
   token: string;
@@ -2124,7 +2130,7 @@ export interface Api {
   /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
   startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
   /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
-  getGithubAppChoices(): Promise<GithubAppChoice[]>;
+  getGithubAppChoices(): Promise<GithubAppChoices>;
   /** POST /api/repo-access/github-app/choose (только владелец): привязать выбранный репозиторий. */
   chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess>;
   /** Подтвердить новый текст согласия без нового ключа (POST /api/repo-access/consent). */

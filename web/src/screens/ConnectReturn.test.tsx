@@ -248,7 +248,7 @@ describe("возврат с GitHub (подключение через прило
     const choose = vi.fn().mockResolvedValue(appRepo);
     await show(meWith(site), "/?connected=github&choose=1", {
       getRepoAccess: vi.fn().mockResolvedValue(noneRepo),
-      getGithubAppChoices: vi.fn().mockResolvedValue([{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }, { installation_id: 1, repository_id: 3, repo: "acme/docs", account: "acme" }]),
+      getGithubAppChoices: vi.fn().mockResolvedValue({ items: [{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }, { installation_id: 1, repository_id: 3, repo: "acme/docs", account: "acme" }], more: false, wholeAccount: false }),
       chooseGithubAppRepo: choose,
     });
     expect(await screen.findByText("Приложение установлено. Выберите репозиторий сайта ниже.")).toBeTruthy();
@@ -260,7 +260,7 @@ describe("возврат с GitHub (подключение через прило
   });
 
   it("шаг не запомнился, репозиториев несколько: ведем на шаг «Доступ» сами", async () => {
-    await show(meWith(site), "/?connected=github&choose=1", { getRepoAccess: vi.fn().mockResolvedValue(noneRepo), getGithubAppChoices: vi.fn().mockResolvedValue([{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }]) });
+    await show(meWith(site), "/?connected=github&choose=1", { getRepoAccess: vi.fn().mockResolvedValue(noneRepo), getGithubAppChoices: vi.fn().mockResolvedValue({ items: [{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }], more: false, wholeAccount: false }) });
     expect(await screen.findByRole("radio", { name: /acme\/site/ })).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect?step=access"));
   });

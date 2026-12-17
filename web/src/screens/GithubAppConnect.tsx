@@ -16,7 +16,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
     <div className="stack" data-github-app>
       <h3 style={{ fontSize: 16, margin: 0 }}>Подключить через GitHub (рекомендуем)</h3>
       <p className="small muted" style={{ margin: 0 }}>
-        Токен создавать не нужно. На GitHub вы выберете аккаунт и один репозиторий сайта, нажмете «Install» и «Authorize», после чего вернетесь сюда.
+        Токен создавать не нужно. На GitHub выберите аккаунт, затем «Only select repositories» и один репозиторий сайта, нажмите «Install» и «Authorize», после чего вернетесь сюда.
       </p>
       {stale ? (
         <Banner kind="warn">
@@ -57,6 +57,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
 export function RepoChooser({ onChosen, onClose }: { onChosen: (data: Access) => void; onClose: () => void }) {
   const api = useApi();
   const [items, setItems] = useState<GithubAppChoice[] | null>(null);
+  const [notes, setNotes] = useState({ more: false, wholeAccount: false });
   const [picked, setPicked] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +65,11 @@ export function RepoChooser({ onChosen, onClose }: { onChosen: (data: Access) =>
   useEffect(() => {
     alive.current = true;
     api.getGithubAppChoices().then(
-      (list) => alive.current && setItems(list),
+      (got) => {
+        if (!alive.current) return;
+        setItems(got.items);
+        setNotes({ more: got.more, wholeAccount: got.wholeAccount });
+      },
       (e) => {
         if (!alive.current) return;
         setItems([]);
@@ -98,6 +103,16 @@ export function RepoChooser({ onChosen, onClose }: { onChosen: (data: Access) =>
       {items !== null && items.length > 0 && (
         <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
           <legend className="small muted">Приложению доступно несколько репозиториев. Выберите тот, из которого собирается сайт.</legend>
+          {notes.wholeAccount && (
+            <p className="small" data-whole-account style={{ margin: 0 }}>
+              Вы дали приложению доступ ко всем репозиториям аккаунта («All repositories»). Нам нужен только репозиторий сайта: на странице приложения на GitHub, «Configure», можно выбрать «Only select repositories» и оставить только его.
+            </p>
+          )}
+          {notes.more && (
+            <p className="small muted" data-more style={{ margin: 0 }}>
+              Показаны не все репозитории: сначала похожие на адрес сайта. Если нужного нет, оставьте приложению на GitHub («Configure», «Only select repositories») только репозиторий сайта и нажмите «Приложение уже установлено».
+            </p>
+          )}
           {items.map((c) => {
             const key = `${c.installation_id}:${c.repository_id}`;
             return (

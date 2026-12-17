@@ -32,7 +32,7 @@ Issue #617 (находки A3-01, A4-01, A4-02 аудита 16.12.2026), реш�
 Слои 2 и 3 защищают от ошибки агента и меняются тем же PR, что и остальной код. Граница безопасности это слои 1, 4 и 5: их настраивает только владелец.
 
 ### 1. Окружения и секреты
-- `production`: выкат, запуск API, копии, доставка статей и блогов, интеграции, проверки сервера (`server-verify`, `server-check`), передача ops (`ops-upload`). Секреты: ключ SSH `SSH_PRIVATE_KEY`, `CONTENT_REPO_KEY` (уже в окружении, docs/CONTENT-REPO.md), ключи `integrations.yml` (Google, Яндекс, Postbox, `OAUTH_STATE_KEY`, Wordstat, PSI), если они еще лежат в GitHub (docs/set-secret.md: после доставки на сервер копии в GitHub удаляются).
+- `production`: выкат, запуск API, копии, доставка статей и блогов, интеграции, проверки сервера (`server-verify`, `server-check`), передача ops (`ops-upload`). Секреты: ключ SSH `SSH_PRIVATE_KEY`, `CONTENT_REPO_KEY` (уже в окружении, docs/CONTENT-REPO.md), ключи `integrations.yml` (Google, Яндекс, Postbox, `OAUTH_STATE_KEY`, Wordstat, PSI, приложение GitHub `ECHO_GH_APP_CLIENT_SECRET` и `ECHO_GH_APP_PRIVATE_KEY`, решение 819), если они еще лежат в GitHub (docs/set-secret.md: после доставки на сервер копии в GitHub удаляются).
 - `sysupdate`: только `sysupdate.yml`; тот же ключ SSH (сервер дополнительно проверяет подписанный токен GitHub, решение 62).
 - `beget`: `beget-api.yml`, `dns.yml` (секреты Beget, docs/BEGET-API.md, раздел «Окружение GitHub `beget`»).
 - `generation`: `content-generate.yml`, `pilot-articles.yml`, ключ модели `router_ai_ru` (запасной путь генерации, решение 49).

@@ -1,7 +1,8 @@
 """Доступ к репозиторию сайта через GitHub App Echo AI (Issue #757, этап 5 docs/SITE-REPO.md, docs/GITHUB-APP.md).
 
 Только расширяющая. repo_access: method ('token' ключ клиента, как было; 'app' установка нашего приложения),
-installation_id и repository_id (номера GitHub, секрета на клиента нет), CHECK ck_repo_access_method; CHECK
+installation_id и repository_id (номера GitHub, секрета на клиента нет), CHECK ck_repo_access_method, уникальный
+индекс uq_repo_access_repository (один репозиторий у одного клиента); CHECK
 ck_repo_access_secret заменяется: у 'token' по-прежнему токен и маска, у 'app' их нет, а есть оба номера; у отключенного
 доступа ничего. Причины ck_repo_access_reason дополнены app_removed, app_repo_removed, app_suspended.
 
@@ -51,6 +52,8 @@ def upgrade() -> None:
     op.add_column('repo_access', sa.Column('installation_id', sa.BigInteger(), nullable=True))
     op.add_column('repo_access', sa.Column('repository_id', sa.BigInteger(), nullable=True))
     op.create_check_constraint('ck_repo_access_method', 'repo_access', "method IN ('token', 'app')")
+    op.create_index('uq_repo_access_repository', 'repo_access', ['repository_id'], unique=True,
+                    postgresql_where=sa.text('repository_id IS NOT NULL'))
     # destructive-ok: замена двух CHECK только расширяет допустимое (как 0062, 0064): строки прежнего кода
     # (method по умолчанию 'token', номера установки NULL) проходят новый ck_repo_access_secret так же, как старый;
     # причины только добавлены
@@ -68,6 +71,7 @@ def downgrade() -> None:
     op.create_check_constraint('ck_repo_access_reason', 'repo_access', _reasons(OLD_REASONS))
     op.drop_constraint('ck_repo_access_secret', 'repo_access', type_='check')
     op.create_check_constraint('ck_repo_access_secret', 'repo_access', OLD_SECRET)
+    op.drop_index('uq_repo_access_repository', table_name='repo_access')
     op.drop_constraint('ck_repo_access_method', 'repo_access', type_='check')
     op.drop_column('repo_access', 'repository_id')
     op.drop_column('repo_access', 'installation_id')

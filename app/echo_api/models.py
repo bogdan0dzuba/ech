@@ -376,6 +376,9 @@ class RepoAccess(Base):
         CheckConstraint("provider IN ('github')", name="ck_repo_access_provider"),
         CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_repo_access_status"),
         CheckConstraint("method IN ('token', 'app')", name="ck_repo_access_method"),
+        # один репозиторий GitHub у одного клиента Echo AI (через приложение, решение 819); у отключенных номер стерт
+        Index("uq_repo_access_repository", "repository_id", unique=True,
+              postgresql_where=text("repository_id IS NOT NULL")),
         # token: ключ клиента (зашифрован, маска); app: установка GitHub App Echo AI (номера, секрета на клиента нет)
         CheckConstraint(
             "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL "

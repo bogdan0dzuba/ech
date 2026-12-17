@@ -110,6 +110,8 @@ class LiveSource:
         repo = loaded.repo
 
         def on_access_problem(reason: str) -> None:
+            if loaded.installation_id is not None:
+                github_app.get_gateway().forget(loaded.installation_id)  # отказ этим ключом: следующий проход выпустит новый
             mark(repo, reason)
 
         try:

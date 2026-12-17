@@ -583,14 +583,18 @@ describe("доступ к репозиторию через приложение
   it("choices: только целые номера и имя владелец/название; 404 no_choice; choose отправляет оба номера", async () => {
     const f = vi
       .fn()
-      .mockResolvedValueOnce(json({ items: [{ installation_id: 1, repository_id: 2, repo: "o/r", account: "o" }, { installation_id: "1", repository_id: 2, repo: "o/x", account: "o" }, { installation_id: 1, repository_id: 3, repo: "не репозиторий", account: "o" }, { installation_id: 4, repository_id: 5, repo: "o/z" }] }))
+      .mockResolvedValueOnce(json({ items: [{ installation_id: 1, repository_id: 2, repo: "o/r", account: "o" }, { installation_id: "1", repository_id: 2, repo: "o/x", account: "o" }, { installation_id: 1, repository_id: 3, repo: "не репозиторий", account: "o" }, { installation_id: 4, repository_id: 5, repo: "o/z" }], more: true, whole_account: true }))
       .mockResolvedValueOnce(json({ error: "no_choice" }, 404))
       .mockResolvedValueOnce(json(app));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
-    expect(await api.getGithubAppChoices()).toEqual([
-      { installation_id: 1, repository_id: 2, repo: "o/r", account: "o" },
-      { installation_id: 4, repository_id: 5, repo: "o/z", account: "o" },
-    ]);
+    expect(await api.getGithubAppChoices()).toEqual({
+      items: [
+        { installation_id: 1, repository_id: 2, repo: "o/r", account: "o" },
+        { installation_id: 4, repository_id: 5, repo: "o/z", account: "o" },
+      ],
+      more: true,
+      wholeAccount: true,
+    });
     expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/repo-access/github-app/choices");
     await expect(api.getGithubAppChoices()).rejects.toMatchObject({ code: "no_choice", status: 404 });
     expect((await api.chooseGithubAppRepo(1, 2)).method).toBe("app");

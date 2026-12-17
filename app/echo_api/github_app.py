@@ -46,7 +46,8 @@ CLIENT_ID_RE = re.compile(r"^(Iv[0-9A-Za-z.]{1,40}|[0-9a-f]{20})$")
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 TOKEN_CACHE_SECONDS = 50 * 60  # ключ установки живет 60 минут у GitHub; запас на один вызов адаптера (2 минуты)
 MAX_INSTALLATIONS = 20  # установок нашего приложения, видимых одному человеку, разбираем не больше
-MAX_CANDIDATES = 20  # вариантов «установка, репозиторий» в выборе кабинета
+MAX_CANDIDATES = 30  # вариантов «установка, репозиторий» в выборе кабинета (еще меньше, если не влезут в cookie)
+MAX_REPO_PAGES = 10  # страниц по 100 репозиториев на установку, дальше не читаем («All repositories» на 1000+)
 READ = {"contents": "read", "pull_requests": "read", "metadata": "read"}
 WRITE = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 
@@ -75,10 +76,20 @@ class Candidate:
     repository_id: int
     repo: str  # owner/name
     account: str  # логин аккаунта или организации установки
+    whole_account: bool = False  # установка на все репозитории аккаунта («All repositories»), а не на выбранные
 
     def to_json(self) -> dict:
         return {"installation_id": self.installation_id, "repository_id": self.repository_id, "repo": self.repo,
                 "account": self.account}
+
+
+def site_rank(repo: str, site_host: str) -> int:
+    """0: имя репозитория похоже на адрес сайта (lida-ai.ru -> lida-ai, lida-ai.ru, lida-ai-site), иначе 1."""
+    host = (site_host or "").lower().removeprefix("www.")
+    name = repo.split("/", 1)[-1].lower()
+    label = host.rsplit(".", 1)[0] if "." in host else host
+    keys = {k for k in (host, label, label.replace(".", "-")) if len(k) >= 3}
+    return 0 if any(k in name for k in keys) else 1
 
 
 def _env(name: str, default: str = "") -> str:
@@ -215,14 +226,18 @@ class Gateway:
             self._client_id = value
         return value
 
-    def installation_token(self, installation_id: int, repository_id: int, write: bool) -> str:
+    def installation_token(self, installation_id: int, repository_id: int, write: bool, fresh: bool = False) -> str:
         """Ключ установки на один репозиторий: запись (contents, pull_requests) только при write. AppError при отказе:
         404 установки нет (app_removed), 422 репозитория нет в установке или права не приняты (app_repo_removed),
-        403 установка приостановлена (app_suspended), 401 наш ключ не подходит (app_config)."""
+        403 установка приостановлена (app_suspended), 401 наш ключ не подходит (app_config). fresh: не брать из памяти
+        (подключение и проверка: после отказа GitHub прежний ключ мог стать негодным раньше срока). Отказ при выпуске
+        стирает ключи этой установки из памяти."""
         if not (isinstance(installation_id, int) and isinstance(repository_id, int)
                 and 0 < installation_id < 10 ** 12 and 0 < repository_id < 10 ** 12):
             raise AppError("unexpected")
         key = (installation_id, repository_id, write)
+        if fresh:
+            self.forget(installation_id)
         with self._lock:
             cached = self._tokens.get(key)
             if cached is not None and cached[1] > self._clock():
@@ -230,6 +245,8 @@ class Gateway:
         r = self._call(API, "POST", "/app/installations/%d/access_tokens" % installation_id,
                        headers={"Authorization": "Bearer " + make_jwt()},
                        json={"repository_ids": [repository_id], "permissions": WRITE if write else READ})
+        if r.status_code in (401, 403, 404, 422):
+            self.forget(installation_id)
         if r.status_code == 404:
             raise AppError(APP_REMOVED)
         if r.status_code == 422:
@@ -247,7 +264,7 @@ class Gateway:
         return token
 
     def forget(self, installation_id: int) -> None:
-        """Забыть ключи установки (отключение, смена репозитория)."""
+        """Забыть ключи установки: отключение, смена репозитория, отказ GitHub этим ключом (401, 403, 404)."""
         with self._lock:
             for k in [k for k in self._tokens if k[0] == installation_id]:
                 del self._tokens[k]
@@ -277,10 +294,12 @@ class Gateway:
             raise AppError("unexpected")
         return self._json(r)
 
-    def candidates(self, user_token: str, hint: int | None = None) -> list[Candidate]:
+    def candidates(self, user_token: str, hint: int | None = None, site_host: str = "") -> list[Candidate]:
         """Репозитории, которые этот человек может подключить: установки нашего приложения, которые он видит, и в них
-        репозитории с его правом записи (push или admin), не архивные. hint: номер установки из адреса возврата, если
-        он есть среди видимых, берется только он (выбор из того, что клиент только что поставил)."""
+        репозитории с его правом записи (push или admin), не архивные; до MAX_REPO_PAGES страниц на установку.
+        hint: номер установки из адреса возврата; если она видна и в ней есть такие репозитории, берется только она
+        (выбор из того, что клиент только что поставил), иначе все установки. Порядок: сначала репозитории, похожие
+        на адрес сайта (site_rank), затем как отдал GitHub. Все найденные, обрезает вызывающий."""
         data = self._user_get(user_token, "/user/installations", {"per_page": 100})
         items = data.get("installations") if isinstance(data, dict) else None
         if not isinstance(items, list):
@@ -293,26 +312,36 @@ class Gateway:
             account = inst.get("account") if isinstance(inst.get("account"), dict) else {}
             login = account.get("login") if isinstance(account.get("login"), str) else ""
             if isinstance(iid, int) and iid > 0:
-                own.append((iid, login))
-        if hint is not None and any(iid == hint for iid, _ in own):
-            own = [(iid, login) for iid, login in own if iid == hint]
+                own.append((iid, login, inst.get("repository_selection") == "all"))
+        own = own[:MAX_INSTALLATIONS]
         found: list[Candidate] = []
-        for iid, login in own[:MAX_INSTALLATIONS]:
-            data = self._user_get(user_token, "/user/installations/%d/repositories" % iid, {"per_page": 100})
-            repos = data.get("repositories") if isinstance(data, dict) else None
-            if not isinstance(repos, list):
-                raise AppError("unexpected")
-            for repo in repos:
-                if not isinstance(repo, dict):
-                    continue
-                perms = repo.get("permissions") if isinstance(repo.get("permissions"), dict) else {}
-                rid, name = repo.get("id"), repo.get("full_name")
-                if not (perms.get("push") is True or perms.get("admin") is True) or repo.get("archived"):
-                    continue
-                if isinstance(rid, int) and rid > 0 and isinstance(name, str) and valid_repo(name):
-                    found.append(Candidate(iid, rid, name, login))
-                if len(found) >= MAX_CANDIDATES:
-                    return found
+        if hint is not None and any(iid == hint for iid, _, _ in own):
+            found = self._writable(user_token, [x for x in own if x[0] == hint])
+        if not found:
+            found = self._writable(user_token, own)
+        # sorted устойчив: внутри группы порядок GitHub
+        return sorted(found, key=lambda c: site_rank(c.repo, site_host))
+
+    def _writable(self, user_token: str, installations: list) -> list[Candidate]:
+        found: list[Candidate] = []
+        for iid, login, whole in installations:
+            for page in range(1, MAX_REPO_PAGES + 1):
+                data = self._user_get(user_token, "/user/installations/%d/repositories" % iid,
+                                      {"per_page": 100, "page": page})
+                repos = data.get("repositories") if isinstance(data, dict) else None
+                if not isinstance(repos, list):
+                    raise AppError("unexpected")
+                for repo in repos:
+                    if not isinstance(repo, dict):
+                        continue
+                    perms = repo.get("permissions") if isinstance(repo.get("permissions"), dict) else {}
+                    rid, name = repo.get("id"), repo.get("full_name")
+                    if not (perms.get("push") is True or perms.get("admin") is True) or repo.get("archived"):
+                        continue
+                    if isinstance(rid, int) and rid > 0 and isinstance(name, str) and valid_repo(name):
+                        found.append(Candidate(iid, rid, name, login, whole))
+                if len(repos) < 100:
+                    break
         return found
 
     def revoke_user_token(self, user_token: str) -> bool:

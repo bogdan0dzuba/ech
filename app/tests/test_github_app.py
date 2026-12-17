@@ -54,6 +54,8 @@ class FakeApp:
         self.codes = {"good": "ghu_" + "U" * 36}
         self.token_status = None  # подмена ответа выпуска ключа установки (404, 422, 403)
         self.issued = 0
+        self.bad_tokens = set()  # ключи установки, которым репозиторий отвечает 401 (GitHub отозвал их раньше срока)
+        self.whole = set()  # установки «All repositories»
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         host, path = request.url.host, request.url.path
@@ -84,7 +86,8 @@ class FakeApp:
                                              "expires_at": "2099-01-01T00:00:00Z"})
         if path == "/user/installations":
             assert auth == "Bearer " + self.codes["good"]
-            items = [{"id": i, "app_id": self.installs[i]["app_id"], "account": {"login": self.installs[i]["account"]}}
+            items = [{"id": i, "app_id": self.installs[i]["app_id"], "account": {"login": self.installs[i]["account"]},
+                      "repository_selection": "all" if i in self.whole else "selected"}
                      for i in self.visible if i in self.installs]
             return httpx.Response(200, json={"total_count": len(items), "installations": items})
         m = re.fullmatch(r"/user/installations/(\d+)/repositories", path)
@@ -92,12 +95,16 @@ class FakeApp:
             inst = self.installs[int(m.group(1))]
             repos = [{"id": rid, "full_name": name, "archived": False, "permissions": {"push": push, "admin": False}}
                      for rid, name, push in inst["repos"]]
-            return httpx.Response(200, json={"total_count": len(repos), "repositories": repos})
+            per, page = int(request.url.params.get("per_page", 30)), int(request.url.params.get("page", 1))
+            return httpx.Response(200, json={"total_count": len(repos),
+                                             "repositories": repos[(page - 1) * per:page * per]})
         if re.fullmatch(r"/applications/[^/]+/token", path) and request.method == "DELETE":
             self.revoked_user.append(json.loads(request.content)["access_token"])
             return httpx.Response(204)
         if path == "/credentials/revoke":
             raise AssertionError("у доступа через приложение отзывать нечего")
+        if auth.removeprefix("token ").removeprefix("Bearer ") in self.bad_tokens:
+            return httpx.Response(401, json={"message": "Bad credentials"})
         return self.gh.handle(request)
 
     def transport(self):
@@ -222,6 +229,42 @@ def test_candidates_only_own_app_writable_and_hint_narrows(appenv):
     assert len(gw.candidates(f.codes["good"], hint=123456)) == 2
 
 
+def test_candidates_read_all_pages_and_put_site_like_repo_first(appenv):
+    f = FakeApp()
+    f.installs[INSTALL]["repos"] = [(100 + i, "acme-web/lib-%03d" % i, True) for i in range(149)]
+    f.installs[INSTALL]["repos"].append((999, "acme-web/acme-example-site", True))  # 150-й, на второй странице
+    gw = app_gh.Gateway(transport=f.transport())
+    got = gw.candidates(f.codes["good"], site_host=SITE_HOST)
+    assert len(got) == 150 and got[0].repo == "acme-web/acme-example-site"
+    assert [c.repo for c in got[1:3]] == ["acme-web/lib-000", "acme-web/lib-001"]  # остальные в порядке GitHub
+    assert app_gh.site_rank("o/lida-ai", "www.lida-ai.ru") == 0 and app_gh.site_rank("o/blog", "lida-ai.ru") == 1
+
+
+def test_hint_without_writable_repos_falls_back_to_all_installations(appenv):
+    f = FakeApp()
+    f.installs[9002] = {"account": "acme-org", "repos": [(7003, "acme-org/readonly", False)], "app_id": int(APP_ID)}
+    f.visible = [INSTALL, 9002]
+    gw = app_gh.Gateway(transport=f.transport())
+    assert [c.repo for c in gw.candidates(f.codes["good"], hint=9002)] == [REPO]
+
+
+def test_refused_token_is_forgotten(appenv):
+    f = FakeApp()
+    gw = app_gh.Gateway(transport=f.transport())
+    first = gw.installation_token(INSTALL, REPO_ID, write=False)
+    assert gw.installation_token(INSTALL, REPO_ID, write=False, fresh=True) != first  # fresh не берет из памяти
+    f.token_status = 404
+    with pytest.raises(app_gh.AppError):
+        gw.installation_token(INSTALL, REPO_ID, write=False, fresh=True)
+    f.token_status = None
+    cached = gw.installation_token(INSTALL, REPO_ID, write=True)
+    f.token_status = 403
+    with pytest.raises(app_gh.AppError):
+        gw.installation_token(INSTALL, REPO_ID, write=False)  # отказ выпуска стирает ключи установки
+    f.token_status = None
+    assert gw.installation_token(INSTALL, REPO_ID, write=True) != cached
+
+
 # ---- поток подключения ----------------------------------------------------------------------------------------------
 
 def test_start_needs_owner_consent_and_configured_app(web, db, fake, monkeypatch):
@@ -298,6 +341,70 @@ def test_several_repos_go_through_signed_choice(web, db, fake):
     assert r.json()["method"] == "app" and row(db).repo == REPO
 
 
+def test_reconnect_after_refused_token_takes_fresh_token(web, db, fake):
+    owner_with_site(web)
+    back(callback(web, start(web)))
+    old = app_gh.get_gateway().installation_token(INSTALL, REPO_ID, write=False)  # из памяти: тот, что проверял
+    fake.bad_tokens.add(old)  # GitHub отозвал ключ раньше срока
+    before = len(fake.token_requests)
+    assert back(callback(web, start(web, mode="authorize"))) == {"connected": "github"}
+    assert len(fake.token_requests) == before + 1 and row(db).status == "active"
+
+
+def test_check_clears_forbidden_for_app_by_write_token(web, db, fake):
+    owner_with_site(web)
+    back(callback(web, start(web)))
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'forbidden', "
+                    "last_check_at = now() - interval '1 hour'"))
+    db.commit()
+    r = web.post(URL + "/check", headers=H)
+    assert r.status_code == 200 and r.json()["status"] != "needs_action", r.text
+    assert fake.token_requests[-1][1]["permissions"] == app_gh.WRITE  # выпуск с записью доказывает права
+    assert row(db).reason is None
+    # GitHub не дает записи (права не приняты): выпуск 422, причина приложения, а не вечный forbidden
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'forbidden', "
+                    "last_check_at = now() - interval '1 hour'"))
+    db.commit()
+    fake.token_status = 422
+    r = web.post(URL + "/check", headers=H)
+    assert (r.json()["status"], r.json()["reason"]) == ("needs_action", "app_repo_removed")
+
+
+def test_choice_fits_cookie_with_long_names_and_flags(web, db, fake):
+    owner_with_site(web)
+    fake.whole.add(INSTALL)
+    long_owner = "o" * 39
+    fake.installs[INSTALL]["repos"] = [(100 + i, "%s/%s-%02d" % (long_owner, "r" * 95, i), True) for i in range(40)]
+    fake.installs[INSTALL]["repos"].append((999, long_owner + "/acme-example", True))
+    assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
+    cookie = web.cookies.get("echo_github_choice")
+    assert len(cookie) <= 3800
+    got = web.get(URL + "/github-app/choices").json()
+    assert got["items"][0]["repo"] == long_owner + "/acme-example"  # похожий на сайт первым
+    assert got["more"] is True and got["whole_account"] is True and 1 < len(got["items"]) < 41
+
+
+def test_one_repository_one_client(web, db, fake):
+    import uuid
+
+    owner_with_site(web)
+    other = Client(name="Другой", slug="c-" + uuid.uuid4().hex[:8])
+    db.add(other)
+    db.flush()
+    db.add(RepoAccess(client_id=other.id, provider="github", status="active", method="app", installation_id=1,
+                      repository_id=REPO_ID, repo="other/site", base_branch="main",
+                      consented_at=repo_access.now()))
+    db.commit()
+    assert back(callback(web, start(web))) == {"connect_error": "repo_taken", "provider": "github"}
+
+
+def test_installation_update_from_github_settings(web, db, fake):
+    owner_with_site(web)
+    r = web.get("/auth/github/callback", params={"code": "good", "installation_id": str(INSTALL),
+                                                 "setup_action": "update"})
+    assert back(r) == {"connect_error": "install_updated", "provider": "github"}
+
+
 def test_publisher_gets_write_token_and_removed_app_needs_action(web, db, fake):
     from echo_api.publishing.live import LiveSource
 
@@ -313,6 +420,20 @@ def test_publisher_gets_write_token_and_removed_app_needs_action(web, db, fake):
     assert src.get(db, cid, "site") is None
     acc = row(db)
     assert (acc.status, acc.reason) == ("needs_action", "app_removed")
+
+
+def test_publisher_refusal_forgets_installation_token(web, db, fake):
+    from echo_api.publishing.live import LiveSource
+
+    owner_with_site(web)
+    back(callback(web, start(web)))
+    cid = db.scalar(select(Client.id))
+    repo_access.set_format(db, cid, FORMAT, None)
+    channel = LiveSource(marker_secret=b"m" * 32, github_transport=fake.transport()).get(db, cid, "site")
+    used = app_gh.get_gateway().installation_token(INSTALL, REPO_ID, write=True)
+    channel._on_access("forbidden")  # адаптер получил 403 этим ключом
+    assert app_gh.get_gateway().installation_token(INSTALL, REPO_ID, write=True) != used
+    assert (row(db).status, row(db).reason) == ("needs_action", "forbidden")
 
 
 def test_recheck_and_disconnect_for_app(web, db, fake):

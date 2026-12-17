@@ -157,7 +157,7 @@ def test_connect_journal_has_consent_version_and_no_secret(web, db, remote):
     connect(web)
     logs = db.scalars(select(AuditLog).where(AuditLog.action == "repo.connect")).all()
     assert len(logs) == 1
-    assert logs[0].detail["consent_version"] == VERSION
+    assert logs[0].detail["consent_version"] == VERSION and logs[0].detail["method"] == "token"
     dump = repr([(a.action, a.detail) for a in db.scalars(select(AuditLog))])
     assert TOKEN not in dump and TOKEN[-4:] not in dump and REPO not in dump
 
@@ -454,6 +454,8 @@ def test_changing_site_host_erases_access_and_format(web, db, remote):
     assert stored.format is None and stored.format_confirmed_at is None
     j = web.get(URL).json()
     assert j == {"status": "none", "reason": "site_changed", "consent_version": VERSION, **NO_AUTO_MERGE}
+    gone = db.scalar(select(AuditLog.detail).where(AuditLog.action == "repo.disconnect"))
+    assert gone == {"reason": "site_changed", "method": "token"}
 
 
 def test_changing_engine_only_keeps_access(web, db, remote):

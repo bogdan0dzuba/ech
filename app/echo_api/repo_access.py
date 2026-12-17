@@ -106,7 +106,7 @@ def expected_consent(row: RepoAccess | None) -> str:
     return APP_CONSENT_VERSION if row is not None and row.method == METHOD_APP else CONSENT_VERSION
 
 
-def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = None) -> str:
+def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = None, fresh: bool = False) -> str:
     """Ключ для обращений к GitHub по строке доступа. token: расшифрованный ключ клиента (CryptoError, KeyUnavailable
     наружу). app: ключ установки на один репозиторий, запись только при write (AppError наружу: permanent значит
     действие клиента, иначе временный сбой). Ключ не сохраняется и не печатается."""
@@ -114,7 +114,7 @@ def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = Non
         if row.installation_id is None or row.repository_id is None:
             raise app_gh.AppError("unexpected")
         return (gateway or app_gh.get_gateway()).installation_token(int(row.installation_id), int(row.repository_id),
-                                                                    write)
+                                                                    write, fresh=fresh)
     return _decrypt(row)
 
 
@@ -264,7 +264,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
-    _audit(db, client_id, user_id, "repo.connect", replaced=replaced, same_repo=same_repo,
+    _audit(db, client_id, user_id, "repo.connect", method=METHOD_TOKEN, replaced=replaced, same_repo=same_repo,
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
@@ -288,7 +288,8 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     directory = _directory(get(db, client_id), repo)
     db.rollback()
     try:
-        token = checker.app.installation_token(cand.installation_id, cand.repository_id, write=False)
+        # свежий ключ: прежний из памяти мог получить отказ GitHub (клиент переподключает именно после отказа)
+        token = checker.app.installation_token(cand.installation_id, cand.repository_id, write=False, fresh=True)
     except app_gh.AppError as e:
         raise ConnectError(e.code, 422 if e.permanent else 503) from None
     try:
@@ -302,6 +303,13 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     if site is None or not _host(site.url):
         db.rollback()
         raise ConnectError("site_changed", 409)
+    taken = db.scalar(select(RepoAccess.id).where(RepoAccess.repository_id == cand.repository_id,
+                                                  RepoAccess.client_id != client_id, RepoAccess.status != "revoked"))
+    if taken is not None:
+        # один репозиторий у одного клиента Echo AI: иначе статьи и автослияние другого клиента шли бы от нашего
+        # приложения по установке, которую владелец репозитория ставил для своего клиента (уникальный индекс 0076)
+        db.rollback()
+        raise ConnectError("repo_taken", 409)
     row = get(db, client_id, lock=True)
     if row is None:
         row = RepoAccess(client_id=client_id, status="revoked")
@@ -325,7 +333,11 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
            consent_version=consent_version)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)
+        db.rollback()
+        raise ConnectError("repo_taken", 409) from None
     if previous is not None and previous != cand.installation_id:
         checker.app.forget(int(previous))
     return row
@@ -351,7 +363,9 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
     method, installation = row.method, row.installation_id
     prior = (row.status, row.reason)
     try:
-        token = token_for(row, write=False, gateway=checker.app)
+        # у приложения свежий ключ с правом записи: GitHub выдает его, только если установка дает запись в этот
+        # репозиторий, поэтому успешная проверка снимает и причину forbidden (чтение ключом клиента этого не доказывает)
+        token = token_for(row, write=method == METHOD_APP, gateway=checker.app, fresh=True)
     except crypto.KeyUnavailable:
         db.rollback()
         raise
@@ -370,9 +384,9 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
             raise ConnectError("busy", 503) from None
     values = {"checked_at": now()}
     transient = None
-    if report.problem is None and prior == ("needs_action", "forbidden"):
-        # публикатор получил отказ на запись, а проверка читает: «читается» не доказывает, что запись разрешена,
-        # поэтому прежняя причина остается, пока клиент не сохранит токен заново (с правами на запись)
+    if report.problem is None and prior == ("needs_action", "forbidden") and method != METHOD_APP:
+        # публикатор получил отказ на запись, а проверка читает ключом клиента: «читается» не доказывает, что запись
+        # разрешена, поэтому прежняя причина остается, пока клиент не сохранит токен заново (с правами на запись)
         pass
     elif report.problem is None:
         values.update(status="active", reason=None, token_expires_at=report.expires_at, base_branch=report.base_branch,
@@ -494,9 +508,10 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     fmt_host = _host(row.format.get("url", "")) if isinstance(row.format, dict) else ""
     if new and site is not None and new == _host(site.url) and (not fmt_host or fmt_host == new):
         return False
+    method = row.method
     _erase(db, row, "site_changed")
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(format=None, format_confirmed_at=None))
-    _audit(db, client_id, user_id, "repo.disconnect", reason="site_changed")
+    _audit(db, client_id, user_id, "repo.disconnect", reason="site_changed", method=method)
     return True
 
 
@@ -506,6 +521,7 @@ class Loaded:
     repo: str
     fmt: RepoFormat
     auto_merge: bool = False  # клиент разрешил сливать свои PR статей (действующая версия текста, Issue #755)
+    installation_id: int | None = None  # доступ через приложение: при отказе GitHub ключи установки стираются из памяти
 
 
 def state(db: Session, client_id) -> str:
@@ -534,7 +550,8 @@ def load(db: Session, client_id) -> Loaded | None:
     row = get(db, client_id)
     site = site_of(db, client_id)
     fmt = RepoFormat.parse(row.format, site.url)
-    return Loaded(token_for(row, write=True), row.repo, fmt, auto_merge=auto_merge_on(row))
+    iid = int(row.installation_id) if row.method == METHOD_APP and row.installation_id else None
+    return Loaded(token_for(row, write=True), row.repo, fmt, auto_merge=auto_merge_on(row), installation_id=iid)
 
 
 def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAccess:

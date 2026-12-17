@@ -41,6 +41,7 @@ OAUTH_PATH = "/auth/github"
 CHOICE_COOKIE = "echo_github_choice"
 CHOICE_PATH = "/api/repo-access/github-app"
 CHOICE_TTL = 600
+CHOICE_MAX = 3800  # подпись выбора в cookie: браузер не примет cookie больше ~4096 знаков вместе с именем и атрибутами
 REF_PREFIX = "ghapp|"
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -147,6 +148,9 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
         return _back(settings, "install_requested")  # участник организации попросил ее владельца установить приложение
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
+    if query.get("setup_action") == "update" and not query.get("state"):
+        # клиент поменял установку в настройках GitHub («Configure»): нашего state нет, подключать нечего
+        return _back(settings, "install_updated")
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
     if found is None:
         return _back(settings, "session_expired")
@@ -167,6 +171,8 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if query.get("error") or not query.get("code"):
         return _back(settings, "oauth_failed")
     blocked = _blocked(db, client.id)
+    site = ra.site_of(db, client.id)
+    site_host = ra._host(site.url) if site is not None else ""  # noqa: SLF001
     db.rollback()
     if blocked is not None:
         return _back(settings, blocked[0])
@@ -175,7 +181,7 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     except app_gh.AppError as e:
         return _back(settings, "oauth_failed" if e.code != "network" else "network")
     try:
-        found_repos = gateway.candidates(user_token, _hint(query.get("installation_id")))
+        found_repos = gateway.candidates(user_token, _hint(query.get("installation_id")), site_host)
     except app_gh.AppError as e:
         return _back(settings, "network" if e.code in ("network", "rate_limited") else "oauth_failed")
     finally:
@@ -190,16 +196,30 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
             return _back(settings, e.code)
         return _back(settings)
     response = _back(settings, choose=True)
-    put_cookie(response, CHOICE_COOKIE, _sign_choice(client.id, str(sess.id), found_repos), settings, CHOICE_PATH,
+    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos), settings, CHOICE_PATH,
                CHOICE_TTL)
     return response
 
 
-def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None) -> str:
+def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate]) -> str:
+    """Подпись выбора не длиннее CHOICE_MAX (браузер не примет cookie больше ~4 КБ): лишние варианты с конца
+    отбрасываются, похожие на адрес сайта стоят первыми (candidates). Отметка «список неполный» в самой подписи."""
+    total = len(items)
+    items = items[:app_gh.MAX_CANDIDATES]
+    while True:
+        raw = _sign_choice(client_id, session_id, items, more=len(items) < total)
+        if len(raw) <= CHOICE_MAX or len(items) <= 1:
+            return raw
+        items = items[:-1]
+
+
+def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None,
+                 more: bool = False) -> str:
     key = y.state_key()
     body = y._b64(json.dumps({  # noqa: SLF001 - общая подпись state
         "c": str(client_id), "s": y._session_hash(key, session_id),  # noqa: SLF001
         "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": ra.APP_CONSENT_VERSION,
+        "m": 1 if more else 0, "w": 1 if any(c.whole_account for c in items) else 0,
         "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
 
@@ -207,7 +227,14 @@ def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now:
 def _read_choice(raw: str | None, client_id, session_id: str,
                  now: float | None = None) -> list[app_gh.Candidate] | None:
     """Список из cookie, если подпись, проект, сессия, срок и версия текста согласия сходятся. Иначе None."""
-    if not raw or len(raw) > 4000:
+    got = _read_choice_full(raw, client_id, session_id, now)
+    return None if got is None else got[0]
+
+
+def _read_choice_full(raw: str | None, client_id, session_id: str,
+                      now: float | None = None) -> tuple[list[app_gh.Candidate], bool, bool] | None:
+    """(варианты, список неполный, есть установка на все репозитории аккаунта) или None."""
+    if not raw or len(raw) > CHOICE_MAX:
         return None
     try:
         key = y.state_key()
@@ -225,17 +252,20 @@ def _read_choice(raw: str | None, client_id, session_id: str,
         for iid, rid, repo, account in data.get("o", []):
             if isinstance(iid, int) and isinstance(rid, int) and isinstance(repo, str) and isinstance(account, str):
                 items.append(app_gh.Candidate(iid, rid, repo, account))
-        return items
+        return items, data.get("m") == 1, data.get("w") == 1
     except (ValueError, TypeError, KeyError, AttributeError, y.OAuthError):
         return None
 
 
 @router.get("/api/repo-access/github-app/choices")
 def choices(request: Request, cur: Current = Depends(owner)):
-    items = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
-    if not items:
+    got = _read_choice_full(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
+    if not got or not got[0]:
         return _error("no_choice", 404)
-    return _reply({"items": [c.to_json() for c in items]})
+    items, more, whole = got
+    # more: показаны не все (сначала похожие на адрес сайта); whole_account: приложению отдан весь аккаунт, кабинет
+    # советует на GitHub выбрать «Only select repositories» и один репозиторий сайта
+    return _reply({"items": [c.to_json() for c in items], "more": more, "whole_account": whole})
 
 
 class ChooseBody(BaseModel):

@@ -79,6 +79,7 @@ import {
   type ArticleDecision,
   type WebmasterMethod,
   type GithubAppChoice,
+  type GithubAppChoices,
   type RepoAccess,
   type RepoAccessCheck,
   type RepoAccessInput,
@@ -959,8 +960,12 @@ export function normalizeAppPage(v: unknown): string | null {
   return typeof v === "string" && /^https:\/\/github\.com\/apps\/[a-z0-9-]{1,34}$/.test(v) ? v : null;
 }
 
-export function normalizeGithubChoices(raw: unknown): GithubAppChoice[] {
-  const items = asObj(raw).items;
+export function normalizeGithubChoices(raw: unknown): GithubAppChoices {
+  const r = asObj(raw);
+  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true };
+}
+
+function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
   if (!Array.isArray(items)) return [];
   const out: GithubAppChoice[] = [];
   for (const x of items) {

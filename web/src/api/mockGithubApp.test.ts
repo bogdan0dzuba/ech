@@ -40,7 +40,7 @@ describe("демо-API приложения GitHub", () => {
   it("несколько репозиториев: ?connected=github&choose=1, выбор из списка, чужой номер это 404 no_choice", async () => {
     const api = await open("&mock_github=choose");
     expect((await api.startGithubApp("install", APP_CONSENT_VERSION)).url).toMatch(/connected=github&choose=1$/);
-    const items = await api.getGithubAppChoices();
+    const { items } = await api.getGithubAppChoices();
     expect(items.length).toBeGreaterThan(1);
     await expect(api.chooseGithubAppRepo(999, 999)).rejects.toMatchObject({ code: "no_choice", status: 404 });
     const saved = await api.chooseGithubAppRepo(items[1].installation_id, items[1].repository_id);

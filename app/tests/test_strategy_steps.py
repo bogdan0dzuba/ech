@@ -202,3 +202,16 @@ def test_hold_and_public_client_are_not_ready_for_generation(web, db, gw, monkey
     monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"shop-ru"}))
     s = steps(view(boss, cid))["ymyl"]
     assert s["done"] is False and "Echo AI" in s["text"]
+
+
+def test_partly_filtered_plan_is_not_silently_ready(web, db, gw, monkeypatch):
+    """С4: часть тем плана отсеяна (короткий актив): шаг не готов, действует админ, нужен исправленный набор тем."""
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", demand=3000), t("шкаф купе на заказ", asset="таблица"))
+    v = view(boss, cid)
+    assert [x["query"] for x in v["plan_topics"]] == ["кухонный уголок"]
+    s = steps(v)["ymyl"]
+    assert s["action"] == "ymyl" and "Отсеяно 1 из 2" in s["text"]
+    v = put_ymyl(boss, cid, v["plan_topics"][0]["key"], "нет").json()
+    s = steps(v)["ymyl"]
+    assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and v["current"] == "ymyl"
+    assert "Отсеяно 1 из 2 тем плана" in s["text"] and "набор тем" in s["text"]

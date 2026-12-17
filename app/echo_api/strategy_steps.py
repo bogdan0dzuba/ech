@@ -123,19 +123,29 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
             return _step("ymyl", False, "admin", "Темы плана отсеяны при подготовке к генерации (похоже на ПДн, "
                                                  "короткий актив или пустой запрос): нужен исправленный набор тем.",
                          "topics_input"), []
-        if any(x.get("kind") == "written" for x in skipped):
+        if all(x.get("kind") == "written" for x in skipped):
             return _step("ymyl", True, text="Статьи по темам плана уже есть: новых тем для генерации в этом плане "
                                             "нет."), []
+        if any(x.get("kind") == "written" for x in skipped):
+            return _step("ymyl", True, text="Новых тем для генерации в этом плане нет: по части тем статьи уже есть, "
+                                            "остальное обновления страниц сайта."), []
         return _step("ymyl", True, text="В плане нет тем для новых статей: только обновления страниц сайта."), []
     topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl"),
                "ymyl_prev": cards.get(r["key"], {}).get("ymyl_prev")} for r in prep["rows"]]
     left = [t for t in topics if not t["ymyl"]]
+    # часть тем плана отсеяна выгрузкой (похоже на ПДн, короткий актив, пустой запрос, нет slug): молча готов шаг не
+    # бывает, согласованная тема иначе не будет написана и никто об этом не узнает (приемка PR #833, С4)
+    dropped = sum(1 for x in prep["skipped"] if x.get("kind") == "topic_set")
+    note = ("Отсеяно %d из %d тем плана (похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной "
+            "выгрузке): исправьте набор тем." % (dropped, len(plan["topics"]))) if dropped else ""
     if left:
         prev = sum(1 for t in left if t["ymyl_prev"])
         text = "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого план не уходит в генерацию." % len(left)
         if prev:
             text += " Из них названо по прежнему брифу и ждет подтверждения: %d." % prev
-        return _step("ymyl", False, "admin", text, "ymyl"), topics
+        return _step("ymyl", False, "admin", (text + " " + note).strip(), "ymyl"), topics
+    if dropped:
+        return _step("ymyl", False, "admin", "ymyl назван у всех остальных тем. " + note, "topics_input"), topics
     if any(t["ymyl"] != "нет" for t in topics):
         # роль специалиста в брифе проверяют генератор и CI (ymyl-specialist): шаг ее не видит и «готово» не обещает
         return _step("ymyl", True, text="ymyl назван у всех тем. У темы с ymyl не «нет» в брифе клиента нужна строка "

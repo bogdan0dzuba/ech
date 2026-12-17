@@ -83,6 +83,14 @@ describe("причины", () => {
     const p = { source: "search", status: "no_data", reason: "too_early", current: null, changes: null } as unknown as MetricPeriods;
     expect(periodNotes(p).blocked).toMatch(/меньше 28 дней/);
   });
+  it("periodNotes: числа есть не за весь период (решение 805) и дни еще не собраны", () => {
+    const p = { source: "goals", status: "no_data", reason: "history_short", data_from: "2026-10-16", current: { from: "2026-09-18", to: "2026-12-14", days: 90, values: {} }, changes: null } as unknown as MetricPeriods;
+    expect(periodNotes(p).blocked).toMatch(/только с 16\.10\.2026.*выберите период короче/);
+    const q = { ...p, reason: "history_short", data_from: undefined } as unknown as MetricPeriods;
+    expect(periodNotes(q).blocked).toMatch(/выберите период короче/);
+    expect(blockedText("no_data", "days_not_collected_yet", "search")).toMatch(/раз в сутки/);
+    expect(blockedText("error", "forbidden", "search")).not.toMatch(/еще не собирались/);
+  });
   it("trafficNotes и trafficBlocked", () => {
     const t = { status: "ok", reason: null, total: { key: "total" }, data_from: "2026-12-01", leads: "not_chosen", leads_text: null, previous_reason: "before_first_visit" } as unknown as TrafficSources;
     const notes = trafficNotes(t, (d) => d);

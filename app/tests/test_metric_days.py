@@ -650,3 +650,76 @@ def test_start_before_read_history_has_own_reason(web, db, client):
     put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
     got = md.periods(db, client, "goals", "start", start=end - timedelta(days=100))
     assert (got["status"], got["reason"]) == ("no_data", "start_before_history")
+
+
+# ---- день без строки между днями с числами (решение 805) ----------------------------------------------------------
+
+def test_zero_gaps_only_between_days_with_numbers():
+    d = date(2026, 10, 1)
+    days = {d + timedelta(days=i): None for i in range(10)}
+    days[d + timedelta(days=3)] = {"visits": 2}
+    days[d + timedelta(days=7)] = {"visits": 1}
+    got = md.zero_gaps(days, {"visits": 0})
+    assert [got[d + timedelta(days=i)] for i in range(3)] == [None, None, None]  # до первой строки: чисел нет
+    assert [got[d + timedelta(days=i)] for i in (4, 5, 6)] == [{"visits": 0}] * 3  # между строками: ноль сервиса
+    assert [got[d + timedelta(days=i)] for i in (8, 9)] == [None, None]  # после последней: данные могут прийти
+    # самый ранний день с числами в базе раньше ответа: дни ответа до первой строки тоже ноль
+    got = md.zero_gaps(days, {"visits": 0}, known_from=d - timedelta(days=1))
+    assert [got[d + timedelta(days=i)] for i in range(3)] == [{"visits": 0}] * 3
+    assert md.zero_gaps({d: None}, {"visits": 0}) == {d: None}  # пустой ответ не превращается в нули
+
+
+def test_quiet_day_inside_answer_is_zero_and_period_has_numbers(web, db, client, gw):
+    """Малый сайт: Метрика не присылает строку за день без визитов. Такой день внутри ответа это ноль, итог периода
+    есть; дни до первой строки остаются «чисел нет» (решение 805)."""
+    t = today()
+    end = t - timedelta(days=3)
+    first = end - timedelta(days=60)
+    # первый день ответа и каждый пятый день без визитов; последний день с визитами
+    days = {(first + timedelta(days=i)).isoformat(): 3 for i in range(61) if i and i % 5 != 2}
+    run_client(db, client, gw, FakeYandex(days=days), day=t)
+    rows = days_rows(db, client)
+    assert rows[first].data == {}  # первый день ответа без строки и раньше чисел нет: не ноль
+    quiet = first + timedelta(days=7)
+    assert rows[quiet].data == {"visits": 0, "visits_no_robots": 0, "leads": None, "leads_set": None}
+    assert rows[first - timedelta(days=1)].data == {}
+    body = periods(web, period="28")
+    assert body["status"] == "ok" and body["current"]["values"]["visits"] == 3 * sum(
+        1 for i in range(28) if ((end - timedelta(days=i)) - first).days % 5 != 2)
+    assert body["current"]["days_empty"] == 0
+    body = periods(web, period="90")  # начало периода раньше первых чисел: «данные с», не «часть дней»
+    assert body["status"] == "no_data" and body["reason"] == "history_short"
+    assert body["data_from"] == (first + timedelta(days=1)).isoformat()
+
+
+def test_old_empty_day_between_numbers_is_read_again_once(web, db, client, gw):
+    """Дни, записанные пустыми до решения 805 между днями с числами, перечитываются один раз и ложатся нулем."""
+    t = today()
+    end = t - timedelta(days=3)
+    hole = end - timedelta(days=40)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5}, skip={hole})
+    md.remember_days(db, client, "goals", str(COUNTER), {hole: None}, "backfilled", now())
+    db.commit()
+    with session_factory()() as s:
+        rng = md.needed_range(s, client, "goals", str(COUNTER), t)
+    assert rng is not None and rng[0] == hole
+    days = {(hole + timedelta(days=i)).isoformat(): 5 for i in range((end - hole).days + 1) if i}
+    api = FakeYandex(days=days)
+    run_client(db, client, gw, api, day=t)
+    assert days_rows(db, client)[hole].data["visits"] == 0
+    with session_factory()() as s:
+        assert md.needed_range(s, client, "goals", str(COUNTER), t) is None  # больше не перечитывается
+
+
+def test_google_quiet_day_inside_answer_is_zero():
+    d = date(2026, 10, 1)
+
+    class Api:
+        def gsc_daily(self, token, site_url, first, last):
+            return {d.isoformat(): {"impressions": 4, "clicks": 1, "ctr": 0.25, "avg_position": 7.0},
+                    (d + timedelta(days=2)).isoformat(): {"impressions": 2, "clicks": 0, "ctr": 0.0,
+                                                          "avg_position": 9.0}}
+
+    got = md._google_days(Api(), "google_search", "t", "sc-domain:example.ru", d, d + timedelta(days=3))
+    assert got[d + timedelta(days=1)] == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
+    assert got[d + timedelta(days=3)] is None

@@ -129,8 +129,17 @@ export interface SourceNote {
 }
 
 /** Причины словами: закрытый источник (status не ok) и отсутствие сравнения. Незнакомый код: общая фраза, не выдумка. */
+/** Дата дня YYYY-MM-DD как ДД.ММ.ГГГГ (день без времени, пояс не нужен); иная строка как есть. */
+const fmtDay = (iso: string): string => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
+};
+
 export function periodNotes(p: MetricPeriods): SourceNote {
-  const blocked = p.status === "ok" && p.current ? null : blockedText(p.status, p.reason, p.source);
+  const since = p.reason === "history_short" && p.data_from ? fmtDay(p.data_from) : null;
+  const blocked = p.status === "ok" && p.current ? null
+    : since ? `Сервис присылает числа только с ${since}: за начало периода данных у него нет. Итог за весь период не показываем, чтобы не занизить его; выберите период короче.`
+    : blockedText(p.status, p.reason, p.source);
   const compare = p.status === "ok" && p.current && !p.changes ? (reasonByCode(p.compare_reason, p.source) ?? "Сравнения с прошлым периодом нет.") : null;
   return { blocked, compare };
 }

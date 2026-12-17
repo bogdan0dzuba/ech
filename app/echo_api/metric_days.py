@@ -17,6 +17,12 @@
 - день, за который сервис строки не прислал (Google и Метрика так отдают и день без показов или визитов, и день без
   данных), это «проверено, чисел нет»: точка с пустыми числами, нулем не считается; период с таким днем дает «нет
   данных» по этому числу (`days_empty`), частичная сумма не показывается;
+- исключение (решение 805): день без строки МЕЖДУ днями, за которые сервис числа прислал (раньше него есть день
+  с числами в ответе или в базе, позже него есть день с числами в том же ответе), это ноль от самого сервиса: данные
+  за более поздний день уже готовы, значит этот день обработан, и сервис за него показов или визитов не насчитал.
+  Так Google, Метрика и Вебмастер отдают дни без активности у малого сайта; без этого один тихий день прятал итог
+  всего периода. Дни до первой строки (сервиса или счетчика еще не было) и после последней (данные дня могут прийти
+  позже) остаются «проверено, чисел нет»;
 - нет точки за день (не собирали, сбой): «нет данных», `days_missing`;
 - CTR периода считается из сумм кликов и показов, средняя позиция взвешивается показами (не складываются и не
   усредняются по дням); пользователи GA4 по дням не складываются в пользователей периода: у периода null;
@@ -308,7 +314,15 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
         SiteMetricHistory.day <= (upto or _today())).order_by(SiteMetricHistory.day.desc()).limit(1))
     if newest is None:
-        body["reason"] = "not_collected_yet"
+        # дней еще нет: если сбор источника сам отказал (нет прав, сбой Яндекса или Google), причина его, а не
+        # «не собирались» (у Лиды Вебмастер подключен, а Яндекс отказывал в чтении: карточка писала «сбор не подключен»)
+        stored = sh._stored_source(db, client_id, key, site, conn, gconn)
+        if stored["status"] in ("error", "action_required") or (
+                stored["status"] == "no_data" and key not in sh.GOOGLE_KEYS
+                and stored.get("reason") not in (None, "not_collected_yet", "no_numbers")):
+            body.update(status=stored["status"], reason=stored.get("reason"))
+        else:
+            body["reason"] = "days_not_collected_yet" if stored["status"] in ("ok", "stale") else "not_collected_yet"
         return body
     last = newest
     if period == "start":
@@ -349,6 +363,16 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             body["changes"] = _changes(key, cur, prev)
     if all(v is None for v in body["current"]["values"].values()):
         body["reason"] = "incomplete_period"
+        cur = body["current"]
+        if period != "start" and not cur["days_missing"]:
+            # все дни прочитаны, но в начале периода сервис чисел не присылал (счетчика или сайта в поиске еще не было):
+            # называем дату, с которой числа есть, и не обещаем, что они появятся сами
+            begin = date.fromisoformat(cur["from"])
+            filled = sorted(d for d, r in rows.items() if begin <= d <= last and r.data)
+            since = filled[0] if filled else None
+            if since is not None and since > begin and len(filled) == (last - since).days + 1:
+                body["reason"] = "history_short"
+                body["data_from"] = since.isoformat()
         return body
     body["status"] = "ok"
     return body
@@ -361,7 +385,10 @@ def hide_google(body: dict) -> dict:
         return body
     if body.get("status") == "ok":
         return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None)
-    return dict(body, current=None, previous=None, changes=None)
+    # дата начала данных Google (history_short) тоже скрыта: по ней видно, когда у сайта появились показы
+    out = dict(body, current=None, previous=None, changes=None)
+    out.pop("data_from", None)
+    return out
 
 
 def safe_periods(db: Session, client_id, key: str, period: str) -> dict:
@@ -394,10 +421,15 @@ def needed_range(db: Session, client_id, source: str, subject: str, today: date)
     need = [first + timedelta(days=i) for i in range(DEPTH_DAYS) if first + timedelta(days=i) not in have]
     refresh_from = end - timedelta(days=REFRESH_DAYS - 1)
     need += [d for d, r in have.items() if d >= refresh_from and not r.data]
+    numbered = frozenset(d for d, r in have.items() if r.data)
+    if numbered:
+        # пустой день между днями с числами это ноль сервиса (решение 805); записанный до этого правила пустым
+        # перечитывается один раз и ложится нулем, после чего пустых дней внутри больше нет и повтора нет
+        lo, hi = min(numbered), max(numbered)
+        need += [d for d, r in have.items() if not r.data and lo < d < hi]
     if not need:
         return None
     observed = frozenset(d for d, r in have.items() if r.origin == "observed")
-    numbered = frozenset(d for d, r in have.items() if r.data)
     return min(need), end, newest, observed, numbered
 
 
@@ -407,8 +439,30 @@ def _origin_of(day: date, newest: date | None, observed: frozenset) -> str:
     return "observed" if (newest is not None and day > newest) or day in observed else "backfilled"
 
 
-def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_ids, budget: Budget) -> dict:
-    """Числа Метрики по дням (как metrika_collect.fetch, но с разрезом ym:s:date). {day: числа или None}."""
+def zero_gaps(days: dict, zero: dict, known_from: date | None = None) -> dict:
+    """Дни без строки между днями с числами становятся нулем сервиса (решение 805): раньше дня есть день с числами (в
+    этом ответе или known_from, самый ранний день с числами в базе), позже него есть день с числами в этом же ответе.
+    Остальные дни без строки остаются None («проверено, чисел нет»). zero: числа нулевого дня источника."""
+    present = [d for d, v in days.items() if v is not None]
+    if not present:
+        return days
+    start = min(present) if known_from is None else min(min(present), known_from)
+    end = max(present)
+    return {d: (dict(zero) if v is None and start < d < end else v) for d, v in days.items()}
+
+
+ZERO = {
+    "search": {"impressions": 0, "clicks": 0, "avg_position": None},
+    "google_search": {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None},
+    "google_genai": {"impressions": 0, "clicks": 0, "ctr": None},
+    "google_traffic": {"sessions": 0, "users": 0},
+}
+
+
+def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_ids, budget: Budget,
+                  known_from: date | None = None) -> dict:
+    """Числа Метрики по дням (как metrika_collect.fetch, но с разрезом ym:s:date). {day: числа или None}. День без
+    строки между днями с визитами это ноль визитов (zero_gaps, решение 805)."""
     ids = lead_goals.normalize(list(lead_ids)) or []
     budget.check()
     api.metrika_counter(token, counter)
@@ -447,15 +501,19 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
             free = None  # противоречивый ответ: этого числа нет
         out[d] = {"visits": visits, "visits_no_robots": free, "leads": leads,
                   "leads_set": fp if leads is not None else None}
-    return out
+    # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
+    zero = {"visits": 0, "visits_no_robots": 0 if humans else None, "leads": 0 if count_goals else None,
+            "leads_set": fp if count_goals else None}
+    return zero_gaps(out, zero, known_from)
 
 
-def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget) -> dict:
+def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget,
+                 known_from: date | None = None) -> dict:
     budget.check()
     got = api.webmaster_search_history(token, host_id, first, last)
     if not search_history_whole(got):
         raise ya.ApiError("bad_response")  # ничего не пишется, диапазон читается снова в следующий запуск
-    return days_from_search_history(got, first, last, all_days=True)
+    return zero_gaps(days_from_search_history(got, first, last, all_days=True), ZERO["search"], known_from)
 
 
 def search_history_whole(got: dict) -> bool:
@@ -491,7 +549,8 @@ def days_from_search_history(got: dict, first: date, last: date, all_days: bool 
     return out
 
 
-def _google_days(api, source: str, token: str, subject: str, first: date, last: date) -> dict:
+def _google_days(api, source: str, token: str, subject: str, first: date, last: date,
+                 known_from: date | None = None) -> dict:
     a, b = first.isoformat(), last.isoformat()
     if source == "google_traffic":
         got = api.ga4_daily(token, subject, a, b)
@@ -504,9 +563,10 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
             if "avg_position" in r:
                 item["avg_position"] = round(r["avg_position"], 2)
             return item
-    return {first + timedelta(days=i): (conv(got[(first + timedelta(days=i)).isoformat()])
+    days = {first + timedelta(days=i): (conv(got[(first + timedelta(days=i)).isoformat()])
                                         if (first + timedelta(days=i)).isoformat() in got else None)
             for i in range((last - first).days + 1)}
+    return zero_gaps(days, ZERO[source], known_from)
 
 
 @contextmanager
@@ -604,7 +664,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 break
             try:
                 days = _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids,
-                              budget)
+                              budget, min(numbered) if numbered else None)
             except ClientTimeout:
                 counts["client_timeout"] += 1
                 break
@@ -672,7 +732,8 @@ def _webmaster_hold(factory, client_id, subject: str, seconds) -> None:
         log.warning("числа дня: срок после 429 не записан (%s)", type(e).__name__)
 
 
-def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget) -> dict:
+def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget,
+           known_from: date | None = None) -> dict:
     is_google = source in GOOGLE_DAY
     provider = conns.GOOGLE if is_google else conns.PROVIDER
     gateway, api = google if is_google else yandex
@@ -698,15 +759,15 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
     if is_google:
         budget.check()
         try:
-            return _google_days(api, source, token(), subject, first, last)
+            return _google_days(api, source, token(), subject, first, last, known_from)
         except ga.ApiError as e:
             if e.code != "token_rejected":
                 raise
             budget.check()
-            return _google_days(api, source, token(fresh=True), subject, first, last)
+            return _google_days(api, source, token(fresh=True), subject, first, last, known_from)
     if source == "goals":
-        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget)
-    return _search_days(api, token(), subject, first, last, budget)
+        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known_from)
+    return _search_days(api, token(), subject, first, last, budget, known_from)
 
 
 def due_clients(factory) -> list:

@@ -435,6 +435,20 @@ def test_publisher_does_not_send_images_to_adapter_without_media_support(db, cid
     assert row.status == "failed" and row.needs_human and row.last_reason.startswith("media_unsupported")
 
 
+def test_adapter_that_cannot_substitute_an_image_address_fails_the_row_before_sending(db, cid, tmp_path):
+    a = setup_published(db, cid, tmp_path)
+    plat, clock = Platform(), FakeClock()
+
+    class Unresolved(MediaChannel):
+        def publish(self, item):
+            media.substitute(item.body, {})                                   # ни одной картинки не загружено
+            raise AssertionError("не должно дойти до отправки")
+
+    publisher(Source(site=Unresolved(plat)), clock).run_once()
+    row = pub_row(db, a.id)
+    assert plat.calls == 0 and row.status == "failed" and row.last_reason == "media_unresolved"
+
+
 def test_publisher_refuses_when_stored_bytes_changed(db, cid, tmp_path):
     a = setup_published(db, cid, tmp_path)
     row = [r for r in media_rows(db, a.id) if r.name == "schema.webp"][0]

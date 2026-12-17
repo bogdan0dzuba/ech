@@ -1070,6 +1070,8 @@ class Publisher:
                                  attempt_id=None, not_before=now + timedelta(seconds=min(pause, 3600)))
         except Rejected as e:
             return self._outcome(c, "failed", report, last_reason=_reason(e))
+        except media.MediaUnresolved:  # адаптер не смог подставить адрес картинки до отправки: ничего не ушло (docs/ARTICLE-MEDIA.md)
+            return self._outcome(c, "failed", report, last_reason="media_unresolved")
         except Unknown as e:
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         except Exception as e:  # ошибка в коде адаптера после возможной отправки: считаем, что пост мог выйти

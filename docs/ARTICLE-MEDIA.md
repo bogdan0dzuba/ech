@@ -54,7 +54,7 @@
 
 ## 6. Публикатор
 
-- `render_markdown(..., media=...)` превращает картинку статьи в `<img src="echo-media:<имя>" alt width height loading="lazy">`. Адаптер заменяет `echo-media:<имя>` адресом на площадке (`media.substitute`); не подставленная ссылка это `Rejected("media_unresolved")`.
+- `render_markdown(..., media=...)` превращает картинку статьи в `<img src="echo-media:<имя>" alt width height loading="lazy">`. Адаптер заменяет `echo-media:<имя>` адресом на площадке (`media.substitute`); не подставленная ссылка это исключение `MediaUnresolved`, которое публикатор переводит в `failed` с причиной `media_unresolved`. Адаптер обязан вызвать `substitute` до первого сетевого вызова, иначе строка после возможной отправки стала бы `unknown`.
 - В `ArticlePayload` и `Outgoing` поля `images` (список `Image`: имя, роль, mime, размеры, sha256, подпись, байты) и `markdown`.
 - Адаптер, который принимает картинки, объявляет `supports_media = True`. Иначе публикатор до вызова адаптера переводит строку в `failed` с причиной `media_unsupported`: статья с картинками не уходит на площадку, которая их потеряет. Статьи без картинок идут на любой адаптер, как раньше.
 - До вызова проверяется: каждая ссылка `echo-media:` в тексте имеет строку `inline` (`media_missing`), sha256 строки совпадает с байтами (`media_hash_mismatch`).
@@ -62,5 +62,5 @@
 ## 7. Что не входит в этот этап
 
 - Загрузка в медиатеку WordPress, `featured_media`, отложенный выход, проверка страницы после выхода: этап 2.
-- Доставка файлов `*.media/` из `ech-content` на сервер (`content_ext_pack.py`, `deploy.yml`, `ops/echo-ctl`): этап 3, root-код, две приемки. До него картинки доходят до сервера только из публичного `content/echo-ai`.
+- Доставка файлов `*.media/` из `ech-content` на сервер (`content_ext_pack.py`, `deploy.yml`, `ops/echo-ctl`): этап 3, root-код, две приемки. Тот же этап расширяет границу веток генерации (`scripts/check_gen_branch.py`, решение 130): она пропускает только `NN-slug.md` и `channels/*.md`, и без этого тред-автор не добавит `.media/` в `ech-content`. До него картинки доходят до сервера только из публичного `content/echo-ai`.
 - Репозиторий сайта, Тильда, Telegram: картинки не принимают (`media_unsupported`).

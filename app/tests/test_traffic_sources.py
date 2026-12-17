@@ -375,9 +375,9 @@ def test_visits_without_referer_come_from_the_base_report_even_if_metrika_drops_
     assert (s1.unknown_engines, s1.ai_ads) == (s2.unknown_engines, s2.ai_ads)
 
 
-def test_lost_referral_rows_fail_instead_of_becoming_links_without_page(db, gw, world):
-    """Ссылка с другого сайта без ссылающейся страницы бывает только при потере строки (в ней могла быть нейросеть):
-    остаток в referral это сбой referer_lost, а не «Ссылки» без домена (приемка 788)."""
+def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world):
+    """Живой сбор 17.12.2026: у обоих клиентов остаток есть и в referral (источник «переход по ссылке» без страницы).
+    Это не сбой, визиты идут в «Ссылки» без домена, источник виден в счетчике rest_referral (решение 807)."""
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
     real = world.table
@@ -390,9 +390,11 @@ def test_lost_referral_rows_fail_instead_of_becoming_links_without_page(db, gw, 
         return got
 
     world.table = table
-    assert collect(gw, world, cid) == "sources_referer_lost"
-    assert db.get(SiteTrafficState, cid).error == "bad_response:referer_lost"
-    assert db.scalar(select(func.count()).where(SiteTrafficDay.client_id == cid)) == 0  # дни не тронуты
+    notes = Counter()
+    assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
+    assert notes["rest_referral"] == 1 and db.get(SiteTrafficState, cid).error is None
+    body = report(db, cid)
+    assert body["status"] == "ok" and line(body, "links")["visits"] > 0
 
 
 def test_duplicate_report_row_is_refused(db, gw, world):

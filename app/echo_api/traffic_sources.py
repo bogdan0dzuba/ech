@@ -61,7 +61,7 @@ BASE_DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource"]  # основа: об�
 # только основной код (`unpack`), `echo-ctl numbers` и счетчики token-health-run показывают подробность. Кодов нет в
 # ERROR_CODES, поэтому основной код и подробность не путаются.
 SOURCE_DETAILS = ("fraction", "too_many_rows", "sampled", "no_totals", "bad_day", "day_out_of_range", "no_visits",
-                  "negative", "totals_less", "totals_more", "referer_exceeds", "referer_lost",
+                  "negative", "totals_less", "totals_more", "referer_exceeds",
                   "duplicate_row")  # SourceError: отчет нельзя принять
 # ответ Метрики: 400, иная ошибка 4xx, форма ответа; без цифр: ключи счетчика token-health-run только из a-z и _
 API_DETAILS = ("http_bad_request", "http_other", "shape")
@@ -281,11 +281,11 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
     страницей. Строк со страницей больше, чем в основе, быть не может (referer_exceeds). Направление расхождения основы
     видно в коде (totals_less: строки потерялись, totals_more: задвоились).
 
-    Ограничение: остаток основы это визиты «без страницы» только по допущению. Остаток в `referral` (ссылка с другого
-    сайта без страницы бывает только при потере строки) это сбой referer_lost; в остальных источниках (прямые заходы,
-    поиск без страницы, мессенджеры и т. д.) он принимается, а какие источники его дали, возвращается в "rest"
+    Ограничение: остаток основы это визиты «без страницы» только по допущению. Живой сбор у Лиды и Echo AI 17.12.2026
+    дал остаток и в `referral` (источник «переход по ссылке» бывает без ссылающейся страницы, например по метке в
+    адресе), поэтому остаток принимается в любом источнике, а какие источники его дали, возвращается в "rest"
     (закрытый список без чисел) и печатается счетчиками rest_<источник> в `token-health-run`: потеря строки нейросети в
-    organic, social или messenger иначе не видна. Дубль строки отчета (граница страниц) это сбой duplicate_row."""
+    любом из них иначе не видна. Дубль строки отчета (граница страниц) это сбой duplicate_row."""
     check = budget.check if budget is not None else (lambda: None)
     ids = lead_goals.normalize(list(lead_ids)) or []
     metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
@@ -315,10 +315,6 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
         if any(rest):
             rows.append((day, source, None, rest))
             rest_sources.add(source if source in TRAFFIC_SOURCES else "unknown")
-    if "referral" in rest_sources:
-        # переход по ссылке с другого сайта без ссылающейся страницы бывает только при потере строки: «пустой страницей»
-        # его не объяснить, а потерянная строка могла быть нейросетью (решение 134)
-        raise SourceError("referer_lost")
     for day, source, ref, values in rows:
         bucket, system, flag = classify(source, ref)
         if flag:

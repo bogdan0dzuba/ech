@@ -377,7 +377,7 @@ def test_visits_without_referer_come_from_the_base_report_even_if_metrika_drops_
 
 def test_referral_visits_without_page_are_links_not_a_failure(db, gw, world):
     """Живой сбор 17.12.2026: у обоих клиентов остаток есть и в referral (источник «переход по ссылке» без страницы).
-    Это не сбой, визиты идут в «Ссылки» без домена, источник виден в счетчике rest_referral (решение 807)."""
+    Это не сбой, визиты идут в «Ссылки» без домена, источник виден в счетчике rest_referral (решение 792)."""
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS))
     real = world.table

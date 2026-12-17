@@ -47,7 +47,7 @@ from pathlib import Path
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, client_slug
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways, live_access, needs_retry, revoke_all
 from echo_api.deletion_rules import (
@@ -442,11 +442,20 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
         (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == client_ref)).values(note=None)).rowcount
     req.status, req.executed_at = "done", at
     client.name = "Клиент удален %s" % at.astimezone(UTC).date().isoformat()
+    # читаемое имя (решение 825) не освобождается без следа: другой клиент с тем же сайтом получил бы папку
+    # content/<имя>/ удаленного; в журнал только sha256 имени, не само имя (client_slug._was_used_by_other)
+    for old in slugs:
+        if not client_slug.RANDOM_RE.fullmatch(old) and not client_slug.STUB_RE.fullmatch(old):
+            db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action=client_slug.RELEASED,
+                                    object_id="", detail={"sha": client_slug.released_sha(old)}))
     client.slug = stub
     client.status, client.status_changed_at = "deleted", at
     client.publishing_paused_at = client.publishing_paused_reason = None
     client.publishing_paused_by = client.publishing_paused_role = None
     client.strategy_month_articles = None
+    client.strategy_month_override = client.strategy_month_override_reason = None  # причина свободный текст (З3, 0077)
+    client.strategy_month_override_at = client.strategy_month_override_by = None
+    client.strategy_month_override_legacy = False
     done["client"] = 1
     db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="deletion.executed",
                             object_id=client_ref, detail={"request_id": str(request_id)}))

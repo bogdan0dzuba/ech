@@ -2432,7 +2432,8 @@ export interface Api {
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
-  setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
+  /** value: исключение из тарифа (1-60, причина обязательна); null снимает исключение, потолок снова из тарифа. */
+  setClientStrategyMonth(clientId: string, value: number | null, reason?: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews: решение человека по теме последней версии (Issue #624). 409 not_check, 422 reason_required. */
   reviewClientStrategyTopic(clientId: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews/remove: снять решение, тема возвращается к решению правила. */
@@ -2696,10 +2697,12 @@ export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
   month_articles: number | null;
-  /** Откуда потолок: открытый пакет услуги (Issue #601), ручное значение или не задан. */
-  month_articles_source: "package" | "manual" | "none";
-  /** Ручное значение потолка: отдельно от действующего, пока открыт пакет услуги. */
-  month_articles_manual: number | null;
+  /** Откуда потолок (PR #825, З3): исключение из тарифа, тариф клиента (пакет услуги, Issue #601) или нет данных (нет тарифа). */
+  month_articles_source: "override" | "package" | "none";
+  /** Тариф клиента (открытый пакет): показывается и тогда, когда его перекрывает исключение или пакет еще не начался. */
+  month_tariff: { title: string; articles_per_month: number; started_on: string; started: boolean } | null;
+  /** Исключение из тарифа: число и обязательная причина. legacy: перенесено миграцией («задано вручную до тарифов»), действует, пока нет начавшегося тарифа; superseded: тариф начался, число не действует. */
+  month_override: { articles: number; reason: string; set_at: string | null; legacy: boolean; superseded: boolean } | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */
@@ -2727,6 +2730,8 @@ export interface AdminStrategyReview {
 /** Выгрузка согласованного плана стратегии во вход генерации (Issue #514, docs/STRATEGY.md, раздел 6б). */
 export interface GenerationInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, под которым выйдет архив (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string }[];
@@ -2742,6 +2747,8 @@ export interface GenerationInputPreview {
 /** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
 export interface TopicsInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, которое выгрузка назначит сама (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */

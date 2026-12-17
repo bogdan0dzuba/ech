@@ -15,7 +15,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select
 
 from echo_api import client_delete as cd
-from echo_api import crypto, service_hold
+from echo_api import client_slug, crypto, service_hold
 from echo_api import deletion_routes as dr
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways
@@ -119,6 +119,9 @@ def world(db, tmp_path, monkeypatch):
     owner = AppUser(email="ivan@example.com", display_name="Иван Петров")
     both = AppUser(email="maria@example.com", display_name="Мария")
     admin = AppUser(email="admin@echo.test", display_name="Админ", platform_role="admin")
+    for c in (a, b):  # исключение из тарифа со свободной причиной (З3, 0077): у удаляемого стирается, у соседа цело
+        c.strategy_month_override, c.strategy_month_override_reason = 3, "причина %s" % c.slug
+        c.strategy_month_override_at = AT
     db.add_all([a, b, owner, both, admin])
     db.flush()
     db.add_all([Membership(user_id=owner.id, client_id=a.id, role="owner"),
@@ -244,6 +247,9 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert out["residual"] == {} and out["tables"]["site"] == 1
     stub = db.get(Client, a)
     assert stub.status == "deleted" and stub.slug.startswith("deleted-") and "Иван" not in stub.name
+    assert (stub.strategy_month_override, stub.strategy_month_override_reason, stub.strategy_month_override_at) == (
+        None, None, None)
+    assert db.get(Client, b).strategy_month_override_reason == "причина sosed"
     assert db.get(AppUser, world["owner"]) is None  # владелец был только в A
     assert db.get(AppUser, world["both"]) is not None  # участник состоит в B: уходит только членство в A
     assert n(db, Membership, user_id=world["both"], client_id=b) == 1
@@ -255,7 +261,11 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert all("ivan-petrov" not in p and "old-slug" not in p and stub.slug in p for p in paths.values())
     assert db.scalar(select(BriefExport.path).where(BriefExport.client_id == b)) == "content/sosed/brief-public.md"
     pal = db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id)).all()
-    kept = [r for r in pal if r.detail and r.action != "deletion.executed"]
+    # имена A не освобождаются без следа (решение 825): только sha256 имени, без объекта и без самого имени
+    released = {r.detail["sha"] for r in pal if r.action == client_slug.RELEASED}
+    assert released == {client_slug.released_sha("ivan-petrov"), client_slug.released_sha("old-slug")}
+    assert all(r.object_id == "" and set(r.detail) == {"sha"} for r in pal if r.action == client_slug.RELEASED)
+    kept = [r for r in pal if r.detail and r.action not in ("deletion.executed", client_slug.RELEASED)]
     # у соседа все цело; у A подробности остались только у ввода оплаты (ПДн нет, деньги хранятся)
     assert sorted((r.action, r.object_id == str(b) or r.detail.get("client_id") == str(b)) for r in kept) == [
         ("payment.create", False), ("payment.create", True), ("support.start", True)]

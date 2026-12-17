@@ -131,7 +131,7 @@ jobs:
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;
             start-api)     ssh $SSH_OPTS echo "$ctl api-start $REL" ;;
             api-stop)      ssh $SSH_OPTS echo "$ctl api-stop" ;;
-            # статьи текущего релиза в базу (код 3: статья уже в публикации, а файл изменен: нужен человек); реальных публикаций не делает
+            # статьи текущего релиза в базу (код 3: статья уже в публикации, а файл изменен, или новая статья сверх потолка месяца клиента: нужен человек); реальных публикаций не делает
             import-content) ssh $SSH_OPTS echo "$ctl content-import $REL" ;;
             verify-api)    ops/check-api.sh "$REL" 1 ;;
             # состояние публикатора и очередь «Ждет решения» (Issue 621): только счетчики, id и коды, без адресов и названий

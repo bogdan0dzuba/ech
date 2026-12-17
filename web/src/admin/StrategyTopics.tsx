@@ -37,7 +37,7 @@ const GEN_CODES: Record<string, string> = {
   site_changed: "План устарел: после согласования сменился адрес сайта. Нужна новая версия стратегии и согласование.",
   brief_changed: "План устарел: после согласования изменился облачный бриф. Нужна новая версия стратегии и согласование.",
   no_topics: "В плане нет тем для генерации (обновления страниц сайта и отклоненные клиентом темы не выгружаются).",
-  slug_random: "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его в списке клиентов (папка статей это slug).",
+  slug_random: "Читаемое имя клиента (папка статей) из адреса сайта не назначить: адрес сайта без имени или все варианты заняты: переименуйте клиента вручную в списке клиентов.",
   public_client: "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
   not_approved_brief: "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
   no_brief: "У клиента нет брифа: облачный бриф не из чего собрать.",
@@ -64,7 +64,7 @@ export function generationErrorText(e: unknown): string {
 const INPUT_CODES: Record<string, string> = {
   no_site: "У клиента не сохранен сайт: набор тем не для чего готовить.",
   public_client: "Для собственного клиента Echo AI вход пока не выгружается: его папка в публичном репозитории, списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
-  slug_random: "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его в списке клиентов (папка клиента это slug).",
+  slug_random: "Читаемое имя клиента (папка в ech-content) из адреса сайта не назначить: адрес сайта без имени или все варианты заняты: переименуйте клиента вручную в списке клиентов.",
   brief_stale: "Облачный бриф изменился после просмотра: откройте выгрузку заново.",
   super_admin_only: "Выгружать вход может только владелец платформы: в архиве облачный бриф.",
 };
@@ -89,6 +89,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const [view, setView] = useState<AdminStrategyTopics | null>(null);
   const [text, setText] = useState("");
   const [month, setMonth] = useState<string | null>(null);
+  const [monthReason, setMonthReason] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -100,8 +101,9 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить набор тем" hint={strategyTopicsErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
-  const manual = v.month_articles_manual;
-  const monthValue = month ?? (manual === null ? "" : String(manual));
+  const override = v.month_override;
+  const monthValue = month ?? (override === null ? "" : String(override.articles));
+  const reasonValue = monthReason ?? (override === null ? "" : override.reason);
 
   async function run(fn: () => Promise<AdminStrategyTopics>, ok: string) {
     setBusy(true);
@@ -129,12 +131,22 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   }
 
   function saveMonth() {
-    const n = monthValue.trim() === "" ? null : Number(monthValue);
-    if (n !== null && (!Number.isInteger(n) || n < 1 || n > 60)) {
-      setError("Потолок статей: целое число от 1 до 60 или пусто.");
+    const n = Number(monthValue);
+    if (monthValue.trim() === "" || !Number.isInteger(n) || n < 1 || n > 60) {
+      setError("Исключение из тарифа: целое число статей от 1 до 60.");
       return;
     }
-    void run(() => api.setClientStrategyMonth(clientId, n), "Потолок сохранен.");
+    if (reasonValue.trim() === "") {
+      setError("Исключение из тарифа требует причину.");
+      return;
+    }
+    void run(() => api.setClientStrategyMonth(clientId, n, reasonValue.trim()), "Исключение сохранено.");
+  }
+
+  function clearMonth() {
+    setMonth(null);
+    setMonthReason(null);
+    void run(() => api.setClientStrategyMonth(clientId, null), "Исключение снято: потолок берется из тарифа.");
   }
 
   async function openGeneration() {
@@ -234,16 +246,37 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       </p>
       <WebmasterQueries clientId={clientId} />
       <div className="row">
-        <label className="small" htmlFor={`st-month-${clientId}`}>
-          Потолок статей в месяц (по договору; это потолок, а не цель)
-        </label>
-        {v.month_articles_source === "package" && (
-          <span className="small muted">Сейчас действует потолок открытого пакета услуги ({v.month_articles}); ручное значение ({manual ?? "не задано"}) вступит в силу, когда пакета не будет.</span>
+        <p className="small" data-testid="month-cap">
+          Потолок статей в месяц (потолок, а не цель):{" "}
+          {v.month_articles_source === "override" && `${v.month_articles}, исключение из тарифа`}
+          {v.month_articles_source === "package" && `${v.month_articles}, из тарифа «${v.month_tariff?.title ?? ""}»`}
+          {v.month_articles_source === "none" && (v.month_tariff ? `нет данных: тариф «${v.month_tariff.title}» начнется ${v.month_tariff.started_on}` : "нет данных: нет тарифа")}
+          {v.month_articles_source === "override" && v.month_tariff && ` (по тарифу ${v.month_tariff.articles_per_month}${v.month_tariff.started ? "" : `, начнется ${v.month_tariff.started_on}`})`}
+          .
+        </p>
+        {override?.legacy && (
+          <p className="small muted" data-testid="month-legacy">
+            {override.superseded
+              ? `Число ${override.articles} перенесено из прежних настроек и не действует: тариф начался. Снимите его или задайте исключение с причиной.`
+              : `Число ${override.articles} перенесено из прежних настроек: когда начнется тариф, оно перестанет действовать. Чтобы оно действовало поверх тарифа, сохраните его как исключение с причиной.`}
+          </p>
         )}
+        <label className="small" htmlFor={`st-month-${clientId}`}>
+          Исключение из тарифа: статей в месяц
+        </label>
         <input id={`st-month-${clientId}`} inputMode="numeric" value={monthValue} maxLength={2} style={{ width: 64 }} onChange={(e) => setMonth(e.target.value)} />
+        <label className="small" htmlFor={`st-month-reason-${clientId}`}>
+          Причина исключения
+        </label>
+        <input id={`st-month-reason-${clientId}`} value={reasonValue} maxLength={500} onChange={(e) => setMonthReason(e.target.value)} />
         <button className="btn sm" disabled={busy} onClick={saveMonth}>
-          Сохранить потолок
+          Сохранить исключение
         </button>
+        {override !== null && (
+          <button className="btn sm" disabled={busy} onClick={clearMonth}>
+            Снять исключение
+          </button>
+        )}
       </div>
       <label className="small" htmlFor={`st-json-${clientId}`}>
         Набор тем в JSON (формат: docs/STRATEGY.md, раздел 4). Неверное поле отклоняет весь набор.
@@ -327,7 +360,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       {done && <p className="small">{done}</p>}
       {input && (
         <div className="stack" data-testid="topics-input">
-          <h3>Вход для набора тем: {input.slug}</h3>
+          <h3>Вход для набора тем: {input.slug_auto ?? input.slug}</h3>
+          {input.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {input.slug_auto}.</p>}
           {input.blocked && <Banner kind="warn">{input.blocked.message}</Banner>}
           <p className="small">
             В архиве: brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий) и site-pages.tsv ({input.pages} страниц
@@ -342,7 +376,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       )}
       {gen && (
         <div className="stack" data-testid="generation-input">
-          <h3>Вход генерации статей: {gen.slug}</h3>
+          <h3>Вход генерации статей: {gen.slug_auto ?? gen.slug}</h3>
+          {gen.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {gen.slug_auto}.</p>}
           {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
           {gen.topics.length > 0 && (
             <table className="table small">

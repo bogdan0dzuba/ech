@@ -19,6 +19,13 @@ AT = datetime(2026, 12, 16, 3, 0, tzinfo=UTC)
 TODAY = AT.date()
 
 
+@pytest.fixture(autouse=True)
+def frozen_now(monkeypatch):
+    """Часы калитки стоят на AT: даты статей заданы от AT, а настройка и пересчет берут now(). Без этого после
+    смены суток UTC тест «моложе 14 дней» сдвигался на день и CI main краснел."""
+    monkeypatch.setattr(ig, "now", lambda: AT)
+
+
 @pytest.fixture
 def admin(web, gw, monkeypatch):
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")

@@ -346,6 +346,26 @@ def test_manual_cabinet_flow_and_published_list(owner, db):
     assert web.get(f"{URL}/{aid}").json()["status"] == "published"
 
 
+def test_section_answer_end_to_end_client_places_page_and_server_checks_host(owner, db):
+    """Ответ клиента «в разделе сайта» на движке без канала (случай Лиды, решение 768): статья согласована, карточка
+    называет ручную публикацию, клиент берет текст, ставит страницу сам и вносит адрес; сервер сверяет хост сайта и
+    отмечает вышедшей. Страницу сервер не открывает и раздел адреса не сверяет (хвост Ж6 решения 768)."""
+    web, cl = owner
+    put = web.put("/api/site/blog-place", json={"place": "path", "url": "kuhni.ru/blog/"}, headers=HEADERS)
+    assert put.status_code == 200
+    aid = api_article(db, cl)
+    card = web.get(f"{URL}/{aid}").json()
+    assert card["status"] == "approved"
+    assert card["publish_target"]["reason"] == "manual_section" and card["publish_target"]["ready"] is False
+    assert post(web, aid, "take").json() == {"taken": True}
+    assert post(web, aid, "text").json()["body"] == BODY_HTML
+    assert post(web, aid, "published", url="https://evil.example/blog/x/").json() == {"error": "foreign_host"}
+    assert post(web, aid, "published", url="https://www.kuhni.ru/blog/kak-vybrat/").json() == {"published": True}
+    item = web.get("/api/published").json()["items"][0]
+    assert item["url"] == "https://www.kuhni.ru/blog/kak-vybrat/" and item["manual"] is True
+    assert web.get(f"{URL}/{aid}").json()["status"] == "published"
+
+
 def test_cabinet_pause_blocks_actions_and_state_says_so(owner, db):
     web, cl = owner
     aid = api_article(db, cl)

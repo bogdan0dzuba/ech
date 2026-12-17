@@ -1982,6 +1982,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         const path = u.pathname.replace(/\/+$/, "");
         if (!path || u.search || u.hash) throw new ApiRequestError("bad_blog_url", 422);
         blogUrl = state.site.url.replace(/\/+$/, "") + path + "/";
+        // как сервер: начатый, но не подтвержденный блог на поддомене ответ «раздел сайта» выключает сам
+        if (blog?.enabled && !blog.verified) blog.enabled = false;
       }
       state.site = { ...state.site, blog_place: place, blog_url: blogUrl };
       save();

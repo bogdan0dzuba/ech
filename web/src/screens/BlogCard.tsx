@@ -164,8 +164,10 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
  * Нет данных = «нет данных»: проверка, на которую DNS не ответил, не считается ни успехом, ни отказом.
  */
 /**
- * onlyIfEnabled: клиент ответил «В разделе моего сайта» (решение 768), а блог на поддомене остался включенным. Карточка
- * видна только в этом случае, с объяснением и открытыми настройками, чтобы блог можно было выключить: пока он включен,
+ * onlyIfEnabled: клиент ответил «В разделе моего сайта» (решение 768), а блог на поддомене остался включенным. Видна только
+ * в этом случае. Блог начат и не подтвержден (unverified): публикатор его не использует, статьям он не мешает, поэтому
+ * свернутый пункт «Дополнительно» без статуса и записей домена, с кнопкой выключения (решение 804). Блог работает или
+ * подтвержден с ошибками (ready, blocked): полная карточка с предупреждением и открытыми настройками; работающий блог
  * публикатор ждет (place_conflict), а не ставит статью на два адреса.
  */
 export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } = {}) {
@@ -312,6 +314,44 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
 
   if (onlyIfEnabled && !(view?.configured && view.enabled)) return null;
 
+  // Остаток прежнего блога на поддомене, не подтвержденный: клиент ответил «в разделе сайта», блог статьям не мешает (публикатор
+  // не ждет: спорит только работающий блог, state ready). Это не шаг и не ожидание: без статуса, без записей домена и без
+  // задания для ИИ, свернутый пункт с одной кнопкой «Выключить блог». Данные блога не удаляются, выключение обратимо.
+  if (onlyIfEnabled && view && view.state === "unverified") {
+    return (
+      <details className="card small" data-blog-leftover="">
+        <summary>Дополнительно: блог на поддомене {view.host}</summary>
+        <div className="stack" style={{ marginTop: 12 }}>
+          {error && <Banner kind="crit">{error}</Banner>}
+          <p className="small muted" style={{ margin: 0 }}>
+            Блог на поддомене начат, но не подключен и для статей не нужен: вы ответили, что они выходят в разделе сайта. Записи домена добавлять не надо. Если блог на поддомене не нужен, выключите его.
+          </p>
+          {owner && !confirmOff && (
+            <div className="row">
+              <button className="btn" disabled={busy !== null} onClick={() => setConfirmOff(true)}>
+                Выключить блог
+              </button>
+            </div>
+          )}
+          {owner && confirmOff && (
+            <div className="stack">
+              <p className="small muted">Заявка на блог снимется, имя освободится. Основной сайт и статьи в разделе сайта не затрагиваются.</p>
+              <div className="row">
+                <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(), "Блог выключен")}>
+                  {busy === "off" ? "Выключаем…" : "Да, выключить"}
+                </button>
+                <button className="btn sm" onClick={() => setConfirmOff(false)}>
+                  Отмена
+                </button>
+              </div>
+            </div>
+          )}
+          {!owner && <p className="small muted">Выключить блог может только владелец клиента.</p>}
+        </div>
+      </details>
+    );
+  }
+
   return (
     <section className="card stack" aria-labelledby="blog-h" data-blog-leftover={onlyIfEnabled ? "" : undefined}>
       <div className="panel-title">
@@ -323,8 +363,10 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
           Вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще работает. Пока он работает, статьи ждут, чтобы одна статья не вышла на двух адресах. Выключите блог в «Настройках блога» ниже или поменяйте ответ.
         </Banner>
       )}
-      {onlyIfEnabled && view && view.state !== "ready" && (
-        <p className="small muted">Блог на поддомене начат, но не подключен: статьям он не мешает, они выходят в разделе сайта. Если блог не нужен, выключите его в «Настройках блога» ниже.</p>
+      {onlyIfEnabled && view?.state === "blocked" && (
+        <Banner kind="warn">
+          Вы ответили, что статьи выходят в разделе сайта, а блог на поддомене подтвержден, но с ошибками. Выключите блог в «Настройках блога» ниже или поменяйте ответ.
+        </Banner>
       )}
       {error && <Banner kind="crit">{error}</Banner>}
       {!view && !error && <p className="small muted">Загружаем…</p>}

@@ -1,0 +1,152 @@
+name: Вход для тредов в закрытый репозиторий
+
+# Канал входа в ech-content (Issue #826, З6, решение 826, docs/CONTENT-REPO.md раздел 6а): вместо ручного скачивания архива и переноса в чат или веб
+# GitHub сервер сам отдает ТОЛЬКО то, чего в ech-content еще нет (облачный бриф одобренной версии, список своих страниц, согласованный план
+# `plan.tsv`), а эта работа коммитит файлы по одному клиенту на коммит прямо в main ech-content. Сервер ключа записи не видит: ключ только здесь, в
+# секрете окружения production, и им пользуется только этот workflow. Модель сервер не вызывает (этап 1 продукта).
+# Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 83): имена клиентов, файлов, текст брифа и сообщения коммитов в журнал не
+# идут, только счетчики и фиксированные слова; ответ сервера пишется в файл раннера, ошибки ssh не печатаются. Артефактов нет.
+# Правила статей и граница клиента проверяются ДО пуша теми же скриптами, что при доставке (content-deliver.yml, Issue 618): коммит с блокирующими
+# нарушениями не пушится (иначе он остановил бы доставку статей всех клиентов), следующий запуск повторит. Журнал выгрузки брифа (решение 87)
+# сервер пишет до выдачи файла и один раз на версию: сорванный пуш не плодит строк.
+# Без ключа записи CONTENT_WRITE_KEY запуск завершается с заметкой и кодом 0: ничего не уходит с сервера (так задумано: канал включается шагом
+# владельца, docs/CONTENT-REPO.md, раздел 6а). Только из main, только через SSH с проверкой ключа сервера.
+on:
+  schedule:
+    - cron: '11 * * * *'   # раз в час; вход нужен не реже, чем клиент одобряет бриф или план, задержка до часа допустима
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: content-input
+  cancel-in-progress: false
+
+jobs:
+  input:
+    name: Вход для тредов
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      CONTENT_REPO: bogdan0dzuba/ech-content
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ключ записи ech-content
+        id: key
+        env:
+          CONTENT_WRITE_KEY: ${{ secrets.CONTENT_WRITE_KEY }}
+        run: |
+          set +x
+          if [ -z "$CONTENT_WRITE_KEY" ]; then
+            echo "::notice::CONTENT_WRITE_KEY не задан: канал входа в ech-content еще не включен (docs/CONTENT-REPO.md, раздел 6а), запуск завершен без действий, с сервера ничего не взято"
+            echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          install -d -m 700 "$RUNNER_TEMP/ck"
+          printf '%s\n' "$CONTENT_WRITE_KEY" > "$RUNNER_TEMP/ck/key"; chmod 600 "$RUNNER_TEMP/ck/key"
+          cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
+          # Ключ узла github.com закреплен в репозитории (ed25519), без ssh-keyscan; тот же способ, что у content-deliver.yml
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts" >> "$GITHUB_ENV"
+          echo "configured=1" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        if: ${{ steps.key.outputs.configured == '1' }}
+        with:
+          python-version: '3.14'
+      - name: Установить зависимость проверки статей
+        if: ${{ steps.key.outputs.configured == '1' }}
+        run: python -m pip install --require-hashes -r scripts/requirements-articles.txt
+      - name: Рабочая копия ech-content и манифест того, что в ней уже есть
+        id: repo
+        if: ${{ steps.key.outputs.configured == '1' }}
+        run: |
+          set +x
+          # Вывод git (пути, сообщения коммитов) в журнал не идет. Полная история нужна проверке границы клиента.
+          if ! git clone -q --no-tags "git@github.com:$CONTENT_REPO.git" "$RUNNER_TEMP/repo" >/dev/null 2>&1; then
+            echo "::error::Не удалось клонировать ech-content (ключ записи, доступ или пустой репозиторий)"; exit 1
+          fi
+          base=$(git -C "$RUNNER_TEMP/repo" rev-parse HEAD 2>/dev/null) || { echo "::error::в ech-content нет коммитов"; exit 1; }
+          [ "$(git -C "$RUNNER_TEMP/repo" rev-parse --abbrev-ref HEAD)" = main ] || { echo "::error::основная ветка ech-content не main"; exit 1; }
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "вершина main ech-content: $base"
+          python3 -I scripts/content_input_apply.py manifest --repo "$RUNNER_TEMP/repo" --out "$RUNNER_TEMP/manifest.tsv"
+      - name: SSH (ключ сервера проверяется) и запрос входа у сервера
+        id: ask
+        if: ${{ steps.key.outputs.configured == '1' }}
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          # Ответ (облачные брифы) только в файл раннера, в журнал не идет; stderr ssh и echo-ctl не печатается. Сервер сам пишет журнал выгрузки.
+          rc=0
+          (umask 077; ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-input" < "$RUNNER_TEMP/manifest.tsv" > "$RUNNER_TEMP/input.json" 2>/dev/null) || rc=$?
+          [ $rc -eq 0 ] || { echo "::error::echo-ctl content-input завершился с кодом $rc (на сервере нет новой версии echo-ctl: системные обновления, решение 62; либо отказ, подробности в журнале сервера)"; exit 1; }
+          [ "$(wc -l < "$RUNNER_TEMP/input.json")" -eq 1 ] || { echo "::error::ответ сервера не одна строка"; exit 1; }
+          echo "ответ получен"
+      - name: Разложить файлы по клиентам (по коммиту на клиента)
+        id: apply
+        if: ${{ steps.key.outputs.configured == '1' }}
+        run: |
+          set +x
+          out=$(python3 -I scripts/content_input_apply.py apply --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/input.json") || { echo "$out"; exit 1; }
+          rm -f "$RUNNER_TEMP/input.json"
+          echo "$out"
+          commits=$(git -C "$RUNNER_TEMP/repo" rev-list --count "${{ steps.repo.outputs.base }}..HEAD")
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+          echo "### Вход для тредов: $(printf '%s\n' "$out" | head -n 1)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$commits" = 0 ]; then echo "### Без изменений: в ech-content все уже есть" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Правила статей и граница клиента до пуша (нарушение не пушится)
+        if: ${{ steps.key.outputs.configured == '1' && steps.apply.outputs.commits != '0' }}
+        run: |
+          set +x
+          # Правила и пороги текущего main ech (этот checkout), как при доставке: закрепление в ech.sha могло отстать. Вывод проверок (имена файлов,
+          # текст замечаний) в публичный журнал не идет: только счетчики. Подробности воспроизводятся локально на копии ech-content.
+          repo="$RUNNER_TEMP/repo"; rep="$RUNNER_TEMP/rules-report.txt"
+          rc=0
+          env -u GITHUB_STEP_SUMMARY -u GITHUB_ACTIONS timeout 840 python3 -I scripts/check_articles.py --repo "$repo" --config content/quality.toml --no-date-past --base "${{ steps.repo.outputs.base }}" >"$rep" 2>/dev/null || rc=$?
+          line=$(grep -E '^Итог: блокирующих [0-9]+, проверяющему [0-9]+$' "$rep" | tail -n 1 || true)
+          rm -f "$rep"
+          if [[ ! "$line" =~ ^Итог:\ блокирующих\ ([0-9]+),\ проверяющему\ ([0-9]+)$ ]]; then
+            echo "::error::проверка статей не завершилась (код $rc): вход не запушен"; exit 1
+          fi
+          n=${BASH_REMATCH[1]}; r=${BASH_REMATCH[2]}
+          if (( rc != 0 && n == 0 )); then echo "::error::проверка статей вернула код $rc без нарушений: вход не запушен"; exit 1; fi
+          brc=0
+          bout=$(python3 -I scripts/check_content_range.py --repo "$repo" --base "${{ steps.repo.outputs.base }}" --counts-only 2>/dev/null) || brc=$?
+          bline=$(printf '%s\n' "$bout" | grep -E '^Граница клиента: коммитов main проверено [0-9]+, нарушений [0-9]+$' | tail -n 1 || true)
+          echo "проверка статей: блокирующих $n, проверяющему $r; ${bline:-граница клиента: итога нет (код $brc)}"
+          echo "### Правила на новых коммитах: блокирующих $n, проверяющему $r. ${bline:-Граница клиента: итога нет}" >> "$GITHUB_STEP_SUMMARY"
+          if (( n > 0 )) || (( brc != 0 )) || [ -z "$bline" ]; then
+            echo "::error::Вход не запушен: блокирующих нарушений правил статей $n, граница клиента: код $brc. Подробности только локально на копии ech-content. Журнал выгрузки брифа уже записан сервером (запись консервативна: копии у получателя нет); следующий запуск повторит выдачу после исправления причины"
+            exit 1
+          fi
+      - name: Пуш в main ech-content
+        if: ${{ steps.key.outputs.configured == '1' && steps.apply.outputs.commits != '0' }}
+        run: |
+          set +x
+          repo="$RUNNER_TEMP/repo"
+          for attempt in 1 2 3; do
+            if git -C "$repo" push -q origin HEAD:main >/dev/null 2>&1; then
+              echo "### Вход запушен в main ech-content (попытка $attempt): коммитов ${{ steps.apply.outputs.commits }}" >> "$GITHUB_STEP_SUMMARY"
+              echo "запушено, коммитов ${{ steps.apply.outputs.commits }}"
+              exit 0
+            fi
+            # main сдвинулся (слияние PR треда): подтянуть и положить наши коммиты сверху; их файлы (brief-public.md, site-pages.tsv, plan.tsv клиента)
+            # человек в тот же момент почти не правит, а при конфликте rebase прерывается, и запуск красный до следующего часа
+            git -C "$repo" fetch -q origin main >/dev/null 2>&1 || { echo "::error::не удалось обновить main ech-content"; exit 1; }
+            git -C "$repo" -c user.name=x -c user.email=x@users.noreply.github.com rebase -q origin/main >/dev/null 2>&1 \
+              || { git -C "$repo" rebase --abort >/dev/null 2>&1 || true; echo "::error::конфликт при обновлении main ech-content, запуск повторится через час"; exit 1; }
+          done
+          echo "::error::Не удалось запушить вход за 3 попытки (main ech-content часто меняется или нет права записи у ключа)"; exit 1

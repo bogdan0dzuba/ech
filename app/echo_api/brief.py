@@ -417,11 +417,15 @@ RECIPIENTS = {
 PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})
 
 
-def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str | None = None) -> dict:
+def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str | None = None, *,
+                  once: bool = False) -> dict:
     """Отдать текст облачного брифа для файла content/<клиент>/brief-public.md и записать выгрузку в журнал.
     Только версия, которую владелец просмотрел (approved_sha совпадает) и которая снова прошла автопроверку, и только
     названному получателю из RECIPIENTS. Журнал: версия схемы, полный хеш, выгруженные поля (без значений), получатель,
-    путь, кто разрешил (просмотр) и кто выгрузил."""
+    путь, кто разрешил (просмотр) и кто выгрузил.
+    once=True (канал входа, Issue #826): повторная выгрузка той же версии тому же получателю по тому же пути новую
+    строку журнала не пишет, пока прежняя не отмечена удаленной (копия в ech-content уже учтена); все проверки и
+    блокировка те же. В ответе ключ journaled: записана ли новая строка."""
     if recipient not in RECIPIENTS:
         raise BriefError("bad_recipient")
     row = _locked(db, client_id)
@@ -435,15 +439,23 @@ def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str
     state = _check_ready(db, row, sha)
     if row.approved_sha != sha:
         raise BriefError("not_approved")
+    path = f"content/{slug}/brief-public.md"
+    if once and db.scalar(select(func.count()).select_from(BriefExport).where(
+            BriefExport.client_ref == str(client_id), BriefExport.sha == sha, BriefExport.recipient == recipient,
+            BriefExport.path == path, BriefExport.copy_deleted_at.is_(None))):
+        return {**public_state(db, client_id, row), "text": state["text"], "journaled": False}
     at = now()
     row.exported_sha, row.exported_at = sha, at
     db.add(BriefExport(client_id=client_id, client_ref=str(client_id), sha=sha, schema_version=EXPORT_SCHEMA_VERSION,
                        fields=[k for k, _ in PUBLIC_SECTIONS if (row.data.get(k) or "").strip()]
                        + (["channels"] if channels_line(row.data) else []),
-                       recipient=recipient, path=f"content/{slug}/brief-public.md", approved_by=row.approved_by,
+                       recipient=recipient, path=path, approved_by=row.approved_by,
                        approved_at=row.approved_at, exported_by=user_id, exported_at=at))
     db.flush()
-    return {**public_state(db, client_id, row), "text": state["text"]}
+    out = {**public_state(db, client_id, row), "text": state["text"]}
+    if once:
+        out["journaled"] = True
+    return out
 
 
 # ---------- производные копии (журнал выгрузки) ----------

@@ -1849,6 +1849,22 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
   };
 }
 
+function monthTariff(raw: unknown): AdminStrategyTopics["month_tariff"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const t = asObj(raw);
+  const n = t.articles_per_month;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 60) return null;
+  return { title: str(t.title), articles_per_month: n, started_on: str(t.started_on), started: t.started === true };
+}
+
+function monthOverride(raw: unknown): AdminStrategyTopics["month_override"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = asObj(raw);
+  const n = o.articles;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 60) return null;
+  return { articles: n, reason: str(o.reason), set_at: strOrNull(o.set_at), legacy: o.legacy === true, superseded: o.superseded === true };
+}
+
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
   const r = asObj(raw);
   const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
@@ -1859,8 +1875,9 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
       ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
       : null,
     month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
-    month_articles_manual: typeof r.month_articles_manual === "number" && Number.isInteger(r.month_articles_manual) && r.month_articles_manual >= 1 && r.month_articles_manual <= 60 ? r.month_articles_manual : null,
-    month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "manual" ? r.month_articles_source : "none",
+    month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "override" ? r.month_articles_source : "none",
+    month_tariff: monthTariff(r.month_tariff),
+    month_override: monthOverride(r.month_override),
     brief_sha: str(r.brief_sha),
     review: adminReview(r.review),
   };
@@ -2431,8 +2448,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
-    setClientStrategyMonth: async (clientId: string, value: number | null) =>
-      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
+    setClientStrategyMonth: async (clientId: string, value: number | null, reason?: string) =>
+      normalizeAdminStrategyTopics(
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, value === null ? { month_articles: null } : { month_articles: value, reason }),
+      ),
     reviewClientStrategyTopic: async (clientId: string, key: string, decision: "new" | "refuse", reason: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews`, { key, decision, reason })),
     unreviewClientStrategyTopic: async (clientId: string, key: string) =>

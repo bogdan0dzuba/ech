@@ -1405,7 +1405,9 @@ export const scenarios = {
     check((await page.getByText(/частично/).count()) === 0, "на «Подключениях» нет «частично»");
     // GA4 по согласию: подключить Google с доступом к GA4 и выбрать уже установленный счетчик
     await go("/connect?step=google");
-    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
+    // согласие, отмеченное раньше в этой вкладке, помнится (решение 802, п. 3): отмечать заново не нужно
+    await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).waitFor();
+    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие помнится в этой вкладке");
     await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).click();
     // возврат в тот же шаг: согласие, данное до перехода в Google, отмечать заново не нужно
     await page.getByText("Google подключен.", { exact: true }).waitFor();
@@ -1436,6 +1438,18 @@ export const scenarios = {
     await page.getByText(/Google подключен частично\. Ресурс GA4 у вас выбран/).waitFor();
     await go("/connect");
     await googleRowLayout(page, check, "Подключено частично");
+  },
+  // Согласие на GA4 до первого подключения и главная кнопка «Подключить Google»: GA4 просится, после возврата галочка стоит и выбор открыт (решение 802, п. 3; приемка «сломай» PR 802, О1)
+  async googleConsentFirst({ page, check, noOverflow, start }) {
+    await start("connected", "/connect?step=google");
+    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
+    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
+    await page.getByText("При подключении Google выше мы попросим и доступ к GA4.").waitFor();
+    await page.getByRole("button", { name: "Подключить Google", exact: true }).click();
+    await page.getByText("Google подключен.", { exact: true }).waitFor();
+    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие сохранилось после возврата из Google");
+    await noOverflow("шаг Google после согласия до подключения");
   },
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {

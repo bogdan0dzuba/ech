@@ -358,6 +358,18 @@ describe("шаг мастера «Google»", () => {
     expect(((await screen.findByLabelText(GA4_CONSENT_LABEL)) as HTMLInputElement).checked).toBe(false);
   });
 
+  it("согласие отмечено до первого подключения, нажата главная «Подключить Google»: GA4 просится, после возврата галочка стоит и выбор GA4 открыт (решение 802, п. 3)", async () => {
+    const api = await show(step(), base);
+    await consent();
+    expect(screen.getByText("При подключении Google выше мы попросим и доступ к GA4.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
+    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
+    cleanup();
+    await show(step(), withConn({ scopes: [GSC_SCOPE, GA4_SCOPE] }));
+    expect(((await screen.findByLabelText(GA4_CONSENT_LABEL)) as HTMLInputElement).checked).toBe(true);
+    expect(await screen.findByRole("group", { name: "Ресурс в GA4" })).toBeTruthy();
+  });
+
   it("ресурс GA4 занят другим проектом: «ничего делать не надо» и «создайте» не показываются", async () => {
     const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
     const d = discover({ analytics: { status: "ok", items: [{ property_id: "111", name: "ВентПром, сайт", account: "А", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: { name: "Лида" }, selected: false }] } });

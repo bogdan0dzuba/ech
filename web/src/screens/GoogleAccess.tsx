@@ -578,9 +578,11 @@ export function GoogleStep({
   // Хранится только в этой вкладке и только для этого сайта (несколько сайтов в аккаунте), снимается после сохранения ресурса или снятием галочки.
   const consentKey = `echo.ga4Consent:${me.site?.url ?? ""}`;
   const [ga4Consent, setGa4ConsentState] = useState(() => readFlag(consentKey));
+  // Отметка пишется сразу: любая кнопка подключения шага Google («Подключить Google», «заново», «другой аккаунт», «с доступом к GA4»)
+  // уводит в Google, и после возврата согласие должно стоять (решение 802, п. 3).
   const setGa4Consent = (on: boolean) => {
     setGa4ConsentState(on);
-    if (!on) writeFlag(consentKey, false);
+    writeFlag(consentKey, on);
   };
 
   const savedGsc = me.site?.gsc_site_url ?? null;
@@ -775,10 +777,7 @@ export function GoogleStep({
                 <button
                   className="btn"
                   disabled={connect.busy}
-                  onClick={() => {
-                    writeFlag(consentKey, true);
-                    void connect.start(true);
-                  }}
+                  onClick={() => void connect.start(true)}
                 >
                   {connect.busy ? "Переходим в Google…" : "Подключить Google с доступом к GA4"}
                 </button>

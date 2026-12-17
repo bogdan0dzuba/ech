@@ -333,3 +333,18 @@ def test_discover_not_offered_both_when_setting_changes_from_ga4_only(genv, web,
     body = web.post("/api/connections/google/discover", headers=H).json()
     assert body["search_console"] == {"status": "not_offered", "items": []}
     assert body["analytics"]["status"] == "ok"
+
+
+def test_save_without_scope_list_counts_only_search_console(genv, db):
+    """Google не прислал scope (запасной путь connections._requested): выданным считаем только Search Console,
+    GA4 не приписываем даже при настройке `gsc,ga4` (решение 802: GA4 просится только по согласию клиента)."""
+    import uuid
+
+    from echo_api import connections
+    from echo_api.models import Client
+
+    client = Client(name="no-scope", slug="no-scope-" + uuid.uuid4().hex[:6])
+    db.add(client)
+    db.commit()
+    conn = connections.save_tokens(db, client.id, None, "", y.Tokens("a0", "r0", 9999999999, None), provider="google")
+    assert conn.scopes == g.GSC_SCOPE

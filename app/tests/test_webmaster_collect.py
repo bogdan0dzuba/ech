@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from sqlalchemy import select, text
 from echo_api import connections as conn_svc
 from echo_api import site_probe
 from echo_api import webmaster_collect as wc
+from echo_api import webmaster_probe as wp
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -49,6 +51,28 @@ class FakeWm:
         # истории «в поиске» и «индексации» (Issue #607): сколько дней назад последнее ненулевое значение (после него
         # нули до конца окна); None: Яндекс прислал пустую историю
         self.hist_ago = {"in_search": 1, "indexing": 1}
+        # проба методов (решение 805, (6)): метка метода -> (статус, тело) или ApiError; по умолчанию (200, {})
+        self.probe_answer = {}
+        self.probe_calls = []  # (метод HTTP, адрес) каждого вызова пробы
+
+    def _auth(self, token):
+        return {"Authorization": "OAuth " + token}
+
+    def _wm_user_id(self, token):
+        err = self.fail.get("user")
+        if err is not None:
+            raise err
+        return 42
+
+    def request(self, method, url, headers, body=None):
+        self.probe_calls.append((method, url))
+        path = urlsplit(url).path
+        m = re.search(r"/hosts/[^/]+/(.*)$", path)
+        label = "hosts" if m is None else {t: lab for lab, t, _, _ in wp.METHODS if t is not None}[m.group(1)]
+        got = self.probe_answer.get(label, (200, {}))
+        if isinstance(got, Exception):
+            raise got
+        return got
 
     def _hit(self, name, token, host, extra=()):
         self.calls.append((name, token, host) + tuple(extra))
@@ -1469,3 +1493,147 @@ def test_history_token_rejected_stops_the_client(web, db, gw):
     counts = collect(gw, api)
     assert counts["stopped_token_rejected"] == 1
     assert "history" not in api.names() and "diagnostics" not in api.names()
+
+
+# ---- проба методов после отказа 403 и чтение после переподключения (решение 805, раздел (6)) ----------------------
+
+
+KEY = re.compile(r"[a-z_]{1,40}")
+
+
+def test_probe_runs_after_forbidden_and_reports_status_and_yandex_code_per_method(web, db, gw):
+    """У Лиды список сайтов читается, данные сайта получают 403: проба показывает это по каждому методу, без значений,
+    адресов и токена, и не вызывает ничего, кроме GET (тем более .../verification, решение 44)."""
+    cid, token = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden", detail="access_forbidden")
+    body = {"error_code": "ACCESS_FORBIDDEN", "error_message": "secret text https://example.ru", "Weird-Key": 1}
+    for label in ("host", "summary", "owners", "indexing", "insearch", "popular", "qhistory", "diag", "sitemaps"):
+        api.probe_answer[label] = (403, dict(body))
+    counts = collect(gw, api)
+    assert counts["probe_clients"] == 1
+    assert counts["p_user_http"] == 200 and counts["p_hosts_http"] == 200
+    assert counts["p_extlinks_http"] == 200 and counts["p_extsample_http"] == 200
+    assert counts["p_summary_http"] == 403 and counts["p_summary_access_forbidden"] == 1
+    assert counts["p_summary_f_error_code"] == 1 and counts["p_summary_f_error_message"] == 1
+    assert not [k for k in counts if "weird" in k.lower()]  # имя поля вне белого списка не выводится
+    assert all(KEY.fullmatch(k) for k in counts), list(counts)
+    line = ", ".join("%s=%d" % kv for kv in sorted(counts.items()))
+    assert "example" not in line and token not in line and "secret" not in line
+    assert re.fullmatch(r"[a-z_]{1,40}=[0-9]{1,9}(, [a-z_]{1,40}=[0-9]{1,9}){0,199}", line)  # шаблон echo-ctl
+    assert {m for m, _ in api.probe_calls} == {"GET"} and len(api.probe_calls) == len(wp.METHODS)
+    assert not [u for _, u in api.probe_calls if "verification" in u]
+    # даты только у историй и запросов, период кончается за три дня до сегодня
+    dated = [u for _, u in api.probe_calls if "date_from=" in u]
+    assert len(dated) == sum(1 for m in wp.METHODS if m[3])
+    # строки источников проба не трогает: отказ записан сбором
+    assert metric(db, cid, "indexing").error == "forbidden"
+
+
+def test_no_probe_without_forbidden(web, db, gw):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("unavailable")
+    counts = collect(gw, api)
+    assert not api.probe_calls and not [k for k in counts if k.startswith("p_") or k.startswith("probe")]
+
+
+def test_probe_after_rights_refusal_and_outage_statuses(web, db, gw):
+    """Отказ при чтении прав тоже запускает пробу; 5xx пишется статусом, отсутствие ответа нулем."""
+    setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("forbidden", detail="access_forbidden")
+    api.probe_answer["summary"] = ApiError("unavailable", detail="http_503")
+    api.probe_answer["diag"] = ApiError("unavailable")
+    api.probe_answer["owners"] = ApiError("unavailable", detail="http_bad_request")  # чужая подробность не статус
+    counts = collect(gw, api)
+    assert counts["probe_clients"] == 1 and counts["p_summary_http"] == 503
+    assert counts["p_diag_http"] == 0 and counts["p_owners_http"] == 0
+
+
+def test_probe_stops_client_on_429_and_rejected_token(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    api.probe_answer["summary"] = ApiError("rate_limited", 120)
+    counts = collect(gw, api)
+    assert counts["stopped_rate_limited"] == 1 and counts["p_summary_http"] == 429
+    assert state(db, cid).retry_after_at is not None
+    n = len(api.probe_calls)
+    assert api.probe_calls[-1][1].endswith("/summary/") and n == 3  # hosts, host, summary: дальше не идем
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    api.probe_answer["host"] = (403, {"error_code": "INVALID_OAUTH_TOKEN"})
+    db.execute(text("UPDATE wm_sync SET retry_after_at = NULL"))
+    db.commit()
+    counts = collect(gw, api, force=True)
+    assert counts["stopped_token_rejected"] == 1 and counts["p_host_invalid_oauth_token"] == 1
+    assert len(api.probe_calls) == 2
+
+
+def test_probe_user_call_refused(web, db, gw):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    api.fail["user"] = ApiError("forbidden", detail="u_access_forbidden")
+    counts = collect(gw, api)
+    assert counts["p_user_http"] == 403 and not api.probe_calls and counts["error"] == 0
+
+
+def test_probe_time_out_is_not_a_failed_run(web, db, gw, monkeypatch):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    calls = {"n": 0}
+
+    def check():
+        calls["n"] += 1
+        if calls["n"] > 2:
+            raise wc.ClientTimeout()
+
+    real = wp.probe
+    monkeypatch.setattr(wp, "probe", lambda *a, **kw: real(*a, **{**kw, "check": check}))
+    counts = collect(gw, api)
+    assert counts["probe_timeout"] == 1 and counts["p_hosts_http"] == 200 and "p_summary_http" not in counts
+    assert not wc.failed(counts)
+
+
+def test_new_tokens_after_failure_lift_the_pause(web, db, gw):
+    """После отказа клиент заново подключил Яндекс: следующий прогон читает сразу, а не через 6 часов. Новые токены
+    после удачного чтения паузу не снимают (квоты Яндекса), как и сбой без новых токенов."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    collect(gw, api)
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert counts["recent"] == 3 and not api.calls  # сбой, токены прежние: пауза держится
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    conn_svc.save_tokens(db, cid, conn.created_by, conn.provider_uid, y.Tokens("NEW", "R2", 9999999999, None))
+    db.commit()
+    api = FakeWm()
+    counts = collect(gw, api)
+    # отказ был только у indexing (summary); search и diagnostics в первом прогоне прочитались: у них пауза остается
+    assert counts["renewed"] == 1 and counts["indexing_ok"] == 1 and counts["recent"] == 2
+    assert metric(db, cid, "indexing").status == "ok"
+
+
+def test_probe_keys_are_capped_and_status_kept():
+    """Приемка PR 805, Ж9: строка итога пропускает до 200 счетчиков; ключей пробы не больше MAX_KEYS, поля тела ошибки
+    отбрасываются первыми, статус каждого метода остается."""
+    fields = tuple("field_%s" % c for c in "abcdefghij")[:wp.MAX_FIELDS]
+    results = [(label, "403", "ACCESS_FORBIDDEN", fields) for label, *_ in wp.METHODS]
+    got = wp.counters(results)
+    assert len(results) * (2 + len(fields)) > wp.MAX_KEYS  # без предела ключей было бы больше
+    assert len(got) <= wp.MAX_KEYS + 2 * len(results)
+    assert all(got["p_%s_http" % r[0]] == 403 and got["p_%s_access_forbidden" % r[0]] == 1 for r in results)
+    assert len([k for k in got if "_f_" in k]) < len(results) * len(fields)
+
+
+def test_probe_user_call_with_rejected_token_is_401(web, db, gw):
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden")
+    api.fail["user"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["p_user_http"] == 401 and counts["stopped_token_rejected"] == 1

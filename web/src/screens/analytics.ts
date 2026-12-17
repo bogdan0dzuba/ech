@@ -128,9 +128,27 @@ export interface SourceNote {
   compare: string | null;
 }
 
+/** Дата дня YYYY-MM-DD как ДД.ММ.ГГГГ (день без времени, пояс не нужен); иная строка как есть. */
+const fmtDay = (iso: string): string => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
+};
+
+/** Дней от a до b включительно (YYYY-MM-DD); неверная дата: NaN. */
+const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000) + 1;
+
+/** history_short (решение 805): с какой даты у сервиса числа и что делать. Совет «28 дней» только у периода 90 и только если за 28 дней числа есть целиком. */
+function historyShortText(p: MetricPeriods): string | null {
+  if (p.reason !== "history_short" || !p.data_from) return null;
+  const since = fmtDay(p.data_from);
+  const head = `Сервис присылает числа только с ${since}: за начало периода данных у него нет. Итог за весь период не показываем, чтобы не занизить его.`;
+  const enough28 = p.period === "90" && p.current?.to ? daysBetween(p.data_from, p.current.to) >= 28 : false;
+  return enough28 ? `${head} Выберите период 28 дней: за него числа есть.` : `${head} Итог появится, когда у сервиса наберутся числа за все дни периода.`;
+}
+
 /** Причины словами: закрытый источник (status не ok) и отсутствие сравнения. Незнакомый код: общая фраза, не выдумка. */
 export function periodNotes(p: MetricPeriods): SourceNote {
-  const blocked = p.status === "ok" && p.current ? null : blockedText(p.status, p.reason, p.source);
+  const blocked = p.status === "ok" && p.current ? null : (historyShortText(p) ?? blockedText(p.status, p.reason, p.source));
   const compare = p.status === "ok" && p.current && !p.changes ? (reasonByCode(p.compare_reason, p.source) ?? "Сравнения с прошлым периодом нет.") : null;
   return { blocked, compare };
 }

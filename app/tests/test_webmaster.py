@@ -2,6 +2,7 @@
 форматы запросов и ответов взяты из документации Яндекса и не проверены на живом аккаунте."""
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -298,7 +299,8 @@ def test_http_call_sends_json_and_returns_error_bodies(local_server):
 def test_http_call_server_errors_and_limits(local_server):
     with pytest.raises(ApiError) as e:
         _http_call("GET", local_server + "/boom", {})
-    assert e.value.code == "unavailable"
+    # статус 5xx в подробности (решение 805, (6)): только для пробы методов Вебмастера, без тела ответа
+    assert e.value.code == "unavailable" and re.fullmatch(r"http_5[0-9]{2}", e.value.detail)
     with pytest.raises(ApiError) as e:
         _http_call("GET", local_server + "/limit", {})
     assert e.value.code == "rate_limited"

@@ -38,7 +38,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, client_slug
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import topics_input as tin
@@ -154,6 +154,10 @@ def build(db: Session, manifest: dict) -> dict:
         if view["blocked"]:
             counts["blocked"] += 1
             continue
+        # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
+        # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
+        if client_slug.auto_assign(db, client.id):
+            db.commit()
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать

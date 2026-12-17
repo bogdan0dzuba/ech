@@ -331,10 +331,31 @@ def test_random_slug_without_usable_name_gives_nothing(web, db, gw, monkeypatch)
     assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
 
 
-def test_random_slug_is_replaced_by_readable_one_from_site_address(web, db, gw, monkeypatch):
-    ready(web, db, gw, monkeypatch, rename=None)
+def test_random_slug_is_replaced_by_readable_one_before_first_delivery(web, db, gw, monkeypatch):
+    """Приемка PR 829: иначе канал выложил бы папку c-xxxxxxxx и закрепил ее навсегда (журнал брифа с этим путем)."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
     out = run(db)
     assert [i["slug"] for i in out["items"]] == ["shop"] and journal(db) == 1
+    db.expire_all()
+    assert db.get(Client, cid).slug == "shop"
+    row = db.execute(text("SELECT detail FROM platform_audit_log WHERE action = 'client.slug'")).scalars().all()
+    assert any(d["new"] == "shop" and d["source"] == "auto" for d in row)
+    # повтор по манифесту с новой папкой ничего не выдает
+    assert run(db, manifest_of(out["items"][0]))["items"] == []
+
+
+def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db, gw, monkeypatch):
+    """Случайный slug с привязкой (журнал брифа с его путем) остается папкой клиента: имя уже не меняется."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    assert item_of(run(db), "shop")["slug"] == "shop"
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    out = run(db)  # журнал брифа уже есть: blocker, auto_assign ничего не меняет
+    db.expire_all()
+    assert db.get(Client, cid).slug == "c-0000abcd"
+    assert out["items"] == [] or out["items"][0]["slug"] == "c-0000abcd"
 
 
 def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):

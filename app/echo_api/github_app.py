@@ -12,7 +12,7 @@
 только публикатору. Ключ живет час у GitHub, у нас только в памяти процесса до 50 минут; в базу, журналы и ответы не
 попадает.
 
-Настройка (docs/GITHUB-APP.md, раздел 2): ECHO_GH_APP_ID и ECHO_GH_APP_SLUG (не секреты, по умолчанию
+Настройка (docs/GITHUB-APP.md, разделы 1 и 2): ECHO_GH_APP_ID и ECHO_GH_APP_SLUG (не секреты, по умолчанию
 зарегистрированное приложение), ECHO_GH_APP_CLIENT_SECRET и ECHO_GH_APP_PRIVATE_KEY_B64 (base64 файла .pem) в
 /etc/echo/api.env через `echo-ctl sync-env`. Client ID не секрет: ECHO_GH_APP_CLIENT_ID или ответ `GET /app` (JWT).
 Без секрета или ключа подключение через приложение выключено (`configured()` False, кабинет показывает только способ

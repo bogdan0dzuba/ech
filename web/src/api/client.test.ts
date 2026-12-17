@@ -7,6 +7,18 @@ import { ApiRequestError } from "./types";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 describe("боевой клиент API", () => {
+  it("дополнительное право Вебмастера запрашиваем только по отдельной кнопке", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.startConnect();
+    expect(f.mock.calls[0][1].body).toBeUndefined();
+    await api.startConnect({ webmasterAccess: "statistics" });
+    expect(f.mock.calls[1][0]).toBe("https://api.test/api/connections/yandex/start");
+    expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ webmaster_access: "statistics" });
+    await api.startConnect();
+    expect(f.mock.calls[2][1].body).toBeUndefined();
+  });
+
   it("шлет cookie (credentials: include) и не кладет секреты в заголовки", async () => {
     const f = vi.fn().mockResolvedValue(json({ ok: 1 }));
     await createHttpApi("https://api.test", f as unknown as typeof fetch).discover();

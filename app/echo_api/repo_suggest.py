@@ -7,7 +7,7 @@
 """
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, repo_access, service_hold
+from echo_api import crypto, github_app, repo_access, service_hold
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing import live_page
 from echo_api.publishing.repo_detect import DetectError, Suggestion, suggest
@@ -49,7 +49,7 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
         raise repo_access.ConnectError("no_access", 409)
     if row.status != "active":
         raise repo_access.ConnectError("needs_action", 409)  # сначала клиент сохраняет доступ заново
-    if repo_access.consent_version(db, client_id) != repo_access.CONSENT_VERSION:
+    if repo_access.consent_version(db, client_id) != repo_access.expected_consent(row):
         # клиент согласился с прежним текстом: чтения настроек сборки и образцов страниц в нем могло не быть
         raise repo_access.ConnectError("consent_outdated", 409)
     site = repo_access.site_of(db, client_id)
@@ -63,13 +63,16 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
         raise repo_access.ConnectError("no_access", 409)
     repo, site_url = row.repo, site.url
     try:
-        token = repo_access._decrypt(row)  # noqa: SLF001 - тот же модуль доступа, токен не покидает процесс
+        token = repo_access.token_for(row, write=False)  # только чтение; ключ не покидает процесс
     except crypto.KeyUnavailable:
         db.rollback()
         raise
     except crypto.CryptoError:
         db.rollback()
         raise repo_access.ConnectError("reconnect_needed", 409) from None
+    except github_app.AppError as e:  # установку удалили или GitHub не ответил: читать нечем
+        db.rollback()
+        raise repo_access.ConnectError(e.code, 409 if e.permanent else 503) from None
     db.rollback()  # на время обращения к GitHub транзакцию не держим
     if not repo_access._SLOTS.acquire(blocking=False):  # noqa: SLF001 - общий предел обращений к GitHub
         raise repo_access.ConnectError("busy", 503)

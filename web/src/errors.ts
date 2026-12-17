@@ -83,16 +83,59 @@ const REPO_REASONS: Record<string, string> = {
   format: "Формат статьи не подошел к вашему сайту. Мы настроим его заново.",
 };
 
-/** Текст причины (поле reason) доступа к репозиторию. Незнакомый код показываем как есть, без догадок. */
-export function repoReasonText(code: string | null): string | null {
+/**
+ * Подключение через приложение Echo AI на GitHub: коды возврата (?connect_error=<код>&provider=github), причины needs_action у такой
+ * строки и ошибки начала и выбора репозитория. Тексты не про токен: у приложения его у клиента нет. Что в карте нет, берется из REPO_REASONS.
+ */
+const GITHUB_APP_TEXTS: Record<string, string> = {
+  denied: "Вы не разрешили доступ на GitHub, поэтому ничего не подключено. Нажмите кнопку еще раз и подтвердите доступ.",
+  session_expired: "Время подключения вышло. Начните еще раз.",
+  oauth_failed: "Подключение через GitHub сейчас не удалось. Повторите позже или подключите доступ ключом (токеном).",
+  not_configured: "Подключение через приложение GitHub сейчас недоступно. Подключите доступ ключом (токеном).",
+  install_requested: "Вы не владелец организации, поэтому GitHub отправил ее владельцу запрос на установку приложения. Попросите владельца одобрить запрос на GitHub, а затем нажмите «Приложение уже установлено».",
+  no_repo: "Приложению не передан ни один репозиторий, в который вы можете писать. Откройте страницу приложения на GitHub, «Configure», добавьте репозиторий сайта и нажмите «Приложение уже установлено».",
+  place_blog: "Вы ответили, что статьи выходят на поддомене, поэтому репозиторий сайта не подключаем. Если статьи выходят в разделе сайта, сначала поменяйте ответ.",
+  no_choice: "Список репозиториев устарел (он хранится 10 минут). Нажмите «Приложение уже установлено» и выберите репозиторий заново.",
+  repo_not_found: "GitHub не показывает приложению такой репозиторий. Проверьте, что репозиторий сайта добавлен в установку приложения (страница приложения, «Configure»). Если он принадлежит организации, установку должен одобрить ее владелец.",
+  contents_unreadable: "Приложение не читает файлы репозитория. Откройте страницу приложения («Configure»), проверьте, что репозиторий добавлен, и примите права приложения.",
+  pulls_unreadable: "Приложение не читает запросы на слияние. Откройте страницу приложения («Configure»), проверьте, что репозиторий добавлен, и примите права приложения.",
+  forbidden: "GitHub отказал приложению в записи. Откройте страницу приложения («Configure») и примите его права, затем нажмите «Проверить доступ».",
+  token_invalid: "GitHub не принял доступ приложения. Нажмите «Приложение уже установлено» и подтвердите доступ заново.",
+  reconnect_needed: "Не удалось получить доступ через приложение. Нажмите «Приложение уже установлено» и подтвердите доступ заново.",
+  repo_moved: "Репозиторий переименован или перенесен. Подключите его заново: «Приложение уже установлено».",
+  app_removed: "Приложение Echo AI удалено из вашего GitHub. Установите его заново: кнопка «Установить приложение Echo AI в GitHub».",
+  app_repo_removed: "Репозиторий убран из установки приложения или не приняты новые права. Откройте страницу приложения на GitHub, «Configure», добавьте репозиторий сайта и примите права, затем нажмите «Проверить доступ».",
+  app_suspended: "Установка приложения приостановлена на GitHub. Снимите приостановку на странице приложения, «Configure», и нажмите «Проверить доступ».",
+};
+
+function appText(code: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(GITHUB_APP_TEXTS, code) ? GITHUB_APP_TEXTS[code] : undefined;
+}
+
+/** Текст причины (поле reason) доступа к репозиторию; у строки через приложение тексты про приложение. Незнакомый код показываем как есть, без догадок. */
+export function repoReasonText(code: string | null, method: "token" | "app" | null = null): string | null {
   if (!code) return null;
-  return Object.prototype.hasOwnProperty.call(REPO_REASONS, code) ? REPO_REASONS[code] : `Причина: ${code.slice(0, 40)}.`;
+  if (method === "app" && appText(code)) return appText(code) ?? null;
+  return Object.prototype.hasOwnProperty.call(REPO_REASONS, code) ? REPO_REASONS[code] : appText(code) ?? `Причина: ${code.slice(0, 40)}.`;
 }
 
 /** Текст ошибки запроса к репозиторию: свои коды, остальное как в errorText. */
 export function repoErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(REPO_REASONS, e.code)) return REPO_REASONS[e.code];
   return errorText(e);
+}
+
+/** Ошибка начала установки и выбора репозитория через приложение GitHub: свои коды, остальное как у репозитория. */
+export function githubAppErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && appText(e.code)) return appText(e.code) ?? "";
+  return repoErrorText(e);
+}
+
+/** Возврат с подключения GitHub: ?connect_error=<код>&provider=github. Незнакомый код показываем как есть. */
+export function githubConnectErrorText(code: string | null): string | null {
+  if (!code) return null;
+  const known = appText(code) ?? (Object.prototype.hasOwnProperty.call(REPO_REASONS, code) ? REPO_REASONS[code] : null);
+  return known ?? `Не удалось подключить GitHub (код: ${code.slice(0, 40)}).`;
 }
 
 /** Проекты (решение 107): свои коды сервера, остальное как в errorText. */

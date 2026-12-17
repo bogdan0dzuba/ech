@@ -129,4 +129,5 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     result = ra.disconnect(db, checker, cur.client.id, cur.user.id)
     if not result["disconnected"]:
         return _error("not_connected", 409)
-    return _reply({"remote_revoked": result["remote_revoked"]})
+    extra = {k: result[k] for k in ("method", "app_page") if k in result}  # приложение: удаляет клиент в GitHub
+    return _reply({"remote_revoked": result["remote_revoked"], **extra})

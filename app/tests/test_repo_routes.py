@@ -26,7 +26,10 @@ FORMAT = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
           "fields": {"title": "title", "description": "description", "date": "pubDate"}}
 VERSION = repo_access.CONSENT_VERSION
 NO_AUTO_MERGE = {"auto_merge": False, "auto_merge_outdated": False,
-                 "auto_merge_version": repo_access.AUTO_MERGE_VERSION}
+                 "auto_merge_version": repo_access.AUTO_MERGE_VERSION,
+                 # подключение через GitHub App (этап 5): на стенде ключа приложения нет, способ выключен
+                 "method": None, "app_available": False, "app_consent_version": repo_access.APP_CONSENT_VERSION,
+                 "app_page": None}
 
 
 class Remote:
@@ -642,7 +645,7 @@ def test_disconnect_decides_whether_access_existed_under_the_lock(db):
     from echo_api.models import Client
 
     cid = db.scalar(select(Client.id))
-    assert repo_access._revoke(db, cid, None, "client") == (False, None)
+    assert repo_access._revoke(db, cid, None, "client") == (False, None, None)
 
 
 def test_check_updates_token_expiry_and_writes_audit(web, db, remote):
@@ -790,7 +793,8 @@ def test_outdated_consent_is_visible_and_reconfirmed_without_new_key(web, db, re
     assert (r.status_code, r.json()) == (422, {"error": "consent_required"})
     r = web.post(URL + "/consent", json={"consent": True, "consent_version": VERSION}, headers=H)
     assert r.status_code == 200 and r.json()["consent_current"] is True
-    assert db.scalar(select(AuditLog.detail).where(AuditLog.action == "repo.consent")) == {"consent_version": VERSION}
+    detail = db.scalar(select(AuditLog.detail).where(AuditLog.action == "repo.consent"))
+    assert detail == {"consent_version": VERSION, "method": "token"}
     assert len(remote.gh.calls) == calls  # GitHub для подтверждения не нужен
 
 

@@ -30,7 +30,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import repo_access, wp_credentials
+from echo_api import github_app, repo_access, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.models import Site
 
@@ -88,16 +88,29 @@ class LiveSource:
         return blog
 
     def _repo(self, db, client_id):
-        loaded = repo_access.load(db, client_id)
-        if loaded is None:
-            return None
         bind = db.get_bind()
-        repo = loaded.repo
 
-        def on_access_problem(reason: str) -> None:
+        def mark(repo: str, reason: str) -> None:
             # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
             with Session(bind=bind) as own:
                 repo_access.mark_problem(own, client_id, repo, reason)
+
+        try:
+            loaded = repo_access.load(db, client_id)
+        except github_app.AppError as e:
+            # доступ через GitHub App: ключ установки не выпущен. Установку удалили, репозиторий убрали или установку
+            # приостановили: доступ needs_action (клиент видит причину); временный сбой: строки ждут следующего прохода
+            if e.permanent:
+                row = repo_access.get(db, client_id)
+                if row is not None and row.repo:
+                    mark(row.repo, e.code)
+            return None
+        if loaded is None:
+            return None
+        repo = loaded.repo
+
+        def on_access_problem(reason: str) -> None:
+            mark(repo, reason)
 
         try:
             client = GitHubClient(loaded.token, repo, transport=self._gh_transport)

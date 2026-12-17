@@ -12,6 +12,11 @@
 - отключение стирает токен, маску и репозиторий у нас и затем отзывает токен в GitHub (best effort);
 - обращения к GitHub из кабинета не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_PARALLEL на процесс;
 - токен не попадает в журналы, ответы API, журнал действий и исключения.
+
+Второй способ доступа (этап 5, Issue #757, docs/GITHUB-APP.md): установка GitHub App Echo AI (`method = 'app'`). Секрета
+на клиента нет: в строке номера установки и репозитория, ключ установки выпускает сервер на один репозиторий и на время
+вызова (`token_for`). Правила решения 76 те же: сохраняется только проверенный доступ, с согласием владельца клиента,
+смена сайта и отключение стирают привязку (удалить приложение в GitHub клиент может сам, ссылка в кабинете).
 """
 import re
 import threading
@@ -23,23 +28,29 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
+from echo_api import github_app as app_gh
 from echo_api.models import AuditLog, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
 PROVIDER = "github"
+METHOD_TOKEN, METHOD_APP = "token", "app"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
 CONSENT_VERSION = "2026-12-16.5"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
 # согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
 AUTO_MERGE_VERSION = "2026-12-16.2"
+# версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
+APP_CONSENT_VERSION = "2026-12-17.1"
+# версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
+APP_AUTO_MERGE_VERSION = "2026-12-17.1"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 # проблемы, после которых доступ не годится до действия клиента (статус needs_action)
 PERMANENT = frozenset({"token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
-                       "forbidden", "repo_moved"})
+                       "forbidden", "repo_moved"}) | app_gh.PERMANENT
 URL_REPO = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 
 
@@ -88,6 +99,23 @@ def _encrypt(client_id, repo: str, token: str) -> bytes:
 
 def _decrypt(row: RepoAccess) -> str:
     return crypto.decrypt(row.token_enc, row.client_id, PROVIDER, _aad_field(row.repo))
+
+
+def expected_consent(row: RepoAccess | None) -> str:
+    """Версия текста согласия для способа доступа строки: у приложения свой текст (другие права и риски)."""
+    return APP_CONSENT_VERSION if row is not None and row.method == METHOD_APP else CONSENT_VERSION
+
+
+def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = None) -> str:
+    """Ключ для обращений к GitHub по строке доступа. token: расшифрованный ключ клиента (CryptoError, KeyUnavailable
+    наружу). app: ключ установки на один репозиторий, запись только при write (AppError наружу: permanent значит
+    действие клиента, иначе временный сбой). Ключ не сохраняется и не печатается."""
+    if row.method == METHOD_APP:
+        if row.installation_id is None or row.repository_id is None:
+            raise app_gh.AppError("unexpected")
+        return (gateway or app_gh.get_gateway()).installation_token(int(row.installation_id), int(row.repository_id),
+                                                                    write)
+    return _decrypt(row)
 
 
 def get(db: Session, client_id, lock: bool = False) -> RepoAccess | None:
@@ -142,10 +170,15 @@ def allow_call(db: Session, client_id) -> bool:
 
 
 class Checker:
-    """Проверка чтением. Тесты подменяют transport (поддельный GitHub)."""
+    """Проверка чтением. Тесты подменяют transport (поддельный GitHub) и app (поддельное приложение)."""
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, app: app_gh.Gateway | None = None):
         self._transport = transport
+        self._app = app
+
+    @property
+    def app(self) -> app_gh.Gateway:
+        return self._app or app_gh.get_gateway()
 
     def check(self, token: str, repo: str, directory: str | None) -> gh.AccessReport:
         if not _SLOTS.acquire(blocking=False):
@@ -215,6 +248,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
         db.add(row)
     replaced = row.status != "revoked"
     same_repo = row.repo is not None and row.repo.lower() == repo.lower()
+    method_changed = row.status != "revoked" and row.method != METHOD_TOKEN
+    row.method, row.installation_id, row.repository_id = METHOD_TOKEN, None, None
     row.repo = repo
     row.base_branch = report.base_branch
     row.token_enc = _encrypt(client_id, repo, token)
@@ -222,7 +257,9 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.token_expires_at = report.expires_at
     if not same_repo:
         row.format, row.format_confirmed_at = None, None
-        row.auto_merge_at, row.auto_merge_version = None, None  # согласие на автослияние дано для прежнего репозитория
+    if not same_repo or method_changed:
+        # согласие на автослияние дано для прежнего репозитория или к тексту другого способа (приложение, не ваш ключ)
+        row.auto_merge_at, row.auto_merge_version = None, None
     row.status, row.reason = "active", None
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
@@ -231,6 +268,66 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     db.commit()
+    return row
+
+
+def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.Candidate, *,
+                consent_version: str | None) -> RepoAccess:
+    """Сохранить доступ через установку GitHub App (этап 5). cand: установка и репозиторий, которые этот человек видит
+    и куда может писать (проверено ключом пользователя при возврате с GitHub, github_app.Gateway.candidates). Доступ
+    проверяется чтением ключом установки (только чтение, один репозиторий); непроверенный не сохраняется.
+    ConnectError как у connect, плюс коды приложения (app_removed, app_repo_removed, app_suspended, network)."""
+    if consent_version != APP_CONSENT_VERSION:
+        raise ConnectError("consent_outdated", 409)
+    repo = cand.repo
+    if not gh.valid_repo(repo):
+        raise ConnectError("repo")
+    site = site_of(db, client_id)
+    if site is None or not _host(site.url):
+        raise ConnectError("no_site")
+    directory = _directory(get(db, client_id), repo)
+    db.rollback()
+    try:
+        token = checker.app.installation_token(cand.installation_id, cand.repository_id, write=False)
+    except app_gh.AppError as e:
+        raise ConnectError(e.code, 422 if e.permanent else 503) from None
+    try:
+        report = checker.check(token, repo, directory)
+    except Busy:
+        raise ConnectError("busy", 503) from None
+    if report.problem is not None:
+        raise ConnectError(report.problem)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if site is None or not _host(site.url):
+        db.rollback()
+        raise ConnectError("site_changed", 409)
+    row = get(db, client_id, lock=True)
+    if row is None:
+        row = RepoAccess(client_id=client_id, status="revoked")
+        db.add(row)
+    replaced = row.status != "revoked"
+    same_repo = row.repo is not None and row.repo.lower() == repo.lower()
+    method_changed = replaced and row.method != METHOD_APP
+    previous = row.installation_id
+    row.method, row.installation_id, row.repository_id = METHOD_APP, cand.installation_id, cand.repository_id
+    row.repo = repo
+    row.base_branch = report.base_branch
+    row.token_enc, row.token_last4, row.token_expires_at = None, None, None
+    if not same_repo:
+        row.format, row.format_confirmed_at = None, None
+    if not same_repo or method_changed:
+        row.auto_merge_at, row.auto_merge_version = None, None  # согласие давалось к другому репозиторию или тексту
+    row.status, row.reason = "active", None
+    row.created_by = user_id
+    row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
+    row.revoked_at = None
+    _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
+           installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
+           consent_version=consent_version)
+    db.commit()
+    if previous is not None and previous != cand.installation_id:
+        checker.app.forget(int(previous))
     return row
 
 
@@ -251,20 +348,26 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
         db.rollback()
         raise ConnectError("not_connected", 409)
     used, repo, directory = row.token_enc, row.repo, _directory(row, row.repo)
+    method, installation = row.method, row.installation_id
     prior = (row.status, row.reason)
     try:
-        token = _decrypt(row)
+        token = token_for(row, write=False, gateway=checker.app)
     except crypto.KeyUnavailable:
         db.rollback()
         raise
     except crypto.CryptoError:
         db.rollback()
         raise ConnectError("reconnect_needed", 409) from None
-    db.rollback()  # блокировку строки не держим на время обращения к GitHub
-    try:
-        report = checker.check(token, repo, directory)
-    except Busy:
-        raise ConnectError("busy", 503) from None
+    except app_gh.AppError as e:
+        db.rollback()
+        token, report = None, gh.AccessReport(e.code if e.permanent else "network")
+    else:
+        db.rollback()  # блокировку строки не держим на время обращения к GitHub
+    if token is not None:
+        try:
+            report = checker.check(token, repo, directory)
+        except Busy:
+            raise ConnectError("busy", 503) from None
     values = {"checked_at": now()}
     transient = None
     if report.problem is None and prior == ("needs_action", "forbidden"):
@@ -278,8 +381,11 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
         values.update(status="needs_action", reason=report.problem, updated_at=now())
     else:
         transient = report.problem
-    db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked",
-                                        RepoAccess.token_enc == used).values(**values))
+    same = (RepoAccess.token_enc == used) if method == METHOD_TOKEN else \
+        ((RepoAccess.method == METHOD_APP) & (RepoAccess.installation_id == installation)
+         & (func.lower(RepoAccess.repo) == (repo or "").lower()))
+    db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same)
+               .values(**values))
     _audit(db, client_id, user_id, "repo.check", problem=report.problem)
     db.commit()
     db.refresh(row)
@@ -321,35 +427,44 @@ def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
 
 
 def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | None:
-    """Стереть доступ у нас. Возвращает токен до стирания (для отзыва в GitHub) или None. Нечитаемый токен стирается."""
+    """Стереть доступ у нас. Возвращает токен клиента до стирания (для отзыва в GitHub) или None. Нечитаемый токен
+    стирается. У доступа через приложение токена нет (None): установку удаляет клиент в GitHub."""
     return _revoke(db, client_id, user_id, reason)[1]
 
 
-def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None]:
-    """(был ли доступ, токен). «Был ли» решается под блокировкой строки: два отключения подряд дают одно «был»."""
+def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None, str | None]:
+    """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
-        return False, None
-    try:
-        token = _decrypt(row)
-    except crypto.KeyUnavailable:
-        db.rollback()
-        raise
-    except crypto.CryptoError:
-        token = None
+        return False, None, None
+    method, installation = row.method, row.installation_id
+    token = None
+    if method == METHOD_TOKEN:
+        try:
+            token = _decrypt(row)
+        except crypto.KeyUnavailable:
+            db.rollback()
+            raise
+        except crypto.CryptoError:
+            token = None
     _erase(db, row, reason)
-    _audit(db, client_id, user_id, "repo.disconnect", reason=reason)
+    _audit(db, client_id, user_id, "repo.disconnect", reason=reason, method=method)
     db.commit()
-    return True, token
+    if installation is not None:
+        app_gh.get_gateway().forget(int(installation))
+    return True, token, method
 
 
 def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     """Отключение клиентом: стереть у нас, затем отозвать токен в GitHub (необратимо, GitHub уведомит
     владельца токена)."""
-    had, token = _revoke(db, client_id, user_id, "client")
+    had, token, method = _revoke(db, client_id, user_id, "client")
     if not had:
         return {"disconnected": False, "remote_revoked": False}
+    if method == METHOD_APP:
+        # отзывать нечего: ключи установки живут час и у нас не хранятся; приложение удаляет клиент в GitHub
+        return {"disconnected": True, "remote_revoked": False, "method": METHOD_APP, "app_page": app_gh.page_url()}
     remote = False
     if token is not None:  # нечитаемый токен стерт у нас, отзывать в GitHub нечего: клиент удалит его там сам
         try:
@@ -364,6 +479,7 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
+        installation_id=None, repository_id=None,
         base_branch=None, auto_merge_at=None, auto_merge_version=None, revoked_at=now(), updated_at=now()))
 
 
@@ -411,13 +527,14 @@ def state(db: Session, client_id) -> str:
 
 def load(db: Session, client_id) -> Loaded | None:
     """Для публикатора: действующий доступ с подтвержденным форматом, адрес статьи на хосте текущего сайта.
-    Иначе None. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
+    Иначе None. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»), AppError тоже
+    (у приложения ключ установки с правом записи выпускается здесь)."""
     if state(db, client_id) != "active":
         return None
     row = get(db, client_id)
     site = site_of(db, client_id)
     fmt = RepoFormat.parse(row.format, site.url)
-    return Loaded(_decrypt(row), row.repo, fmt, auto_merge=auto_merge_on(row))
+    return Loaded(token_for(row, write=True), row.repo, fmt, auto_merge=auto_merge_on(row))
 
 
 def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAccess:
@@ -427,19 +544,25 @@ def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAcce
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("not_connected", 409)
-    if version != CONSENT_VERSION:
+    expected = expected_consent(row)
+    if version != expected:
         db.rollback()
         raise ConnectError("consent_outdated", 409)
     row.consented_at = row.updated_at = now()
-    _audit(db, client_id, user_id, "repo.consent", consent_version=CONSENT_VERSION)
+    _audit(db, client_id, user_id, "repo.consent", consent_version=expected, method=row.method)
     db.commit()
     return row
 
 
+def expected_auto_merge(row: RepoAccess | None) -> str:
+    """Версия текста согласия на автослияние для способа доступа: у приложения сливает приложение, а не ваш ключ."""
+    return APP_AUTO_MERGE_VERSION if row is not None and row.method == METHOD_APP else AUTO_MERGE_VERSION
+
+
 def auto_merge_on(row: RepoAccess | None) -> bool:
-    """Автослияние действует: доступ не отключен и согласие дано с нынешней версией текста."""
+    """Автослияние действует: доступ не отключен и согласие дано с нынешней версией текста своего способа."""
     return (row is not None and row.status != "revoked" and row.auto_merge_at is not None
-            and row.auto_merge_version == AUTO_MERGE_VERSION)
+            and row.auto_merge_version == expected_auto_merge(row))
 
 
 def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str | None = None) -> RepoAccess:
@@ -450,17 +573,18 @@ def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str 
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("not_connected", 409)
-    if enabled and version != AUTO_MERGE_VERSION:
+    expected = expected_auto_merge(row)
+    if enabled and version != expected:
         db.rollback()
         raise ConnectError("consent_outdated", 409)
     was = auto_merge_on(row)
     if enabled:
-        row.auto_merge_at, row.auto_merge_version = now(), AUTO_MERGE_VERSION
+        row.auto_merge_at, row.auto_merge_version = now(), expected
     else:
         row.auto_merge_at, row.auto_merge_version = None, None
     row.updated_at = now()
     _audit(db, client_id, user_id, "repo.auto_merge", enabled=enabled, was=was,
-           version=AUTO_MERGE_VERSION if enabled else None)
+           version=expected if enabled else None)
     db.commit()
     return row
 
@@ -487,17 +611,29 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+def _app_view() -> dict:
+    """Подключение через GitHub App Echo AI: доступно ли на сервере, версия текста согласия, страница приложения."""
+    on = app_gh.configured()
+    return {"app_available": on, "app_consent_version": APP_CONSENT_VERSION,
+            "app_page": app_gh.page_url() if on else None}
+
+
 def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:
-    """Для кабинета: без токена, только маска. consented: версия согласия нынешнего доступа (consent_version):
-    отличается от CONSENT_VERSION, значит клиент подтверждает новый текст (consent_current false)."""
+    """Для кабинета: без токена, только маска (у доступа через приложение маски и срока нет). consented: версия согласия
+    нынешнего доступа (consent_version): отличается от версии своего способа, значит клиент подтверждает новый текст
+    (consent_current false)."""
     if row is None or row.status == "revoked":
-        return {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION,
-                "auto_merge": False, "auto_merge_outdated": False, "auto_merge_version": AUTO_MERGE_VERSION}
-    return {"status": client_state, "reason": row.reason, "repo": row.repo, "token_mask": "…" + (row.token_last4 or ""),
+        return {"status": "none", "reason": row.reason if row is not None else None, "method": None,
+                "consent_version": CONSENT_VERSION, "auto_merge": False, "auto_merge_outdated": False,
+                "auto_merge_version": AUTO_MERGE_VERSION, **_app_view()}
+    app = row.method == METHOD_APP
+    expected, merge_expected = expected_consent(row), expected_auto_merge(row)
+    return {"status": client_state, "reason": row.reason, "repo": row.repo, "method": row.method,
+            "token_mask": None if app else "…" + (row.token_last4 or ""),
             "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
-            "format": row.format if row.format_confirmed_at else None, "consent_version": CONSENT_VERSION,
-            "consent_current": consented == CONSENT_VERSION,
+            "format": row.format if row.format_confirmed_at else None, "consent_version": expected,
+            "consent_current": consented == expected,
             # автослияние: действует ли, и было ли согласие с прежним текстом (тогда клиент подтверждает заново)
             "auto_merge": auto_merge_on(row),
-            "auto_merge_outdated": row.auto_merge_at is not None and row.auto_merge_version != AUTO_MERGE_VERSION,
-            "auto_merge_version": AUTO_MERGE_VERSION}
+            "auto_merge_outdated": row.auto_merge_at is not None and row.auto_merge_version != merge_expected,
+            "auto_merge_version": merge_expected, **_app_view()}

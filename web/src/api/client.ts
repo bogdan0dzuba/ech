@@ -78,6 +78,7 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type GithubAppChoice,
   type RepoAccess,
   type RepoAccessCheck,
   type RepoAccessInput,
@@ -207,6 +208,16 @@ export function isGoogleUrl(u: string): boolean {
   try {
     const x = new URL(u);
     return x.protocol === "https:" && x.hostname === "accounts.google.com";
+  } catch {
+    return false;
+  }
+}
+
+/** Адрес установки или входа GitHub: только https и github.com, как у Яндекса и Google выше. */
+export function isGithubUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname === "github.com";
   } catch {
     return false;
   }
@@ -936,7 +947,29 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     auto_merge: status !== "none" && r.auto_merge === true,
     auto_merge_outdated: status !== "none" && r.auto_merge_outdated === true,
     auto_merge_version: typeof r.auto_merge_version === "string" ? r.auto_merge_version : "",
+    method: status === "none" ? null : r.method === "app" || r.method === "token" ? r.method : null,
+    app_available: r.app_available === true,
+    app_consent_version: typeof r.app_consent_version === "string" ? r.app_consent_version : "",
+    app_page: normalizeAppPage(r.app_page),
   };
+}
+
+/** Страница приложения: только https://github.com/apps/<имя> с именем GitHub (до 34 знаков). Иное не показываем ссылкой. */
+export function normalizeAppPage(v: unknown): string | null {
+  return typeof v === "string" && /^https:\/\/github\.com\/apps\/[a-z0-9-]{1,34}$/.test(v) ? v : null;
+}
+
+export function normalizeGithubChoices(raw: unknown): GithubAppChoice[] {
+  const items = asObj(raw).items;
+  if (!Array.isArray(items)) return [];
+  const out: GithubAppChoice[] = [];
+  for (const x of items) {
+    const o = asObj(x);
+    const repo = strOrNull(o.repo);
+    if (!Number.isSafeInteger(o.installation_id) || !Number.isSafeInteger(o.repository_id) || !repo || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) continue;
+    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0] });
+  }
+  return out;
 }
 
 export function normalizePublishing(raw: unknown): PublishingState {
@@ -2216,8 +2249,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     disconnectRepoAccess: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
-      return { remote_revoked: r.remote_revoked === true };
+      return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };
     },
+    startGithubApp: async (mode: "install" | "authorize", consentVersion: string) => {
+      const r = await must<{ url?: unknown }>("POST", "/api/repo-access/github-app/start", { consent: true, consent_version: consentVersion, mode });
+      if (typeof r.url !== "string" || !isGithubUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return { url: r.url };
+    },
+    getGithubAppChoices: async () => normalizeGithubChoices(await must<unknown>("GET", "/api/repo-access/github-app/choices")),
+    chooseGithubAppRepo: async (installationId: number, repositoryId: number) =>
+      normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/github-app/choose", { installation_id: installationId, repository_id: repositoryId })),
     reconfirmRepoConsent: async (consentVersion: string) =>
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>

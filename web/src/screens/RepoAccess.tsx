@@ -1,13 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type RepoAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
-import { repoErrorText, repoReasonText } from "../errors";
-import { AUTO_MERGE_LABEL, AUTO_MERGE_RISKS, AUTO_MERGE_VERSION, CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION, DISCONNECT_NOTE, expiryNote, GITHUB_TOKEN_URL, REMOTE_MANUAL, REMOTE_OK } from "../repoAccess";
+import { clearGithubChoose, githubChoosePending, rememberReturn } from "../connectReturn";
+import { githubAppErrorText, repoErrorText, repoReasonText } from "../errors";
+import {
+  accessExpiryNote,
+  APP_AUTO_MERGE_LABEL,
+  APP_AUTO_MERGE_RISKS,
+  APP_AUTO_MERGE_VERSION,
+  APP_CONSENT_LABEL,
+  APP_CONSENT_RISKS,
+  APP_CONSENT_VERSION,
+  APP_DISCONNECT_NOTE,
+  APP_REMOTE_NOTE,
+  AUTO_MERGE_LABEL,
+  AUTO_MERGE_RISKS,
+  AUTO_MERGE_VERSION,
+  CONSENT_LABEL,
+  CONSENT_RISKS,
+  CONSENT_VERSION,
+  DISCONNECT_NOTE,
+  GITHUB_TOKEN_URL,
+  isApp,
+  REMOTE_MANUAL,
+  REMOTE_OK,
+} from "../repoAccess";
 import { isOwner } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
+import { GithubAppConnect, RepoChooser } from "./GithubAppConnect";
 import { StepHead } from "./SetupSteps";
 
 type Load = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: Access };
@@ -19,6 +43,8 @@ type Load = { status: "loading" } | { status: "failed"; message: string } | { st
  * риски и согласие, поля репозитория и токена. Токен создает и вставляет только владелец; в ответах сервера он не возвращается,
  * после отправки поле очищается всегда (и при успехе, и при ошибке), в состоянии экрана токен живет только до отправки.
  * Владелец подключает, проверяет, заменяет и отключает; остальные участники видят только статус.
+ * Основной способ, если сервер его предлагает (app_available): приложение Echo AI на GitHub, без токена (docs/GITHUB-APP.md);
+ * ключ доступа (токен) остается вторым, свернутым способом. Для доступа через приложение нет маски и срока токена.
  * hideWhenNone: показывать, только если доступ есть (сайт уже не отмечен как собранный из репозитория, а токен остался:
  * его нужно уметь отключить).
  */
@@ -41,6 +67,13 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [reconsent, setReconsent] = useState(false);
   const [amOpen, setAmOpen] = useState(false);
   const [amConsent, setAmConsent] = useState(false);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [noteLink, setNoteLink] = useState<string | null>(null);
+  // Вернулись с GitHub и репозиториев несколько (?connected=github&choose=1): параметры к этому моменту еще в адресе, а позже их убирает экран,
+  // поэтому смотрим один раз при открытии и еще в отметке вкладки (она живет 10 минут, как список на сервере).
+  const [params] = useSearchParams();
+  const [choosing, setChoosing] = useState(() => (params.get("connected") === "github" && params.get("choose") === "1") || githubChoosePending());
+  const loc = useLocation();
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -62,18 +95,24 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const data = load.status === "ready" ? load.data : null;
   const has = data !== null && data.status !== "none";
   // Страница открыта со старым текстом согласия (сервер ждет другую версию): сохранять с ним нельзя, нужна свежая страница
-  const stale = outdated || (data !== null && data.consent_version !== CONSENT_VERSION);
+  // У доступа через приложение свой текст согласия и своя версия: ответ сервера для такой строки уже про приложение
+  const app = data !== null && isApp(data);
+  const stale = outdated || (data !== null && data.consent_version !== (app ? APP_CONSENT_VERSION : CONSENT_VERSION));
+  // Токен вместо приложения заменяют, не зная его версии у сервера для строки приложения: тогда отвечает сервер (consent_outdated)
+  const tokenStale = outdated || (data !== null && !app && data.consent_version !== CONSENT_VERSION);
+  const appStale = outdated || (data !== null && data.app_consent_version !== APP_CONSENT_VERSION);
   if (hideWhenNone && data !== null && !has) return null;
   if (hideWhenNone && data === null) return null; // загрузка и сбой чтения: у кого репозитория не было, плашку не показываем
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!data || stale) return;
+    if (!data || tokenStale) return;
     const input = { repo: repo.trim(), token: token.trim(), consent, consent_version: CONSENT_VERSION };
     setToken(""); // стираем сразу: и при успехе, и при ошибке
     setBusy(true);
     setError(null);
     setNote(null);
+    setNoteLink(null);
     setProblem(null);
     try {
       const saved = await api.saveRepoAccess(input);
@@ -94,10 +133,46 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     }
   }
 
+  // Уходим на GitHub: перед этим запоминаем шаг мастера, чтобы вернуться на него (как у Google)
+  async function startApp(mode: "install" | "authorize") {
+    if (!data || appStale) return;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    setNoteLink(null);
+    setProblem(null);
+    try {
+      const { url } = await api.startGithubApp(mode, APP_CONSENT_VERSION);
+      rememberReturn("github", loc.pathname + loc.search);
+      window.location.assign(url);
+    } catch (err) {
+      if (!alive.current) return;
+      setError(githubAppErrorText(err));
+      if (err instanceof ApiRequestError && err.code === "consent_outdated") setOutdated(true);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  function chosen(saved: Access) {
+    clearGithubChoose();
+    setChoosing(false);
+    setLoad({ status: "ready", data: saved });
+    setFormOpen(false);
+    setNote("Репозиторий подключен через приложение GitHub.");
+    setNoteLink(null);
+    setError(null);
+  }
+  function closeChooser() {
+    clearGithubChoose();
+    setChoosing(false);
+  }
+
   async function check() {
     setBusy(true);
     setError(null);
     setNote(null);
+    setNoteLink(null);
     setProblem(null);
     try {
       const r = await api.checkRepoAccess();
@@ -105,7 +180,8 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       const { problem: p, ...rest } = r;
       setLoad({ status: "ready", data: rest });
       if (p) setProblem(repoReasonText(p));
-      else setNote(rest.status === "needs_action" && rest.reason === "forbidden" ? "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи." : "Проверили: доступ читается.");
+      else if (rest.status === "needs_action" && rest.reason === "forbidden") setNote(isApp(rest) ? "Проверили: репозиторий читается, но запись не подтверждена. Откройте страницу приложения на GitHub («Configure») и примите его права." : "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи.");
+      else setNote("Проверили: доступ читается.");
     } catch (err) {
       if (alive.current) setError(repoErrorText(err));
     } finally {
@@ -118,6 +194,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setBusy(true);
     setError(null);
     setNote(null);
+    setNoteLink(null);
     setProblem(null);
     try {
       const saved = await run();
@@ -142,7 +219,11 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     try {
       const r = await api.disconnectRepoAccess();
       if (!alive.current) return;
-      setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
+      if (r.method === "app" || (r.method === undefined && app)) {
+        // Приложение у нас ничего не отзывает: стерта только привязка, убрать приложение или репозиторий можно на GitHub
+        setNote(APP_REMOTE_NOTE);
+        setNoteLink(r.app_page ?? data?.app_page ?? null);
+      } else setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
       setConfirm(false);
       setFormOpen(false);
       fetchState();
@@ -153,9 +234,16 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     }
   }
 
-  const expiry = data && has ? expiryNote(data.expires_at) : null;
-  const showForm = owner && data !== null && (formOpen || !has) && !confirm && !stale;
-  const showStale = owner && data !== null && (formOpen || !has) && !confirm && stale;
+  const expiry = data && has ? accessExpiryNote(data) : null;
+  const appOn = data?.app_available === true;
+  // Приложение удалено из GitHub: чинится только новой установкой, поэтому форма подключения открыта сразу
+  const reinstall = app && data?.status === "needs_action" && data.reason === "app_removed";
+  const formShown = owner && data !== null && (formOpen || !has || reinstall) && !confirm && !choosing;
+  const showForm = formShown && (appOn ? tokenOpen && !tokenStale : !tokenStale);
+  const showStale = formShown && tokenStale && (!appOn || tokenOpen);
+  const amVersion = app ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION;
+  const amRisks = app ? APP_AUTO_MERGE_RISKS : AUTO_MERGE_RISKS;
+  const amLabel = app ? APP_AUTO_MERGE_LABEL : AUTO_MERGE_LABEL;
 
   return (
     <section className="card stack" aria-labelledby="repo-h">
@@ -189,7 +277,11 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {has && (
             <dl className="stack small" style={{ margin: 0 }}>
               <div><dt className="muted">Репозиторий</dt><dd style={{ margin: 0 }}>{data.repo ?? "нет данных"}</dd></div>
-              <div><dt className="muted">Токен</dt><dd style={{ margin: 0 }}>{data.token_mask ?? "нет данных"}</dd></div>
+              {app ? (
+                <div><dt className="muted">Способ</dt><dd style={{ margin: 0 }}>Подключено через приложение GitHub</dd></div>
+              ) : (
+                <div><dt className="muted">Токен</dt><dd style={{ margin: 0 }}>{data.token_mask ?? "нет данных"}</dd></div>
+              )}
               <div><dt className="muted">Последняя проверка</dt><dd style={{ margin: 0 }}>{fmtDate(data.checked_at)}</dd></div>
               {data.format && (
                 <div>
@@ -200,6 +292,12 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             </dl>
           )}
 
+          {app && data.app_page && (
+            <p className="small" style={{ margin: 0 }}>
+              <a href={data.app_page} target="_blank" rel="noopener noreferrer">Настроить приложение на GitHub</a>
+              <span className="muted"> (кнопка «Configure»: сменить репозитории или удалить приложение)</span>
+            </p>
+          )}
           {expiry && expiry.tone === "info" && <p className="small muted" data-expiry="info">{expiry.text}</p>}
           {expiry && expiry.tone !== "info" && <Banner kind={expiry.tone === "crit" ? "crit" : "warn"}>{expiry.text}</Banner>}
 
@@ -215,10 +313,20 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             <p className="small muted">Статьи приходят в ваш репозиторий запросом на слияние, и не раньше чем через час мы сливаем его сами. После выкладки сайта мы проверим страницу и отметим статью вышедшей.</p>
           )}
           {data.status === "needs_action" && (
-            <Banner kind="warn">{repoReasonText(data.reason) ?? "Доступ перестал работать. Проверьте его или сохраните токен заново."}</Banner>
+            <Banner kind="warn">{repoReasonText(data.reason, data.method) ?? (app ? "Доступ через приложение перестал работать. Проверьте его или подключите заново." : "Доступ перестал работать. Проверьте его или сохраните токен заново.")}</Banner>
           )}
           {data.status === "none" && repoReasonText(data.reason) && <Banner kind="info">{repoReasonText(data.reason)}</Banner>}
-          {note && <Banner kind="info">{note}</Banner>}
+          {note && (
+            <Banner kind="info">
+              {note}
+              {noteLink && (
+                <>
+                  {" "}
+                  <a href={noteLink} target="_blank" rel="noopener noreferrer">Открыть страницу приложения на GitHub</a>
+                </>
+              )}
+            </Banner>
+          )}
           {problem && <Banner kind="warn">{problem} Статус доступа не менялся.</Banner>}
           {error && <Banner kind="crit">{error}</Banner>}
 
@@ -229,18 +337,18 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           )}
           {owner && has && !data.consent_current && !stale && !confirm && (
             <div className="stack" data-reconsent>
-              <Banner kind="warn">Текст согласия обновился после того, как вы сохранили доступ. Пока вы его не подтвердите, команда Echo AI не будет заново настраивать формат статей по вашему репозиторию. Новый токен не нужен.</Banner>
+              <Banner kind="warn">Текст согласия обновился после того, как вы сохранили доступ. Пока вы его не подтвердите, команда Echo AI не будет заново настраивать формат статей по вашему репозиторию. {app ? "Заново устанавливать приложение не нужно." : "Новый токен не нужен."}</Banner>
               <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-                {CONSENT_RISKS.map((r) => (
+                {(app ? APP_CONSENT_RISKS : CONSENT_RISKS).map((r) => (
                   <li key={r}>{r}</li>
                 ))}
               </ul>
               <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
                 <input type="checkbox" checked={reconsent} onChange={(e) => setReconsent(e.target.checked)} />
-                <span>{CONSENT_LABEL}</span>
+                <span>{app ? APP_CONSENT_LABEL : CONSENT_LABEL}</span>
               </label>
               <div className="row">
-                <button className="btn primary" disabled={busy || !reconsent} onClick={() => void act(() => api.reconfirmRepoConsent(CONSENT_VERSION), "Новый текст согласия подтвержден.")}>
+                <button className="btn primary" disabled={busy || !reconsent} onClick={() => void act(() => api.reconfirmRepoConsent(app ? APP_CONSENT_VERSION : CONSENT_VERSION), "Новый текст согласия подтвержден.")}>
                   {busy ? "Сохраняем…" : "Подтвердить новый текст"}
                 </button>
               </div>
@@ -272,7 +380,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
                   </button>
                 </div>
               )}
-              {owner && !data.auto_merge && amOpen && (data.auto_merge_version !== AUTO_MERGE_VERSION || outdated ? (
+              {owner && !data.auto_merge && amOpen && (data.auto_merge_version !== amVersion || outdated ? (
                 <Banner kind="warn">
                   Текст согласия обновился, а эта страница открыта со старым. Обновите страницу и прочитайте новый текст.{" "}
                   <button className="btn sm" type="button" onClick={() => window.location.reload()}>
@@ -282,16 +390,16 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
               ) : (
                 <div className="stack">
                   <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-                    {AUTO_MERGE_RISKS.map((r) => (
+                    {amRisks.map((r) => (
                       <li key={r}>{r}</li>
                     ))}
                   </ul>
                   <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
                     <input type="checkbox" checked={amConsent} onChange={(e) => setAmConsent(e.target.checked)} />
-                    <span>{AUTO_MERGE_LABEL}</span>
+                    <span>{amLabel}</span>
                   </label>
                   <div className="row">
-                    <button className="btn primary" disabled={busy || !amConsent} onClick={() => void act(() => api.setRepoAutoMerge(true, AUTO_MERGE_VERSION), "Автоматическое слияние включено.")}>
+                    <button className="btn primary" disabled={busy || !amConsent} onClick={() => void act(() => api.setRepoAutoMerge(true, amVersion), "Автоматическое слияние включено.")}>
                       {busy ? "Сохраняем…" : "Включить автоматическое слияние"}
                     </button>
                     <button className="btn ghost" type="button" disabled={busy} onClick={() => { setAmOpen(false); setAmConsent(false); }}>
@@ -318,8 +426,8 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
                 {busy ? "Проверяем…" : "Проверить доступ"}
               </button>
               {!formOpen && (
-                <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setNote(null); setProblem(null); }} disabled={busy}>
-                  Заменить токен
+                <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setNote(null); setNoteLink(null); setProblem(null); }} disabled={busy}>
+                  {app ? "Сменить репозиторий или способ" : "Заменить токен"}
                 </button>
               )}
               <button className="btn danger" onClick={() => setConfirm(true)} disabled={busy}>
@@ -329,7 +437,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           )}
           {owner && confirm && (
             <Banner kind="warn">
-              <b>Отключить доступ к репозиторию?</b> {DISCONNECT_NOTE}
+              <b>Отключить доступ к репозиторию?</b> {app ? APP_DISCONNECT_NOTE : DISCONNECT_NOTE}
               <span className="row" style={{ marginTop: 10 }}>
                 <button className="btn danger sm" onClick={() => void disconnect()} disabled={busy}>
                   {busy ? "Отключаем…" : "Да, отключить"}
@@ -339,6 +447,24 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
                 </button>
               </span>
             </Banner>
+          )}
+
+          {owner && data !== null && choosing && <RepoChooser onChosen={chosen} onClose={closeChooser} />}
+
+          {formShown && appOn && (
+            <div className="stack">
+              <GithubAppConnect stale={appStale} busy={busy} onStart={(mode) => void startApp(mode)} />
+              <div className="row">
+                <button className="btn ghost" type="button" aria-expanded={tokenOpen} onClick={() => setTokenOpen((v) => !v)}>
+                  {tokenOpen ? "Скрыть: другой способ, ключ доступа (токен)" : "Другой способ: ключ доступа (токен)"}
+                </button>
+                {has && !reinstall && (
+                  <button className="btn ghost" type="button" disabled={busy} onClick={() => { setFormOpen(false); setTokenOpen(false); setToken(""); setConsent(false); }}>
+                    Отмена
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {showForm && (

@@ -2081,6 +2081,22 @@ export interface RepoAccess {
   auto_merge_outdated: boolean;
   /** Версия текста согласия на автослияние, которую ждет сервер. */
   auto_merge_version: string;
+  /** Способ доступа: token (ключ клиента), app (приложение Echo AI на GitHub), null: доступа нет. */
+  method: RepoMethod | null;
+  /** Сервер умеет подключать через приложение GitHub; false: кнопку приложения не показываем. */
+  app_available: boolean;
+  /** Версия текста согласия для подключения через приложение, которую ждет сервер. */
+  app_consent_version: string;
+  /** Публичная страница приложения на GitHub (там «Configure»: сменить репозитории или удалить); null: приложения нет. */
+  app_page: string | null;
+}
+export type RepoMethod = "token" | "app";
+/** Репозиторий, который клиент выбирает после установки приложения (GET /api/repo-access/github-app/choices). */
+export interface GithubAppChoice {
+  installation_id: number;
+  repository_id: number;
+  repo: string;
+  account: string;
 }
 export interface RepoAccessInput {
   repo: string;
@@ -2099,7 +2115,13 @@ export interface Api {
   /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
   checkRepoAccess(): Promise<RepoAccessCheck>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
-  disconnectRepoAccess(): Promise<{ remote_revoked: boolean }>;
+  disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
+  /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
+  startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
+  /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
+  getGithubAppChoices(): Promise<GithubAppChoice[]>;
+  /** POST /api/repo-access/github-app/choose (только владелец): привязать выбранный репозиторий. */
+  chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess>;
   /** Подтвердить новый текст согласия без нового ключа (POST /api/repo-access/consent). */
   reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess>;
   /** Включить (с версией текста) или выключить автослияние (PUT /api/repo-access/auto-merge). */

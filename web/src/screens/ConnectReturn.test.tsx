@@ -8,7 +8,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Api, Connection, DiscoverResponse, Me, SiteProbe } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { rememberReturn } from "../connectReturn";
+import { githubChoosePending, rememberReturn } from "../connectReturn";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Connect from "./Connect";
 import Home from "./Home";
@@ -226,5 +226,55 @@ describe("вошли не в тот аккаунт (Issue #578)", () => {
     await show(meWith({}, { membership_role: "member" }), "/connect?step=metrika&guided=1");
     await screen.findByText(/настраивает владелец вашего клиента/);
     expect(screen.queryByRole("button", { name: /Подключить/ })).toBeNull();
+  });
+});
+
+describe("возврат с GitHub (подключение через приложение)", () => {
+  const appRepo = { status: "no_format", reason: null, repo: "acme/site", token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "2026-12-17.1", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "2026-12-17.1", method: "app", app_available: true, app_consent_version: "2026-12-17.1", app_page: "https://github.com/apps/echo-ai-clients" };
+  const noneRepo = { ...appRepo, status: "none", repo: null, method: null, consent_version: "2026-12-16.5" };
+  const site = { engine: "static" } as unknown as Partial<typeof siteBase>;
+
+  it("?connected=github: возврат на шаг «Доступ», плашка об итоге, параметры убраны", async () => {
+    rememberReturn("github", "/connect?step=access&guided=1");
+    await show(meWith(site), "/?connected=github", { getRepoAccess: vi.fn().mockResolvedValue(appRepo) });
+    expect(await screen.findByText("Репозиторий подключен через приложение GitHub.")).toBeTruthy();
+    expect(await screen.findByText("Подключено через приложение GitHub")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect?step=access&guided=1"));
+    expect(githubChoosePending()).toBe(false);
+  });
+
+  it("?connected=github&choose=1: открывается выбор репозитория, а после выбора репозиторий подключен", async () => {
+    rememberReturn("github", "/connect?step=access&guided=1");
+    const choose = vi.fn().mockResolvedValue(appRepo);
+    await show(meWith(site), "/?connected=github&choose=1", {
+      getRepoAccess: vi.fn().mockResolvedValue(noneRepo),
+      getGithubAppChoices: vi.fn().mockResolvedValue([{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }, { installation_id: 1, repository_id: 3, repo: "acme/docs", account: "acme" }]),
+      chooseGithubAppRepo: choose,
+    });
+    expect(await screen.findByText("Приложение установлено. Выберите репозиторий сайта ниже.")).toBeTruthy();
+    await userEvent.click(await screen.findByRole("radio", { name: /acme\/site/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить выбранный" }));
+    await waitFor(() => expect(choose).toHaveBeenCalledWith(1, 2));
+    expect(await screen.findByText("Подключено через приложение GitHub")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect?step=access&guided=1"));
+  });
+
+  it("шаг не запомнился, репозиториев несколько: ведем на шаг «Доступ» сами", async () => {
+    await show(meWith(site), "/?connected=github&choose=1", { getRepoAccess: vi.fn().mockResolvedValue(noneRepo), getGithubAppChoices: vi.fn().mockResolvedValue([{ installation_id: 1, repository_id: 2, repo: "acme/site", account: "acme" }]) });
+    expect(await screen.findByRole("radio", { name: /acme\/site/ })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect?step=access"));
+  });
+
+  it("отказ и «нужно одобрение организации»: на шаге текст ошибки по коду", async () => {
+    rememberReturn("github", "/connect?step=access&guided=1");
+    await show(meWith(site), "/?connect_error=install_requested&provider=github", { getRepoAccess: vi.fn().mockResolvedValue(noneRepo) });
+    expect(await screen.findByText(/GitHub отправил ее владельцу запрос на установку приложения/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect?step=access&guided=1"));
+  });
+
+  it("без запомненного шага: плашка с ошибкой на «Обзоре»", async () => {
+    await show(meWith(site), "/?connect_error=no_repo&provider=github", { getRepoAccess: vi.fn().mockResolvedValue(noneRepo) });
+    expect(await screen.findByText(/Приложению не передан ни один репозиторий/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
   });
 });

@@ -64,16 +64,34 @@ jobs:
           POSTBOX_KEY_SECRET: ${{ secrets.POSTBOX_KEY_SECRET }}
           POSTBOX_FROM: ${{ secrets.POSTBOX_FROM }}
           TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          ECHO_GH_APP_CLIENT_SECRET: ${{ secrets.ECHO_GH_APP_CLIENT_SECRET }}
+          # закрытый ключ GitHub App (Issue #757): владелец вставила весь текст .pem; на сервер уходит base64 одной строкой
+          ECHO_GH_APP_PRIVATE_KEY: ${{ secrets.ECHO_GH_APP_PRIVATE_KEY }}
         run: |
           set +x
           done_count=0
-          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID; do
-            value=${!name}
+          if [ -n "$ECHO_GH_APP_PRIVATE_KEY" ]; then
+            case "$ECHO_GH_APP_PRIVATE_KEY" in
+              *"-----BEGIN RSA PRIVATE KEY-----"*"-----END RSA PRIVATE KEY-----"*|*"-----BEGIN PRIVATE KEY-----"*"-----END PRIVATE KEY-----"*)
+                ECHO_GH_APP_PRIVATE_KEY_B64=$(printf '%s\n' "$ECHO_GH_APP_PRIVATE_KEY" | tr -d '\r' | base64 -w0) ;;
+              *) echo "::error::ECHO_GH_APP_PRIVATE_KEY не похож на файл .pem (нужен весь текст вместе со строками BEGIN и END)"; exit 1 ;;
+            esac
+          fi
+          unset ECHO_GH_APP_PRIVATE_KEY
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID ECHO_GH_APP_CLIENT_SECRET; do
+            value=${!name:-}
             if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
             printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"
             echo "$name: записано"
             done_count=$((done_count+1))
           done
+          # закрытый ключ GitHub App не идет в secrets.env (его читает ключ CI): root-команда пишет его прямо в /etc/echo/api.env (решение 819)
+          if [ -n "${ECHO_GH_APP_PRIVATE_KEY_B64:-}" ]; then
+            printf '%s\n' "$ECHO_GH_APP_PRIVATE_KEY_B64" | ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl gh-app-key"
+            unset ECHO_GH_APP_PRIVATE_KEY_B64
+            echo "ECHO_GH_APP_PRIVATE_KEY: записан в api.env (перезапустите echo-api: Запуск API -> start-api)"
+            done_count=$((done_count+1))
+          fi
           [ "$done_count" -gt 0 ] || { echo "::error::Нечего записывать"; exit 1; }
           ssh $SSH_OPTS echo 'stat -c "%U %a %n" ~/.config/echo-ai ~/.config/echo-ai/secrets.env; cut -d= -f1 ~/.config/echo-ai/secrets.env'
       - name: Тестовое письмо через Postbox (одно, адрес указал владелец)

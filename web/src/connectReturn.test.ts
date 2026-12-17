@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { googleReturnText, pathWithReturn, rememberReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "./connectReturn";
+import { clearGithubChoose, githubChoosePending, githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, rememberReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "./connectReturn";
 
 const me = (site: Partial<NonNullable<Me["site"]>> = {}, connections: Connection[] = []): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -97,5 +97,41 @@ describe("плашка после подключения: выбор проси�
     expect(googleReturnText(me({}, [g]), "wizard")).toEqual({ ok: true, text: "Google подключен." });
     const bad = googleReturnText(me({}, [{ ...g, status: "revoked" }]), "wizard");
     expect(bad.ok).toBe(false);
+  });
+});
+
+describe("возврат с GitHub (подключение через приложение)", () => {
+  const q = (s: string) => new URLSearchParams(s);
+  it("returnProvider: ?connected=github и ошибка с provider=github", () => {
+    expect(returnProvider(q("connected=github"))).toBe("github");
+    expect(returnProvider(q("connected=github&choose=1"))).toBe("github");
+    expect(returnProvider(q("connect_error=no_repo&provider=github"))).toBe("github");
+    expect(returnProvider(q("connect_error=denied&provider=google"))).toBe("google");
+    expect(returnProvider(q("connect_error=denied"))).toBe("yandex");
+    expect(returnProvider(q("connected=1"))).toBe("yandex");
+    expect(returnProvider(q("connected=other"))).toBeNull();
+  });
+  it("шаг мастера помнится для github и не отдается другому поставщику", () => {
+    rememberReturn("github", "/connect?step=access&guided=1");
+    expect(takeReturn("google")).toBeNull();
+    rememberReturn("github", "/connect?step=access");
+    expect(takeReturn("github")).toBe("/connect?step=access");
+  });
+  it("pathWithReturn сохраняет choose, чтобы мастер открыл выбор репозитория", () => {
+    expect(pathWithReturn("/connect?step=access", q("connected=github&choose=1&x=1"))).toBe("/connect?step=access&connected=github&choose=1");
+  });
+  it("текст итога: подключено или нужно выбрать репозиторий", () => {
+    expect(githubReturnText(q("connected=github")).text).toBe("Репозиторий подключен через приложение GitHub.");
+    expect(githubReturnText(q("connected=github&choose=1")).text).toMatch(/Выберите репозиторий/);
+    expect(githubReturnText(q("connected=github")).ok).toBe(true);
+  });
+  it("отметка «нужно выбрать» живет 10 минут и снимается", () => {
+    expect(githubChoosePending()).toBe(false);
+    markGithubChoose(1000);
+    expect(githubChoosePending(1000 + 9 * 60_000)).toBe(true);
+    expect(githubChoosePending(1000 + 11 * 60_000)).toBe(false);
+    expect(githubChoosePending(500)).toBe(false);
+    clearGithubChoose();
+    expect(githubChoosePending(1000)).toBe(false);
   });
 });

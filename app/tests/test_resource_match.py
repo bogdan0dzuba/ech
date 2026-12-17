@@ -314,6 +314,9 @@ def test_discover_without_a_site_fits_nothing(web, db, gw, yapi):
 # ---- GA4 -------------------------------------------------------------------------------------------------
 
 def put_google(web, body, headers=H):
+    # ресурс GA4 сохраняется только с явным согласием клиента (решение 802): здесь проверяется сверка, согласие дано
+    if body.get("ga4_property_id") and "ga4_consent" not in body:
+        body = {**body, "ga4_consent": True}
     return web.put("/api/site/google", json=body, headers=headers)
 
 

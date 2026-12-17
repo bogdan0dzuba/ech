@@ -283,3 +283,48 @@ describe("Аналитика: сервер Google не предлагает", ()
     expect(api.getMetricHistory.mock.calls.map((c) => c[0])).not.toContain("google_search");
   });
 });
+
+describe("Аналитика: GA4 только при выбранном ресурсе (решение 802)", () => {
+  const who = (ga4: string | null) =>
+    ({
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" },
+      platform_role: null,
+      google_available: true,
+      google_offered: ["gsc", "ga4"],
+      site: { url: "https://example.ru", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: "sc-domain:example.ru", ga4_property_id: ga4 },
+      connections: [
+        { provider: "yandex", status: "connected", scopes: [], updated_at: null },
+        { provider: "google", status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"], updated_at: null },
+      ],
+    }) as unknown as Me;
+  async function render802(ga4: string | null) {
+    const state = st();
+    const api = {
+      me: vi.fn().mockResolvedValue(who(ga4)),
+      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
+    };
+    render(
+      <MemoryRouter initialEntries={["/analytics"]}>
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <WhenReady />
+          </SessionProvider>
+        </ApiProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(tile("google_search")).toBeTruthy());
+    return api;
+  }
+  it("право GA4 выдано, ресурс не выбран: плитки GA4 нет и ее числа не запрашиваются", async () => {
+    const api = await render802(null);
+    expect(tile("google_traffic")).toBeNull();
+    expect(api.getMetricPeriods.mock.calls.map((c) => c[0])).not.toContain("google_traffic");
+  });
+  it("ресурс GA4 выбран: плитка GA4 есть", async () => {
+    await render802("123456789");
+    await waitFor(() => expect(tile("google_traffic")).toBeTruthy());
+  });
+});

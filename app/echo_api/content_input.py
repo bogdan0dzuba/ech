@@ -170,9 +170,9 @@ def build(db: Session, manifest: dict) -> dict:
             continue
         try:
             exported = brief_mod.export_public(db, client.id, full_sha, None, RECIPIENT, once=True)
-        except brief_mod.BriefError as exc:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
+        except brief_mod.BriefError:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
             db.rollback()
-            counts["brief_" + exc.code] += 1
+            counts["blocked"] += 1  # причина в публичный журнал не идет: тот же счетчик, что у отказа выше
             continue
         if exported["journaled"]:
             access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,

@@ -236,6 +236,15 @@ def test_too_large_brief_skips_client_but_journal_is_kept(full, db, monkeypatch)
     assert journal(db) == 1  # запись консервативна: копия могла уйти
 
 
+def test_brief_race_refusal_goes_to_blocked_without_reason_name(full, db, monkeypatch):
+    def refuse(*a, **k):
+        raise brief_mod.BriefError("deletion_pending")
+
+    monkeypatch.setattr(brief_mod, "export_public", refuse)
+    out = run(db)
+    assert out["items"] == [] and counts_of(out) == {"blocked": 1}
+
+
 def test_total_limit_defers_rest_without_journal(full, db, monkeypatch):
     monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 0)
     out = run(db)

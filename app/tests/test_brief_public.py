@@ -469,6 +469,20 @@ def test_long_company_description_is_checked_for_names(web, db, gw):
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
 
 
+def test_company_name_line_stays_name_free_with_description_below(web, db, gw):
+    """Название в первой строке, описание ниже: «Салон Анна» не находка; граница первой строки 100 и 101 знак."""
+    sign_in(web)
+    put(web, {"company": "Салон Анна\nСтрижки и окрашивание.\nРаботаем с 2010 года", "services": "Стрижки",
+              "regions": "Казань"})
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Салон Анна " + "я" * 89})  # первая строка ровно 100 знаков: название, имя из словаря не ловим
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Директор Анна Смирнова " + "я" * 78})  # 101 знак одной строкой: описание, имя ловится
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Салон Анна\nДиректор Анна Смирнова выезжает"})  # имя человека ниже первой строки
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
 # ---------- повторная приемка PR 311 ----------
 
 def test_strip_invisible_covers_whole_unicode():

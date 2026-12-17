@@ -203,9 +203,11 @@ REQUIRED = ("company", "services", "regions")
 # Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
 # ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
-# Исключение действует для названия, а не для описания: «Чем занимается компания» может быть текстом в несколько абзацев
-# (предел 5000), и имя человека в нем («Директор Анна Смирнова») должно находиться. Названием считаем одну строку не
-# длиннее NAME_MAX знаков; длиннее или с переводом строки это описание, словарь имен включается.
+# Исключение действует для названия, а не для описания: «Чем занимается компания» может быть текстом в несколько
+# абзацев (предел 5000), и имя человека в нем («Директор Анна Смирнова») должно находиться. У company без словаря имен
+# проверяется только первая строка не длиннее NAME_MAX знаков (название: «Салон Анна»), остальной текст и длинная
+# первая строка проверяются со словарем. Остаток: короткая первая строка с именем человека находки не дает (как и до
+# PR 796).
 NAME_MAX = 100
 SHA_LEN = 12
 
@@ -316,8 +318,16 @@ def cloud_findings(data: dict) -> list[dict]:
     out = []
     for key, _ in PUBLIC_SECTIONS:
         value = data.get(key) or ""
-        name_free = key in NAME_FREE_FIELDS and not (key == "company" and ("\n" in value or len(value) > NAME_MAX))
-        for kind in pii.kinds(value, names=not name_free):
+        if key not in NAME_FREE_FIELDS:
+            kinds = pii.kinds(value, names=True)
+        elif key == "company":
+            first, _, rest = value.partition("\n")
+            kinds = pii.kinds(value, names=False)
+            more = pii.kinds(rest, names=True) if len(first) <= NAME_MAX else pii.kinds(value, names=True)
+            kinds += [k for k in more if k not in kinds]
+        else:
+            kinds = pii.kinds(value, names=False)
+        for kind in kinds:
             out.append({"field": key, "kind": kind})
     return out
 

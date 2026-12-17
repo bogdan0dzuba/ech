@@ -457,6 +457,8 @@ def put_site(
     if host_of(site.url or "") != host_of(url):
         # ответ «где выходят статьи» относился к прежнему сайту (адрес раздела там другой): спросим заново
         site.blog_place, site.blog_url = None, None
+        # подключение Тильды (Issue #807) тоже относилось к прежнему сайту: проект и поток другого сайта не подойдут
+        site.tilda_project_id, site.tilda_feed_url = None, None
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host

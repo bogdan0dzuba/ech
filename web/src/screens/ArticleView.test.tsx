@@ -227,6 +227,13 @@ describe("статья в канале «репозиторий сайта» (р
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7");
     expect(link.getAttribute("rel")).toContain("noopener");
   });
+  it("Тильда: запись в потоке есть, страница не подтверждена: заметка без ссылки на слияние", async () => {
+    setup(withState({ status: "awaiting_page", site_state: { kind: "awaiting_page", mismatch: false, stuck: true } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(await screen.findByText(/за 6 часов не подтвердилась/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /запрос на слияние/i })).toBeNull();
+    expect(screen.queryByText(/Ссылки на запрос нет/)).toBeNull();
+  });
   it("чужая ссылка не становится ссылкой", async () => {
     setup(withState({ status: "awaiting_merge", site_state: { kind: "awaiting", merged: false, pr_url: "javascript:alert(1)" } }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });

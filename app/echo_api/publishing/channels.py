@@ -30,6 +30,7 @@ from .base import (
     Rejected,
     Unknown,
 )
+from .github_repo import AWAITING
 
 
 def wordpress_target(site_url: str) -> str:
@@ -82,8 +83,12 @@ class TildaChannel:
     channel = "site"
     auto_reconcile = False
 
-    def __init__(self, driver_factory, halt, project_id: str, lock, notify=None):
-        """lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
+    def __init__(self, driver_factory, halt, project_id: str, lock, notify=None, public_base: str | None = None):
+        """public_base: адрес раздела блога на сайте клиента (https://сайт/blog/, ответ клиента «В разделе моего сайта»).
+        С ним запись в потоке это `awaiting` с публичным адресом `<public_base>/tpost/<id>-<slug>`: «вышла» ставит публикатор
+        только после живой проверки этой страницы (заголовок и начало текста), как у канала «репозиторий сайта».
+        Без него (прототип, CLI) итог остается прежним, `publish`.
+        lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
         занято: publish это NotSentFree (попытка строки не тратится).
         notify: оповещение владельцу для событий, которые публикатор не видит (ready(): небезопасная блокировка,
         учетка занята дольше 30 минут). Рабочая сборка передает его всегда (TildaChannelFactory)."""
@@ -93,6 +98,7 @@ class TildaChannel:
         self._lock = lock
         self._notify = notify or (lambda _message: None)
         self._project = str(project_id)
+        self._public_base = public_base.rstrip("/") if public_base else None
         # оповещает публикатор: адаптеру отдаем пустую функцию, иначе на один сбой придет два сообщения
         self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None, lock)
 
@@ -163,6 +169,8 @@ class TildaChannel:
         result = self._publisher.publish(self._article(item))
         reason = "tilda:" + (result.reason or result.status.value)
         if result.status is Status.PUBLISHED and result.url:
+            if self._public_base is not None:
+                return self._awaiting_page(item, result)
             return Published(external_id=result.external_id or "", url=result.url, remote_status="publish")
         if result.status is Status.RETRY:  # учетка занята: браузер не запускался, попытку не тратим
             raise NotSentFree(reason)
@@ -171,6 +179,18 @@ class TildaChannel:
         if result.status is Status.FAILED:
             raise Rejected(reason)
         raise Unknown(reason)  # UNKNOWN и опубликовано без адреса: пост мог выйти
+
+    def _awaiting_page(self, item: Outgoing, result) -> Published:
+        """Запись в потоке есть (после импорта список прочитан заново), а открывается ли публичная страница, мы не знаем:
+        Тильда могла оставить запись черновиком или не показать ее в блоге. Итог `awaiting`; адрес собираем сами из адреса
+        блога клиента и хвоста `<id>-<slug>` ссылки списка, а не берем ссылку админки как есть."""
+        from echo_api.publishers.tilda import _TPOST
+
+        m = _TPOST.search(result.url or "")
+        if m is None or m.group(2) != item.slug:  # PUBLISHED без нашего slug не бывает; страхуем от чужого адреса
+            raise Unknown("tilda: у записи неожиданный адрес")
+        url = "%s/tpost/%s-%s" % (self._public_base, m.group(1), item.slug)
+        return Published(external_id=result.external_id or m.group(1), url=url, remote_status=AWAITING)
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
@@ -219,9 +239,9 @@ class TildaChannelFactory:
 
         return cls(load_account(), notify)
 
-    def channel(self, project_id: str, feed_url: str, client_id) -> TildaChannel:
+    def channel(self, project_id: str, feed_url: str, client_id, public_base: str | None = None) -> TildaChannel:
         """client_id обязателен: один проект Тильды принадлежит одному клиенту (опечатка в подключении клиента Б не должна
-        отправить его статьи в блог клиента А)."""
+        отправить его статьи в блог клиента А). public_base: адрес блога клиента на его сайте (см. TildaChannel)."""
         from echo_api.publishers.tilda import HaltFlag
         from echo_api.publishers.tilda_config import TildaConfigError, check_project
 
@@ -243,7 +263,8 @@ class TildaChannelFactory:
 
             return PlaywrightTildaDriver(feed_url, project_id, acc.session_path, executable_path=acc.chromium)
 
-        return TildaChannel(driver_factory, HaltFlag(acc.halt_path), project_id, acc.lock, notify=self._notify)
+        return TildaChannel(driver_factory, HaltFlag(acc.halt_path), project_id, acc.lock, notify=self._notify,
+                            public_base=public_base)
 
 
 class TelegramChannel:

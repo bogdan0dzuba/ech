@@ -91,8 +91,12 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
 }
 
 /** Состояние статьи для клиента на карточке: PR открыт, слит или «вышла с правками». null: ничего особенного. */
-export function articleSiteNote(state: { kind: string; merged?: boolean | null; note?: string } | null | undefined): string | null {
+export function articleSiteNote(state: { kind: string; merged?: boolean | null; note?: string; mismatch?: boolean; stuck?: boolean } | null | undefined): string | null {
   if (!state) return null;
+  if (state.kind === "awaiting_page") {
+    if (state.stuck) return "Запись в блоге на Тильде есть, но страница за 6 часов не подтвердилась: команда Echo AI уже знает. Проверьте у себя в потоке блога, не осталась ли запись скрытой или черновиком";
+    return state.mismatch ? "Страница в блоге открывается, но заголовок или начало текста не такие, как в согласованной статье: мы продолжаем проверять" : "Статья записана в блог на Тильде, ждем, когда ее страница откроется для читателей: проверяем сами";
+  }
   if (state.kind === "awaiting") return state.merged === true ? "Слито, ждем выкладку сайта" : state.merged === false ? "Ждет слияния в вашем репозитории" : "Состояние запроса на слияние нам неизвестно: проверьте его в репозитории";
   if (state.kind === "published_note") {
     return state.note === "owner_edited"

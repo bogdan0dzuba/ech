@@ -14,12 +14,18 @@
 моего сайта» не используются (`None`, строки ждут), пока клиент не отключит лишний канал или не поменяет ответ. Кабинет
 такой ответ не принимает (409 `blog_active`, `repo_active`), а блог и репозиторий не подключает при спорящем ответе; правило
 здесь страхует от старой вкладки и гонки двух запросов.
+Тильда (Issue #807, docs/TILDA-PUBLISHER.md): если админ Echo AI подключил у клиента проект Тильды (`site.tilda_project_id`),
+движок сайта Тильда и клиент ответил «В разделе моего сайта» (`blog_place` path, `blog_url`), отдается `TildaChannel`: наша
+учетка соавтора импортирует запись в поток через браузер, итог `awaiting`, «вышла» ставит живая проверка публичной страницы.
+Без настроенной на сервере учетки (`TildaChannelFactory.from_env`, ключ сессии, пути) адаптера нет, строки ждут. Тильда
+идет сразу после WordPress и раньше репозитория: у одного клиента второй доступ к репозиторию вместе с Тильдой это ошибка
+подключения (`None`, строки ждут).
 Если у клиента и WordPress, и блог, побеждает WordPress: это подключение по API в сам сайт клиента (решение 43: блог путь для
 сайтов без записи), поведение клиентов WordPress не меняется. Подключение WordPress в статусе `needs_action` (проверка
 доступа не прошла, возможно временно) блог НЕ заменяет: адаптера нет, строки ждут, а не уходят молча в другую площадку;
 блогу канал отдает только отключение WordPress (статус `revoked`: клиент отключил доступ в кабинете или сменился адрес сайта). Смену площадки у
 строки с попыткой решает человек (`target_changed`, `target_changed_since_attempt`): назначения `wordpress:...` и `blog:...`
-разные. Telegram и Тильда (условия этапа 3 не закрыты) сюда не подключены и получают `None`.
+разные. Telegram (условия этапа 3 не закрыты) сюда не подключен и получает `None`.
 
 Правила:
 - Ошибки ключа (`CryptoError`, `KeyUnavailable`) не превращаются в «нет доступа»: публикатор записывает сбой клиента в журнал
@@ -33,6 +39,7 @@ from sqlalchemy.orm import Session
 from echo_api import repo_access, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.models import Site
+from echo_api.publishers.tilda_config import TildaConfigError
 
 from . import live_page
 from .channels import WordPressChannel
@@ -53,18 +60,46 @@ def _place(db, client_id) -> str | None:
     return db.scalar(select(Site.blog_place).where(Site.client_id == client_id))
 
 
+_NO_TILDA = object()
+
+
+def tilda_blocker(site: Site, repo_state: str) -> str | None:
+    """Почему у клиента с подключенной Тильдой канал не работает (одно правило для публикатора и кабинета), или None.
+    engine_changed: движок сайта не Тильда; place_unknown: клиент не ответил, где выходят статьи; place_conflict: ответил
+    «на поддомене» или «блога нет», а Тильда подключена; manual_section: раздел сайта без адреса (старая строка);
+    needs_attention: одновременно подключен доступ к репозиторию сайта."""
+    if site.engine != "tilda":
+        return "engine_changed"
+    if site.blog_place is None:
+        return "place_unknown"
+    if site.blog_place in ("subdomain", "none"):
+        return "place_conflict"
+    if site.blog_place != "path" or not site.blog_url:
+        return "manual_section"
+    if repo_state != "none":
+        return "needs_attention"
+    return None
+
+
 class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
-    def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None):
+    def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None,
+                 tilda_factory=None, tilda_notify=None):
         """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт),
-        github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница."""
+        github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница.
+        tilda_factory: вызов без аргументов, дающий TildaChannelFactory или None (нет учетки); по умолчанию настройка из
+        окружения службы (`TildaChannelFactory.from_env`), tilda_notify: оповещение владельцу для каналов Тильды."""
         if not isinstance(marker_secret, bytes) or not marker_secret:
             raise ValueError("marker_secret: ожидаются bytes из ECHO_MARKER_SECRET")
         self._secret = marker_secret
         self._factory = adapter_factory or (lambda creds: WordPressAdapter(creds, marker_secret=marker_secret))
         self._gh_transport = github_transport
         self._live_check = live_check or (lambda url: live_page.check(url))
+        self._tilda_factory_fn = tilda_factory
+        self._tilda_notify = tilda_notify
+        self._tilda_cached = False
+        self._tilda_factory = None
 
     def get(self, db, client_id, channel):
         if channel != CHANNEL_SITE:
@@ -75,6 +110,9 @@ class LiveSource:
             # подключение WordPress есть: блог его не подменяет (решение 120), даже если движок сайта при новой пробе
             # определился иначе (unknown, другой движок): тогда ждем, а не отправляем на поддомен
             return self._wordpress(db, client_id) if engine == "wordpress" else None
+        tilda = self._tilda(db, client_id)
+        if tilda is not _NO_TILDA:  # Тильда подключена админом: ждем или отдаем канал, репозиторий и блог не подставляем
+            return tilda
         repo_state = repo_access.state(db, client_id)
         if repo_state != "none" and place_conflict(_place(db, client_id), "repo"):
             return None  # клиент выбрал блог на поддомене, а доступ к репозиторию не отключен: ждем, PR не открываем
@@ -86,6 +124,36 @@ class LiveSource:
         if blog is not None and place_conflict(_place(db, client_id), "blog"):
             return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
         return blog
+
+    def _tilda_factory_get(self):
+        """Фабрика каналов Тильды один раз на запуск: None, если учетка на сервере не настроена."""
+        if not self._tilda_cached:
+            self._tilda_cached = True
+            try:
+                if self._tilda_factory_fn is not None:
+                    self._tilda_factory = self._tilda_factory_fn()
+                else:
+                    from .channels import TildaChannelFactory
+
+                    self._tilda_factory = TildaChannelFactory.from_env(self._tilda_notify or (lambda _m: False))
+            except TildaConfigError:
+                self._tilda_factory = None  # без учетки Тильды адаптера нет, строки ждут (причина в окружении службы)
+        return self._tilda_factory
+
+    def _tilda(self, db, client_id):
+        """_NO_TILDA: у клиента Тильда не подключена. Иначе канал или None (ждем): условия те же, что в site_target."""
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        if site is None or site.tilda_project_id is None:
+            return _NO_TILDA
+        if tilda_blocker(site, repo_access.state(db, client_id)) is not None:
+            return None
+        factory = self._tilda_factory_get()
+        if factory is None:
+            return None
+        try:
+            return factory.channel(site.tilda_project_id, site.tilda_feed_url, client_id, public_base=site.blog_url)
+        except TildaConfigError:  # адрес потока не годится или проект уже у другого клиента: статьи не уходят
+            return None
 
     def _repo(self, db, client_id):
         loaded = repo_access.load(db, client_id)
@@ -125,7 +193,7 @@ class LiveSource:
 def site_target(db, client_id) -> dict:
     """Есть ли у клиента площадка для канала `site`, как ее выбирает `LiveSource.get`, но без обращения к сайту и ключей.
 
-    Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress, repo
+    Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress, repo, tilda
     или blog: чем должен быть доступ у этого сайта; repo это PR в репозиторий сайта, решение 131); reason (None, no_access:
     доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла или доступ относится к другому адресу,
     format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
@@ -145,6 +213,9 @@ def site_target(db, client_id) -> dict:
         return {"ready": False, "kind": "wordpress", "reason": "needs_attention"}
     place = site.blog_place if site is not None else None
     repo_state = repo_access.state(db, client_id)
+    if site is not None and site.tilda_project_id is not None:  # Тильда подключена админом (Issue #807): как в LiveSource.get
+        reason = tilda_blocker(site, repo_state)
+        return {"ready": reason is None, "kind": "tilda", "reason": reason}
     if repo_state != "none" and place_conflict(place, "repo"):
         return {"ready": False, "kind": "repo", "reason": "place_conflict"}
     if repo_state == "active":

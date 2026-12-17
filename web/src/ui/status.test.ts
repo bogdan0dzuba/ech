@@ -64,6 +64,22 @@ describe("статья, которой некуда выйти (Issue #574)", ()
   });
 });
 
+describe("канал Тильды: статусы и подписи (Issue #807)", () => {
+  const t = (reason: "place_conflict" | "engine_changed" | "needs_attention" | "place_unknown") => ({ ready: false, kind: "tilda", reason }) as const;
+  it("«ждет открытия страницы» известный статус, а не «вышла» и не «ждет слияния»", () => {
+    expect(articleBadge("awaiting_page", null).label).toBe("Ждет открытия страницы");
+  });
+  it("причины блока говорят про Тильду, а не про WordPress, репозиторий или поддомен", () => {
+    for (const reason of ["place_conflict", "engine_changed", "needs_attention"] as const) {
+      const text = publishBlockText(t(reason));
+      expect(text).toMatch(/Тильд/);
+      expect(text).not.toMatch(/WordPress|поддомен/);
+    }
+    expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
+    expect(publishBlockText(t("place_unknown"))).toMatch(/где выходят статьи/);
+  });
+});
+
 describe("канал «репозиторий сайта»: статусы и подписи (решение 131)", () => {
   const pending = { ready: false, kind: "repo", reason: "format_pending" } as const;
   const noAccess = { ready: false, kind: "repo", reason: "no_access" } as const;

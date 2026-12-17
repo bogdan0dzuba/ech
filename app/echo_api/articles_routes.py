@@ -167,6 +167,10 @@ def blocks_of(html: str) -> list[dict]:
     return parser.blocks
 
 
+def _is_tilda(site: Publication) -> bool:
+    return (site.target or "").startswith("tilda:")
+
+
 def _status(art: Article, site: Publication | None) -> str:
     """Статус для клиента из статуса статьи и строки публикации на сайт.
 
@@ -184,6 +188,8 @@ def _status(art: Article, site: Publication | None) -> str:
     if site.status in ("failed", "unknown"):
         return "failed"
     if site.status == "awaiting":  # PR в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+        if _is_tilda(site):  # запись в потоке Тильды есть, страница еще не подтверждена (Issue #807)
+            return "awaiting_page"
         return "awaiting_merge"
     if site.status == "publishing" or art.publish_after is not None:
         return "scheduled"
@@ -216,6 +222,12 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
     if site is None:
         return None
+    if site.status == "awaiting" and _is_tilda(site):
+        # страница строки Тильды не подтверждена: wait (проверяем) или mismatch (страница есть, а заголовок или начало
+        # текста не те); needs_human: ждем решения команды (6 часов без страницы)
+        reason = site.last_reason or ""
+        return {"kind": "awaiting_page", "mismatch": reason == "tilda_page_mismatch",
+                "stuck": bool(site.needs_human)}
     if site.status == "awaiting":
         number = site.external_id if (site.external_id or "").isdigit() else None
         # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет

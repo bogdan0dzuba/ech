@@ -183,7 +183,7 @@ export default function ArticleView() {
         </Banner>
       )}
       {a.site_state && articleSiteNote(a.site_state) && (
-        <Banner kind={a.site_state.kind === "published_note" ? "warn" : "info"}>
+        <Banner kind={a.site_state.kind === "published_note" || (a.site_state.kind === "awaiting_page" && a.site_state.stuck) ? "warn" : "info"}>
           <p data-site-state={a.site_state.kind}>{articleSiteNote(a.site_state)}</p>
           {a.site_state.kind === "awaiting" && (
             <p className="small">

@@ -170,7 +170,8 @@ def _facts(db: Session, client_id, since: date) -> dict:
     arts = db.execute(select(Article.id, Article.created_at, Article.approved_at, Article.status).where(
         Article.client_id == client_id, Article.withdrawn_at.is_(None))).all()
     pubs = db.execute(select(Publication.article_id, Publication.published_at, Publication.status,
-                             Publication.needs_human).join(Article, Article.id == Publication.article_id).where(
+                             Publication.needs_human, Publication.target)
+                      .join(Article, Article.id == Publication.article_id).where(
         Publication.client_id == client_id, Publication.channel == "site", Article.withdrawn_at.is_(None))).all()
     published = [local_day(p.published_at) for p in pubs if p.status == "published" and p.published_at is not None]
     by_article = {}
@@ -186,7 +187,8 @@ def _facts(db: Session, client_id, since: date) -> dict:
         elif a.status == "revision_requested":
             pipeline["revision"] += 1
         elif a.status == "approved":
-            if any(r.status == "awaiting" for r in rows):
+            # слияние ждет только канал «репозиторий сайта»; запись Тильды в потоке ждет страницу: очередь (Issue #807)
+            if any(r.status == "awaiting" and not (r.target or "").startswith("tilda:") for r in rows):
                 pipeline["awaiting_site_merge"] += 1
             elif any(r.status in ("failed", "unknown") or r.needs_human for r in rows):
                 pipeline["publish_problem"] += 1

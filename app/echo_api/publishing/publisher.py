@@ -95,6 +95,11 @@ LIVE_SLOW = timedelta(hours=1)
 LIVE_ALERT = timedelta(hours=48)  # слит, страницы нет: «возможно, сборка сайта упала», needs_human, проверки раз в 6 часов
 LIVE_RARE = timedelta(hours=6)
 LIVE_MAX = timedelta(days=7)  # слит или без доступа, страницы нет 7 суток: failed
+# Тильда (Issue #807): запись в потоке уже есть, страница должна открыться сразу; дольше значит черновик в потоке или
+# другой текст на странице. Проверки раз в 15 минут первые 2 часа, потом раз в час; 6 часов: человеку; 48 часов: failed
+TILDA_PAGE_ALERT = timedelta(hours=6)
+TILDA_PAGE_MAX = timedelta(hours=48)
+TILDA_PREFIX = "tilda:"
 # автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от начала попытки (окно, чтобы владелец сайта
 # успел посмотреть или закрыть). PR открывается в той же попытке, а она идет не дольше 2 минут (контракт адаптера), поэтому
 # запас 5 минут: от открытия PR проходит не меньше часа, как обещано клиенту. Не больше MERGE_TRIES отказов на раунд
@@ -113,6 +118,10 @@ AWAITING_ALERTS = {
     "merged_not_live_7d": "PR слит 7 суток назад, страницы так и нет",
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
+    "tilda_page_not_live_6h": "запись в потоке Тильды есть, а страница на сайте за 6 часов не открылась или показывает "
+                              "другой текст: проверьте поток (черновик, скрытая запись) и страницу",
+    "tilda_page_not_live_48h": "запись в потоке Тильды есть, страница на сайте за 48 часов так и не подтвердилась: "
+                               "решите вручную, вышла ли статья",
     "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
     "auto_merge_failed": "GitHub %d раза отказал в автослиянии PR статьи (правила ветки, проверки, конфликт или права): "
                          "слейте вручную или разберитесь с правилами" % MERGE_TRIES,
@@ -650,7 +659,33 @@ class Publisher:
         except Exception:  # проверка не удалась: «нет данных»
             return live_page.NOT_READY
 
+    def _follow_tilda_page(self, pub, art, now, report) -> None:
+        """Строка awaiting канала Тильды (Issue #807): запись в потоке есть, ждем, что публичная страница откроется с нашим
+        заголовком и началом текста. Версию файла сверять нечем (страницу собирает Тильда), но текст в браузер ушел только
+        после проверки согласованного хеша, поэтому в published_sha256 идет хеш попытки."""
+        live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        if live == live_page.OK:
+            self._awaiting_to(pub, now, report, "published", "published", published_at=now,
+                              published_sha256=pub.attempt_sha256, needs_human=False, reconcile_after=None,
+                              reconcile_errors=0)
+            return
+        waited = now - pub.attempt_started_at if pub.attempt_started_at is not None else timedelta(0)
+        if waited >= TILDA_PAGE_MAX:
+            self._awaiting_to(pub, now, report, "failed", "tilda_page_not_live_48h", needs_human=True, maybe_posted=True)
+        elif waited >= TILDA_PAGE_ALERT and not pub.needs_human:
+            self._awaiting_to(pub, now, report, "awaiting", "tilda_page_not_live_6h", needs_human=True,
+                              reconcile_after=now + LIVE_RARE, reconcile_errors=0)
+        else:
+            step = LIVE_FAST if waited < LIVE_FAST_FOR else (LIVE_RARE if pub.needs_human else LIVE_SLOW)
+            reason = pub.last_reason if pub.needs_human else (
+                "tilda_page_mismatch" if live == live_page.MISMATCH else "tilda_page_wait")
+            self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0, last_reason=reason)
+            report.add("follow_tilda_waiting")
+
     def _follow_address_only(self, pub, art, now, report) -> None:
+        if (pub.target or "").startswith(TILDA_PREFIX):
+            self._follow_tilda_page(pub, art, now, report)
+            return
         live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
         if live == live_page.OK:  # версию файла без доступа не сверить: вышла, но не подтверждено, что согласованная
             self._awaiting_to(pub, now, report, "published", "version_unchecked", published_at=now,
@@ -1052,6 +1087,11 @@ class Publisher:
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         if not getattr(post, "url", ""):
             return self._outcome(c, "unknown", report, last_reason="published_without_url")
+        if _awaiting(post) and getattr(adapter, "platform", "") == "tilda":
+            # запись в потоке Тильды есть, страницы может не быть: первая проверка на ближайшем проходе (Issue #807)
+            return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+                                 last_reason="tilda_page_wait", reconcile_first=False, maybe_posted=True,
+                                 reconcile_after=self._clock())
         if _awaiting(post):  # PR открыт: страницы еще нет, «вышло» ставит только проверка ожидающих (решение 131)
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  repo_blob_sha=post.revision or None, last_reason="awaiting_merge",

@@ -173,7 +173,8 @@ def run() -> int:
     except MarkerSecretMissing as e:
         print(str(e), file=sys.stderr)
         return 2
-    report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
+    report = Publisher(session_factory(), LiveSource(secret, tilda_notify=telegram_notifier), telegram_notifier,
+                       secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);

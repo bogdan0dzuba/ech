@@ -23,7 +23,8 @@
   `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (свой статус: в итоге `capped 1` не путается с
   `refused 1`, статьей уже в публикации), код выхода 3; файл остается в main и принимается
   при следующем импорте, когда потолок вырос или место освободилось. Уже принятая статья своего месяца потолком не
-  отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца. Потолка нет
+  отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца, а прежняя версия при этом снимается
+  (как черновик). Месяц раньше текущего для новой или перенесенной статьи отклоняется `capped month_cap_past_month`. Потолка нет
   (`None`: ни тарифа, ни ручного числа) значит нет и ограничения.
 - Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
@@ -52,6 +53,7 @@ from .content import (
     ImportedArticle,
     ImportedMedia,
     ImportedVariant,
+    ImportResult,
     import_article,
     lock_client,
     withdraw_article,
@@ -325,11 +327,26 @@ def brief_sha_reason(db, client_id, brief_sha: str) -> str:
     return "" if found is not None else "brief_mismatch"
 
 
-def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0) -> str:
-    """Потолок статей месяца при импорте (З4). Пусто: принять. Иначе причина отказа `month_cap_exceeded ГГГГ-ММ N/потолок
-    источник`. Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и этой самой; `extra_new`
-    это статьи, принятые в этом же запуске пробы (в базе их нет, откат). Вызывать после `lock_client` в той же
-    транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
+def _month_of(moment: datetime | None) -> tuple[int, int] | None:
+    if moment is None:
+        return None
+    local = moment.astimezone(MOSCOW)
+    return local.year, local.month
+
+
+def _active_month(db, client_id, slug: str) -> tuple[int, int] | None:
+    """Месяц (по Москве) неснятой статьи клиента со slug; нет статьи или она снята: None."""
+    return _month_of(db.scalar(select(Article.publish_after).where(
+        Article.client_id == client_id, Article.slug == slug, Article.withdrawn_at.is_(None))))
+
+
+def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *, now: datetime) -> str:
+    """Потолок статей месяца при импорте (З4). Пусто: принять. Иначе причина отказа: `month_cap_exceeded ГГГГ-ММ N/потолок
+    источник` или `month_cap_past_month ГГГГ-ММ` (новая или перенесенная статья с месяцем раньше текущего по Москве, пока
+    потолок задан: CI проверяет прошлую дату только у добавленных файлов, а публикатор выпустил бы такую статью сразу,
+    в обход потолка текущего месяца). Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и
+    этой самой; `extra_new` это поправка пробы (в базе принятых в этом запуске нет, откат). Вызывать после `lock_client`
+    в той же транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
     from echo_api.service_package import month_cap
 
     cap, source = month_cap(db, client_id)
@@ -341,6 +358,8 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0) -
                 Article.publish_after >= start, Article.publish_after < end)
     if db.scalar(select(Article.id).where(*in_month, Article.slug == parsed.slug)) is not None:
         return ""  # статья уже занимает место этого месяца
+    if _month_of(parsed.publish_after) < _month_of(now):
+        return "month_cap_past_month %04d-%02d" % (parsed.date.year, parsed.date.month)
     taken = db.scalar(select(func.count()).select_from(Article).where(*in_month)) + extra_new
     if taken >= cap:
         return "month_cap_exceeded %04d-%02d %d/%d %s" % (parsed.date.year, parsed.date.month, taken, cap, source)
@@ -381,7 +400,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
         return [FileReport(path.relative_to(client_root).as_posix() if client_root in path.parents else path.name,
                            "skipped", HOLD_REASON) for path in article_files(root)]
     dups = _duplicate_slugs(client_root)
-    probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) принятые новые статьи по месяцам
+    probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) поправка к числу статей месяца: принятые и ушедшие
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
@@ -401,6 +420,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     db.rollback()
                     reports.append(FileReport(rel, "skipped", HOLD_REASON, parsed.slug))
                     continue
+                prior = _active_month(db, client_id, parsed.slug)  # месяц статьи до этого файла (None: нет или снята)
+                month = (parsed.date.year, parsed.date.month)
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
                 else:
@@ -409,21 +430,31 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                         reports.append(FileReport(rel, "error", bad, parsed.slug))
                         continue
                     lock_client(db, client_id)  # потолок месяца считается под той же блокировкой, что и импорт
-                    month = (parsed.date.year, parsed.date.month)
-                    over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0)
-                    if over:  # сверх потолка месяца: статья ждет в main до роста потолка или освобождения места
+                    over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
+                    if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
                         db.rollback()
                         reports.append(FileReport(rel, "capped", over, parsed.slug))
                         continue
-                    item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
-                                           content_sha256=parsed.content_sha256, merge_sha=merge_sha,
-                                           brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
-                                           meta_description=parsed.description, publish_after=parsed.publish_after,
-                                           body_md=parsed.body_md, media=parsed.media)
-                    result = import_article(db, client_id, item, now=now)
-                    if dry_run and result.status in ("created", "readmitted"):
-                        probe_new[month] = probe_new.get(month, 0) + 1
+                    if over:  # принятая статья перенесена в месяц без места: прежняя версия снимается (как черновик)
+                        w = withdraw_article(db, client_id, parsed.slug, now=now, reason="month_cap")
+                        result = (ImportResult("capped", w.article_id, over) if w.status == "withdrawn" else
+                                  ImportResult(w.status, w.article_id, w.reason.replace("draft_article_", "month_cap_article_")))
+                    else:
+                        item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
+                                               content_sha256=parsed.content_sha256, merge_sha=merge_sha,
+                                               brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
+                                               meta_description=parsed.description, publish_after=parsed.publish_after,
+                                               body_md=parsed.body_md, media=parsed.media)
+                        result = import_article(db, client_id, item, now=now)
                 if dry_run:
+                    # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не видят)
+                    now_active = (month if result.status in ("created", "updated", "readmitted") else
+                                  None if result.status in ("withdrawn", "capped") else prior)
+                    if prior != now_active:
+                        if prior is not None:
+                            probe_new[prior] = probe_new.get(prior, 0) - 1
+                        if now_active is not None:
+                            probe_new[now_active] = probe_new.get(now_active, 0) + 1
                     db.rollback()
                 else:
                     db.commit()

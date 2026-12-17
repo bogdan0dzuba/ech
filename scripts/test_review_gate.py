@@ -202,9 +202,12 @@ class ParseTest(unittest.TestCase):
 
 class LevelTest(unittest.TestCase):
     def test_screens_with_mutating_api_are_full(self):
-        """REVIEW-TIERS §1 п. 2: экран, который вызывает изменяющий метод api, чувствительный (полный). Список строится
-        той же логикой, что команда §1: метод client.ts с отступом 4 пробела, в теле которого POST, PUT, PATCH или
-        DELETE; экран из web/src/screens (без тестов), где он вызывается (#801, С2)."""
+        """REVIEW-TIERS §1 п. 2: файл кабинета, который вызывает или передает изменяющий метод api, чувствительный
+        (полный). Список строится той же логикой, что команда §1: метод client.ts с отступом 4 пробела, в теле которого
+        POST, PUT, PATCH или DELETE; любой файл web/src (без тестов), где он вызывается (`m(`) или передается (`api.m`,
+        `api?.m`), а не только web/src/screens: кнопка, вынесенная в общий компонент, иначе шла бы по легкому уровню
+        (#801, С2; приемка PR 803). Новый такой файл вне перечней review_gate.py валит тест: его вносят в перечни PR
+        полного уровня."""
         methods, name = set(), None
         for line in (ROOT / "web" / "src" / "api" / "client.ts").read_text(encoding="utf-8").splitlines():
             m = re.match(r"^    ([a-zA-Z0-9]+): ", line)
@@ -213,9 +216,11 @@ class LevelTest(unittest.TestCase):
             if name and re.search(r'"(POST|PUT|PATCH|DELETE)"', line):
                 methods.add(name)
         self.assertGreater(len(methods), 100)  # раскладка client.ts поменялась: тест перестал бы что-то проверять
-        call = re.compile(r"\b(" + "|".join(sorted(methods)) + r")\(")
-        screens = [p for p in sorted((ROOT / "web" / "src" / "screens").rglob("*"))
-                   if p.suffix in (".ts", ".tsx") and ".test." not in p.name and call.search(p.read_text(encoding="utf-8"))]
+        names = "|".join(sorted(methods))
+        call = re.compile(r"\b(" + names + r")\(|\bapi\??\.(" + names + r")\b")
+        screens = [p for p in sorted((ROOT / "web" / "src").rglob("*"))
+                   if p.suffix in (".ts", ".tsx") and ".test." not in p.name and p.name != "client.ts"
+                   and call.search(p.read_text(encoding="utf-8"))]
         self.assertGreater(len(screens), 20)
         for p in screens:
             rel = p.relative_to(ROOT).as_posix()
@@ -941,6 +946,7 @@ class WorkflowTest(unittest.TestCase):
         cond = self.doc["jobs"]["gate"]["if"]
         self.assertIn("github.event.issue.pull_request", cond)
         self.assertIn("github.event.workflow_run.event == 'pull_request'", cond)
+        self.assertNotIn("push", cond)  # задание на push в main не отсекается условием (#801, С1)
 
     def test_concurrency_serializes_per_pr_without_cancel(self):
         c = self.doc["concurrency"]

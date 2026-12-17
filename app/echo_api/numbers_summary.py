@@ -18,7 +18,8 @@
   после него сводка отказывает целиком, а не обрезается;
 - в `site_metric` хранится только последнее значение источника, поэтому «число точек за 30 дней» из задачи заменено
   числом непустых показателей последней записи и датой периода; история по дням теперь в `site_metric_history`
-  (Issue #602), сводка ее пока не читает (хвост #553).
+  (Issue #602): строки `days <источник>` дают итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
+  число несобранных дней (решение 805), без значений.
 """
 import re
 import sys
@@ -212,6 +213,43 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["report"] = _report(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
+    out["days"] = _days(db, client.id)
+    return out
+
+
+DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic")
+PERIOD_REASONS = frozenset({"not_collected_yet", "days_not_collected_yet", "incomplete_period", "history_short",
+                            "support_hidden", "site_missing", "host_not_selected", "counter_not_selected",
+                            "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected",
+                            "subject_changed", "data_unreadable", "internal", *(sh.ERROR_CODES - {"no_rows"})})
+
+
+def _days(db: Session, client_id) -> list[dict]:
+    """Числа по дням (Issue #643, решение 805): итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
+    сколько дней 90-дневного периода не собрано. Только коды и счетчики дней; Google как в режиме поддержки (решение
+    110, п. 4): «есть числа» видно как support_hidden, без счетчиков дней и даты начала данных."""
+    from echo_api import metric_days as md
+
+    out = []
+    for key in DAY_KEYS:
+        item = {"key": key}
+        for period in ("28", "90"):
+            try:
+                got = md.periods(db, client_id, key, period)
+                if key in sh.GOOGLE_KEYS:
+                    got = md.hide_google(got)  # Google не шире, чем видит поддержка (решение 110, п. 4)
+            except Exception as exc:  # noqa: BLE001 - один источник не скрывает остальных; текст ошибки наружу не идет
+                db.rollback()
+                item["p" + period] = "failed/" + _code(type(exc).__name__.lower())
+                continue
+            item["p" + period] = "%s/%s" % (_code(got["status"], STATUSES), _code(got["reason"], PERIOD_REASONS))
+            if period == "90":
+                cur = got.get("current") or {}
+                item["missing"] = str(int(cur["days_missing"])) if isinstance(cur.get("days_missing"), int) else "-"
+                if key not in sh.GOOGLE_KEYS:
+                    item["empty"] = str(int(cur["days_empty"])) if isinstance(cur.get("days_empty"), int) else "-"
+                    item["since"] = _date(got.get("data_from"))
+        out.append(item)
     return out
 
 
@@ -303,6 +341,10 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             for s in sources:
                 lines.append(_line(group, s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
+        for d in v.get("days", []):
+            extra = "" if "empty" not in d else " empty90=%s since=%s" % (d["empty"], d["since"])
+            lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
+                                                                    d.get("missing", "-"), extra))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

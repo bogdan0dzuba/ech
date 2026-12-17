@@ -1622,6 +1622,8 @@ export interface MetricPeriods {
   compare_reason: string | null;
   /** true: сравнение без контрольной группы (период start), нашей заслугой не называется. */
   no_control: boolean | null;
+  /** reason history_short: первый день периода, с которого у сервиса есть числа (YYYY-MM-DD). */
+  data_from?: string;
 }
 
 /**

@@ -46,6 +46,7 @@ describe("home.ts", () => {
   it("причины без чисел и ссылка в «Подключения»", () => {
     expect(periodReason({ status: "no_data", reason: "google_not_connected", source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "error", reason: "internal", source: "goals" })).toEqual({ text: "Источник не ответил", link: null });
+    expect(periodReason({ status: "error", reason: "forbidden", source: "search" })).toEqual({ text: "Нет доступа к данным", link: "/connect" });
     expect(periodReason({ status: "not_connected", reason: null, source: "search" })).toEqual({ text: "Яндекс не подключен", link: "/connect" });
     expect(periodReason({ status: "not_connected", reason: null, source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "action_required", reason: "refresh_rejected", source: "search" }).link).toBe("/connect");

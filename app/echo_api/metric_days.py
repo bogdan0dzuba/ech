@@ -439,16 +439,18 @@ def _origin_of(day: date, newest: date | None, observed: frozenset) -> str:
     return "observed" if (newest is not None and day > newest) or day in observed else "backfilled"
 
 
-def zero_gaps(days: dict, zero: dict, known_from: date | None = None) -> dict:
+def zero_gaps(days: dict, zero: dict, known: frozenset = frozenset()) -> dict:
     """Дни без строки между днями с числами становятся нулем сервиса (решение 805): раньше дня есть день с числами (в
-    этом ответе или known_from, самый ранний день с числами в базе), позже него есть день с числами в этом же ответе.
-    Остальные дни без строки остаются None («проверено, чисел нет»). zero: числа нулевого дня источника."""
+    этом ответе или в known, дни с числами в базе), позже него есть день с числами в этом же ответе. Остальные дни без
+    строки остаются None («проверено, чисел нет»). День из known без строки в ответе тоже остается None: записанные
+    числа дня ответ без его строки не затирает (collect_client пропускает None у такого дня, защита решения 148).
+    zero: числа нулевого дня источника."""
     present = [d for d, v in days.items() if v is not None]
     if not present:
         return days
-    start = min(present) if known_from is None else min(min(present), known_from)
+    start = min(present + list(known))
     end = max(present)
-    return {d: (dict(zero) if v is None and start < d < end else v) for d, v in days.items()}
+    return {d: (dict(zero) if v is None and start < d < end and d not in known else v) for d, v in days.items()}
 
 
 ZERO = {
@@ -460,7 +462,7 @@ ZERO = {
 
 
 def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_ids, budget: Budget,
-                  known_from: date | None = None) -> dict:
+                  known: frozenset = frozenset()) -> dict:
     """Числа Метрики по дням (как metrika_collect.fetch, но с разрезом ym:s:date). {day: числа или None}. День без
     строки между днями с визитами это ноль визитов (zero_gaps, решение 805)."""
     ids = lead_goals.normalize(list(lead_ids)) or []
@@ -506,16 +508,16 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
     # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
     zero = {"visits": 0, "visits_no_robots": 0 if humans_ok else None, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
-    return zero_gaps(out, zero, known_from)
+    return zero_gaps(out, zero, known)
 
 
 def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget,
-                 known_from: date | None = None) -> dict:
+                 known: frozenset = frozenset()) -> dict:
     budget.check()
     got = api.webmaster_search_history(token, host_id, first, last)
     if not search_history_whole(got):
         raise ya.ApiError("bad_response")  # ничего не пишется, диапазон читается снова в следующий запуск
-    return zero_gaps(days_from_search_history(got, first, last, all_days=True), ZERO["search"], known_from)
+    return zero_gaps(days_from_search_history(got, first, last, all_days=True), ZERO["search"], known)
 
 
 def search_history_whole(got: dict) -> bool:
@@ -552,7 +554,7 @@ def days_from_search_history(got: dict, first: date, last: date, all_days: bool 
 
 
 def _google_days(api, source: str, token: str, subject: str, first: date, last: date,
-                 known_from: date | None = None) -> dict:
+                 known: frozenset = frozenset()) -> dict:
     a, b = first.isoformat(), last.isoformat()
     if source == "google_traffic":
         got = api.ga4_daily(token, subject, a, b)
@@ -568,7 +570,7 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
     days = {first + timedelta(days=i): (conv(got[(first + timedelta(days=i)).isoformat()])
                                         if (first + timedelta(days=i)).isoformat() in got else None)
             for i in range((last - first).days + 1)}
-    return zero_gaps(days, ZERO[source], known_from)
+    return zero_gaps(days, ZERO[source], known)
 
 
 @contextmanager
@@ -666,7 +668,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 break
             try:
                 days = _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids,
-                              budget, min(numbered) if numbered else None)
+                              budget, numbered)
             except ClientTimeout:
                 counts["client_timeout"] += 1
                 break
@@ -735,7 +737,7 @@ def _webmaster_hold(factory, client_id, subject: str, seconds) -> None:
 
 
 def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget,
-           known_from: date | None = None) -> dict:
+           known: frozenset = frozenset()) -> dict:
     is_google = source in GOOGLE_DAY
     provider = conns.GOOGLE if is_google else conns.PROVIDER
     gateway, api = google if is_google else yandex
@@ -761,15 +763,15 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
     if is_google:
         budget.check()
         try:
-            return _google_days(api, source, token(), subject, first, last, known_from)
+            return _google_days(api, source, token(), subject, first, last, known)
         except ga.ApiError as e:
             if e.code != "token_rejected":
                 raise
             budget.check()
-            return _google_days(api, source, token(fresh=True), subject, first, last, known_from)
+            return _google_days(api, source, token(fresh=True), subject, first, last, known)
     if source == "goals":
-        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known_from)
-    return _search_days(api, token(), subject, first, last, budget, known_from)
+        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known)
+    return _search_days(api, token(), subject, first, last, budget, known)
 
 
 def due_clients(factory) -> list:

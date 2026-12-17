@@ -664,8 +664,11 @@ def test_zero_gaps_only_between_days_with_numbers():
     assert [got[d + timedelta(days=i)] for i in (4, 5, 6)] == [{"visits": 0}] * 3  # между строками: ноль сервиса
     assert [got[d + timedelta(days=i)] for i in (8, 9)] == [None, None]  # после последней: данные могут прийти
     # самый ранний день с числами в базе раньше ответа: дни ответа до первой строки тоже ноль
-    got = md.zero_gaps(days, {"visits": 0}, known_from=d - timedelta(days=1))
+    got = md.zero_gaps(days, {"visits": 0}, known=frozenset({d - timedelta(days=1)}))
     assert [got[d + timedelta(days=i)] for i in range(3)] == [{"visits": 0}] * 3
+    # день с числами в базе, за который ответ строки не прислал, нулем не становится (защита решения 148)
+    got = md.zero_gaps(days, {"visits": 0}, known=frozenset({d - timedelta(days=1), d + timedelta(days=5)}))
+    assert got[d + timedelta(days=5)] is None and got[d + timedelta(days=4)] == {"visits": 0}
     assert md.zero_gaps({d: None}, {"visits": 0}) == {d: None}  # пустой ответ не превращается в нули
 
 
@@ -742,3 +745,45 @@ def test_robot_only_day_gives_zero_humans_not_unknown(web, db, client, gw):
     end = t - timedelta(days=3)
     assert rows[end].data["visits"] == 10 and rows[end].data["visits_no_robots"] == 0
     assert rows[end - timedelta(days=1)].data["visits_no_robots"] == 9
+
+
+def test_numbered_day_without_row_in_answer_is_not_overwritten_by_zero(web, db, client, gw):
+    """Приемка PR 805, С1: у дня в базе есть числа, а очередной ответ строки за него не прислал (по обе стороны дни с
+    числами). Ноль решения 805 такой день не затирает: защита решения 148 «пустой ответ за день не затирает числа»."""
+    t = today()
+    end = t - timedelta(days=3)
+    hole = end - timedelta(days=40)
+    kept = end - timedelta(days=20)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5}, skip={hole})
+    md.remember_days(db, client, "goals", str(COUNTER), {hole: None}, "backfilled", now())
+    db.commit()
+    days = {(hole + timedelta(days=i)).isoformat(): 5 for i in range((end - hole).days + 1) if i}
+    days.pop(kept.isoformat())  # сервис не прислал строку за день, у которого числа уже записаны
+    run_client(db, client, gw, FakeYandex(days=days), day=t)
+    rows = days_rows(db, client)
+    assert rows[hole].data["visits"] == 0  # старый пустой день между числами: ноль сервиса
+    assert rows[kept].data["visits"] == 5  # записанные числа остались
+
+
+def test_webmaster_quiet_day_inside_answer_is_zero():
+    """Приемка PR 805, Ж3 (M12): тихий день Вебмастера внутри ответа это ноль показов, края остаются None."""
+    d = date(2026, 10, 1)
+
+    class Api:
+        def webmaster_search_history(self, token, host_id, first, last):
+            days = [d, d + timedelta(days=2)]
+            return {name: {x.isoformat(): 3 for x in days} for name in ("TOTAL_SHOWS", "TOTAL_CLICKS",
+                                                                        "AVG_SHOW_POSITION")}
+
+    got = md._search_days(Api(), "t", "https:example.ru:443", d, d + timedelta(days=3), Budget(60))
+    assert got[d + timedelta(days=1)] == {"impressions": 0, "clicks": 0, "avg_position": None}
+    assert got[d + timedelta(days=3)] is None
+
+
+def test_hide_google_drops_data_from_at_any_status():
+    """Приемка PR 805, Ж3 (M6): дата начала данных Google в режиме поддержки не видна (решение 110)."""
+    body = {"source": "google_search", "status": "no_data", "reason": "history_short", "data_from": "2026-10-01",
+            "current": {"impressions": 1}, "previous": None, "changes": None}
+    out = md.hide_google(body)
+    assert "data_from" not in out and out["current"] is None and out["reason"] == "history_short"
+    assert md.hide_google(dict(body, source="goals"))["data_from"] == "2026-10-01"  # Яндекс не скрывается

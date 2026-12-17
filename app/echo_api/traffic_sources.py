@@ -61,7 +61,7 @@ BASE_DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource"]  # основа: об�
 # только основной код (`unpack`), `echo-ctl numbers` и счетчики token-health-run показывают подробность. Кодов нет в
 # ERROR_CODES, поэтому основной код и подробность не путаются.
 SOURCE_DETAILS = ("fraction", "too_many_rows", "sampled", "no_totals", "bad_day", "day_out_of_range", "no_visits",
-                  "negative", "totals_less", "totals_more", "referer_exceeds", "referer_lost",
+                  "negative", "totals_less", "totals_more", "referer_exceeds",
                   "duplicate_row")  # SourceError: отчет нельзя принять
 # ответ Метрики: 400, иная ошибка 4xx, форма ответа; без цифр: ключи счетчика token-health-run только из a-z и _
 API_DETAILS = ("http_bad_request", "http_other", "shape")
@@ -281,11 +281,14 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
     страницей. Строк со страницей больше, чем в основе, быть не может (referer_exceeds). Направление расхождения основы
     видно в коде (totals_less: строки потерялись, totals_more: задвоились).
 
-    Ограничение: остаток основы это визиты «без страницы» только по допущению. Остаток в `referral` (ссылка с другого
-    сайта без страницы бывает только при потере строки) это сбой referer_lost; в остальных источниках (прямые заходы,
-    поиск без страницы, мессенджеры и т. д.) он принимается, а какие источники его дали, возвращается в "rest"
-    (закрытый список без чисел) и печатается счетчиками rest_<источник> в `token-health-run`: потеря строки нейросети в
-    organic, social или messenger иначе не видна. Дубль строки отчета (граница страниц) это сбой duplicate_row."""
+    Ограничение (решения 788, 792): остаток основы это визиты «без страницы» только по допущению. Живой сбор у Лиды и
+    Echo AI 17.12.2026 дал остаток и в `referral`; его причина НЕ установлена (визит без страницы или строка, которую
+    отчет со страницей потерял), поэтому остаток принимается в любом источнике, а не сбоем. Сигналы без чисел в
+    "rest" и "rest_big" (печатаются счетчиками rest_<источник> и rest_big_<источник> в `token-health-run`):
+    rest_<источник> горит у клиента, у которого остаток вообще есть (у `referral` по живым данным всегда), поэтому
+    потерю строки нейросети в `referral` он не показывает; rest_big_<источник> горит, когда остаток не меньше половины
+    визитов источника за окно. Занижение нейросетей в `referral` меньше этого порога не обнаруживается совсем. Дубль
+    строки отчета (граница страниц) это сбой duplicate_row."""
     check = budget.check if budget is not None else (lambda: None)
     ids = lead_goals.normalize(list(lead_ids)) or []
     metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
@@ -310,15 +313,17 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
         rows.append((day, source, ref, values))
     if any(v < 0 for rest in left.values() for v in rest):
         raise SourceError("referer_exceeds")  # со страницей визитов больше, чем всего: отчеты не согласуются
-    rest_sources = set()
+    rest_sources, rest_visits, base_visits = set(), defaultdict(int), defaultdict(int)
+    for day, source, _, values in base:
+        base_visits[source if source in TRAFFIC_SOURCES else "unknown"] += values[0]
     for (day, source), rest in left.items():
         if any(rest):
             rows.append((day, source, None, rest))
-            rest_sources.add(source if source in TRAFFIC_SOURCES else "unknown")
-    if "referral" in rest_sources:
-        # переход по ссылке с другого сайта без ссылающейся страницы бывает только при потере строки: «пустой страницей»
-        # его не объяснить, а потерянная строка могла быть нейросетью (решение 134)
-        raise SourceError("referer_lost")
+            name = source if source in TRAFFIC_SOURCES else "unknown"
+            rest_sources.add(name)
+            rest_visits[name] += rest[0]
+    # остаток не меньше половины визитов источника за окно: «без страницы» стало правилом, а не исключением
+    rest_big = sorted(s for s, n in rest_visits.items() if n * 2 >= base_visits[s] > 0)
     for day, source, ref, values in rows:
         bucket, system, flag = classify(source, ref)
         if flag:
@@ -327,7 +332,8 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
         cell[0] += values[0]
         cell[1] += sum(values[1:])
     return {"days": days, "leads": bool(ids), "unknown_sources": unknown["unknown_source"],
-            "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"], "rest": sorted(rest_sources)}
+            "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"], "rest": sorted(rest_sources),
+            "rest_big": rest_big}
 
 
 def plan(db: Session, client_id, subject: str, last: date, fp: int | None) -> date:
@@ -399,9 +405,10 @@ def _exception_detail(e: BaseException) -> str:
 
 
 def refresh(db: Session, api, token: str, client_id, counter: int, last: date, lead_ids, started: datetime,
-            budget=None) -> tuple[str, str | None, list]:
+            budget=None) -> tuple[str, str | None, list, list]:
     """Собрать разрезы клиента после удачного сбора итогов Метрики (тот же токен, блокировка и предел времени).
-    Исход: ("ok", None, источники с остатком) или (код сбоя, подробность или None, []); код записан в
+    Исход: ("ok", None, источники с остатком, из них с остатком от половины визитов) или (код сбоя, подробность или
+    None, [], []); код записан в
     site_traffic_state. Сбой здесь не меняет
     итоги источника goals. Основной код «error» это наша ошибка (наш запрос или код), остальные сообщает Яндекс или
     отчет, который нельзя принять; подробность нужна только для живой диагностики (Issue #759)."""
@@ -414,7 +421,7 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
         got = fetch(api, token, counter, first, last, lead_ids, budget)
         save(db, client_id, subject, first, last, got, fp, started)
         db.commit()
-        return "ok", None, got["rest"]
+        return "ok", None, got["rest"], got["rest_big"]
     except ApiError as e:
         # сбои Яндекса из закрытого списка; наши (bad_metric, bad_dimension, bad_page, bad_period, bad_filter,
         # bad_counter) это error: сборщик поднимет sources_error
@@ -439,7 +446,7 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
     except Exception as e:  # noqa: BLE001 - запись сбоя не должна ронять сбор остальных клиентов
         db.rollback()
         log.error("разрезы метрики клиента %s: сбой не записан (%s)", client_id, type(e).__name__)
-    return code, detail, []
+    return code, detail, [], []
 
 
 # ---- чтение для вкладки ----------------------------------------------------------------------------------------

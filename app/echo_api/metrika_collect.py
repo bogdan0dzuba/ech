@@ -220,12 +220,14 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 return "superseded"
             # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
             # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
-            sliced, why, rest = ts.refresh(db, api, token, client_id, counter, last.date(),
+            sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(),
                                            picked if numbers["leads"] is not None else (), started, budget)
             if sliced == "ok":
                 if notes is not None:
                     for source in rest:  # источники, где визиты «без страницы» взяты остатком основы (Issue #759)
                         notes["rest_" + source] += 1
+                    for source in big:  # остаток не меньше половины визитов источника за окно
+                        notes["rest_big_" + source] += 1
                 return "ok"
             # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
             # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)

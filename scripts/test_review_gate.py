@@ -766,7 +766,7 @@ class ReviewRoundTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
-    """Итог пишется статусом коммита «Приемка» (решение 852), не check run."""
+    """Итог пишется статусом коммита «Приемка» (решение 853), не check run."""
 
     def setup_api(self, comments, head=HEAD, pr=None, files_=("docs/X.md",), later_head=None):
         pr = pr or pr_data(head=head)
@@ -797,6 +797,18 @@ class RunTest(unittest.TestCase):
         self.assertEqual(final[2]["target_url"], "https://example/run/1")
         self.assertLessEqual(len(final[2]["description"]), 140)
         self.assertFalse([c for c in api.calls if c[0] == "POST" and "check-runs" in c[1]])  # check run больше не создается
+
+    def test_success_without_auto_merge_says_so(self):
+        good = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        api = self.setup_api(good)
+        self.run_pr(api)
+        self.assertIn("автослияние не было включено", self.statuses(api)[-1][2]["description"])
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "success")  # не блокирует: это подсказка, не условие
+        pr = pr_data()
+        pr["auto_merge"] = {"merge_method": "squash"}
+        api = self.setup_api(good, pr=pr)
+        self.run_pr(api)
+        self.assertNotIn("автослияние", self.statuses(api)[-1][2]["description"])
 
     def test_pending_result_is_pending_status_not_begin(self):
         api = self.setup_api([])
@@ -967,7 +979,7 @@ class WorkflowTest(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("check-runs", text, path.name)
-            self.assertNotIn("/statuses", text, path.name)  # статус коммита «Приемка» (решение 852)
+            self.assertNotIn("/statuses", text, path.name)  # статус коммита «Приемка» (решение 853)
             self.assertNotIn("review_gate", text.replace("test_review_gate", ""), path.name)
             for job_id, job in yaml.safe_load(text).get("jobs", {}).items():
                 for name in (job_id, str(job.get("name", ""))):

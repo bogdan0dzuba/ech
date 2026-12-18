@@ -1,6 +1,6 @@
 name: Ворота приемки
 # Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8. Ставит на head SHA PR статус коммита «Приемка» (commit status,
-# решение 852): зеленый, когда на этом SHA набраны вердикты приемки по уровню (scripts/review_gate.py). Сам ничего не сливает.
+# решение 853): зеленый, когда на этом SHA набраны вердикты приемки по уровню (scripts/review_gate.py). Сам ничего не сливает.
 # Не check run: check run от GITHUB_TOKEN попадает в произвольный набор проверок коммита и не засчитывается ruleset,
 # если этот набор не последний у своего workflow (PR 850, Expected при зеленой проверке). checks: write остается только
 # для закрытия прежних check run «Приемка» как neutral (Reporter.retire_legacy_check_runs).
@@ -52,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}  # ВРЕМЕННАЯ ВЕТКА ПРОБЫ, не сливать
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Расчет и запись проверки «Приемка»
         env:

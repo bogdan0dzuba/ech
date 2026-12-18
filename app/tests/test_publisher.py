@@ -27,6 +27,7 @@ from echo_api.publishing.base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    UnknownNeedsHuman,
 )
 from echo_api.publishing.marker import (
     MarkerSecretMissing,
@@ -113,6 +114,10 @@ class FakeChannel:
         if how == "timeout_after_accept":
             self.p.add(item.key)
             raise Unknown("ReadTimeout")
+        if how == "differs":  # запись создана, но читаем обратно отличается (обложка, статус): решение 823
+            pid = self.p.add(item.key)
+            raise UnknownNeedsHuman("запись создана, но отличается", external_id=pid,
+                                    url="https://kuhni.ru/%s/" % item.slug)
         if how == "late":
             self.p.late.append(item.key)
             raise Unknown("ReadTimeout")
@@ -1224,6 +1229,23 @@ def test_human_not_published_on_auto_platform_reconciles_before_repost(db):
     publisher(Source(site=FakeChannel(plat)), clock).run_once()
     p = pub(db, aid)
     assert plat.count() == 1 and plat.calls == 1 and p.status == "published" and p.last_reason == "reconciled_found"
+
+
+def test_post_that_differs_after_readback_waits_for_human_and_is_not_auto_reconciled(db):
+    """Решение 823: запись создана, но обложки или картинок на сайте нет. Автосверка нашла бы запись по метке и
+    поставила бы «вышла» с тем же расхождением, поэтому строка сразу ждет человека и сверка ее не берет."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["differs"]), FakeClock()
+    ch = FakeChannel(plat, auto=True)
+    publisher(Source(site=ch), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human is True and p.maybe_posted is True
+    assert p.external_id and p.url == "https://kuhni.ru/kak-vybrat/" and "отличается" in p.last_reason
+    clock.advance(minutes=30)
+    publisher(Source(site=ch), clock).run_once()
+    p = pub(db, aid)
+    assert ch.reconciles == 0 and plat.calls == 1 and p.status == "unknown" and p.needs_human is True
 
 
 def test_human_not_published_when_really_absent_posts_once(db):

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CompanyItem, CompanyProfileState } from "./api/types";
 import { demoCompanyProfile } from "./api/mockCompanyProfile";
+import { nextChoice } from "./screens/CompanyProfile";
 import { analysisLine, applyOp, applyOps, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, layout, markOf, refreshWaitText, seenFields } from "./companyForm";
 
 const item = (over: Partial<CompanyItem> = {}): CompanyItem => ({ id: "x", text: "т", status: "found", origin: "site", sensitive: false, sources: [{ page_title: "П" }], conflict: null, ...over });
@@ -27,6 +28,14 @@ describe("«О компании»: раскладка по блокам (реш�
     s.fields.push({ id: "banned_words", required: false, collapsed: true, empty_text: null, items: [item({ id: "s1", sensitive: true })] });
     expect(layout(s.fields).sensitive.some((g) => g.field.id === "banned_words")).toBe(true);
     expect(seenFields(s, false)).toContain("banned_words");
+  });
+
+  it("свернутое поле с обычными и чувствительными значениями без раскрытия не показано целиком: в seen его нет", () => {
+    const s = ready();
+    s.fields.push({ id: "banned_words", required: false, collapsed: true, empty_text: null, items: [item({ id: "s1", sensitive: true }), item({ id: "p1" })] });
+    expect(seenFields(s, false)).not.toContain("banned_words");
+    expect(seenFields(s, true)).toContain("banned_words");
+    expect(extraHasItems(s)).toBe(true);
   });
 });
 
@@ -66,22 +75,34 @@ describe("операции черновика на экране (раздел 8.
     expect(s.fields.find((f) => f.id === "company")!.items[0]).toMatchObject({ text: "Вентиляция", origin: "client" });
   });
 
-  it("choose: один вариант у одиночного вопроса, несколько у множественного; вопрос 1 отмечает услугу «в первую очередь»", () => {
-    let s = applyOp(ready(), { op: "choose", field: "q_goal", item_id: "leads", value: "1" });
-    s = applyOp(s, { op: "choose", field: "q_goal", item_id: "calls", value: "1" });
-    expect(s.questions.find((q) => q.id === "q_goal")!.options.filter((o) => o.preselected).map((o) => o.id)).toEqual(["calls"]);
-    s = applyOp(s, { op: "choose", field: "q_avoid", item_id: "no_prices", value: "1" });
-    s = applyOp(s, { op: "choose", field: "q_avoid", item_id: "no_terms", value: "1" });
-    expect(s.questions.find((q) => q.id === "q_avoid")!.options.filter((o) => o.preselected).map((o) => o.id)).toEqual(["no_prices", "no_terms"]);
-    s = applyOp(s, { op: "choose", field: "q_services", item_id: "i3", value: "1" });
-    expect(s.fields.find((f) => f.id === "services")!.items.find((i) => i.id === "i3")!.priority).toBe(true);
+  it("choose несет весь выбор (решение 967): отмечены ровно перечисленные; вопрос 1 ставит «в первую очередь» и порядок", () => {
+    const picked = (s: CompanyProfileState, id: string) => s.questions.find((q) => q.id === id)!.options.filter((o) => o.preselected).map((o) => o.id);
+    let s = applyOp(ready(), { op: "choose", field: "q_avoid", value: "no_prices,no_terms" });
+    expect(picked(s, "q_avoid")).toEqual(["no_prices", "no_terms"]);
+    s = applyOp(s, { op: "choose", field: "q_avoid", value: "no_terms" });
+    expect(picked(s, "q_avoid")).toEqual(["no_terms"]);
+    s = applyOp(s, { op: "choose", field: "q_services", value: "i3,i2" });
+    const svc = s.fields.find((f) => f.id === "services")!.items;
+    expect(svc.slice(0, 2).map((i) => [i.id, i.priority])).toEqual([["i3", true], ["i2", true]]);
+    expect(svc.slice(2).every((i) => !i.priority)).toBe(true);
+    expect(svc.length).toBe(ready().fields.find((f) => f.id === "services")!.items.length); // невыбранное остается
+    expect(applyOp(s, { op: "choose", field: "q_avoid", value: "" }).questions.find((q) => q.id === "q_avoid")!.options.every((o) => !o.preselected)).toBe(true);
   });
 
-  it("свой вариант вопроса добавляется выбранным и не дублируется", () => {
-    const op = { op: "add" as const, field: "q_audience", item_id: "n2", value: "Управляющие компании" };
+  it("свой ответ: set_text по id вопроса без item_id, пустой убирает; повтор не дублирует", () => {
+    const op = { op: "set_text" as const, field: "q_audience", value: "Управляющие компании" };
     const s = applyOps(ready(), [op, op]);
-    const own = s.questions.find((q) => q.id === "q_audience")!.options.filter((o) => o.own);
-    expect(own).toEqual([{ id: "n2", label: "Управляющие компании", preselected: true, own: true }]);
+    expect(s.questions.find((q) => q.id === "q_audience")!.own).toBe("Управляющие компании");
+    expect(applyOp(s, { op: "set_text", field: "q_audience", value: "" }).questions.find((q) => q.id === "q_audience")!.own).toBe("");
+  });
+
+  it("nextChoice: снятие, одиночный выбор, не больше трех услуг в первую очередь", () => {
+    const q = (id: string, multiple: boolean, on: string[]) => ({ id, text: "", multiple, own: "", options: ["a", "b", "c", "d"].map((x) => ({ id: x, label: x, preselected: on.includes(x) })) });
+    expect(nextChoice(q("q_avoid", true, ["a", "b"]), "a")).toEqual(["b"]);
+    expect(nextChoice(q("q_avoid", true, ["a"]), "c")).toEqual(["a", "c"]);
+    expect(nextChoice(q("q_goal", false, ["a"]), "c")).toEqual(["c"]);
+    expect(nextChoice(q("q_services", true, ["a", "b", "c"]), "d")).toBeNull();
+    expect(nextChoice(q("q_services", true, ["a", "b", "c"]), "a")).toEqual(["b", "c"]);
   });
 
   it("resolve противоречия: первая цена, обе, не писать", () => {
@@ -139,8 +160,12 @@ describe("строка состояния изучения сайта", () => {
   });
 
   it("лимит повторной проверки словами", () => {
-    expect(refreshWaitText(360)).toBe("Сайт проверяли 4 минуты назад, следующая проверка через 6 минут");
-    expect(refreshWaitText(600)).toBe("Сайт проверяли только что, следующая проверка через 10 минут");
+    const now = Date.parse("2026-12-18T12:00:00Z");
+    expect(refreshWaitText(360, "2026-12-18T11:56:00Z", now)).toBe("Сайт проверяли 4 минуты назад, следующая проверка через 6 минут");
+    expect(refreshWaitText(600, "2026-12-18T12:00:00Z", now)).toBe("Сайт проверяли только что, следующая проверка через 10 минут");
+    // без времени прошлого запуска «проверяли ... назад» не выдумываем: 429 мог дать другой предел
+    expect(refreshWaitText(360)).toBe("Следующая проверка через 6 минут");
+    expect(refreshWaitText(360, "мусор", now)).toBe("Следующая проверка через 6 минут");
   });
 
   it("противоречие: вопрос с обеими ценами и страницами, варианты нажатием", () => {

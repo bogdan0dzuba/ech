@@ -4,7 +4,7 @@
 // браузере, текста в разметке нет), changes (есть предложения изменений после повторного обхода), price_conflict
 // (на разных страницах разные цены: «нужно уточнить»). off: выключатель не включен для клиента (404 feature_off),
 // кабинет показывает прежнюю анкету; это вид по умолчанию, как у клиентов на сервере до включения.
-import type { CompanyChange, CompanyField, CompanyItem, CompanyProfileState, CompanyQuestion, CompanySource } from "./types";
+import type { AdminCompanyFact, CompanyChange, CompanyField, CompanyItem, CompanyProfileState, CompanyQuestion, CompanySource } from "./types";
 
 export const COMPANY_DEMO_KINDS = ["researching", "ready", "unavailable", "browser_site", "changes", "price_conflict"] as const;
 export type CompanyDemoKind = (typeof COMPANY_DEMO_KINDS)[number];
@@ -40,7 +40,13 @@ const suggested = (id: string, text: string, title: string, reason: string): Com
   ({ id, text, status: "suggested", origin: "system", sensitive: false, sources: src(title), conflict: null, reason });
 
 /** Пять вопросов раздела 6.3: варианты услуг и регионов берутся из черновика. */
+const QUESTION_FIELD: Record<string, string> = { q_services: "services", q_audience: "audience", q_regions: "regions", q_goal: "goal", q_avoid: "banned_words" };
+
 function questionsFor(fields: CompanyField[]): CompanyQuestion[] {
+  return questionList(fields).map((q) => ({ ...q, field: QUESTION_FIELD[q.id], own: "" }));
+}
+
+function questionList(fields: CompanyField[]): CompanyQuestion[] {
   const items = (id: string) => fields.find((f) => f.id === id)?.items ?? [];
   return [
     { id: "q_services", text: "Какие услуги или товары продвигать в первую очередь?", multiple: true,
@@ -51,8 +57,8 @@ function questionsFor(fields: CompanyField[]): CompanyQuestion[] {
       ...(items("services").length ? [{ id: "ind_storage", label: "Склады и производства", preselected: true, suggested: true }] : [])] },
     { id: "q_regions", text: "Какие регионы важнее всего?", multiple: true, options: [
       ...items("regions").map((i) => ({ id: i.id, label: i.text, preselected: i.priority === true })),
-      { id: "russia", label: "Вся Россия", preselected: false }, { id: "online", label: "Онлайн, без привязки к городу", preselected: false }] },
-    { id: "q_goal", text: "Какой результат нужен от продвижения?", multiple: false, options: [
+      { id: "all_russia", label: "Вся Россия", preselected: false }, { id: "online", label: "Онлайн, без привязки к городу", preselected: false }] },
+    { id: "q_goal", text: "Какой результат нужен от продвижения?", multiple: true, options: [
       { id: "leads", label: "Больше заявок с сайта", preselected: false }, { id: "calls", label: "Больше звонков", preselected: false },
       { id: "sales", label: "Больше продаж в магазине", preselected: false }, { id: "brand", label: "Узнаваемость компании", preselected: false },
       { id: "new_service", label: "Продвинуть новую услугу", preselected: false }] },
@@ -138,6 +144,16 @@ export function demoCompanySource(item: string): CompanySource | null {
   const it = all.find((i) => i.id === item);
   if (!it || it.sources.length === 0) return null;
   return { page_url: "https://ventprom.example/uslugi", page_title: it.sources[0].page_title, quotes: [it.text.toLowerCase()], captured_at: NOW };
+}
+
+/** Факты последнего запуска для админки (раздел 8.3а): из найденного на сайте в демо-черновике. */
+export function demoAdminFacts(s: CompanyProfileState): AdminCompanyFact[] {
+  const facts: AdminCompanyFact[] = s.fields.flatMap((f) =>
+    f.items
+      .filter((i) => i.origin === "site" && i.sources.length > 0)
+      .map((i) => ({ field: f.id, kind: i.sensitive ? "price" : f.id === "regions" ? "region" : "service", value: i.text, quotes: [i.text.toLowerCase()], page_path: "/uslugi", page_title: i.sources[0].page_title, rule: i.sensitive ? "price_line" : "heading_list", sensitive: i.sensitive })),
+  );
+  return facts;
 }
 
 // ---- Поведение демо-API (mock.ts): версия черновика, подтверждение и решения по предложениям помнятся в памяти страницы.

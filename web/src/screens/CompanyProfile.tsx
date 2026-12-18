@@ -4,21 +4,29 @@
 // клиента (GET /api/company-profile не 404 feature_off), иначе прежняя анкета (Brief.tsx).
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me } from "../api/types";
+import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
 import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields } from "../companyForm";
 import { errorText } from "../errors";
 import { Section } from "../ui/Hint";
 import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import Brief from "./Brief";
-import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
+import { draftErrorText, useCompanyDraft, type SaveStatus, OP_VALUE_MAX } from "./companyProfile/useCompanyDraft";
 import "../styles/company.css";
 
 type Draft = ReturnType<typeof useCompanyDraft>;
 type Edit = Draft["edit"];
 
-/** Писать может владелец и участник проекта, не режим поддержки (сервер решает сам: 403 editor_only). */
-export const canWriteCompany = (me: Me) => !me.support;
+/** Роли проекта с правом записи «О компании»: тот же список, что `EDITOR_ROLES` в app/echo_api/company_profile_routes.py
+ * (тест CompanyProfile.test.tsx сверяет). По решению 890 `member` это наблюдатель, а писать будет `editor`; пока роли
+ * editor в схеме нет, пишет любой член проекта, как PUT /api/brief. */
+export const COMPANY_EDITOR_ROLES: readonly MembershipRole[] = ["owner", "member"];
+// Растяжка решения 890: когда в MembershipRole придет "editor", проверка типов упадет здесь. Тогда заменить список выше
+// на owner и editor (как на сервере) и убрать эту строку.
+export const EDITOR_ROLE_PENDING: "editor" extends MembershipRole ? never : true = true;
+
+/** Писать может роль из COMPANY_EDITOR_ROLES и не в режиме поддержки (сервер решает сам: 403 editor_only). */
+export const canWriteCompany = (me: Me) => !me.support && COMPANY_EDITOR_ROLES.includes(me.membership_role);
 
 export const WIZARD_TITLE = "Проверьте информацию о вашей компании";
 export const LEAD =
@@ -139,9 +147,9 @@ function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: C
     <div className="cp-add">
       <label className="sr-only" htmlFor={inputId}>{label}</label>
       {multiline ? (
-        <textarea id={inputId} className="input" rows={3} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+        <textarea id={inputId} className="input" rows={3} maxLength={OP_VALUE_MAX} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
       ) : (
-        <input id={inputId} className="input" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} autoFocus />
+        <input id={inputId} className="input" maxLength={OP_VALUE_MAX} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} autoFocus />
       )}
       <div className="row">
         <button type="button" className="btn sm" onClick={add} disabled={!text.trim()}>
@@ -163,7 +171,12 @@ function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit
   return (
     <div className={`cp-item${fresh.has(item.id) ? " fresh" : ""}`}>
       <label className="sr-only" htmlFor={id}>{fieldLabel(field.id)}</label>
-      <textarea id={id} className="input" rows={3} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
+      <textarea id={id} className="input" rows={3} maxLength={OP_VALUE_MAX} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
+      {!readOnly && item.text.length > OP_VALUE_MAX - 500 && (
+        <span className="small muted">
+          {item.text.length} из {OP_VALUE_MAX} знаков
+        </span>
+      )}
       <MarkLine item={item} fresh={fresh.has(item.id)} />
       {item.status === "needs_input" && item.conflict && <ConflictChoice field={field.id} item={item} edit={edit} readOnly={readOnly} />}
     </div>
@@ -229,9 +242,20 @@ function FieldBlock({ field, edit, readOnly, fresh }: { field: CompanyField; edi
 }
 
 /** Вопрос раздела 6.3 карточкой с вариантами: выбор нажатием, «Свой вариант» по желанию. */
+/** Весь выбор вопроса после нажатия на вариант (choose несет его целиком, решение 967). У вопроса 1 «в первую очередь»
+ * не больше трех (PRIORITY_TOP): четвертый не выбирается. */
+export function nextChoice(q: CompanyQuestion, optionId: string): string[] | null {
+  const now = q.options.filter((o) => o.preselected).map((o) => o.id);
+  if (now.includes(optionId)) return now.filter((x) => x !== optionId);
+  if (!q.multiple) return [optionId];
+  if (q.id === "q_services" && now.length >= PRIORITY_TOP) return null;
+  return [...now, optionId];
+}
+
 function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readOnly: boolean }) {
   const [own, setOwn] = useState<string | null>(null);
   const id = useId();
+  const full = q.id === "q_services" && q.options.filter((o) => o.preselected).length >= PRIORITY_TOP;
   return (
     <fieldset className="cp-q">
       <legend>{q.text}</legend>
@@ -242,31 +266,42 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
             type="button"
             className="chip"
             aria-pressed={o.preselected}
-            disabled={readOnly}
-            onClick={() => edit({ op: "choose", field: q.id, item_id: o.id, value: o.preselected ? "0" : "1" })}
+            disabled={readOnly || (full && !o.preselected)}
+            onClick={() => {
+              const next = nextChoice(q, o.id);
+              if (next) edit({ op: "choose", field: q.id, value: next.join(",") });
+            }}
           >
             {o.label}
             {o.suggested && <span className="cp-chip-note">предложено</span>}
           </button>
         ))}
-        {!readOnly && own === null && (
-          <button type="button" className="chip cp-own" onClick={() => setOwn("")}>
-            Свой вариант
+        {q.own ? (
+          <button type="button" className="chip" aria-pressed={true} disabled={readOnly} aria-label={`Убрать свой вариант: ${q.own}`} onClick={() => edit({ op: "set_text", field: q.id, value: "" })}>
+            {q.own}
+            <span className="cp-chip-note">ваше</span>
           </button>
+        ) : (
+          !readOnly &&
+          own === null && (
+            <button type="button" className="chip cp-own" onClick={() => setOwn("")}>
+              Свой вариант
+            </button>
+          )
         )}
       </div>
-      {q.multiple ? <p className="small muted">Можно выбрать несколько</p> : null}
+      {full ? <p className="small muted">В первую очередь можно отметить до {PRIORITY_TOP} услуг</p> : q.multiple ? <p className="small muted">Можно выбрать несколько</p> : null}
       {own !== null && (
         <div className="cp-add">
           <label className="sr-only" htmlFor={id}>{`${q.text} Свой вариант`}</label>
-          <input id={id} className="input" value={own} onChange={(e) => setOwn(e.target.value)} autoFocus />
+          <input id={id} className="input" maxLength={OP_VALUE_MAX} value={own} onChange={(e) => setOwn(e.target.value)} autoFocus />
           <div className="row">
             <button
               type="button"
               className="btn sm"
               disabled={!own.trim()}
               onClick={() => {
-                edit({ op: "add", field: q.id, item_id: newItemId(), value: own.trim() });
+                edit({ op: "set_text", field: q.id, value: own.trim() });
                 setOwn(null);
               }}
             >
@@ -401,7 +436,7 @@ function ChangesList({ draft, readOnly, onClose }: { draft: Draft; readOnly: boo
 }
 
 /** Поле анкеты изменили в другом месте после построения черновика: показать оба значения и дать выбрать. */
-function FieldChanged({ c, onPick }: { c: { field: string; brief_value: string; draft_value: string }; onPick: (keep: "draft" | "brief") => void }) {
+function FieldChanged({ c, onPick, busy }: { c: { field: string; brief_value: string; draft_value: string }; onPick: (keep: "draft" | "brief") => void; busy: boolean }) {
   return (
     <Banner kind="warn">
       <span className="stack">
@@ -415,10 +450,10 @@ function FieldChanged({ c, onPick }: { c: { field: string; brief_value: string; 
           Сохраненное: <q>{c.brief_value || "пусто"}</q>
         </span>
         <span className="row">
-          <button type="button" className="btn sm" onClick={() => onPick("draft")}>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => onPick("draft")}>
             Оставить мое
           </button>
-          <button type="button" className="btn sm" onClick={() => onPick("brief")}>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => onPick("brief")}>
             Взять сохраненное
           </button>
         </span>
@@ -435,6 +470,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const extraNames = useMemo(() => new Set(lay.extra.map((f) => f.id)), [lay.extra]);
   const [extraOpen, setExtraOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const confirming = useRef(false);
   const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string } | null>(null);
   const [changed, setChanged] = useState<{ field: string; brief_value: string; draft_value: string } | null>(null);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
@@ -446,6 +482,18 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const outcomeRef = useRef<HTMLDivElement>(null);
 
   async function doConfirm() {
+    // Двойное нажатие (и «Оставить мое» во время подтверждения): второй запрос не уходит. Ref, а не состояние: два нажатия
+    // в одном такте видят одно и то же состояние.
+    if (confirming.current) return;
+    confirming.current = true;
+    try {
+      await confirmOnce();
+    } finally {
+      confirming.current = false;
+    }
+  }
+
+  async function confirmOnce() {
     setBusy(true);
     setOutcome(null);
     setChanged(null);
@@ -467,11 +515,18 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   }
 
   async function pick(keep: "draft" | "brief") {
-    if (!changed) return;
-    edit({ op: "rebase", field: changed.field, keep });
-    await draft.flushAll();
-    setChanged(null);
-    await doConfirm();
+    if (!changed || confirming.current) return;
+    confirming.current = true;
+    setBusy(true);
+    try {
+      edit({ op: "rebase", field: changed.field, keep });
+      await draft.flushAll();
+      setChanged(null);
+      await confirmOnce();
+    } finally {
+      confirming.current = false;
+      setBusy(false);
+    }
   }
 
   async function refresh() {
@@ -548,7 +603,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
       )}
 
       <div className="cp-foot" ref={outcomeRef} tabIndex={-1}>
-        {changed && <FieldChanged c={changed} onPick={(k) => void pick(k)} />}
+        {changed && <FieldChanged c={changed} busy={busy} onPick={(k) => void pick(k)} />}
         {outcome && <Banner kind={outcome.tone}>{outcome.text}</Banner>}
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
         {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
@@ -594,11 +649,20 @@ export default function CompanyProfileScreen() {
         <LoadingBlock rows={5} label="Загружаем сведения о компании" />
       </>
     );
+  // Сбой без знания «включено ли» (5xx, обрыв): прежняя анкета, как у useCompanyOn в «Аккаунте» и «Подключениях», иначе
+  // контакт и каналы были бы недоступны нигде. Анкета и PUT /api/brief работают и при включенном «О компании».
   if (draft.load.status === "error")
     return (
       <>
-        <PageHead title="О компании" />
-        <ErrorState title="Не удалось загрузить сведения о компании" hint={draftErrorText(draft.load.error)} onRetry={draft.retryLoad} />
+        <Banner kind="warn">
+          <span>
+            Не удалось загрузить новый вид «О компании»: {draftErrorText(draft.load.error).replace(/\.$/, "")}. Показана прежняя анкета, сведения в ней те же.{" "}
+            <button type="button" className="cp-link" onClick={draft.retryLoad}>
+              Повторить
+            </button>
+          </span>
+        </Banner>
+        <Brief />
       </>
     );
   return <CompanyProfileForm draft={draft} view={draft.view!} mode="settings" />;

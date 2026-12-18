@@ -4,15 +4,20 @@
 // (перечитали черновик, наложили свои операции, отправили снова), а 409 у подтверждения не повторяется сам.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../../api/context";
+import { activeProject, onBeforeProjectSwitch } from "../../api/project";
 import { ApiRequestError, type CompanyConfirmResult, type CompanyDraftOp, type CompanyProfileState } from "../../api/types";
 import { briefErrorText } from "../../brief-fields";
-import { applyOps, refreshWaitText } from "../../companyForm";
+import { applyOps, fieldLabel, refreshWaitText } from "../../companyForm";
 import { errorText } from "../../errors";
 
 export const SAVE_DELAY_MS = 800;
 export const POLL_MS = 3000;
 /** Подряд перечитать черновик после 409 у автосохранения, прежде чем отложить повтор. */
 const CONFLICT_TRIES = 3;
+/** Предел значения операции на сервере (`Op.value`, раздел 8.3а): длиннее сервер ответит 422. */
+export const OP_VALUE_MAX = 6000;
+/** Повторов сохранения при сбое сети после ухода со страницы: правки не теряются от одного обрыва. */
+const UNMOUNTED_TRIES = 3;
 
 export type SaveStatus = "idle" | "saving" | "saved" | "retrying";
 export type LoadState = { status: "loading" } | { status: "off" } | { status: "error"; error: unknown } | { status: "ready" };
@@ -37,6 +42,13 @@ export function draftErrorText(e: unknown): string {
   return errorText(e);
 }
 
+/** 422 без имени поля: если в пачке есть значение длиннее предела сервера, назвать поле и предел. */
+function tooLongText(e: unknown, ops: CompanyDraftOp[]): string | null {
+  if (!(e instanceof ApiRequestError) || e.status !== 422 || e.data.field) return null;
+  const long = ops.find((o) => (o.value ?? "").length > OP_VALUE_MAX);
+  return long ? `Поле «${fieldLabel(long.field)}»: слишком длинный текст, можно не больше ${OP_VALUE_MAX} знаков. Сократите его, и мы сохраним.` : null;
+}
+
 export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   const api = useApi();
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
@@ -59,15 +71,33 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     alive: true,
     conflicts: 0,
     fails: 0,
+    /** Проект вкладки при открытии экрана: правки пишутся только в него (после смены проекта заголовок уже другой). */
+    project: activeProject(),
+    /** Идет подтверждение: автосохранение ждет его, а не шлет PATCH со старой версией. */
+    confirming: null as Promise<unknown> | null,
+    /** Сервер не умеет сохранять (501 до пакета П2): правки остаются на экране, автосохранение не повторяется. */
+    noSave: false,
+    /** Последний круг сохранения кончился отказом по существу (422 и т.п.): flushAll не крутится по кругу. */
+    failed: false,
   });
+  const mine = () => activeProject() === r.current.project;
+
+  /** Принять ответ сервера в память. Ответ старше уже известной версии (опрос ушел до сохранения, а пришел после)
+   * не принимается: иначе он откатил бы сохраненный ввод на экране и версию для следующего PATCH. */
+  const adopt = useCallback((s: CompanyProfileState): boolean => {
+    const st = r.current;
+    if (st.server && s.version < st.version) return false;
+    st.server = s;
+    st.version = s.version;
+    st.seenVersion = s.version;
+    return true;
+  }, []);
 
   /** Новый ответ сервера на экран: свои несохраненные операции поверх, новые элементы подсвечены. */
   const show = useCallback((s: CompanyProfileState, highlight: Iterable<string> | "diff" | null) => {
     const st = r.current;
     const before = itemIds(st.server);
-    st.server = s;
-    st.version = s.version;
-    st.seenVersion = s.version;
+    if (!adopt(s)) return;
     setView(applyOps(s, [...st.inflight, ...st.pending]));
     setSavedAt(s.saved_at);
     if (highlight === "diff") {
@@ -76,17 +106,19 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
         if (added.length) setFresh(new Set(added));
       }
     } else if (highlight) setFresh(new Set(highlight));
-  }, []);
+  }, [adopt]);
 
   const fetchState = useCallback(() => Promise.resolve().then(() => api.getCompanyProfile()), [api]);
 
   const reload = useCallback(
     async (highlight: Iterable<string> | "diff" | null = "diff") => {
       const s = await fetchState();
+      // После ухода со страницы экрана нет, но сохранение еще может идти: версия ему нужна.
       if (r.current.alive) show(s, highlight);
+      else adopt(s);
       return s;
     },
-    [fetchState, show],
+    [fetchState, show, adopt],
   );
 
   const schedulePoll = useCallback(() => {
@@ -114,20 +146,29 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       st.timer = null;
     }
     if (st.flight) return st.flight;
-    if (st.pending.length === 0) return Promise.resolve();
+    if (st.confirming) return st.confirming.then(() => undefined);
+    if (st.pending.length === 0 || st.noSave) return Promise.resolve();
     st.inflight = st.pending;
     st.pending = [];
+    st.failed = false;
     setSaveStatus("saving");
     const run = (async () => {
       for (;;) {
+        // Проект вкладки сменили: правки этого экрана в чужой черновик не пишем.
+        if (!mine()) {
+          st.inflight = [];
+          return;
+        }
         try {
-          const res = await api.patchCompanyDraft(st.version, st.inflight);
+          const sent = st.inflight;
+          const res = await api.patchCompanyDraft(st.version, sent);
           st.version = res.version;
           st.seenVersion = res.version;
           st.inflight = [];
           st.conflicts = 0;
           st.fails = 0;
-          if (st.server) st.server = { ...st.server, version: res.version };
+          // Сохраненное теперь часть черновика сервера: следующий показ (опрос, перечитывание) его не потеряет.
+          if (st.server) st.server = { ...applyOps(st.server, sent), version: res.version };
           if (st.alive) {
             setSavedAt(res.saved_at || new Date().toISOString());
             setSaveError(null);
@@ -153,15 +194,29 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           }
           // 501 not_implemented (сервер до пакета П2) не повторяем: правки остаются только на экране.
           const retriable = !(e instanceof ApiRequestError) || e.status === 0 || (e.status >= 500 && e.status !== 501) || e.status === 429;
-          if (retriable && st.alive) {
+          if (retriable && (st.alive || st.fails < UNMOUNTED_TRIES)) {
             st.fails += 1;
             st.conflicts = 0;
             setSaveStatus("retrying");
             await new Promise((res) => setTimeout(res, Math.min(30_000, 2000 * 2 ** Math.min(st.fails, 4))));
-            if (!st.alive) return;
             continue;
           }
-          // Отказ по существу (422, 403, приостановка): операции не применить, экран возвращаем к черновику сервера.
+          st.failed = true;
+          // 501 (сервер до пакета П2) и 422 (значение не принято): ввод клиента остается на экране и в очереди, текст
+          // называет причину. 501 больше не повторяем; после 422 повтор с ближайшей правкой (исправленный текст
+          // заменяет прежний в той же операции).
+          if (e instanceof ApiRequestError && (e.status === 501 || e.status === 422)) {
+            if (e.status === 501) st.noSave = true;
+            const text = tooLongText(e, st.inflight) ?? draftErrorText(e);
+            st.pending = [...st.inflight, ...st.pending];
+            st.inflight = [];
+            if (st.alive) {
+              setSaveError(text);
+              setSaveStatus("idle");
+            }
+            return;
+          }
+          // Отказ по существу (403, приостановка): операции не применить, экран возвращаем к черновику сервера.
           st.inflight = [];
           if (st.alive) {
             setSaveError(draftErrorText(e));
@@ -178,7 +233,9 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     })();
     st.flight = run.finally(() => {
       st.flight = null;
-      if (st.alive && st.pending.length) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
+      if (!st.pending.length || st.noSave || st.failed) return;
+      if (st.alive) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
+      else if (mine()) void flush(); // ушли со страницы, пока шло сохранение: правки, сделанные за это время, тоже уходят
     });
     return st.flight;
   }, [api, reload]);
@@ -188,16 +245,23 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     (op: CompanyDraftOp) => {
       const st = r.current;
       if (!canWrite) return;
-      // Набор текста в одном поле: одна операция с последним значением, а не по операции на каждую букву.
-      const last = st.pending[st.pending.length - 1];
-      if (op.op === "set_text" && last && (last.op === "set_text" || last.op === "add") && last.field === op.field && last.item_id === op.item_id) {
-        st.pending[st.pending.length - 1] = { ...last, value: op.value };
-      } else st.pending.push(op);
+      // Набор текста в одном элементе: одна операция с последним значением, а не по операции на каждую букву. Ищем
+      // по всей очереди: после отказа 422 исправленный текст заменяет непринятый, а не идет за ним следом.
+      // Выбор в вопросе несет весь выбор целиком: последний заменяет прежний в очереди.
+      const same =
+        op.op === "set_text"
+          ? st.pending.findIndex((p) => (p.op === "set_text" || p.op === "add") && p.field === op.field && p.item_id === op.item_id)
+          : op.op === "choose"
+            ? st.pending.findIndex((p) => p.op === "choose" && p.field === op.field)
+            : -1;
+      if (same >= 0) st.pending[same] = { ...st.pending[same], value: op.value };
+      else st.pending.push(op);
       setView((v) => (v ? applyOps(v, [op]) : v));
+      if (st.noSave) return; // текст «Сохранение пока не работает» остается, правка на экране
       setSaveStatus("saving");
       setSaveError(null);
       if (st.timer) clearTimeout(st.timer);
-      if (!st.flight) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
+      if (!st.flight && !st.confirming) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
     },
     [canWrite, flush],
   );
@@ -205,11 +269,12 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   /** Дождаться всех сохранений (кнопка «Дополнить позже», уход со страницы). */
   const flushAll = useCallback(async () => {
     const st = r.current;
-    while (st.pending.length || st.flight) await flush();
+    st.failed = false;
+    while (st.flight || st.confirming || (st.pending.length && !st.noSave && !st.failed && mine())) await flush();
   }, [flush]);
 
   /** Подтверждение (раздел 8.3): несохраненные правки уходят в том же запросе, 409 не повторяется. */
-  const confirm = useCallback(
+  const confirmRun = useCallback(
     async (seen: string[]): Promise<ConfirmOutcome> => {
       const st = r.current;
       if (st.timer) {
@@ -217,6 +282,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
         st.timer = null;
       }
       while (st.flight) await st.flight;
+      if (!mine()) return { kind: "error", text: "Проект сменили в этой вкладке: откройте его снова и подтвердите." };
       const ops = st.pending;
       st.pending = [];
       try {
@@ -238,17 +304,32 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           } catch {
             /* подсветки не будет, сообщение останется */
           }
-          if (st.pending.length) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
           return { kind: "conflict" };
         }
         if (e instanceof ApiRequestError && e.status === 409 && e.code === "field_changed" && e.data.field) {
           return { kind: "field_changed", field: e.data.field, brief_value: e.data.brief_value ?? "", draft_value: e.data.draft_value ?? "" };
         }
-        if (st.pending.length) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
-        return { kind: "error", text: draftErrorText(e) };
+        return { kind: "error", text: tooLongText(e, ops) ?? draftErrorText(e) };
       }
     },
-    [api, reload, flush],
+    [api, reload],
+  );
+
+  /** Подтверждение одно за раз; правки во время него ждут его и уходят после (не PATCH со старой версией). */
+  const confirm = useCallback(
+    async (seen: string[]): Promise<ConfirmOutcome> => {
+      const st = r.current;
+      if (st.confirming) return { kind: "error", text: "Подтверждение уже идет." };
+      const p = confirmRun(seen);
+      st.confirming = p;
+      try {
+        return await p;
+      } finally {
+        st.confirming = null;
+        if (st.alive && st.pending.length && !st.noSave && !st.timer) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
+      }
+    },
+    [confirmRun, flush],
   );
 
   // Первая загрузка; у клиента без запуска изучения редактор запускает его сам (раздел 3), наблюдатель и поддержка нет.
@@ -283,12 +364,16 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       st.alive = false;
       if (st.poll) clearTimeout(st.poll);
       if (st.timer) clearTimeout(st.timer);
-      // Уход со страницы с несохраненными правками: отправляем без ожидания ответа.
-      if (st.pending.length && !st.flight) void api.patchCompanyDraft(st.version, st.pending).catch(() => undefined);
+      // Уход со страницы с несохраненными правками: отправляем без ожидания (тем же циклом, с 409 и повтором), но только
+      // в свой проект; если сохранение уже идет, его finally отправит и эти правки.
+      if (st.pending.length && !st.flight && !st.noSave && mine()) void flush();
     };
     // Повторная загрузка только по смене API (проект): правки текущего проекта не переносятся в другой.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
+
+  // Смена проекта в этой вкладке: сначала дописать свои правки со старым проектом (session.switchProject ждет до 3 с).
+  useEffect(() => onBeforeProjectSwitch(() => (mine() ? flushAll() : Promise.resolve())), [flushAll]);
 
   // Опрос возобновляется, если повторная загрузка (обновление с сайта) снова показала идущее изучение.
   useEffect(() => {
@@ -335,7 +420,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       await reload(null).catch(() => undefined);
       return res.status === "running" ? "Сайт уже изучаем. Новое придет предложениями: вы примете или отклоните каждое" : "Начали проверку сайта. Новое придет предложениями: вы примете или отклоните каждое";
     } catch (e) {
-      if (e instanceof ApiRequestError && e.status === 429) return refreshWaitText(e.data.retry_after);
+      if (e instanceof ApiRequestError && e.status === 429) return refreshWaitText(e.data.retry_after, e.data.last_run_at);
       return draftErrorText(e).replace(/\.$/, "");
     }
   }, [api, reload]);

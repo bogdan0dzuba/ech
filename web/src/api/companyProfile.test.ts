@@ -41,7 +41,9 @@ describe("«О компании»: разбор ответа сервера (р�
     expect(normalizeCompanyChanges({})).toEqual([]);
     expect(normalizeCompanySource({ page_url: "https://x.example/p", page_title: "П", quotes: ["ц", 3], captured_at: "2026-12-18T00:00:00Z" })).toMatchObject({ quotes: ["ц"] });
     expect(() => normalizeCompanySource({ page_url: "javascript:alert(1)", quotes: [] })).toThrow(ApiRequestError); // адрес источника только http и https
-    expect(normalizeCompanyConfirm({ confirmed_at: "t", fields: ["a"], left: ["b"], unseen: [] })).toEqual({ confirmed_at: "t", fields: ["a"], left: ["b"], unseen: [] });
+    expect(normalizeCompanyConfirm({ confirmed_at: "t", fields: ["a"], left: ["b"], unseen: [] })).toEqual({ confirmed_at: "t", fields: ["a"], left: ["b"], unseen: [], new_items: [] });
+    // решение 967: new_items объектами {field, id} и новая версия черновика
+    expect(normalizeCompanyConfirm({ confirmed_at: "t", fields: [], left: [], unseen: [], new_items: [{ field: "services", id: "x1" }, "x2", { id: 5 }], version: 7 })).toMatchObject({ new_items: ["x1", "x2"], version: 7 });
   });
 });
 

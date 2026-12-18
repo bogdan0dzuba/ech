@@ -21,7 +21,7 @@ import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
-import { companyDemoMode, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
+import { companyDemoMode, demoAdminFacts, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   type AnalysisStage,
@@ -3748,8 +3748,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         profile: s,
         runs: [{ status: s.analysis.status, reason: s.analysis.status === "partial" ? "script_site" : s.analysis.status === "unavailable" ? "server_error" : null, reason_text: s.analysis.reason_text, trigger: "site_saved", pages_read: s.analysis.pages_read, facts: s.analysis.facts, extractor_version: "1", started_at: NOW, finished_at: s.analysis.finished_at }],
         dropped: { injection: 0, pii: 2, hidden: 1 },
-        confirms: s.confirmed_at ? [{ confirmed_at: s.confirmed_at, fields: ["company", "services", "regions"], by: "Иван Петров" }] : [],
+        confirms: s.confirmed_at ? [{ confirmed_at: s.confirmed_at, fields: ["company", "services", "regions"], brief_sha_before: "a1b2c3d", brief_sha_after: "d4e5f6a" }] : [],
         changes: demoPendingChanges(),
+        facts: demoAdminFacts(s),
       };
     },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {

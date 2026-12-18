@@ -1,7 +1,8 @@
 // Карточка клиента в админке, раздел «О компании» (решение 935, раздел 6.6, пакет П3): что система нашла на сайте и что
 // подтвердил клиент, запуски изучения с кодами причин и версией правил, отброшенное числом, журнал подтверждений (поля без
-// значений), предложения изменений. Только чтение, для админа и поддержки. Хеш, одобрение и выгрузки облачного брифа
-// остаются в «Действиях» (BriefPublicPanel): клиенту технических сведений больше не показываем.
+// значений, с хешем облачного брифа до и после), предложения изменений, факты последнего запуска с цитатой, страницей и правилом. Только чтение, раздел
+// «Клиенты» (в режиме поддержки маршрут 403, как все /api/admin/*). Хеш, одобрение и выгрузки облачного брифа остаются
+// панелью «Облачный бриф» в «Действиях» той же карточки (BriefPublicPanel, решение 80): клиенту их больше не показываем.
 import { useApi } from "../../api/context";
 import { ApiRequestError, type AdminCompanyProfile } from "../../api/types";
 import { analysisLine, fieldLabel, markOf } from "../../companyForm";
@@ -69,6 +70,8 @@ function View({ d }: { d: AdminCompanyProfile }) {
         </>
       )}
 
+      <p className="small muted">Хеш версии, отметка «Просмотрено» и выгрузки облачного брифа: «Действия», строка «Облачный бриф».</p>
+
       <h3 className="small">Запуски изучения сайта</h3>
       {d.runs.length === 0 ? (
         <p className="small muted">Запусков еще не было.</p>
@@ -90,6 +93,21 @@ function View({ d }: { d: AdminCompanyProfile }) {
           ))}
         </ul>
       )}
+      {d.facts.length > 0 && (
+        <details className="small">
+          <summary>
+            Факты последнего запуска: {d.facts.length}
+          </summary>
+          <ul aria-label="Факты последнего запуска">
+            {d.facts.map((f, n) => (
+              <li key={n}>
+                <b>{fieldLabel(f.field)}</b>: {f.value}
+                {f.sensitive ? " (чувствительное)" : ""}. Цитата: «{f.quotes.join(" / ") || "нет"}». Страница «{f.page_title ?? f.page_path}» (<code>{f.page_path}</code>), правило <code>{f.rule}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <p className="small muted">
         Отброшено при извлечении: {dropped.length ? dropped.map(([k, n]) => `${DROPPED[k] ?? k}: ${n}`).join(", ") : "ничего"}.
       </p>
@@ -101,7 +119,13 @@ function View({ d }: { d: AdminCompanyProfile }) {
         <ul className="small">
           {d.confirms.map((c, n) => (
             <li key={n}>
-              {fmtDate(c.confirmed_at)}, {c.by ?? "человек удален"}: {c.fields.map(fieldLabel).join(", ")}
+              {fmtDate(c.confirmed_at)}: {c.fields.map(fieldLabel).join(", ")}
+              {c.brief_sha_before || c.brief_sha_after ? (
+                <span className="muted">
+                  {" "}
+                  (облачный бриф <code>{c.brief_sha_before ?? "нет"}</code> → <code>{c.brief_sha_after ?? "нет"}</code>)
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>

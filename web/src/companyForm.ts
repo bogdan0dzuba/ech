@@ -68,10 +68,14 @@ export function layout(fields: CompanyField[]): Layout {
   return { main, sensitive, extra };
 }
 
-/** Поля, показанные клиенту (seen у подтверждения): все развернутые и вопросы, свернутые только после раскрытия. */
+/** Поля, показанные клиенту (seen у подтверждения): все развернутые и вопросы, свернутые только после раскрытия
+ * (раздел 6.1). Сервер подтверждает поле из seen целиком (раздел 8.3а), поэтому свернутое поле без раскрытия входит, только
+ * если все его значения чувствительные: тогда оно целиком показано в «Цены, цифры и обещания». Если в нем есть и обычные
+ * значения, оно ждет раскрытия «Дополнительно», чувствительное в нем тоже. */
 export function seenFields(state: CompanyProfileState, extraOpened: boolean): string[] {
   const out: string[] = [];
-  for (const f of state.fields) if (!f.collapsed || extraOpened || f.items.some((i) => i.sensitive)) out.push(f.id);
+  const allShown = (f: CompanyField) => f.items.length > 0 && f.items.every((i) => i.sensitive);
+  for (const f of state.fields) if (!f.collapsed || extraOpened || allShown(f)) out.push(f.id);
   for (const q of state.questions) out.push(q.id);
   return [...new Set(out)];
 }
@@ -101,23 +105,27 @@ const isSensitiveField = (id: string) => (SENSITIVE_FIELDS as readonly string[])
 export function applyOp(state: CompanyProfileState, op: CompanyDraftOp): CompanyProfileState {
   const q = state.questions.find((x) => x.id === op.field);
   if (q) {
-    if (op.op === "choose" && op.item_id) {
-      const on = op.value === "1";
-      let next = mapQuestion(state, q.id, (x) => ({
-        ...x,
-        options: x.options.map((o) => (o.id === op.item_id ? { ...o, preselected: on } : !x.multiple && on ? { ...o, preselected: false } : o)),
-      }));
-      // Вопросы 1 и 3: варианты это услуги и регионы черновика, выбор отмечает их «в первую очередь».
-      const target = q.id === "q_services" ? "services" : q.id === "q_regions" ? "regions" : null;
-      if (target) next = applyOp(next, { op: "mark_priority", field: target, item_id: op.item_id, value: op.value });
+    // Ответ на вопрос (решение 967): choose несет весь выбор id через запятую, set_text свой ответ текстом.
+    if (op.op === "choose") {
+      const chosen = (op.value ?? "").split(",").filter(Boolean);
+      let next = mapQuestion(state, q.id, (x) => ({ ...x, options: x.options.map((o) => ({ ...o, preselected: chosen.includes(o.id) })) }));
+      // Вопросы 1 и 3: варианты это услуги и регионы черновика; выбранные «в первую очередь» и первыми по порядку
+      // выбора, невыбранные остаются. Вопрос 2: снятый предложенный вариант-элемент убирается из черновика.
+      const target = q.id === "q_services" ? "services" : q.id === "q_regions" ? "regions" : q.id === "q_audience" ? "audience" : null;
+      if (target) {
+        next = mapField(next, target, (f) => {
+          if (target === "audience") {
+            const optionIds = new Set(q.options.map((o) => o.id));
+            return { ...f, items: f.items.filter((i) => !optionIds.has(i.id) || chosen.includes(i.id) || i.status === "needs_input") };
+          }
+          const marked = f.items.map((i) => ({ ...i, priority: chosen.includes(i.id) }));
+          const head = chosen.flatMap((id) => marked.filter((i) => i.id === id));
+          return { ...f, items: [...head, ...marked.filter((i) => !chosen.includes(i.id))] };
+        });
+      }
       return next;
     }
-    if (op.op === "add" && op.item_id && op.value?.trim()) {
-      if (q.options.some((o) => o.id === op.item_id)) return state;
-      const fresh = { id: op.item_id, label: op.value.trim(), preselected: true, own: true };
-      return mapQuestion(state, q.id, (x) => ({ ...x, options: [...(x.multiple ? x.options : x.options.map((o) => ({ ...o, preselected: false }))), fresh] }));
-    }
-    if (op.op === "remove" && op.item_id) return mapQuestion(state, q.id, (x) => ({ ...x, options: x.options.filter((o) => !(o.own && o.id === op.item_id)) }));
+    if (op.op === "set_text" && !op.item_id) return mapQuestion(state, q.id, (x) => ({ ...x, own: (op.value ?? "").trim() }));
     return state;
   }
   const f = state.fields.find((x) => x.id === op.field);
@@ -212,12 +220,17 @@ export function analysisLine(a: CompanyProfileState["analysis"]): { text: string
   }
 }
 
-/** Сколько минут ждать до новой проверки сайта по retry_after (секунды) у 429: «Сайт проверяли 4 минуты назад, следующая проверка через 6 минут». */
-export function refreshWaitText(retryAfter: number | undefined): string {
+/** Сколько ждать до новой проверки сайта по 429 (раздел 6.4): retry_after в секундах и, если сервер назвал, время прошлого
+ * запуска last_run_at. Без last_run_at «проверяли N минут назад» не пишем: 429 мог прийти от другого предела (замок домена,
+ * общий лимит проверок), и вычитание из 10 минут было бы выдумкой. */
+export function refreshWaitText(retryAfter: number | undefined, lastRunAt?: string, now: number = Date.now()): string {
   const left = Math.max(1, Math.ceil((retryAfter ?? 60) / 60));
-  const ago = Math.max(0, 10 - left);
-  const agoText = ago === 0 ? "только что" : `${plural(ago, "минуту", "минуты", "минут")} назад`;
-  return `Сайт проверяли ${agoText}, следующая проверка через ${plural(left, "минуту", "минуты", "минут")}`;
+  const next = `следующая проверка через ${plural(left, "минуту", "минуты", "минут")}`;
+  const at = lastRunAt ? Date.parse(lastRunAt) : NaN;
+  if (!Number.isFinite(at) || at > now + 60_000) return next[0].toUpperCase() + next.slice(1);
+  const ago = Math.floor((now - at) / 60_000);
+  const agoText = ago <= 0 ? "только что" : `${plural(ago, "минуту", "минуты", "минут")} назад`;
+  return `Сайт проверяли ${agoText}, ${next}`;
 }
 
 /** Слова итога подтверждения: что осталось неподтвержденным. */

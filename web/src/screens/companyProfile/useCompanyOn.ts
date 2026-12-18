@@ -7,7 +7,8 @@ import { ApiRequestError } from "../../api/types";
 import { useMe } from "../../auth/session";
 
 export interface CompanyOn {
-  /** null: еще не знаем (ждем ответа). Сбой, кроме feature_off: считаем выключенным, прежний вид надежнее. */
+  /** null: еще не знаем (ждем ответа). Сбой, кроме feature_off: выключено, прежний вид надежнее. То же правило у экрана
+   * «О компании» (CompanyProfileScreen показывает прежнюю анкету), поэтому контакт и каналы при сбое в анкете. */
   on: boolean | null;
   /** Сведения подтверждены и после подтверждения не менялись: шаг мастера отмечен сделанным. */
   confirmed: boolean;
@@ -33,7 +34,8 @@ export function useCompanyOn(): CompanyOn {
         },
         (e) => {
           const off = e instanceof ApiRequestError && e.code === "feature_off";
-          const v = off ? { on: false, confirmed: false } : (cache.get(key) ?? { on: false, confirmed: false });
+          // Сбой в кэш не пишем: следующий экран спросит снова.
+          const v = { on: false, confirmed: false };
           if (off) cache.set(key, v);
           if (alive) setState(v);
         },

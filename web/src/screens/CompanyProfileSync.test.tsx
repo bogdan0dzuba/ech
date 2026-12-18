@@ -1,0 +1,408 @@
+// Синхронизация «О компании» с сервером (решение 935, раздел 8.3а, пакет П3): гонки опроса и сохранения, смена проекта,
+// отказы 501 и 422, уход со страницы, двойное подтверждение. Случаи П1-П7 пришли из приемки «сломай» PR 977.
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createMockApi } from "../api/mock";
+import { activeProject, setActiveProject } from "../api/project";
+import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type CompanyProfileState } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { applyOps } from "../companyForm";
+import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
+import { useCompanyDraft } from "./companyProfile/useCompanyDraft";
+import { resetCompanyOnCache, useCompanyOn } from "./companyProfile/useCompanyOn";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+function Ready({ children }: { children: ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Log = { op: string; project: string | null; version?: number; ops?: CompanyDraftOp[]; body?: CompanyConfirmBody };
+
+/** Сервер-подделка: черновик с версией, PATCH накладывает операции, GET отдает снимок на момент вызова. */
+async function fakeServer(kind: string, over: (s: CompanyProfileState) => CompanyProfileState = (s) => s) {
+  const base = createMockApi(memoryStorage(), `?mock=connected&mock_login=1&mock_company=${kind}`);
+  let state: CompanyProfileState = over(clone(await base.getCompanyProfile()));
+  const log: Log[] = [];
+  let holdGet: null | ((snap: CompanyProfileState) => Promise<CompanyProfileState>) = null;
+  let patchImpl: null | ((v: number, ops: CompanyDraftOp[]) => Promise<{ version: number; saved_at: string }>) = null;
+  let confirmImpl: null | ((b: CompanyConfirmBody) => Promise<unknown>) = null;
+  const doPatch = (v: number, ops: CompanyDraftOp[]) => {
+    if (v !== state.version) throw new ApiRequestError("version_conflict", 409);
+    state = { ...applyOps(state, ops), version: state.version + 1 };
+    return { version: state.version, saved_at: new Date().toISOString() };
+  };
+  const api = {
+    ...base,
+    getCompanyProfile: async () => {
+      const snap = clone(state);
+      log.push({ op: "get", project: activeProject() });
+      if (holdGet) {
+        const h = holdGet;
+        holdGet = null;
+        return h(snap);
+      }
+      return snap;
+    },
+    startCompanyProfile: async () => {
+      log.push({ op: "start", project: activeProject() });
+      return { status: "running" };
+    },
+    patchCompanyDraft: async (v: number, ops: CompanyDraftOp[]) => {
+      log.push({ op: "patch", project: activeProject(), version: v, ops: clone(ops) });
+      return patchImpl ? patchImpl(v, ops) : doPatch(v, ops);
+    },
+    confirmCompanyProfile: async (b: CompanyConfirmBody) => {
+      log.push({ op: "confirm", project: activeProject(), body: clone(b) });
+      if (confirmImpl) return confirmImpl(b);
+      if (b.version !== state.version) throw new ApiRequestError("version_conflict", 409);
+      state = { ...applyOps(state, b.ops), version: state.version + 1, confirmed_at: new Date().toISOString(), needs_confirm: false };
+      return { confirmed_at: state.confirmed_at, fields: b.seen, left: [], unseen: [] };
+    },
+  } as Api;
+  return {
+    api,
+    log,
+    get state() {
+      return state;
+    },
+    patches: () => log.filter((l) => l.op === "patch"),
+    hold(fn: (snap: CompanyProfileState) => Promise<CompanyProfileState>) {
+      holdGet = fn;
+    },
+    setPatch(fn: typeof patchImpl) {
+      patchImpl = fn;
+    },
+    setConfirm(fn: typeof confirmImpl) {
+      confirmImpl = fn;
+    },
+    doPatch,
+  };
+}
+function mount(api: Api) {
+  return render(
+    <ApiProvider api={api}>
+      <SessionProvider>
+        <Ready>
+          <MemoryRouter>
+            <CompanyProfileScreen />
+          </MemoryRouter>
+        </Ready>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+}
+const SLOW = { timeout: 6000 };
+const box = () => screen.getByLabelText("Чем занимается компания") as HTMLTextAreaElement;
+const companyText = (s: CompanyProfileState) => s.fields.find((f) => f.id === "company")!.items[0].text;
+
+describe("«О компании»: синхронизация с сервером", () => {
+  it("П1 ответ опроса, ушедший до сохранения, не откатывает сохраненный ввод", async () => {
+    const srv = await fakeServer("researching");
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    srv.hold(async (snap) => {
+      await gate;
+      return snap;
+    });
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "get").length).toBeGreaterThanOrEqual(2), SLOW);
+    fireEvent.change(box(), { target: { value: "Вентиляция складов, 15 лет" } });
+    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    await act(async () => {
+      release();
+      await sleep(50);
+    });
+    expect(box().value).toBe("Вентиляция складов, 15 лет");
+    fireEvent.change(box(), { target: { value: box().value + "!" } });
+    await waitFor(() => expect(companyText(srv.state)).toBe("Вентиляция складов, 15 лет!"), SLOW);
+    expect(srv.patches().every((p) => p.version !== undefined)).toBe(true);
+  }, 20000);
+
+  it("П2 смена проекта: несохраненные правки не уходят с заголовком другого проекта", async () => {
+    const srv = await fakeServer("ready");
+    const r = mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    setActiveProject("project-B");
+    r.unmount();
+    await sleep(50);
+    expect(srv.log.filter((l) => l.op === "patch" && l.project === "project-B")).toHaveLength(0);
+    setActiveProject(null);
+  });
+
+  it("смена проекта через сессию: правки сначала уходят в прежний проект", async () => {
+    const srv = await fakeServer("ready");
+    const api = { ...srv.api, selectProject: async () => undefined } as unknown as Api;
+    let switchTo!: (id: string) => Promise<void>;
+    function Grab() {
+      switchTo = useSession().switchProject;
+      return null;
+    }
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter>
+              <Grab />
+              <CompanyProfileScreen />
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const before = activeProject();
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await act(async () => {
+      await switchTo("project-B").catch(() => undefined);
+    });
+    const p = srv.patches();
+    expect(p.length).toBeGreaterThanOrEqual(1);
+    expect(p[0].project).toBe(before);
+    expect(p.filter((x) => x.project === "project-B")).toHaveLength(0);
+    setActiveProject(null);
+  });
+
+  it("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async () => {
+    const srv = await fakeServer("ready");
+    srv.setPatch(async () => {
+      throw new ApiRequestError("not_implemented", 501);
+    });
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    fireEvent.change(box(), { target: { value: "Мой текст о компании" } });
+    await screen.findByText(/Изменения на экране не потеряются/, undefined, SLOW);
+    await sleep(2500);
+    expect(box().value).toBe("Мой текст о компании");
+    expect(srv.patches()).toHaveLength(1);
+    fireEvent.change(box(), { target: { value: "Мой текст о компании." } });
+    await sleep(1200);
+    expect(srv.patches()).toHaveLength(1);
+    expect(screen.getByText(/Изменения на экране не потеряются/)).toBeTruthy();
+  }, 15000);
+
+  it("П4 422 у длинного текста: ввод остается, текст называет поле и предел, исправление уходит одной операцией", async () => {
+    const srv = await fakeServer("ready");
+    srv.setPatch(async (v, ops) => {
+      if (ops.some((o) => (o.value ?? "").length > 6000)) throw new ApiRequestError("http_422", 422);
+      return srv.doPatch(v, ops);
+    });
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    expect(box().maxLength).toBe(6000);
+    const long = "Описание ".repeat(800);
+    fireEvent.change(box(), { target: { value: long } });
+    expect(await screen.findByText(/Поле «Чем занимается компания»: слишком длинный текст, можно не больше 6000 знаков/, undefined, SLOW)).toBeTruthy();
+    expect(box().value.length).toBe(long.length);
+    fireEvent.change(box(), { target: { value: "Коротко о компании" } });
+    await waitFor(() => expect(companyText(srv.state)).toBe("Коротко о компании"), SLOW);
+    const last = srv.patches().at(-1)!;
+    expect(last.ops!.filter((o) => o.op === "set_text" && o.field === "company")).toHaveLength(1);
+  }, 15000);
+
+  it("П5 уход со страницы во время сохранения: правки, сделанные за это время, тоже уходят", async () => {
+    const srv = await fakeServer("ready");
+    let release!: () => void;
+    let first = true;
+    srv.setPatch(async (v, ops) => {
+      if (first) {
+        first = false;
+        await new Promise<void>((r) => (release = r));
+      }
+      return srv.doPatch(v, ops);
+    });
+    const r = mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Не обещать сроки" }));
+    r.unmount();
+    release();
+    await sleep(300);
+    expect(srv.patches().flatMap((l) => l.ops!).some((o) => o.op === "choose" && (o.value ?? "").split(",").includes("no_terms"))).toBe(true);
+  });
+
+  it("П6 сбой GET /api/company-profile (не feature_off): прежняя анкета и кнопка «Повторить»", async () => {
+    const srv = await fakeServer("ready");
+    const api = {
+      ...srv.api,
+      getCompanyProfile: async () => {
+        throw new ApiRequestError("http_500", 500);
+      },
+    } as Api;
+    mount(api);
+    expect(await screen.findByText(/Показана прежняя анкета/, undefined, SLOW)).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: "Сохранить раздел" }).length).toBeGreaterThan(0), SLOW);
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+
+  it("П7 двойное нажатие «Оставить мое»: одно повторное подтверждение", async () => {
+    const srv = await fakeServer("ready");
+    let n = 0;
+    srv.setConfirm(async (b) => {
+      n += 1;
+      if (n === 1) throw new ApiRequestError("field_changed", 409, { field: "company", brief_value: "A", draft_value: "B" });
+      return { confirmed_at: new Date().toISOString(), fields: b.seen, left: [], unseen: [] };
+    });
+    const onNext = vi.fn();
+    render(
+      <ApiProvider api={srv.api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter>
+              <CompanyStep onNext={onNext} onLater={() => {}} />
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить и продолжить" }, SLOW));
+    const keep = await screen.findByRole("button", { name: "Оставить мое" });
+    fireEvent.click(keep);
+    fireEvent.click(keep);
+    await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1), SLOW);
+    await sleep(300);
+    expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(2);
+    expect(srv.patches().flatMap((p) => p.ops!).filter((o) => o.op === "rebase")).toHaveLength(1);
+  }, 15000);
+
+  it("подтверждение ждет идущего сохранения и шлет его версию; правка во время подтверждения уходит после него", async () => {
+    const srv = await fakeServer("ready");
+    let release!: () => void;
+    let first = true;
+    srv.setPatch(async (v, ops) => {
+      if (first) {
+        first = false;
+        await new Promise<void>((r) => (release = r));
+      }
+      return srv.doPatch(v, ops);
+    });
+    let confirmGate!: () => void;
+    srv.setConfirm(async (b) => {
+      await new Promise<void>((r) => (confirmGate = r));
+      if (b.version !== srv.state.version) throw new ApiRequestError("version_conflict", 409);
+      return { confirmed_at: new Date().toISOString(), fields: b.seen, left: [], unseen: [] };
+    });
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const v0 = srv.state.version;
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await act(async () => {
+      release();
+      await sleep(50);
+    });
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1), SLOW);
+    expect(srv.log.find((l) => l.op === "confirm")!.body!.version).toBe(v0 + 1);
+    // правка во время подтверждения: PATCH со старой версией не уходит, пока подтверждение не кончилось
+    fireEvent.change(box(), { target: { value: "Новый текст" } });
+    await sleep(1200);
+    expect(srv.patches()).toHaveLength(1);
+    await act(async () => {
+      confirmGate();
+      await sleep(50);
+    });
+    expect(await screen.findByText(/Подтверждено/, undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByText(/С сайта пришли новые сведения/)).toBeNull();
+    await waitFor(() => expect(companyText(srv.state)).toBe("Новый текст"), SLOW);
+  }, 20000);
+
+  it("набор текста в одном поле: одна операция с последним значением", async () => {
+    const srv = await fakeServer("ready");
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    fireEvent.change(box(), { target: { value: "В" } });
+    fireEvent.change(box(), { target: { value: "Ве" } });
+    fireEvent.change(box(), { target: { value: "Вен" } });
+    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    expect(srv.patches()[0].ops).toEqual([expect.objectContaining({ op: "set_text", field: "company", value: "Вен" })]);
+  });
+
+  it("отказ подтверждения: правки возвращаются в очередь и уходят автосохранением", async () => {
+    const srv = await fakeServer("ready");
+    srv.setConfirm(async () => {
+      throw new ApiRequestError("http_500", 500);
+    });
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    fireEvent.change(box(), { target: { value: "Текст до подтверждения" } });
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1), SLOW);
+    expect(srv.log.find((l) => l.op === "confirm")!.body!.ops).toEqual([expect.objectContaining({ value: "Текст до подтверждения" })]);
+    await waitFor(() => expect(companyText(srv.state)).toBe("Текст до подтверждения"), SLOW);
+  });
+
+  it("поддержка у клиента без запуска изучения: POST /start не вызывается", async () => {
+    const srv = await fakeServer("ready", (s) => ({ ...s, analysis: { ...s.analysis, status: "not_started" } }));
+    const api = {
+      ...srv.api,
+      me: async () => {
+        const m = await srv.api.me();
+        return m ? { ...m, support: { expires_at: "2026-12-19T00:00:00Z" } } : m;
+      },
+    } as Api;
+    mount(api);
+    expect(await screen.findByText(/Только просмотр/, undefined, SLOW)).toBeTruthy();
+    await sleep(200);
+    expect(srv.log.filter((l) => l.op === "start")).toHaveLength(0);
+  });
+
+  it("владелец у клиента без запуска изучения: POST /start вызывается один раз", async () => {
+    const srv = await fakeServer("ready", (s) => ({ ...s, analysis: { ...s.analysis, status: "not_started" } }));
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "start")).toHaveLength(1));
+  });
+
+  it("без права записи правка ничего не шлет", async () => {
+    const srv = await fakeServer("ready");
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: false }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"));
+    act(() => result.current.edit({ op: "set_text", field: "company", item_id: "i1", value: "x" }));
+    await sleep(1200);
+    expect(srv.patches()).toHaveLength(0);
+    expect(result.current.dirty()).toBe(false);
+  });
+});
+
+describe("включено ли «О компании»: сбой не запоминается", () => {
+  it("сбой GET дает «выключено», следующий экран спрашивает снова", async () => {
+    resetCompanyOnCache();
+    const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1&mock_company=ready");
+    const get = vi.fn().mockRejectedValueOnce(new ApiRequestError("http_500", 500)).mockImplementation(() => base.getCompanyProfile());
+    const api = { ...base, getCompanyProfile: get } as Api;
+    function Show() {
+      const c = useCompanyOn();
+      return <p>{c.on === null ? "ждем" : c.on ? "включено" : "выключено"}</p>;
+    }
+    const tree = () => (
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <Show />
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>
+    );
+    const r = render(tree());
+    expect(await screen.findByText("выключено", undefined, SLOW)).toBeTruthy();
+    r.unmount();
+    render(tree());
+    expect(await screen.findByText("включено", undefined, SLOW)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(2);
+    resetCompanyOnCache();
+  });
+});

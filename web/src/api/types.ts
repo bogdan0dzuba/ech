@@ -2784,16 +2784,19 @@ export interface CompanyQuestionOption {
   preselected: boolean;
   /** Вариант предложила система по признакам сайта (аудитория «Компании», найденные отрасли): пометка «Предложено системой». */
   suggested?: boolean;
-  /** Свой вариант клиента (добавлен операцией add с id вопроса в field). */
-  own?: boolean;
 }
 export interface CompanyQuestion {
-  /** Вопросы раздела 6.3: q_services, q_audience, q_regions, q_goal, q_avoid. Ответ кабинет шлет операцией choose
-   * ({field: id вопроса, item_id: id варианта, value: "1" выбран | "0" снят}) или add (свой вариант). */
+  /** Вопросы раздела 6.3: q_services, q_audience, q_regions, q_goal, q_avoid (решение 967). Ответ кабинет шлет операцией
+   * choose ({field: id вопроса, value: id выбранных вариантов через запятую, весь выбор целиком}), свой ответ операцией
+   * set_text ({field: id вопроса, value: текст, без item_id; пустой текст убирает}). */
   id: string;
+  /** Поле анкеты, куда идет ответ (services, audience, regions, goal, banned_words). */
+  field?: string;
   text: string;
   options: CompanyQuestionOption[];
   multiple: boolean;
+  /** Свой ответ клиента текстом или пусто. */
+  own?: string;
 }
 export interface CompanyProfileState {
   enabled: boolean;
@@ -2836,6 +2839,9 @@ export interface CompanyConfirmResult {
   /** Поля «нужно уточнить», оставшиеся неподтвержденными. */
   left: string[];
   unseen: string[];
+  /** Элементы новее показанной версии, оставшиеся неподтвержденными (решение 967). */
+  new_items?: string[];
+  version?: number;
 }
 export interface CompanyChange {
   id: string;
@@ -2868,20 +2874,41 @@ export interface AdminCompanyRun {
   extractor_version: string | null;
   started_at: string | null;
   finished_at: string | null;
+  /** Хост сайта, для которого шел запуск (решение 967). */
+  host?: string | null;
 }
 export interface AdminCompanyConfirm {
   confirmed_at: string;
   fields: string[];
-  /** Кто подтвердил словами (имя в проекте) или null, если человека больше нет. */
-  by: string | null;
+  /** Короткий хеш облачного брифа до и после подтверждения (решение 967); кто подтвердил, сервер не отдает. */
+  brief_sha_before: string | null;
+  brief_sha_after: string | null;
+}
+/** Факт последнего законченного запуска изучения (таблица company_profile_fact, раздел 5.2): значение, дословная цитата,
+ * страница и правило, которое его нашло. Телефонов, почты и имен нет: они отброшены до записи (раздел 4.3). */
+export interface AdminCompanyFact {
+  field: string;
+  /** Вид факта: service, price, region, experience и т.п. (раздел 4.3). */
+  kind: string;
+  value: string;
+  /** Одна или две дословные цитаты. */
+  quotes: string[];
+  page_path: string;
+  page_title: string | null;
+  /** Имя правила извлечения (версия правил у запуска, extractor_version). */
+  rule: string;
+  sensitive: boolean;
 }
 export interface AdminCompanyProfile {
   profile: CompanyProfileState;
   runs: AdminCompanyRun[];
-  /** Отброшено при извлечении: признаки внедрения, личные данные, скрытый текст и другое, числом по причинам. */
+  /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
   dropped: Record<string, number>;
   confirms: AdminCompanyConfirm[];
+  /** Предложения повторного обхода, ждущие решения клиента. */
   changes: CompanyChange[];
+  /** Факты последнего запуска для текущего хоста (раздел 8.3а). */
+  facts: AdminCompanyFact[];
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -3571,6 +3598,8 @@ export interface ApiErrorData {
   draft_value?: string;
   /** «О компании», 409 version_conflict у подтверждения: элементы черновика новее показанной версии (их подсветить). */
   new_items?: string[];
+  /** «О компании», 429 у /start и /refresh: время прошлой проверки сайта (раздел 8.3а, решение 967), от него считается предел 10 минут. */
+  last_run_at?: string;
   /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
   detail?: string;
 }

@@ -4,9 +4,9 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
-import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp } from "../api/types";
+import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type Me, type MembershipRole } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
+import CompanyProfileScreen, { canWriteCompany, CompanyStep } from "./CompanyProfile";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -88,8 +88,8 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(patches[0]).toEqual({
       version: 3,
       ops: [
-        { op: "choose", field: "q_goal", item_id: "leads", value: "1" },
-        { op: "choose", field: "q_avoid", item_id: "no_terms", value: "1" },
+        { op: "choose", field: "q_goal", value: "leads" },
+        { op: "choose", field: "q_avoid", value: "no_terms" },
       ],
     });
   });
@@ -139,7 +139,7 @@ describe("«О компании»: экран и шаг мастера (реше
     await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
     await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
     await screen.findByText("Изменения сохранены", undefined, SLOW);
-    expect(patches.at(-1)).toEqual({ version: 4, ops: [{ op: "choose", field: "q_goal", item_id: "brand", value: "1" }] });
+    expect(patches.at(-1)).toEqual({ version: 4, ops: [{ op: "choose", field: "q_goal", value: "brand" }] });
     expect(screen.getByRole("button", { name: "Узнаваемость компании" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByText(/С сайта пришли новые сведения/)).toBeNull();
   });
@@ -219,5 +219,16 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+// Совпадение COMPANY_EDITOR_ROLES с EDITOR_ROLES сервера сверяет app/tests/test_company_profile_scaffold.py.
+describe("«О компании»: право записи по роли (решение 890)", () => {
+  const base = { support: null } as unknown as Me;
+  it("пишут роли из списка, поддержка нет", () => {
+    expect(canWriteCompany({ ...base, membership_role: "owner" })).toBe(true);
+    expect(canWriteCompany({ ...base, membership_role: "member" })).toBe(true);
+    expect(canWriteCompany({ ...base, membership_role: "owner", support: { expires_at: "2026-12-19T00:00:00Z" } } as Me)).toBe(false);
+    expect(canWriteCompany({ ...base, membership_role: "observer" as MembershipRole })).toBe(false);
   });
 });

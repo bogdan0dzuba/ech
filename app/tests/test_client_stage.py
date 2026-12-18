@@ -8,9 +8,10 @@ from sqlalchemy import select
 
 from echo_api import client_overview
 from echo_api import client_stage as cs
+from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
-from echo_api.models import AppUser, Client, Connection, Membership, Site, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetricHistory, now
 
 
 def make(db, name="Клиент", site=True, yandex=None, google=None, **site_over):
@@ -99,22 +100,122 @@ def test_numbers_fresh_stale_and_failed(db):
     rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
     assert states(db, cid)["metrika"] == "ok" and states(db, cid)["webmaster"] == "ok"
     sh.record_error(db, cid, "goals", "114964106", "yandex_unavailable")
-    assert states(db, cid)["metrika"] == "problem"
+    assert states(db, cid)["metrika"] == "error"  # техническая ошибка сбора: разбираемся мы (решение 946)
+    # разовый сбой при свежих числах: желтый, «Нужно внимание» не ставит (приемка PR 946, Н3)
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["metrika"]["grace"] is True and client_overview.problem_of(info) is False
+    lasting = make(db, yandex="active", **CHOSEN)
+    rec(db, lasting, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=3))
+    rec(db, lasting, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    sh.record_error(db, lasting, "goals", "114964106", "timeout")
+    info = cs.stages(db, [lasting])[lasting]
+    assert info["sources"]["metrika"]["grace"] is False and client_overview.problem_of(info) is True
+    # сбор остановился после ошибки: срок от сейчас, а не от попытки (приемка PR 946, Д2 и С3)
+    stopped = make(db, yandex="active", **CHOSEN)
+    rec(db, stopped, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=10))
+    sh.record_error(db, stopped, "goals", "114964106", "yandex_unavailable",
+                    started_at=now() - timedelta(days=10) + timedelta(hours=1))  # С3: одна ошибка, потом тишина
+    assert cs.source_states(db, [stopped])[stopped]["metrika"]["grace"] is False
+    bare = make(db, yandex="active", **CHOSEN)  # чисел не было никогда: ошибка сразу требует внимания
+    sh.record_error(db, bare, "goals", "114964106", "yandex_unavailable")
+    assert cs.source_states(db, [bare])[bare]["metrika"]["grace"] is False
+    sh.record_error(db, cid, "goals", "114964106", "token_rejected")
+    assert states(db, cid)["metrika"] == "reauth"
+    sh.record_error(db, cid, "goals", "114964106", "not_found")
+    assert states(db, cid)["metrika"] == "problem"  # счетчик пропал: действие клиента
     old = make(db, yandex="active", **CHOSEN)
     rec(db, old, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=20))
     assert states(db, old)["metrika"] == "stale"
 
 
+def fresh(db, cid, visits, ago=0):
+    """Оперативные числа Метрики последних дней (решение 937): строки grain fresh по нынешнему счетчику."""
+    day = fn._today() - timedelta(days=ago)  # noqa: SLF001
+    db.add(SiteMetricHistory(client_id=cid, source="goals", subject="114964106", day=day, grain=fn.GRAIN,
+                             origin="observed", data={"visits": visits}, fetched_at=now()))
+    db.commit()
+
+
+def test_metrika_without_visits_is_not_a_problem(db, monkeypatch):
+    """echo-ai.tech 18.12: счетчик встал сегодня, окно анализа кончается раньше, Метрика ответила «визитов нет»
+    (no_rows, решение 876). Это подключено и проверено, а не сбой: не красный значок и не «Нужно внимание»."""
+    cid = make(db, yandex="active", **CHOSEN)
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    sh.record_error(db, cid, "goals", "114964106", "no_rows")
+    got = cs.source_states(db, [cid])[cid]["metrika"]
+    assert got["state"] == "no_visits" and got["reason"] == "metrika_no_visits"
+    assert got["checked"] == "data" and got["checked_at"] and got["fresh_visits"] is None
+    info = cs.stages(db, [cid])[cid]
+    assert info["stage"] == "analytics_connected" and client_overview.problem_of(info) is False
+    assert cs.next_action(info["stage"], info["sources"]) == {"code": "check_counter", "who": "client",
+                                                              "reason": "metrika_no_visits"}
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    fresh(db, cid, 3, ago=60)  # строка двухмесячной давности (сбор падал): не «визиты в последних днях» (С2)
+    assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
+    fresh(db, cid, 7)  # в последних днях визиты есть: окно анализа их еще не включило
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "off")  # выключенный сбор: на прежние строки не опираемся
+    assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["metrika"]["fresh_visits"] is True
+    assert cs.next_action(info["stage"], info["sources"])["code"] == "visits_delayed"
+    # числа прежнего счетчика не считаются
+    db.get(Site, db.scalar(select(Site.id).where(Site.client_id == cid))).metrika_counter_id = 555
+    db.commit()
+    assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
+
+
+def test_tech_error_keeps_analytics_connected_through_full_path(db):
+    """Решение 946, приемка «сломай» С4: техническая ошибка сбора (за нами) не возвращает клиента в «подключает
+    аналитику», не снимает «Готов к работе», а «Ход работы» (решение 950) ставит шаг данных за командой."""
+    from echo_api import client_progress as cp
+
+    cid = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
+               **CHOSEN)
+    rec(db, cid, "goals", {"visits": 5})
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    before = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    assert before["stage"] == "analytics_connected" and before["ready"] is True
+    for code in ("yandex_unavailable", "timeout"):
+        sh.record_error(db, cid, "goals", "114964106", code)
+        info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+        assert info["sources"]["metrika"]["state"] == "error"
+        assert info["stage"] == "analytics_connected" and info["ready"] is True
+        steps = {s["key"]: s for s in cp.build(db, db.get(Client, cid))["steps"]}
+        assert steps["yandex"]["done"] is True
+        assert steps["data"]["code"] == "tech_error_metrika" and steps["data"]["who"] == "team"
+    # доступ отклонен: это уже не техника, подключение снова за клиентом
+    sh.record_error(db, cid, "goals", "114964106", "token_rejected")
+    info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    assert info["stage"] == "connecting" and info["ready"] is False
+
+
+def test_optional_google_does_not_raise_attention(db):
+    """GSC и GA4 необязательны (решение 802): их сбой виден на значке, но клиента в «Нужно внимание» не ставит."""
+    cid = make(db, yandex="active", google="needs_action", gsc_site_url="sc-domain:example.test", **CHOSEN)
+    rec(db, cid, "goals", {"visits": 5})
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["gsc"]["state"] == "reauth" and client_overview.problem_of(info) is False
+    assert cs.next_action(info["stage"], info["sources"])["code"] == "fix_google"
+
+
 def test_needs_action_and_rights(db):
     cid = make(db, yandex="needs_action", **CHOSEN)
-    assert states(db, cid)["metrika"] == "problem" and states(db, cid)["webmaster"] == "problem"
+    assert states(db, cid)["metrika"] == "reauth" and states(db, cid)["webmaster"] == "reauth"
     other = make(db, yandex="active", **{**CHOSEN, "wm_state": "VERIFICATION_FAILED"})
     assert states(db, other)["webmaster"] == "problem"
 
 
 def test_google_needs_action_and_no_rows(db):
     cid = make(db, google="needs_action", gsc_site_url="sc-domain:example.test")
-    assert states(db, cid)["gsc"] == "problem"
+    assert states(db, cid)["gsc"] == "reauth"
+    # свежесть чисел Google админу не раскрывается и через «разовый сбой» (решение 110, приемка PR 946, Д1)
+    fresh_g = make(db, google="active", gsc_site_url="sc-domain:example.test")
+    rec(db, fresh_g, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
+    sh.record_error(db, fresh_g, "google_search", "sc-domain:example.test", "unavailable")
+    got = cs.source_states(db, [fresh_g])[fresh_g]["gsc"]
+    assert got["state"] == "error" and got["grace"] is False and got["checked"] == "access"
     ok = make(db, google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="12345")
     rec(db, ok, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
     rec(db, ok, "google_traffic", {"sessions": 3, "users": 2})
@@ -145,6 +246,11 @@ SCENARIOS = {
     "wm_checking": dict(yandex="active", **{**CHOSEN, "wm_state": "IN_PROGRESS"}),
     "google_chosen": dict(google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="1"),
     "google_needs": dict(google="needs_action", gsc_site_url="sc-domain:example.test"),
+    # решение 946: проверка без визитов, отклоненный доступ и техническая ошибка различаются
+    "metrika_no_visits": dict(yandex="active", error="no_rows", **CHOSEN),
+    "metrika_token": dict(yandex="active", error="token_rejected", **CHOSEN),
+    "metrika_down": dict(yandex="active", error="yandex_unavailable", **CHOSEN),
+    "metrika_gone": dict(yandex="active", error="not_found", **CHOSEN),
 }
 
 
@@ -154,8 +260,15 @@ def _built(status: str, reason: str | None) -> str:
         return status
     if status == "pending":
         return "waiting"
-    if status in ("action_required", "error"):
-        return "problem"
+    if reason == "metrika_no_visits":
+        return "no_visits"
+    if status == "error":
+        if reason in ("token_rejected", "forbidden", "scope_missing"):
+            return "reauth"
+        return "problem" if reason == "not_found" else "error"
+    if status == "action_required":
+        # подключение Google помечено «нужно действие»: заново разрешить доступ (решение 946)
+        return "reauth" if (reason or "").startswith("google_") else "problem"
     if status == "not_connected":
         return "off"
     if reason in ("counter_not_selected", "host_not_selected", "gsc_not_selected", "ga4_not_selected"):
@@ -169,7 +282,10 @@ def _built(status: str, reason: str | None) -> str:
 def test_list_states_match_client_health_page(db, name):
     over = dict(SCENARIOS[name])
     numbers = over.pop("numbers", False)
+    error = over.pop("error", None)
     cid = make(db, **over)
+    if error:
+        sh.record_error(db, cid, "goals", "114964106", error)
     if numbers:
         rec(db, cid, "goals", {"visits": 5})
         rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
@@ -183,7 +299,7 @@ def test_list_states_match_client_health_page(db, name):
     rights, search = pick("webmaster"), pick("search")
     expect["webmaster"] = rights if rights != "ok" else search
     if built["connection"]["status"] == "action_required":  # клиенту «нужно действие» видно по подключению Яндекса
-        expect["metrika"] = expect["webmaster"] = "problem"
+        expect["metrika"] = expect["webmaster"] = "reauth"
     assert mine == expect, (name, mine, expect)
 
 
@@ -192,6 +308,11 @@ def test_next_action_order():
     assert cs.next_action("registered", src())["code"] == "add_site"
     assert cs.next_action("site_added", src(metrika="off", webmaster="off"))["code"] == "connect_yandex"
     assert cs.next_action("connecting", src(metrika="problem"))["code"] == "fix_metrika"
+    assert cs.next_action("connecting", src(webmaster="reauth"))["code"] == "reconnect_webmaster"
+    assert cs.next_action("analytics_connected", src(metrika="error")) == {"code": "tech_error_metrika", "who": "team",
+                                                                            "reason": None}
+    assert cs.next_action("analytics_connected", src(ga4="error"))["code"] == "tech_error_google"
+    assert cs.next_action("analytics_connected", src(ga4="todo"))["code"] == "none"  # GA4 не выбран: не шаг
     assert cs.next_action("connecting", src(metrika="todo"))["code"] == "pick_counter"
     assert cs.next_action("connecting", src(webmaster="todo"))["code"] == "pick_host"
     assert cs.next_action("analytics_connected", src(metrika="waiting"))["code"] == "wait_first_data"

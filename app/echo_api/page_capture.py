@@ -38,6 +38,7 @@ MAX_LD_SCRIPTS = 10
 MAX_TITLE = 500
 MAX_META = 1000
 MAX_HREF = 500
+MAX_DEPTH = 256  # открытых тегов: глубже страница не захватывается (cut)
 
 BLOCK_TAGS = frozenset({"p", "li", "td", "th", "dd", "dt"})
 HEAD_TAGS = frozenset({"h1", "h2", "h3"})
@@ -58,7 +59,24 @@ NAV_ZONES = frozenset({"nav", "header", "footer"})
 # <a>Войти</a><a>Аудит</a> не склеивается в «ВойтиАудит»
 GLUE = frozenset({"b", "i", "em", "strong", "u", "mark", "sup", "sub", "small", "abbr", "code", "s", "q", "wbr",
                   "nobr"})
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])", re.I)
+# Скрытие во встроенном стиле самого элемента (видно в атрибуте без браузера). Скрытое классом CSS не распознается.
+_ZERO = r"-?(?:0+(?:\.0*)?|\.0+)(?:px|em|rem|pt|%|vh|vw)?\s*(?:!important\s*)?(?:;|$)"
+_HIDDEN_STYLE = re.compile(
+    r"(?:^|[;\s])(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|font-size\s*:\s*" + _ZERO
+    + r"|opacity\s*:\s*" + _ZERO + r"|clip\s*:\s*rect\(\s*0|clip-path\s*:\s*inset\(\s*50%"
+    + r"|text-indent\s*:\s*-\d{3,}|(?:left|top|right|margin-left|margin-top)\s*:\s*-\d{4,}"
+    + r"|transform\s*:\s*scale\(\s*0(?:\.0*)?\s*\))", re.I)
+_ZERO_BOX = re.compile(r"(?:^|[;\s])(?:max-)?(?:height|width)\s*:\s*" + _ZERO, re.I)
+_OVERFLOW_HIDDEN = re.compile(r"overflow(?:-[xy])?\s*:\s*hidden", re.I)
+
+
+def hidden_style(style: str) -> bool:
+    """Встроенный стиль прячет элемент: display:none, visibility:hidden, нулевые шрифт или прозрачность, обрезка,
+    вынос за экран, нулевая высота или ширина вместе с overflow:hidden."""
+    if not style:
+        return False
+    s = style.strip()
+    return bool(_HIDDEN_STYLE.search(s) or (_ZERO_BOX.search(s) and _OVERFLOW_HIDDEN.search(s)))
 
 # JSON-LD: разрешенные типы и свойства (раздел 4.3 плана)
 ORG_TYPES = frozenset({"Organization", "Corporation", "LocalBusiness", "OnlineBusiness", "OnlineStore", "Store",
@@ -212,7 +230,13 @@ class CaptureParser(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.url = url
         self.base = url
-        self.stack: list[list] = []  # [тег, скрыт, пункт меню]
+        # Стек открытых тегов [тег, скрыт, пункт меню] и счетчики к нему: проверки «внутри скрытого», «внутри меню»,
+        # «ближайший блок» и «такой тег открыт» идут за постоянное время, а не проходом по стеку (иначе страница из
+        # незакрытых <b>x разбирается квадратично). Глубже MAX_DEPTH теги не кладутся, захват страницы обрезается.
+        self.stack: list[list] = []
+        self.open: dict[str, int] = {}
+        self.hidden_n = 0
+        self.units: list[str] = []
         self.buf: list[str] = []
         self.title: str | None = None
         self._in_title = False
@@ -223,6 +247,7 @@ class CaptureParser(html.parser.HTMLParser):
         self.nav: list[dict] = []
         self.ld_raw: list[str] = []
         self._ld: list[str] | None = None
+        self._ld_len = 0
         self._link: list | None = None  # [href, [текст]]
         self._li: list[dict] = []  # пункты списков в меню: {"label": текст первой ссылки или первый текст пункта}
         self.pos = 0
@@ -235,17 +260,36 @@ class CaptureParser(html.parser.HTMLParser):
     # ---------------------------------------------------------------- состояние стека
 
     def _hidden(self) -> bool:
-        return any(e[1] for e in self.stack)
+        return self.hidden_n > 0
 
     def _has(self, tags) -> bool:
-        return any(e[0] in tags for e in self.stack)
+        return any(self.open.get(t) for t in tags)
 
     def _unit(self) -> str:
-        for e in reversed(self.stack):
-            t = e[0]
-            if t in HEAD_TAGS or t in BLOCK_TAGS:
-                return t
-        return "div"
+        return self.units[-1] if self.units else "div"
+
+    def _push(self, tag, hidden, nav_li) -> bool:
+        if len(self.stack) >= MAX_DEPTH:
+            self.cut = True  # вложенность сверх разумной: дальше страница не захватывается
+            return False
+        self.stack.append([tag, hidden, nav_li])
+        self.open[tag] = self.open.get(tag, 0) + 1
+        if hidden:
+            self.hidden_n += 1
+        if tag in HEAD_TAGS or tag in BLOCK_TAGS:
+            self.units.append(tag)
+        return True
+
+    def _pop(self):
+        t, hidden, nav_li = self.stack.pop()
+        self.open[t] -= 1
+        if hidden:
+            self.hidden_n -= 1
+        if t in HEAD_TAGS or t in BLOCK_TAGS:
+            self.units.pop()
+        if nav_li and self._li:
+            self._li.pop()
+        return t
 
     def _flush(self):
         if not self.buf:
@@ -280,11 +324,10 @@ class CaptureParser(html.parser.HTMLParser):
             self.cut = True
 
     def _pop_to(self, tag):
+        if not self.open.get(tag):
+            return
         while self.stack:
-            t, _h, nav_li = self.stack.pop()
-            if nav_li and self._li:
-                self._li.pop()
-            if t == tag:
+            if self._pop() == tag:
                 return
 
     # ---------------------------------------------------------------- события разбора
@@ -310,10 +353,10 @@ class CaptureParser(html.parser.HTMLParser):
             if a.get("src") or a.get("type", "").lower() == "module":
                 self.scripts += 1
             if "ld+json" in a.get("type", "").lower():
-                self._ld = []
+                self._ld, self._ld_len = [], 0
         if tag in VOID:
             return
-        if tag in AUTO_CLOSE and self.stack:
+        if tag in AUTO_CLOSE and self.open.get(tag):
             # <li>один<li>два: предыдущий такой же элемент закрывается (только ближайший, внутри своего списка)
             for e in reversed(self.stack):
                 t = e[0]
@@ -330,9 +373,10 @@ class CaptureParser(html.parser.HTMLParser):
         elif tag not in GLUE:
             self.buf.append(SOFT)
         hidden = (tag in SKIP_TAGS or "hidden" in a or a.get("aria-hidden", "").strip().lower() == "true"
-                  or bool(_HIDDEN_STYLE.search(a.get("style", ""))))
+                  or hidden_style(a.get("style", "")))
         nav_li = tag == "li" and self._has(NAV_ZONES)
-        self.stack.append([tag, hidden, nav_li])
+        if not self._push(tag, hidden, nav_li):
+            return
         if tag == "tr":
             self.row += 1
         if nav_li:
@@ -355,7 +399,7 @@ class CaptureParser(html.parser.HTMLParser):
             self._ld = None
         if tag == "a" and self._link is not None:
             self._end_link()
-        if not any(e[0] == tag for e in self.stack):
+        if not self.open.get(tag):
             return
         if tag in BOUNDARY or tag in BLOCK_TAGS:
             self._flush()
@@ -387,8 +431,9 @@ class CaptureParser(html.parser.HTMLParser):
 
     def handle_data(self, data):
         if self._ld is not None:
-            if sum(len(x) for x in self._ld) < MAX_LD_RAW:
+            if self._ld_len < MAX_LD_RAW:
                 self._ld.append(data)
+                self._ld_len += len(data)
             return
         if self._in_title:
             if self.title is not None and len(self.title) < MAX_TITLE:
@@ -438,6 +483,12 @@ def capture(url: str, status: int, text: str) -> dict:
         path = "/"
     out.update({"url": url, "path": path, "status": status, "kind": None})
     return out
+
+
+def size(page: dict) -> int:
+    """Знаков в захвате страницы: все строки (lines) и адреса меню. Им считается предел на запуск (MAX_CAPTURE_RUN)."""
+    total = sum(len(text) for _, text in lines(page))
+    return total + sum(len(n.get("href") or "") for n in page.get("nav") or ())
 
 
 def lines(page: dict):

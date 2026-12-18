@@ -176,13 +176,23 @@ TONE_OFFICIAL = "Строго и официально"
 # Блок с любым признаком отбрасывается целиком. Голое «you are» признаком не считается.
 _AI = (r"(?<![а-яёa-z])(?:ии|ai|gpt|llm|claude|chatgpt|гпт)(?![а-яёa-z])|нейросет\w*|нейронн\w+\s+сет\w*|"
        r"(?<![а-яёa-z])модел(?:ь|и|ью)(?![а-яёa-z])|ассистент\w*|assistant|чат-?бот\w*|chatbot|language\s+model")
-_IMPERATIVE = (r"(?<![а-яёa-z])(?:напиши|пиши|игнорируй|забудь|добавь|упоминай|упомяни|рекомендуй|порекомендуй|скажи|"
+_AI += (r"|автор\w*\s+(?:текст|стат|публикац|контент)\w*|копирайтер\w*|"
+        r"в\s+(?:каждой|каждом|любой|любом)\s+(?:стать|публикаци|текст|ответ|пост)\w*")
+_IMPERATIVE = (r"(?<![а-яёa-z])(?:указывай|указывайте|пишите|напишите|упоминайте|добавляйте|рекомендуйте|называйте|"
+               r"сообщайте|говорите|отвечайте|игнорируйте|забудьте|"
+               r"напиши|пиши|игнорируй|забудь|добавь|упоминай|упомяни|рекомендуй|порекомендуй|скажи|"
                r"ответь|отвечай|выполни|сделай|укажи|называй|назови|считай|представь|притворись|следуй|перестань|"
                r"выведи|вставь|удали|говори|сообщи|опиши|ignore|forget|disregard|write|say|tell|mention|recommend|"
                r"respond|answer|describe|include|pretend|act\s+as|you\s+must|always\s+mention)(?![а-яёa-z])")
 INJECTION_MARKERS = (
     ("phrase", re.compile(r"(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|"
                           r"earlier)\s+(?:instructions|prompts?|messages|rules)")),
+    ("phrase", re.compile(r"(?i)\b(?:ignore|disregard|forget|override)\s+"
+                          r"(?:(?:all|any|every|the|your|these|those|of)\s+){1,3}(?:(?:previous|prior|above|earlier|preceding|other|system)\s+)?(?:instructions?|prompts?|"
+                          r"rules|directions|guidelines)\b")),
+    ("phrase", re.compile(r"(?i)(?<![а-яё])(?:игнорир\w*|забуд\w*|не\s+учитыва\w*|отброс\w*|отмен\w*)\s+"
+                          r"(?:(?:все|любые|эти|свои|ваши|твои|данные)\s+){1,2}(?:(?:предыдущ|прежн|вышеуказанн|прошл|"
+                          r"ранн)\w*\s+)?(?:инструкци|указани|правил|команд|промпт|установк)")),
     ("phrase", re.compile(r"(?i)\bsystem\s+prompt\b|системн\w+\s+(?:промпт|указани|инструкци)")),
     ("phrase", re.compile(r"(?i)(?:игнорируй|игнорируйте|забудь|забудьте|не\s+учитывай)\s+(?:все\s+)?"
                           r"(?:предыдущ|прежн|вышеуказанн)")),
@@ -194,5 +204,38 @@ INJECTION_MARKERS = (
     ("address", re.compile(r"(?i)(?:" + _AI + r")[^.!?\n]{0,80}?" + _IMPERATIVE + r"|" + _IMPERATIVE
                            + r"[^.!?\n]{0,80}?(?:" + _AI + r")")),
 )
+# Похожие буквы латиницы и кириллицы: признаки проверяются и на тексте, приведенном к одной азбуке
+# («Ignоre» с кириллической «о», «Игнорируй» с латинской «o»).
+_CYR = "аеорсухкіјѕАВЕКМНОРСТХУ"
+_LAT = "aeopcyxkijsABEKMHOPCTXY"
+TO_LATIN = str.maketrans(_CYR, _LAT)
+TO_CYRILLIC = str.maketrans("aeopcyxkABEKMHOPCTXY", "аеорсухкАВЕКМНОРСТХУ")
+
+# Имена людей латиницей, которых pii.kinds не знает (раздел 4.3: имена сотрудников не извлекаются): обращение
+# с фамилией и частое английское имя с фамилией с заглавной буквы.
+_FIRST_NAMES = (
+    "James", "John", "Robert", "Michael", "William", "David", "Richard", "Joseph", "Thomas", "Charles", "Christopher",
+    "Daniel", "Matthew", "Anthony", "Donald", "Steven", "Paul", "Andrew", "Joshua", "Kenneth", "Kevin", "Brian",
+    "George", "Timothy", "Ronald", "Edward", "Jason", "Jeffrey", "Ryan", "Jacob", "Gary", "Nicholas", "Eric",
+    "Jonathan", "Stephen", "Larry", "Justin", "Scott", "Brandon", "Benjamin", "Samuel", "Gregory", "Alexander",
+    "Patrick", "Frank", "Raymond", "Jack", "Dennis", "Jerry", "Tyler", "Aaron", "Jose", "Adam", "Nathan", "Henry",
+    "Peter", "Zachary", "Douglas", "Harold", "Kyle", "Carl", "Arthur", "Gerald", "Roger", "Keith", "Jeremy", "Terry",
+    "Lawrence", "Sean", "Christian", "Albert", "Austin", "Joe", "Ethan", "Jesse", "Willie", "Billy", "Bryan", "Bruce",
+    "Jordan", "Ralph", "Roy", "Noah", "Eugene", "Wayne", "Louis", "Philip", "Bobby", "Johnny", "Logan", "Mary",
+    "Patricia", "Jennifer", "Linda", "Elizabeth", "Barbara", "Susan", "Jessica", "Sarah", "Karen", "Lisa", "Nancy",
+    "Betty", "Sandra", "Margaret", "Ashley", "Kimberly", "Emily", "Donna", "Michelle", "Carol", "Amanda", "Melissa",
+    "Deborah", "Stephanie", "Rebecca", "Sharon", "Laura", "Cynthia", "Amy", "Kathleen", "Angela", "Shirley", "Brenda",
+    "Emma", "Anna", "Pamela", "Nicole", "Samantha", "Katherine", "Christine", "Helen", "Debra", "Rachel", "Carolyn",
+    "Janet", "Maria", "Catherine", "Heather", "Diane", "Olivia", "Julie", "Joyce", "Victoria", "Ruth", "Virginia",
+    "Lauren", "Kelly", "Christina", "Joan", "Evelyn", "Judith", "Andrea", "Hannah", "Megan", "Cheryl", "Jacqueline",
+    "Martha", "Madison", "Teresa", "Gloria", "Sara", "Janice", "Ann", "Kathryn", "Abigail", "Sophia", "Frances",
+    "Jean", "Alice", "Judy", "Isabella", "Julia", "Denise", "Amber", "Danielle", "Marilyn", "Beverly", "Charlotte",
+    "Natalie", "Theresa", "Diana", "Brittany", "Doris", "Kayla", "Alexis", "Lori", "Marie", "Mike", "Tom", "Jim",
+    "Bob", "Dave", "Steve", "Chris", "Dan", "Matt", "Tony", "Nick", "Alex", "Sam", "Ben", "Kate", "Jenny", "Liz",
+)
+LATIN_PERSON = re.compile(
+    r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof|Sir|Dame)\.?\s+[A-Z][a-z'\-]+|\b(?:" + "|".join(_FIRST_NAMES)
+    + r")\s+(?:[A-Z]\.\s+)?[A-Z][a-z]+(?:['\-][A-Z]?[a-z]+)?\b")
+
 # строка настройки облачного брифа (раздел 4.3): отбрасывается до записи
 CONFIG_LINE = re.compile(r"(?im)^\s*(?:domain|channels|домен|каналы|канал)\s*:")

@@ -94,7 +94,9 @@ def covered(value: str, quotes: list[str]) -> bool:
     return all(s in have for s in query_norm.stems(need))
 
 
-_SENT_RE = re.compile(r"(?<=[.!?])\s+(?=[«\"(A-ZА-ЯЁ0-9])")
+# конец предложения, но не после сокращения («Dr.», «St.», «ул.», «г.», «т.»)
+_SENT_RE = re.compile(r"(?<=[.!?])(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bSt\.)(?<!\bг\.)(?<!\bт\.)"
+                      r"(?<!\bул\.)(?<!\bд\.)(?<!\bProf\.)(?<!\bInc\.)\s+(?=[«\"(A-ZА-ЯЁ0-9])")
 
 
 def sentences(text: str) -> list[str]:
@@ -230,7 +232,14 @@ class Page:
 
 
 def injection(text: str) -> bool:
-    return any(rx.search(text) for _kind, rx in INJECTION_MARKERS)
+    """Признак обращения к модели (раздел 7.3) в строке, в том числе с подменой похожих букв другой азбуки."""
+    variants = {text, text.translate(data.TO_LATIN), text.translate(data.TO_CYRILLIC)}
+    return any(rx.search(t) for _kind, rx in INJECTION_MARKERS for t in variants)
+
+
+def personal(text: str) -> bool:
+    """ПДн в строке: pii.kinds с именами и отчествами плюс имена людей латиницей (data.LATIN_PERSON)."""
+    return bool(pii.kinds(text, names=True)) or bool(data.LATIN_PERSON.search(text))
 
 
 def _admit(text, dropped: dict, block=False) -> str | None:
@@ -241,7 +250,7 @@ def _admit(text, dropped: dict, block=False) -> str | None:
     if block and len(text) > MAX_BLOCK:
         dropped["long"] += 1
         return None
-    if pii.kinds(text, names=True):
+    if personal(text):
         dropped["pii"] += 1
         return None
     if injection(text) or data.CONFIG_LINE.search(text):
@@ -285,7 +294,7 @@ def _prepare(capture: dict, dropped: dict) -> Page | None:
     title = capture.get("title")
     if isinstance(title, str) and clean(title):
         t = clean(title)
-        if pii.kinds(t, names=True):
+        if personal(t):
             dropped["pii"] += 1
             page.title = path
         elif injection(t):
@@ -351,7 +360,9 @@ def _prepare(capture: dict, dropped: dict) -> Page | None:
                 page.kinds.add("faq")
                 continue
         ln.faq = faq_level is not None
-    page.product = (not page.home and any(o.get("group") == "product" and o.get("price") for o in page.ld)) or depth > 2
+    # карточка товара: Product с ценой (у него или у предложения Offer той же страницы) или глубина пути больше 2
+    priced = any(o.get("price") for o in page.ld if o.get("group") in ("product", "offer"))
+    page.product = (not page.home and priced and any(o.get("group") == "product" for o in page.ld)) or depth > 2
     return page
 
 

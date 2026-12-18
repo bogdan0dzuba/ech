@@ -586,7 +586,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 known.append(u)
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     known = _reorder(order, known, probe_result)
-    captures, captured_chars = [], 0
+    captures, captured_chars, reordered = [], 0, False
     queued = set(known)
     pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
     files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
@@ -637,7 +637,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         page = parse_page(response.url, response)
         if profile and response.status < 400 and captured_chars < MAX_CAPTURE_RUN:
             item = page_capture.capture(response.url, response.status, response.text)
-            captured_chars += sum(len(b["text"]) for b in item["blocks"]) + sum(len(h["text"]) for h in item["headings"])
+            captured_chars += page_capture.size(item)  # весь захват: блоки, заголовки, меню, мета, JSON-LD
             captures.append(item)
         links = page.pop("links")
         link_base = page.pop("links_base")
@@ -677,8 +677,12 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                     known.append(n)
         elif response.status < 400:
             dropped += sum(1 for n in targets if n not in queued)  # список адресов полон: эти ссылки не проверены
-        if order is not None and len(pages) == 1 and i < len(known):
-            known[i:] = _reorder(order, known[i:], probe_result)  # ссылки главной с адресами о компании, ценах и т. д.
+        if order is not None and not reordered and response.status < 400:
+            # ссылки первой прочитанной страницы (обычно главной) с адресами о компании, ценах и т. д.; раньше нее
+            # могла быть запись сбоя соединения, поэтому признак, а не len(pages) == 1
+            reordered = True
+            if i < len(known):
+                known[i:] = _reorder(order, known[i:], probe_result)
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
             progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
     if stop is None and i < len(known) and len(pages) >= max_pages:

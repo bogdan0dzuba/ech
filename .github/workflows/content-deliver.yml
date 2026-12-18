@@ -59,11 +59,9 @@ jobs:
             echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
           fi
           install -d -m 700 "$RUNNER_TEMP/ck"
-          # символы CR (переводы строк Windows) и пробелы в конце строк (след копирования из терминала) ssh не читает: ключ «поврежден»,
-          # отказ без объяснения; в OpenSSH и PEM их нет, поэтому они убираются, а отметка (0/1) идет в разбор отказа key-diagnose.sh
-          (umask 077; printf '%s\n' "$CONTENT_REPO_KEY" | tr -d '\r' | sed 's/[[:blank:]]*$//' > "$RUNNER_TEMP/ck/key"
-           if printf '%s\n' "$CONTENT_REPO_KEY" | cmp -s - "$RUNNER_TEMP/ck/key"; then echo 0; else echo 1; fi > "$RUNNER_TEMP/ck/cleaned")
-          chmod 600 "$RUNNER_TEMP/ck/key"
+          # Запись ключа: символы CR, пробелы в конце строк и пустые строки убираются, секрет без строк BEGIN/END (только тело ключа
+          # OpenSSH) дооформляется; итог (cleaned, wrapped) идет в разбор отказа key-diagnose.sh. Текст ключа только в окружении скрипта.
+          KEY_TEXT="$CONTENT_REPO_KEY" bash scripts/content-repo/key-write.sh "$RUNNER_TEMP/ck"
           cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
           # Ключ узла github.com закреплен в репозитории (ed25519, отпечаток SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU), без ssh-keyscan
           echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts" >> "$GITHUB_ENV"

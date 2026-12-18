@@ -1714,6 +1714,8 @@ export interface FinCommerce {
   days_paid_left: number | null;
   next_payment_on: string | null;
   last_paid_on: string | null;
+  /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
+  paid_beyond_term_until: string | null;
 }
 /** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
 export interface FinCommerceSummary {
@@ -3714,6 +3716,34 @@ export interface AdminRepoFormatSuggestion {
   };
 }
 
+/** Кандидат темы из запросов Яндекса (Issue #679, решение 980): запрос с показами и позицией рядом с границей топ-3 или первой страницы. */
+export interface WebmasterCandidate {
+  query: string;
+  /** top3: позиция 4-6; page1: позиция 11-20 (по округленной средней). */
+  band: "top3" | "page1";
+  shows: number;
+  /** null: у части запросов группы клики неизвестны («нет данных», не ноль). */
+  clicks: number | null;
+  /** Сколько запросов Яндекса сложено в эту тему. */
+  queries: number;
+  position: number;
+}
+
+export interface WebmasterCandidates {
+  /** ok: отбор сделан (items может быть пуст); no_data: свежего снимка нет, причина в reason_text. */
+  status: "ok" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  fetched_at: string | null;
+  min_shows: number;
+  max_words: number;
+  /** Сколько тем берется на полосу и сколько всего (параметры сервера). */
+  per_band: number;
+  total: number;
+  bands: { band: "top3" | "page1"; from: number; to: number; text: string }[];
+  items: WebmasterCandidate[];
+}
+
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 export interface AdminWebmasterQueries {
   /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
@@ -3728,6 +3758,7 @@ export interface AdminWebmasterQueries {
   dropped_pii: number;
   enabled: boolean;
   rows: WebmasterQueryRow[];
+  candidates: WebmasterCandidates;
 }
 
 export interface AdminStrategyTopics {

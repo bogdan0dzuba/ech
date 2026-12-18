@@ -7,7 +7,7 @@
 # `--enable-token-health`: вручную включить таймер проверки токенов (echo-token-health) и записать отметку «включен» (решение 57).
 # В автоматическом режиме (--from-sysupdate) таймер echo-token-health включается один раз сам (Issue #511, решение 123): пока нет отметки
 # /var/lib/echo-sysupdate/token-health-enabled, а после включения автоматика его больше не трогает (выключенный владельцем остается выключенным).
-# `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher (решение владельца; сначала `echo-ctl publisher-init`).
+# `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher вручную под root (решения 74, 98; сначала `echo-ctl publisher-init`); без SSH его включает координатор командой `echo-ctl publisher-enable` из launch-api.yml (решение 963).
 # Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
 # sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
 # из проверенного архива с `--from-sysupdate`; в этом режиме политика доверия не меняется никогда.
@@ -156,7 +156,7 @@ if (( dry )); then
 - Включение и запуск echo-ai-bots.socket (держит адрес журнала роботов 127.0.0.1:9124) до замены Caddyfile; не поднялся: Caddyfile не меняется.
 - Включение и перезапуск echo-ai-bots.service (счет роботов нейросетей на блогах клиентов по журналу Caddy, Issue #611; в базу только агрегаты); выключение владельцем: файл /etc/echo/ai-bots.off.
 - echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 123).
-- echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
+- echo-publisher.{service,timer} кладутся; таймер включается параметром --enable-publisher (вручную под root) или командой `echo-ctl publisher-enable` из launch-api.yml (решение 963) после `echo-ctl publisher-init` (секрет ключа повтора); автоматика (--from-sysupdate) его не включает и не выключает.
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
   политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
@@ -448,5 +448,7 @@ fi
 if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отметка прерванного автообновления снята (--clear-interrupted)"; fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
-if (( pb )); then pbmsg="echo-publisher.timer включен"; else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher)"; fi
+if (( pb )); then pbmsg="echo-publisher.timer включен"
+elif systemctl is-enabled --quiet echo-publisher.timer 2>/dev/null; then pbmsg="echo-publisher.timer включен (ранее: --enable-publisher или echo-ctl publisher-enable, решение 963), этот запуск его не менял"
+else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher или echo-ctl publisher-enable, решения 98 и 963)"; fi
 log "Готово. Службы: caddy active, $apimsg, $notifymsg, $auditmsg, $aibotsmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

@@ -34,10 +34,10 @@ STOPPED = ("suspended", "closed", "deleted")
 CLOSED = ("closed", "deleted")
 
 
-def paid_until(pkg: ServicePackage, periods) -> date | None:
-    """Последний день, до которого договор оплачен без разрывов с даты начала пакета. Считаются только оплаты внутри
-    дат пакета: оплаты прошлого договора (до started_on) статус нового не меняют (приемка PR 955, С7); предоплата
-    первого дня будущего пакета засчитывается. Нет оплаты первого дня: None."""
+def covered_until(pkg: ServicePackage, periods) -> date | None:
+    """Последний день непрерывной оплаты с даты начала пакета, без обрезки его сроком (сверх срока тоже). Оплаты
+    прошлого договора (до started_on) не считаются (приемка PR 955, С7); предоплата первого дня будущего пакета
+    считается. Нет оплаты первого дня: None."""
     cur = pkg.started_on
     for start, end in pay.merged(periods):
         if end < cur:
@@ -45,17 +45,25 @@ def paid_until(pkg: ServicePackage, periods) -> date | None:
         if start > cur:
             break
         cur = end + timedelta(days=1)
-    if cur == pkg.started_on:
-        return None
-    return min(cur - timedelta(days=1), sp.last_day(pkg))
+    return None if cur == pkg.started_on else cur - timedelta(days=1)
+
+
+def paid_until(pkg: ServicePackage, periods) -> date | None:
+    """«Оплачено до» по договору: непрерывная оплата с первого дня пакета, не дальше его последнего дня."""
+    end = covered_until(pkg, periods)
+    return None if end is None else min(end, sp.last_day(pkg))
 
 
 def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods, on: date) -> dict:
     """Финансовые поля одной строки: статус, оплачено до, дней осталось, следующий платеж."""
-    until = paid_until(pkg, periods) if pkg is not None else None
-    out = {"finance_status": None, "paid_until": until.isoformat() if until else None,
-           "days_paid_left": (until - on).days if until and until >= on else None, "next_payment_on": None}
+    covered = covered_until(pkg, periods) if pkg is not None else None
     last = sp.last_day(pkg) if pkg is not None else None
+    until = min(covered, last) if covered is not None else None
+    # оплачено сверх срока пакета (оплата на 3 месяца при пакете на 1): строка «Договор» говорит об этом, а не молчит
+    beyond = covered if covered is not None and covered > last else None
+    out = {"finance_status": None, "paid_until": until.isoformat() if until else None,
+           "days_paid_left": (until - on).days if until and until >= on else None, "next_payment_on": None,
+           "paid_beyond_term_until": beyond.isoformat() if beyond else None}
     gift = internal or (pkg is not None and pkg.kind in ("trial", "free"))
     # одно правило завершения для всех видов пакета: обслуживание закрыто, или срок прошел и долга нет (у пробного,
     # бесплатного и внутреннего долга не бывает); ни просрочки, ни следующего платежа

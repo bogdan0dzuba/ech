@@ -37,6 +37,7 @@ function FinanceCell({ c }: { c: Parameters<typeof financeText>[0] }) {
       {t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}
       {c && c.price_minor !== null && c.finance_status !== "free" && <div className="xs muted">{fmtMoney(c.price_minor, "RUB")} в месяц</div>}
       {t.next && <div className="xs muted">{t.next}</div>}
+      {t.beyond && <div className="xs muted">{t.beyond}</div>}
     </>
   );
 }

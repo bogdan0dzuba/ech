@@ -33,7 +33,7 @@ import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -63,7 +63,9 @@ RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальны
 LAG_DAYS = 5  # Search Console досчитывает последние дни не сразу, отрезок пишется один раз: запас (у чисел сайта 3)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
-MAX_PAGES = 200  # статей клиента, которые собираем и показываем (новые первыми): одно число для сборщика и экрана
+MAX_PAGES = 200  # статей клиента, которые собирает Search Console (вызов на статью) и показывает экран, новые первыми;
+# чтения Яндекса (record_index, record_search) берут все статьи: список адресов сайта приходит одним ответом
+ZERO_DAY = {"impressions": 0, "clicks": 0, "position": None}  # день статьи, участвовавшей в чтении, без показов
 MAX_CALLS = 40  # вызовов Search Console на клиента за прогон
 SOURCE_GOOGLE = "google_search"
 SOURCE_INDEX = "yandex_index"
@@ -105,9 +107,9 @@ def _published_day(value: datetime) -> date:
     return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).date()
 
 
-def site_pages(db: Session, client_id, limit: int = MAX_PAGES):
+def site_pages(db: Session, client_id, limit: int | None = MAX_PAGES):
     """Вышедшие на сайт клиента статьи с адресом и датой выхода, не снятые: [(id публикации, адрес, дата выхода)].
-    Новые первыми. Только этот клиент."""
+    Новые первыми. Только этот клиент. limit None: все (чтения Яндекса, где список адресов сайта приходит целиком)."""
     rows = db.execute(
         select(Publication.id, Publication.url, Publication.published_at)
         .join(Article, Article.id == Publication.article_id)
@@ -125,7 +127,7 @@ def record_index(db: Session, client_id, subject: str, host: str, present: set, 
     поиске (key_of(url) того же вида), host: имя сайта Вебмастера (статьи другого имени не относятся). Вызывать только
     при полной выборке: неполная отсутствие адреса не доказывает. Фиксирует транзакцию. Возвращает число строк."""
     written = 0
-    for pid, url, _day in site_pages(db, client_id):
+    for pid, url, _day in site_pages(db, client_id, limit=None):  # выборка Вебмастера полная: потолок не нужен
         if not host or ga.host_of(url) != host:
             continue
         state = "in_search" if key_of(url) in present else "not_in_search"
@@ -183,8 +185,10 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     вне окна (старше двух недель или позже даты чтения) не пишутся и дни не отмечают (С1: одна старая дата не делает
     прочитанными нулями дни, которых Яндекс не присылал). Для каждого дня окна одной транзакцией: отметка клиента
     (YandexQaDay: время и возраст чтения, суммы сайта) и строки наших статей (ArticleSearchDay; прежние строки дня
-    заменяются, адрес без строки за прочитанный день строки не получает). День, который в базе уже прочитан позже
-    (параллельный прогон), не трогается.
+    заменяются). Строку дня получает каждая статья, участвовавшая в чтении (вышла, не снята, адрес на сайте
+    Вебмастера; все статьи, без потолка MAX_PAGES), и без показов: нули. Нет строки = статья в чтение не входила
+    (вне охвата: другой сайт, нет адреса, вышла позже), это не ноль (исследование article-pilot-20261218, раздел 11).
+    День, который в базе уже прочитан позже (параллельный прогон), не трогается.
 
     Строка с неверными числами (bad_urls): если это адрес нашей статьи, не пишется ничего (qa_bad_own_row: иначе
     у статьи были бы ложные «нет строк»); чужая строка в суммы сайта не входит, пересмотры в таком чтении не
@@ -201,7 +205,9 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     read_day = read_at.astimezone(UTC).date()
     window = [read_day - timedelta(days=QA_HISTORY_DAYS - 1 - i) for i in range(QA_HISTORY_DAYS)]
     inside = {d.isoformat() for d in window}
-    pages = [(pid, url) for pid, url, _day in site_pages(db, client_id) if host and ga.host_of(url) == host]
+    # все статьи сайта, без потолка MAX_PAGES: Яндекс отдает адреса сайта одним списком, лишних вызовов нет
+    pages = [(pid, url) for pid, url, _day in site_pages(db, client_id, limit=None)
+             if host and ga.host_of(url) == host]
     own = {key_of(url) for _, url in pages}
     bad = got.get("bad_urls") or []
     if bad:
@@ -255,16 +261,18 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     if write:
         db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id,
                                                   ArticleSearchDay.day.in_(write)))
+        # строка у каждой статьи, участвовавшей в чтении, и за день без показов (нули): так «Яндекс не показывал»
+        # отличается от «статья в чтение не входила» (нет строки: вне охвата, не ноль)
+        values = []
         for pid, url in pages:
-            days = by_key.get(key_of(url))
-            if days is None:
-                continue
+            days = by_key.get(key_of(url)) or {}
             for day in write:
-                slot = days.get(day.isoformat())
-                if slot is not None:
-                    db.add(ArticleSearchDay(publication_id=pid, day=day, client_id=client_id, subject=subject[:300],
-                                            impressions=slot["impressions"], clicks=slot["clicks"],
-                                            position=slot["position"], read_at=read_at))
+                slot = days.get(day.isoformat()) or ZERO_DAY
+                values.append({"publication_id": pid, "day": day, "client_id": client_id, "subject": subject[:300],
+                               "impressions": slot["impressions"], "clicks": slot["clicks"],
+                               "position": slot["position"], "read_at": read_at})
+        if values:
+            db.execute(insert(ArticleSearchDay), values)
     old = read_day - timedelta(days=QA_RETAIN_DAYS)
     db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id, ArticleSearchDay.day < old))
     db.execute(delete(YandexQaDay).where(YandexQaDay.client_id == client_id, YandexQaDay.day < old))
@@ -285,23 +293,26 @@ def _yandex_window(db: Session, client_id, pid, subject: str, span_days: tuple[d
                    limit: int):
     """Итог отрезка Яндекса: ("ok", числа), ("no_rows", None), ("gap", None) или None (решать рано).
     Каждый день проверяется отдельно: засчитан, если последнее полное чтение того же сайта было в возрасте дня не
-    меньше порога. Незасчитанный день старше двух недель уже не дочитать: отрезок навсегда gap. Последний день
-    отрезка еще не достиг порога: рано."""
+    меньше порога и статья в этом чтении участвовала (есть строка дня, record_search). Незасчитанный день старше двух
+    недель уже не дочитать: отрезок навсегда gap. Последний день отрезка еще не достиг порога: рано. Все дни
+    засчитаны и показов и кликов нет ни в одном: no_rows (Яндекс адрес не показывал)."""
     start, end = span_days
     if (today - end).days < limit:
         return None
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     marks = {r.day: r for r in db.scalars(select(YandexQaDay).where(YandexQaDay.client_id == client_id,
                                                                     YandexQaDay.day.in_(days)))}
-    missing = [d for d in days if d not in marks or marks[d].subject != subject or marks[d].read_age < limit]
+    rows = list(db.scalars(select(ArticleSearchDay).where(ArticleSearchDay.publication_id == pid,
+                                                          ArticleSearchDay.day.in_(days),
+                                                          ArticleSearchDay.subject == subject)))
+    covered = {r.day for r in rows}
+    missing = [d for d in days if d not in marks or marks[d].subject != subject or marks[d].read_age < limit
+               or d not in covered]
     if missing:
         if any((today - d).days >= QA_HISTORY_DAYS for d in missing):
             return "gap", None
         return None
-    rows = list(db.scalars(select(ArticleSearchDay).where(ArticleSearchDay.publication_id == pid,
-                                                          ArticleSearchDay.day.in_(days),
-                                                          ArticleSearchDay.subject == subject)))
-    if not rows:
+    if not any(r.impressions or r.clicks for r in rows):
         return "no_rows", None
     shows = sum(r.impressions for r in rows)
     clicks = sum(r.clicks for r in rows)

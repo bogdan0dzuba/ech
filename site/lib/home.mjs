@@ -39,7 +39,7 @@ function leadDialog() {
 <label><input type="radio" data-f="kind" value="phone"><span>Телефон</span></label>
 </div>
 <label class="sr" for="lead-contact">Telegram или телефон</label>
-<input class="fld" id="lead-contact" data-f="contact" type="text" autocomplete="off" placeholder="@username или ссылка на Telegram">
+<input class="fld ym-hide-content ym-disable-keys" id="lead-contact" data-f="contact" type="text" autocomplete="off" placeholder="@username или ссылка на Telegram">
 <label class="audit-consent"><input type="checkbox" data-f="consent"> <span>Даю <a href="/soglasie/" target="_blank" rel="noopener">согласие на обработку персональных данных</a> · <a href="/politika-konfidencialnosti/" target="_blank" rel="noopener">Политика</a></span></label>
 <p class="audit-msg" role="status" aria-live="polite"></p>
 <button class="btn btn-accent btn-lg" type="submit" data-act="send">Получить полный отчет</button>

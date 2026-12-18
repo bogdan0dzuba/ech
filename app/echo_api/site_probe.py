@@ -513,7 +513,9 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
     generator = ' '.join(generators)
     strong = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
     weak = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
-    static_gens = []  # какие генераторы статических сайтов узнали (первый из сильных, затем слабые)
+    strong_static_gens = []  # генератор каждого сильного признака static
+    weak_static_gens = []  # генератор каждого слабого признака static (слабые разных генераторов не складываются)
+    static_gens = []  # все узнанные генераторы; имя в ответе выбирается ниже по решающим признакам (решение 874)
 
     # каждый meta generator отдельно: два тега (Hugo и WordPress) дают два сильных признака и спор, а не первый по порядку
     wp_gen = next((g for g in generators if g.lower().strip().startswith('wordpress')), None)
@@ -562,34 +564,59 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
         if hit:
             strong['static'].append('generator: ' + _short(g))
             static_gens.append(hit)
+            strong_static_gens.append(hit)
             break
     if any(_own_asset(a, '/_astro/', origin) for a in meta.assets):
         strong['static'].append('свои скрипты или стили /_astro/')
         static_gens.append('astro')
+        strong_static_gens.append('astro')
     elif '/_astro/' in low:
         weak['static'].append('/_astro/ в коде')
         static_gens.append('astro')
+        weak_static_gens.append('astro')
     if meta.gatsby_root or any(_own_asset(a, '/_gatsby/', origin) for a in meta.assets):
         strong['static'].append('корневой блок или ресурсы Gatsby')
         static_gens.append('gatsby')
+        strong_static_gens.append('gatsby')
     elif '/_gatsby/' in low or '___gatsby' in low:
         weak['static'].append('следы Gatsby в коде')
         static_gens.append('gatsby')
+        weak_static_gens.append('gatsby')
     if '/_next/static/' in low:
         weak['static'].append('/_next/static/ в коде')
         static_gens.append('next')
+        weak_static_gens.append('next')
     if any(g.lower().strip().startswith('next.js') for g in generators):
         weak['static'].append('generator: ' + _short(generator))
         static_gens.append('next')
+        weak_static_gens.append('next')
     if '/_nuxt/' in low:
         weak['static'].append('/_nuxt/ в коде')
         static_gens.append('nuxt')
+        weak_static_gens.append('nuxt')
     if any(g.lower().strip().startswith('nuxt') for g in generators):
         weak['static'].append('generator: ' + _short(generator))
         static_gens.append('nuxt')
+        weak_static_gens.append('nuxt')
 
-    found = {name: strong[name] + weak[name] for name in strong
-             if strong[name] or len(weak[name]) >= 2}
+    # слабые признаки static считаются по одному генератору: /_astro/ и ___gatsby в тексте (два разных) не складываются
+    static_weak_ok = any(weak_static_gens.count(g) >= 2 for g in set(weak_static_gens))
+    # имя генератора у static: от сильного признака, иначе от генератора с двумя слабыми (не первое по порядку проверок)
+    weak_pair = [g for g in weak_static_gens if weak_static_gens.count(g) >= 2]
+    static_gens = (strong_static_gens or weak_pair)[:1]
+
+    def enough(name):
+        if strong[name]:
+            return True
+        return static_weak_ok if name == 'static' else len(weak[name]) >= 2
+    found = {name: strong[name] + weak[name] for name in strong if enough(name)}
+    # static только по слабым признакам и любой признак CMS рядом: спор, а не «сайт из файлов» (хвост PR 849, #870)
+    cms_sign = any(strong[n] or weak[n] for n in ('wordpress', 'tilda', 'bitrix'))
+    if 'static' in found and not strong['static'] and cms_sign:
+        names = sorted(set(found) | {n for n in ('wordpress', 'tilda', 'bitrix') if strong[n] or weak[n]})
+        if not any(strong[n] for n in found if n != 'static'):
+            return {'value': 'unknown', 'evidence': ['признаки нескольких движков: ' + ', '.join(names)]}
+        found.pop('static')
     if len(found) == 1:
         name = next(iter(found))
         return _engine_result(name, found[name], static_gens)
@@ -887,7 +914,10 @@ def _probe(url, result, fetcher, discovery=None):
             engine = result.get('engine') or {}
             blog = result.get('blog') or {}
             if engine.get('value') == 'unknown' and not engine.get('evidence') and blog.get('status') == 'found':
-                result['engine'] = _blog_engine(fetcher, blog.get('url'), page.url) or engine
+                try:
+                    result['engine'] = _blog_engine(fetcher, blog.get('url'), page.url) or engine
+                except Exception:  # noqa: BLE001 - сбой проверки раздела не роняет пробу: остается прежний unknown (#870)
+                    result['engine'] = engine
     return result
 
 

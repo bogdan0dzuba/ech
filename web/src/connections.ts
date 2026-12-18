@@ -241,9 +241,9 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     const repo = site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo";
     out.push({
       id: "access",
-      title: repo ? "Доступ к репозиторию сайта" : "Доступ к сайту для публикации",
+      title: repo ? "Подключение блога" : "Доступ к сайту для публикации",
       about: repo
-        ? "Токен GitHub на один репозиторий: статьи приходят запросом на слияние, сливаете их вы."
+        ? "Статьи попадают в файлы вашего сайта на GitHub и выходят после вашего согласия. Пароли не нужны."
         : "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
       ...withSkip("access", accessState(me, extras.wordpress, extras.repo), skipped),
       needsSite: !site,
@@ -258,7 +258,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     const place = site?.blog_place ?? null;
     out.push({
       id: "blog",
-      title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Где выходят статьи" : "Блог на поддомене",
+      title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Подключение блога" : "Блог на поддомене",
       about:
         place === "path"
           ? site?.tilda_connected
@@ -363,7 +363,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
   // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
-  if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
+  if (!me.site.blog_place) return { state: "not_connected", note: "Блог не подключен: кабинет сам найдет его на сайте" };
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
     // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)
@@ -471,14 +471,14 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
       connected: "доступ выдан, сливаете запросы вы",
       configured: "доступ настроен",
       action_required: "доступ перестал работать, проверьте или выдайте заново",
-      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "токен пока не выдан, без него статьи на сайт не выйдут",
+      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "блог пока не подключен, без этого статьи на сайт не выйдут",
       loading: "состояние доступа: нет данных",
       no_data: "состояние доступа: нет данных",
       in_progress: "доступ сохранен, ждем настройки формата статьи командой Echo AI",
       skipped: "доступ пропущен",
       error: "ошибка доступа",
     };
-    return `Статьи: выходят запросом на слияние в репозиторий вашего сайта, ${tail[r.state]}`;
+    return `Статьи: приходят в файлы вашего сайта на GitHub, ${tail[r.state]}`;
   }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);

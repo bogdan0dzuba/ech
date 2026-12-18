@@ -1324,7 +1324,7 @@ case "$cmd" in
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
       n=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
-      [[ "$allowed" == *" $n "* ]] || continue   # Вордстат (платный) и прочее службе не передаются (решение 30); PageSpeed бесплатный, нужен echo-token-health (решение PR со сбором скорости, #38)
+      [[ "$allowed" == *" $n "* ]] || continue   # Вордстат (платный) и прочее службе не передаются (решение 30); PageSpeed бесплатный, нужен echo-token-health (решение 1017)
       [[ "$v" =~ ^[A-Za-z0-9._@:+/=~-]{1,300}$ ]] || die "значение $n содержит недопустимые символы"
       [[ -z "${seen[$n]:-}" ]] || die "имя $n повторяется в secrets.env"
       seen[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp"

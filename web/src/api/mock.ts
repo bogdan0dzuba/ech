@@ -1625,7 +1625,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoCommerce = (clientId: string): FinCommerce => {
     const p = demoState(clientId);
     // «Echo AI (демо)» внутренний проект: бесплатно и вне выручки, как на сервере (решение 945)
-    if (clientId === "c1") return { finance_status: "free", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: p.last ? p.last.paid_on : null };
+    if (clientId === "c1") return { finance_status: "free", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: p.last ? p.last.paid_on : null, paid_beyond_term_until: null };
     const paid = p.state === "paid" || p.state === "expiring" || p.state === "expired";
     const next = paid && p.period_to ? new Date(Date.parse(p.period_to) + 86_400_000).toISOString().slice(0, 10) : null;
     return {
@@ -1635,6 +1635,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       days_paid_left: p.days_left,
       next_payment_on: next ?? (paid ? null : DEMO_TODAY),
       last_paid_on: p.last ? p.last.paid_on : null,
+      paid_beyond_term_until: null,
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());

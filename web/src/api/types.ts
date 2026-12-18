@@ -1714,6 +1714,8 @@ export interface FinCommerce {
   days_paid_left: number | null;
   next_payment_on: string | null;
   last_paid_on: string | null;
+  /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
+  paid_beyond_term_until: string | null;
 }
 /** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
 export interface FinCommerceSummary {

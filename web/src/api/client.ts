@@ -1229,6 +1229,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     days_paid_left: intOrNull(o.days_paid_left),
     next_payment_on: strOrNull(o.next_payment_on),
     last_paid_on: strOrNull(o.last_paid_on),
+    paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
   };
 }
 

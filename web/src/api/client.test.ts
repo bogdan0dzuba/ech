@@ -669,3 +669,37 @@ describe("предложение формата статьи (админка)", 
     expect(normalizeRepoFormatSuggestion({ repo: "o/r", evidence: {} }).evidence.unparsed_workflows).toEqual([]);
   });
 });
+
+describe("предложение формата статьи: клиент и разбор", () => {
+  const prop = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: ["a", 5], product_code: true, dir: "d", file: "{slug}.md", url: "https://a.ru/{slug}/", body: "markdown", sample_url: "https://a.ru/x/", stale: false };
+  it("разбор: известные значения сохраняются, неизвестные становятся null", () => {
+    const ok = normalizeRepoAccess({ status: "no_format", repo: "o/r", format_source: "admin", proposal: prop });
+    expect(ok.format_source).toBe("admin");
+    expect(ok.proposal).toMatchObject({ hash: "h1", source: "detect", confidence: "high", reasons: ["a"], product_code: true, body: "markdown", sample_url: "https://a.ru/x/", stale: false });
+    const bad = normalizeRepoAccess({ status: "no_format", repo: "o/r", format_source: "x", proposal: { ...prop, source: "x", body: "mdx", sample_url: "http://a.ru/x/", confidence: "x", product_code: "yes" } });
+    expect(bad.format_source).toBeNull();
+    expect(bad.proposal).toMatchObject({ source: null, body: null, sample_url: null, confidence: "team", product_code: false });
+    expect(normalizeRepoAccess({ status: "no_format", proposal: "x" }).proposal).toBeNull();
+    expect(normalizeRepoAccess({ status: "none", proposal: prop }).proposal).toBeNull();
+    expect(normalizeRepoAccess({ status: "active" }).proposal).toBeNull();
+  });
+  it("detect и confirm: адреса и тело", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ status: "no_format", repo: "o/r", proposal: prop }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const api = createHttpApi("https://api.test", fetchMock as unknown as typeof fetch);
+    const d = await api.detectRepoFormat();
+    expect(d.proposal?.hash).toBe("h1");
+    await api.confirmRepoFormat("h1");
+    expect(calls[0].url).toBe("https://api.test/api/repo-access/format/detect");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(calls[1].url).toBe("https://api.test/api/repo-access/format/confirm");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ proposal: "h1" });
+  });
+  it("429: Retry-After из заголовка попадает в данные ошибки", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "Retry-After": "10" } }));
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).detectRepoFormat()).rejects.toMatchObject({ code: "rate_limited", data: { retry_after: 10 } });
+  });
+});

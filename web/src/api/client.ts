@@ -114,6 +114,7 @@ import {
   type GithubAppChoices,
   type RepoAccess,
   type RepoAccessCheck,
+  type RepoFormatProposal,
   type PublishConnection,
   type PublishConnectionCheck,
   type PublishHandoff,
@@ -1358,6 +1359,8 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     expires_at: strOrNull(r.expires_at),
     checked_at: strOrNull(r.checked_at),
     format: f ? { dir: strOrNull(f.dir), url: strOrNull(f.url) } : null,
+    format_source: r.format_source === "contract" || r.format_source === "detect" || r.format_source === "admin" ? r.format_source : null,
+    proposal: status === "none" ? null : normalizeRepoProposal(r.proposal),
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
     // нет поля: считаем подтвержденным (старый сервер), иначе кабинет просил бы подтвердить то, чего сервер не знает
     consent_current: status === "none" ? true : r.consent_current !== false,
@@ -1368,6 +1371,31 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     app_available: r.app_available === true,
     app_consent_version: typeof r.app_consent_version === "string" ? r.app_consent_version : "",
     app_page: normalizeAppPage(r.app_page),
+  };
+}
+
+/** Предложение формата: строгий разбор, неизвестное значение = null, без хэша и времени предложения нет. */
+export function normalizeRepoProposal(raw: unknown): RepoFormatProposal | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  const hash = strOrNull(p.hash);
+  const proposed = strOrNull(p.proposed_at);
+  if (!hash || !proposed) return null;
+  const confidence = p.confidence === "high" || p.confidence === "team" ? p.confidence : "team"; // неизвестная уверенность: подтверждать нельзя
+  const sample = strOrNull(p.sample_url);
+  return {
+    proposed_at: proposed,
+    hash,
+    source: p.source === "contract" || p.source === "detect" ? p.source : null,
+    confidence,
+    reasons: Array.isArray(p.reasons) ? p.reasons.filter((x): x is string => typeof x === "string").slice(0, 20).map((x) => x.slice(0, 40)) : [],
+    product_code: p.product_code === true,
+    dir: strOrNull(p.dir),
+    file: strOrNull(p.file),
+    url: strOrNull(p.url),
+    body: p.body === "html" || p.body === "markdown" ? p.body : null,
+    sample_url: sample && sample.length <= 500 && /^https:\/\/[^\s<>"']+$/.test(sample) ? sample : null,
+    stale: p.stale === true,
   };
 }
 
@@ -3048,6 +3076,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (data.retry_after === undefined) {
+        const ra = Number(res.headers?.get?.("Retry-After"));
+        if (Number.isFinite(ra) && ra > 0) data.retry_after = Math.min(60, Math.ceil(ra));
+      }
       if (res.status === 409 && code === "account_changed") emitAccountChanged(); // аккаунт сменили в другой вкладке
       if (res.status === 404 && code === "project_not_found" && project) {
         // проект вкладки больше не доступен человеку: забываем его, кабинет перечитает /api/me и покажет доступный
@@ -3338,6 +3370,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await must<unknown>("POST", "/api/repo-access/check");
       return { ...normalizeRepoAccess(raw), problem: strOrNull(asObj(raw).problem) };
     },
+    detectRepoFormat: async () => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/detect")),
+    confirmRepoFormat: async (hash: string) => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/confirm", { proposal: hash })),
     disconnectRepoAccess: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
       return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };

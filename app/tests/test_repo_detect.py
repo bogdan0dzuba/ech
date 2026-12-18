@@ -570,6 +570,9 @@ WORKFLOWS = [".github/workflows/w%d.yml" % i for i in range(5)]
     ["app/page.tsx", "app/api/route.ts", "src/pages/api/form.ts"],  # Next.js и Astro: сам сайт
     ["src/app.ts"] + WORKFLOWS[:3],  # три работы CI не признак
     ["node_modules/x/server/index.js", "vendor/y/Dockerfile"],
+    ["go.mod", "go.sum", "hugo.toml", "layouts/index.html"],  # Hugo с модулями, без main.go
+    ["src/content/blog/app.py", "docs/main.go", "content/x/site.csproj"],  # примеры в статьях
+    ["src/content/blog/migrations/knex.js", "src/lib/drizzle.ts"],  # статья и обычный файл сайта
 ])
 def test_product_signs_static_sites_are_clean(paths):
     """Приемка PR 953, С1: обычный статический сайт не получает «код продукта»."""
@@ -605,6 +608,16 @@ def test_product_signs_static_sites_are_clean(paths):
     (["Procfile"], ["infra"]),
     (["fly.toml"], ["infra"]),
     (["app.yaml"], ["infra"]),
+    (["main.go", "go.mod"], ["server_code"]),  # хвосты приемки PR 953: Go в корне
+    (["app.py", "templates/index.html"], ["server_code"]),  # Flask
+    (["wsgi.py"], ["server_code"]),
+    (["Api/Api.csproj", "Api/Program.cs"], ["server_code"]),  # .NET
+    (["Site.fsproj"], ["server_code"]),
+    (["migrations/20240101_users.js"], ["migrations"]),  # knex
+    (["db/migrations/20240101-create-user.cjs"], ["migrations"]),  # sequelize
+    (["src/migration/1700000000-Init.ts"], ["migrations"]),  # typeorm
+    (["src/migrations/1700000000-Init.ts"], ["migrations"]),
+    (["drizzle/0000_init.sql", "drizzle/meta/_journal.json"], ["migrations"]),  # drizzle-kit
     (WORKFLOWS, ["many_workflows"]),
     (["app/echo_api/main.py", "app/migrations/versions/0001_init.py", "ops/systemd/echo-api.service",
       "site/build.mjs"] + WORKFLOWS, ["migrations", "server_code", "infra", "many_workflows"]),
@@ -638,3 +651,123 @@ def test_product_code_warning_in_suggestion():
     assert s.format is not None  # формат предлагается: решает клиент, мы только предупреждаем
     plain = run(site())
     assert "product_code" not in plain.warnings and plain.evidence["product_signs"] == []
+
+
+# ---------- договор .echo-ai.json (часть 4 решения 895, SITE-REPO-ISOLATION, раздел 6) ----------
+
+CONTRACT = {"generator": "custom", "dir": "blog", "file": "{slug}.md", "url": SITE + "/blog/{slug}/",
+            "fields": {"title": "title", "description": "description", "date": "date", "updated": "updated",
+                       "slug": "slug"},
+            "static": {"status": "published"}, "body": "markdown"}
+
+
+def blog_post(slug="alpha", title="Alpha"):
+    return ("---\ntitle: \"%s\"\ndescription: \"Opisanie\"\ndate: 2026-11-01\nupdated: 2026-11-02\nslug: %s\n"
+            "status: published\n---\n\nText\n" % (title, slug)).encode()
+
+
+def contract_site(contract=CONTRACT, files=None):
+    gh = FakeGitHub()
+    base = {".echo-ai.json": json.dumps(contract).encode() if isinstance(contract, dict) else contract,
+            "blog/.gitkeep": b"", "README.md": b"# blog\n"}
+    base.update(files or {})
+    for path, data in base.items():
+        if data is not None:
+            gh.foreign_file(path, data)
+    return gh
+
+
+def test_contract_gives_format_without_articles():
+    """Репозиторий статей без статей (echo-ai-blog): формат из договора, адрес проверить нечем, сборки в нем нет."""
+    gh = contract_site()
+    s = run(gh, Live())
+    assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json()
+    assert s.evidence["source"] == "contract" and s.evidence["generator"] == "custom" and s.evidence["samples"] == 0
+    assert "url_unconfirmed" in s.warnings and "no_deploy_workflow" in s.warnings
+    assert "contract_dir_missing" not in s.warnings and "contract_fields_mismatch" not in s.warnings
+    assert gh.writes() == []
+
+
+def test_contract_wrapped_form_from_handoff():
+    """Форма из задания агенту и ТЗ (docs/CONNECT-HANDOFF.md, раздел 4): {"echo_ai": 1, "format": {...}}."""
+    s = run(contract_site({"echo_ai": 1, "format": CONTRACT}), Live())
+    assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json() and "contract_invalid" not in s.warnings
+    for bad in ({"echo_ai": 2, "format": CONTRACT}, {"echo_ai": 1, "format": CONTRACT, "x": 1},
+                {"echo_ai": 1, "format": "x"}, {"echo_ai": True, "format": CONTRACT},
+                {"echo_ai": 1.0, "format": CONTRACT}, {"echo_ai": "1", "format": CONTRACT}):
+        s = run(contract_site(bad), Live())
+        assert s.format is None and "contract_invalid" in s.warnings, bad
+
+
+def test_contract_wins_over_astro_and_confirms_url_by_existing_article():
+    gh = contract_site(files={"package.json": PKG, ".github/workflows/deploy.yml": DEPLOY,
+                              "src/content/blog/x.md": article("X"), "blog/alpha.md": blog_post("alpha"),
+                              "blog/beta.md": blog_post("beta-post")})
+    s = run(gh, Live({SITE + "/blog/beta-post/"}))
+    assert s.evidence["source"] == "contract" and s.format["dir"] == "blog" and s.format["generator"] == "custom"
+    assert s.evidence["url_confirmed"] is True and s.warnings == []
+    assert s.evidence["deploy_workflows"] == ["deploy.yml"] and s.evidence["files"] == {"md": 2}
+
+
+def test_contract_deploy_filter_checked_against_contract_dir():
+    """Сборка по push с фильтром paths мимо каталога статей договора: статья после слияния сайт не пересоберет
+    (приемка «сломай» PR 1018, С2, M22)."""
+    files = {".github/workflows/deploy.yml": b"on:\n  push:\n    branches: [main]\n    paths: ['src/**']\n",
+             "blog/alpha.md": blog_post("alpha")}
+    s = run(contract_site(files=files), Live({SITE + "/blog/alpha/"}))
+    assert "no_deploy_workflow" in s.warnings and s.evidence["deploy_workflows"] == []
+    files[".github/workflows/deploy.yml"] = b"on:\n  push:\n    branches: [main]\n    paths: ['blog/**']\n"
+    s = run(contract_site(files=files), Live({SITE + "/blog/alpha/"}))
+    assert "no_deploy_workflow" not in s.warnings and s.evidence["deploy_workflows"] == ["deploy.yml"]
+
+
+ASTRO_HTML = {"generator": "astro", "dir": "blog", "file": "{slug}.md", "url": SITE + "/blog/{slug}/",
+              "fields": {"title": "title", "description": "description", "date": "date"}, "body": "html"}
+
+
+def test_contract_html_body_without_astro_goes_to_team():
+    """Договор astro с телом html на сайте не на Astro (Jekyll, Hugo): шаблонизатор обработает {{ }} в статье, поэтому
+    без проверки пробным файлом решает команда (CONNECT-HANDOFF, решения 847 (2), 809 (5); «сломай» PR 1018, С1)."""
+    post = b"---\ntitle: A\ndescription: D\ndate: 2026-11-01\n---\n\n<p>{{ site.title }}</p>\n"
+    files = {"_config.yml": b"title: x\n", "Gemfile": b"gem 'jekyll'\n", ".github/workflows/deploy.yml": DEPLOY,
+             "blog/alpha.md": post}
+    s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
+    assert s.format is not None and "contract_html_unverified" in s.warnings
+    files["package.json"] = PKG  # сайт на Astro: html его сборщик принимает как есть
+    s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
+    assert "contract_html_unverified" not in s.warnings and s.warnings == []
+
+
+def test_contract_fields_not_in_articles_warns():
+    gh = contract_site(files={"blog/alpha.md": article("Alpha")})  # шапка Astro: pubDate, draft, нет slug и status
+    s = run(gh, Live({SITE + "/blog/alpha/"}))
+    assert "contract_fields_mismatch" in s.warnings and s.format is not None
+    assert s.evidence["missing_keys"] == ["date", "slug", "status", "updated"]
+
+
+def test_contract_dir_missing_warns():
+    gh = contract_site(dict(CONTRACT, dir="posts"))
+    s = run(gh, Live())
+    assert "contract_dir_missing" in s.warnings and s.format["dir"] == "posts"
+
+
+@pytest.mark.parametrize("contract,code", [
+    (b"{not json", "format_json"),
+    (b'{"dir": "blog", "dir": "posts"}', "format_json"),  # повтор ключа
+    (b"[1, 2]", "format_json"),
+    (dict(CONTRACT, url="https://evil.example/blog/{slug}/"), "format_url"),  # чужой сайт
+    (dict(CONTRACT, dir=".github/workflows"), "format_dir"),
+    (dict(CONTRACT, dir="../x"), "format_dir"),
+    (dict(CONTRACT, body="html"), "format_body"),  # свой сборщик только с markdown
+    (dict(CONTRACT, extra="x"), "format_keys"),
+])
+def test_bad_contract_gives_no_format_and_no_fallback(contract, code):
+    """Испорченный договор: формата нет, распознавание Astro молча не подставляется."""
+    gh = contract_site(contract, files={"package.json": PKG, "src/content/blog/alpha.md": article("Alpha")})
+    s = run(gh, Live({SITE + "/blog/alpha/"}))
+    assert s.format is None and "contract_invalid" in s.warnings and s.evidence["contract_error"] == code
+    assert s.evidence["source"] == "contract" and gh.writes() == []
+
+
+def test_detect_source_marked():
+    assert run(site()).evidence["source"] == "detect"

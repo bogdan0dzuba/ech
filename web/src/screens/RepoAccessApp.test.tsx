@@ -22,7 +22,7 @@ const owner: Me = {
   site: { url: "https://a.ru", engine: "static", metrika_counter_id: null, webmaster_host_id: null },
 };
 const PAGE = "https://github.com/apps/echo-ai-clients";
-const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: CONSENT_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: PAGE };
+const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: CONSENT_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: PAGE };
 const appRow: Access = { ...none, status: "active", method: "app", repo: "acme/site", checked_at: "2026-12-17T10:00:00Z", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
 const tokenRow: Access = { ...none, status: "active", method: "token", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z" };
 
@@ -33,7 +33,7 @@ function Ready() {
   return state.status === "ready" ? <RepoAccess /> : null;
 }
 async function show(over: Record<string, unknown> = {}, entry = "/connect?step=access", me: Me = owner) {
-  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
   const view = render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
@@ -237,7 +237,8 @@ describe("выбор репозитория после возврата с GitHu
     const choose = vi.fn().mockResolvedValue({ ...appRow, status: "no_format", format: null });
     const choices = vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false });
     markGithubChoose();
-    await show({ getGithubAppChoices: choices, chooseGithubAppRepo: choose }, "/connect?step=access&connected=github&choose=1");
+    const detect = vi.fn().mockResolvedValue({ ...appRow, status: "no_format", format: null });
+    await show({ getGithubAppChoices: choices, chooseGithubAppRepo: choose, detectRepoFormat: detect }, "/connect?step=access&connected=github&choose=1");
     const box = await screen.findByText("Выберите репозиторий сайта");
     expect(box).toBeTruthy();
     const go = (await screen.findByRole("button", { name: "Подключить выбранный" })) as HTMLButtonElement;

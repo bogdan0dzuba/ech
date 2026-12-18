@@ -614,3 +614,12 @@ def test_line_break_in_first_paragraph_matches_page():
     page = "<html><head><title>Кухни</title></head><body><h1>Кухни</h1>%s</body></html>" % html
     assert "кухни вторая" in frag
     assert run_check(Resp(200, page), title="Кухни", fragment=frag) == live_page.OK
+
+
+def test_norm_text_typographer_quotes_and_dashes():
+    """Хвост Н2 приемки PR 919: типограф сборщика (smartypants Astro) не ломает сверку заголовка и первого абзаца."""
+    src = "Don't use \"quotes\" -- or --- dashes"
+    page = "Don’t use “quotes” – or — dashes"
+    assert live_page.norm_text(src) == live_page.norm_text(page)
+    assert live_page.norm_text("a - b") == live_page.norm_text("a – b")
+    assert live_page.norm_text("Кухня") != live_page.norm_text("Кухни")

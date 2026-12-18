@@ -50,6 +50,7 @@ GLOB_BASE_RE = re.compile(r"""base\s*:\s*["'](?:\./)?([A-Za-z0-9_./-]{1,200})["'
 FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{0,39})\s*:(.*)$")
 DEPLOY_NAME = re.compile(r"deploy|build|pages|publish|release|ftp|beget|upload", re.I)
 PROBE_SLUG = "echo-probe-slug"
+CONTRACT = ".echo-ai.json"  # договор формата в корне ветки по умолчанию (решение 847, docs/CONNECT-HANDOFF.md)
 MISSING_SLUG = "echo-missing-page-7f3a9c"  # заведомо несуществующий адрес для контроля мягкой 404
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
@@ -63,12 +64,20 @@ _CONTENT_DIRS = frozenset({"content", "docs", "doc", "_posts", "posts", "_drafts
 _DOCKER = re.compile(r"^(dockerfile|containerfile)(\.[a-z0-9_-]+)?$|^[a-z0-9_.-]+\.dockerfile$"
                      r"|^(docker-)?compose(\.[a-z0-9_-]+)?\.ya?ml$")
 _MIGRATION_DIRS = ("migrations/", "alembic/", "db/migrate/", "prisma/migrations/")
+# миграции на JS и TS (knex, typeorm, sequelize: `migrations/`, typeorm еще `src/migration/`) и SQL drizzle-kit
+# (`drizzle/*.sql`): в каталогах миграций JS и TS тоже код продукта (хвост приемки PR 953)
+_JS_MIGRATION_DIRS = ("migrations/", "src/migration/")
+_DRIZZLE = re.compile(r"(^|/)drizzle/[^/]+\.sql$")
 _CODE_EXT = re.compile(r"\.(py|go|rb|java|kt|php|rs|cs|ex|exs|sql)$")
 _JS_EXT = re.compile(r"\.(js|mjs|cjs|ts|mts|cts)$")
 _SERVER_DIRS = frozenset({"server", "backend", "api", "services", "internal", "cmd", "app"})
 _JS_SERVER_DIRS = frozenset({"server", "backend"})  # app/, api/ с JS и TS это обычно сам сайт (Next.js, Astro)
 _APPS_SERVER = re.compile(r"(^|/)apps/(api|server|backend)/.+\.(js|mjs|cjs|ts|mts|cts|py|go|rb|java|kt|php|rs|cs)$")
-_SERVER_ROOT = frozenset({"manage.py", "pom.xml", "build.gradle", "build.gradle.kts", "mix.exs"})
+# корневые файлы серверных программ: Django, Maven, Gradle, Elixir; Go (`main.go` без `cmd/`), Flask и WSGI/ASGI
+# (`app.py`, `wsgi.py`, `asgi.py`); хвост приемки PR 953. Hugo с `go.mod` без `main.go` не признак
+_SERVER_ROOT = frozenset({"manage.py", "pom.xml", "build.gradle", "build.gradle.kts", "mix.exs", "main.go", "app.py",
+                          "wsgi.py", "asgi.py"})
+_DOTNET = re.compile(r"\.(csproj|fsproj|vbproj)$")  # проект .NET на любой глубине вне каталогов содержимого
 _INFRA = re.compile(r"(^|/)([^/]+\.tf|Chart\.yaml|k8s/[^/]+\.ya?ml|systemd/[^/]+\.service)$")
 _INFRA_ROOT = frozenset({"Procfile", "fly.toml", "app.yaml"})
 _WORKFLOW = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$")
@@ -88,7 +97,7 @@ def _server_file(path: str) -> bool:
         return True
     if path in _SERVER_ROOT:
         return True
-    if path == "src/main.rs":
+    if path == "src/main.rs" or _DOTNET.search(name):
         return True
     if any(d in _SERVER_DIRS for d in dirs) and _CODE_EXT.search(name) and not name.endswith(".sql"):
         return True
@@ -106,8 +115,14 @@ def product_signs(paths: list[str]) -> list[str]:
 
     if any(_DOCKER.match(p.rsplit("/", 1)[-1].lower()) and outside(p) for p in paths):
         signs.append("docker")
-    if any(outside(p) and _CODE_EXT.search(p) and any(("/" + p).find("/" + m) >= 0 for m in _MIGRATION_DIRS)
-           for p in paths):
+    def migration(p: str) -> bool:
+        if _CODE_EXT.search(p) and any(("/" + p).find("/" + m) >= 0 for m in _MIGRATION_DIRS):
+            return True
+        if _JS_EXT.search(p) and any(("/" + p).find("/" + m) >= 0 for m in _JS_MIGRATION_DIRS):
+            return True
+        return bool(_DRIZZLE.search(p))
+
+    if any(outside(p) and migration(p) for p in paths):
         signs.append("migrations")
     if any(_server_file(p) for p in paths):
         signs.append("server_code")
@@ -596,6 +611,12 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
     if any(s in STRONG_SIGNS for s in signs):
         out.warnings.append("product_code")
 
+    if CONTRACT in paths:
+        # (а) договор `.echo-ai.json` важнее распознавания (решение 895 (4), SITE-REPO-ISOLATION, раздел 6): владелец сайта
+        # сам назвал каталог и поля. Испорченный договор формата не дает, распознавание не подставляется молча
+        _contract(client, paths, branch, site_url, out, live_check, github_done)
+        return out
+    out.evidence["source"] = "detect"
     if not is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
         out.warnings.append("not_astro")
         out.evidence["generator"] = None
@@ -651,21 +672,7 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
     host = (urlsplit(site_url or "").hostname or "").lower()
     tail = directory.rsplit("/", 1)[-1]
     variants = ["https://%s/%s/{slug}/" % (host, tail), "https://%s/%s/{slug}" % (host, tail)]
-    url = variants[0]
-    confirmed = False
-    probe = next((s for s in reversed(sample_slugs) if SLUG_RE.match(s)), None)
-    if host and probe:
-        for v in variants:
-            if live_check(v.replace("{slug}", probe)) == live_page.OK:
-                # сайт, отвечающий 200 на любой путь, подтвердил бы любой шаблон: контроль по несуществующему адресу
-                if live_check(v.replace("{slug}", MISSING_SLUG)) == live_page.NOT_FOUND:
-                    url, confirmed = v, True
-                else:
-                    out.warnings.append("soft_404")
-                break
-    out.evidence["url_confirmed"] = confirmed
-    if not confirmed:
-        out.warnings.append("url_unconfirmed")
+    url = _confirm_url(variants, sample_slugs, host, live_check, out)
     if "title" not in fields:
         return out
     raw = {"generator": "astro", "dir": directory, "file": file, "url": url, "fields": fields,
@@ -675,6 +682,106 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
     except FormatError as e:
         out.warnings.append("format_" + e.code.removeprefix("format_"))
     return out
+
+
+def _confirm_url(variants: list[str], sample_slugs: list[str], host: str, live_check, out: Suggestion) -> str:
+    """Первый вариант адреса, на котором открылась существующая статья (и не открылся заведомо несуществующий адрес);
+    иначе первый вариант с предупреждением url_unconfirmed."""
+    url, confirmed = variants[0], False
+    probe = next((s for s in reversed(sample_slugs) if SLUG_RE.match(s)), None)
+    if host and probe:
+        for v in variants:
+            if live_check(v.replace("{slug}", probe)) == live_page.OK:
+                # сайт, отвечающий 200 на любой путь, подтвердил бы любой шаблон: контроль по несуществующему адресу
+                if live_check(v.replace("{slug}", MISSING_SLUG)) == live_page.NOT_FOUND:
+                    url, confirmed = v, True
+                    # пример для клиента: открытая страница существующей статьи на его сайте (адрес публичный)
+                    out.evidence["sample_url"] = v.replace("{slug}", probe)
+                else:
+                    out.warnings.append("soft_404")
+                break
+    out.evidence["url_confirmed"] = confirmed
+    if not confirmed:
+        out.warnings.append("url_unconfirmed")
+    return url
+
+
+def _strict_json(text: str | None):
+    """Объект JSON без повторов ключей (повтор: какой из двух имел в виду владелец, неизвестно) или None."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key")
+        return dict(items)
+
+    if text is None:
+        return None
+    try:
+        raw = json.loads(text, object_pairs_hook=pairs)
+    except (ValueError, RecursionError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str, out: Suggestion, live_check,
+              github_done) -> None:
+    """Формат по договору `.echo-ai.json`: тот же строгий разбор `RepoFormat.parse`, что у админа (каталог внутри
+    репозитория и не в служебных каталогах, адрес только на хосте сайта клиента в кабинете). Дальше проверки по дереву:
+    каталог есть, ключи шапки существующих статей совпадают с полями договора, адрес подтверждается живой страницей.
+    Через договор нельзя расширить права или направить статьи на другой сайт: он только предлагает формат."""
+    out.evidence["source"] = "contract"
+    raw = _strict_json(_text(client, CONTRACT, branch))
+    # две формы: обертка из задания агенту и ТЗ (`{"echo_ai": 1, "format": {...}}`, docs/CONNECT-HANDOFF.md, раздел 4)
+    # и сам формат (echo-ai-blog); у обертки других ключей нет, версия только 1 (целое: True и 1.0 не версия)
+    if isinstance(raw, dict) and "format" in raw and set(raw) <= {"echo_ai", "format"}:
+        version = raw.get("echo_ai")
+        raw = raw["format"] if type(version) is int and version == 1 and isinstance(raw.get("format"), dict) else None
+    try:
+        if raw is None:
+            raise FormatError("format_json")
+        fmt = RepoFormat.parse(raw, site_url)
+    except FormatError as e:
+        out.warnings.append("contract_invalid")
+        out.evidence["contract_error"] = e.code if SAFE_NAME.match(e.code) else "format_keys"
+        out.evidence["generator"] = None
+        _deploy(client, paths, branch, out)
+        return
+    out.evidence["generator"] = fmt.generator
+    out.evidence["dir"] = fmt.dir
+    if fmt.body == "html" and not is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
+        # тело html годится только сборщику Astro: Liquid, Hugo, Nunjucks обработают {{ }} и {% %} в тексте статьи, Hugo
+        # выбросит сырой HTML. Для сайта не на Astro метка astro с html допустима только после проверки шаблонизатора
+        # пробным файлом (решения 847 (2), 809 (5), docs/CONNECT-HANDOFF.md): решает команда (приемка «сломай» PR 1018, С1)
+        out.warnings.append("contract_html_unverified")
+    if not any(p.startswith(fmt.dir + "/") for p in paths):
+        out.warnings.append("contract_dir_missing")  # каталога в ветке нет: первая статья его создаст, но проверить нечем
+    one = r"/([^/]+)\.md" if fmt.file == "{slug}.md" else r"/([^/]+)/index\.md"
+    names = sorted(p for p in paths if re.fullmatch(re.escape(fmt.dir) + one, p))
+    out.evidence["files"] = {"md" if fmt.file == "{slug}.md" else "index.md": len(names)}
+    samples, sample_slugs = [], []
+    for p in names[-SAMPLES:]:
+        fm = frontmatter(_text(client, p, branch))
+        if fm is None:
+            continue
+        samples.append(fm)
+        stem = re.fullmatch(re.escape(fmt.dir) + one, p).group(1)
+        key = dict(fmt.fields).get("slug")
+        own = _unquote(fm.get(key, "")) if key and key in fm else ""
+        sample_slugs.append(own if SLUG_RE.match(own) else stem)
+    out.evidence["samples"] = len(samples)
+    if names and not samples:
+        out.warnings.append("no_frontmatter")
+    missing = sorted({k for _, k in fmt.fields if any(k not in fm for fm in samples)}
+                     | {k for k, _ in fmt.static if any(k not in fm for fm in samples)})
+    if missing:
+        # статьи сайта пишут шапку иначе, чем сказано в договоре: сборщик может не увидеть наши поля
+        out.warnings.append("contract_fields_mismatch")
+        out.evidence["missing_keys"] = missing[:20]
+    _deploy(client, paths, branch, out, fmt.path(PROBE_SLUG))
+    github_done()
+    host = (urlsplit(site_url or "").hostname or "").lower()
+    _confirm_url([fmt.url], sample_slugs, host, live_check, out)
+    out.format = fmt.to_json()
 
 
 def _deploy(client: GitHubClient, paths: list[str], branch: str, out: Suggestion, article_path: str | None = None) -> None:

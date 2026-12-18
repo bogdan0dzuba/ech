@@ -10,7 +10,12 @@ docs/AI-PROBE-PROVIDERS.md). Сети и платных адаптеров не�
 Процесс убит между п. 1 и п. 3 (SIGTERM, падение): строка остается `reserved` и считается потраченной по оценке,
 сама не возвращается (возврат только сверкой по отчету системы с записью в журнал админа).
 
-Повтор вопроса при сбое: не больше `RETRIES` (2) повторов, каждая попытка отдельная строка расходов и новые деньги.
+Повтор вопроса: не больше `RETRIES` (2) повторов, каждая попытка отдельная строка расходов и новые деньги. Повторяется
+только `NotSent` (запрос не уходил, денег нет) и `Retryable` (отказ поставщика, который адаптер сам пометил повторяемым,
+решение @@PR@@); любая другая ошибка, в том числе таймаут и обрыв, закрывает вопрос без повтора: запрос мог быть
+оплачен, второй такой же платный вызов не делается. Имя модели сверяется с бесплатным списком поставщика до первого
+платного вызова (`ai_providers.model_state`): неизвестное имя закрывает замер как `failed` без расходов, список не
+получен: замер остается назначенным до следующего запуска службы.
 Лимит кончился посреди замера: вопрос закрывается ответом `limit`, замер получает статус `limit` («не выполнен: лимит»),
 сделанные ответы и строки расходов остаются, в долю упоминаний замер не входит (`ai_probe_store.summary`).
 Перед замером проверяется, что остатков хватает на все вопросы по одной попытке: иначе замер не начинается.
@@ -39,7 +44,9 @@ from echo_api.ai_providers import (
     Provider,
     ProviderError,
     Question,
+    Retryable,
     error_code,
+    model_state,
     normalize,
     quote_kop,
 )
@@ -99,8 +106,9 @@ def questions_of(db: Session, run: AiProbeRun) -> list[Question]:
 
 def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, quote: int, notify) -> str:
     """Один вопрос с повторами. Возвращает `answered`, `no_answer` или `limit`."""
-    last = "error"
+    last, tried = "error", 0
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        tried = attempt
         try:
             spend = lim.reserve_attempt(db, run, question.key, attempt, quote)
             db.commit()  # строка расхода зафиксирована, замок снят: запрос идет вне транзакции
@@ -124,7 +132,9 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
             db.commit()
             last = error_code(exc)
             log.info("ai_probe: %s попытка %d: отправлено, ответа нет (%s)", run.system, attempt, last)
-            continue
+            if isinstance(exc, Retryable):
+                continue  # отказ поставщика, помеченный адаптером повторяемым
+            break  # таймаут, обрыв и прочее: запрос мог быть оплачен, второй платный вызов не делаем
         got = normalize(raw)
         actual, estimated = (got.cost_kop, False) if got.cost_kop is not None else (quote, True)
         st.settle(db, spend, "answered", actual, estimated)
@@ -137,19 +147,31 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
             run.region_applied = got.region_applied
         db.commit()
         return "answered"
-    st.record_failure(db, run, question.key, status="no_answer", error=last, attempts=MAX_ATTEMPTS)
+    st.record_failure(db, run, question.key, status="no_answer", error=last, attempts=tried)
     db.commit()
     return "no_answer"
 
 
 def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=alerts.send,
                 budget: Budget | None = None) -> str:
-    """Выполнить один замер. Возвращает итог: `done`, `limit`, `failed` или `client_timeout`.
-    `live`-замер и `live`-адаптер отказывают (LiveDisabled) до записи и до запроса."""
+    """Выполнить один замер. Возвращает итог: `done`, `limit`, `failed`, `client_timeout` или `model_unavailable`
+    (список моделей не получен, замер остался назначенным). `live`-замер и `live`-адаптер отказывают (LiveDisabled) до
+    записи и до запроса."""
     if run.mode != "fake" or getattr(provider, "live", True):
         raise LiveDisabled("платные запросы выключены: платных адаптеров и решения о запуске нет")
     if provider.system != run.system or provider.kind != run.kind:
         raise ValueError("адаптер не той системы")
+    state = model_state(provider)
+    if state == "unavailable":
+        log.warning("ai_probe: %s: список моделей не получен, замер ждет следующего запуска", run.system)
+        return "model_unavailable"
+    if state == "unknown":
+        st.finish_run(db, run, "failed")
+        db.commit()
+        log.warning("ai_probe: %s: имя модели не найдено в списке поставщика, замер не начат", run.system)
+        _send(notify, "Echo AI: замер нейросети %s не начат: имя модели не найдено в списке поставщика (платных "
+                      "запросов не было)." % run.system)
+        return "failed"
     st.start_run(db, run)
     db.commit()
     questions = questions_of(db, run)

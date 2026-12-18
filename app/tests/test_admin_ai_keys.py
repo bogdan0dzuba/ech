@@ -170,6 +170,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
+              # выводы из замеров нейросетей, только чтение (Issue #972)
+              ("/api/admin/clients/{client_id}/ai-insights/gaps", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
               # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
               ("/api/admin/clients/{client_id}/index-gate", "GET"),
               ("/api/admin/clients/{client_id}/index-gate", "PUT"),

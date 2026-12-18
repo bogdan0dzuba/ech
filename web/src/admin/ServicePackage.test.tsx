@@ -110,7 +110,7 @@ describe("Тариф клиента (админка)", () => {
 
   it("без тарифов в справочнике кнопки назначения нет смысла", async () => {
     panel({ getClientPackage: vi.fn().mockResolvedValue(normalizePackageView({ plans: [plans[1]] })) });
-    expect(await screen.findByText(/нет тарифов для выбора/)).toBeTruthy();
+    expect(await screen.findByText(/Нет тарифов для выбора/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Назначить" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

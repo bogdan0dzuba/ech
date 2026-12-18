@@ -348,6 +348,9 @@ ISOLATION = {
     # визиты и заявки по источнику визита (Issue #613): пишет сборщик Метрики, кабинет читает по client_id из current
     "site_traffic_day": ROUTE + " (traffic-sources); запись: " + WORKER,
     "site_traffic_state": ROUTE + " (traffic-sources); запись: " + WORKER,
+    # замеры скорости по страницам (Issue #38, решение 1016): пишет и чистит pagespeed_collect по client_id, читателей
+    # в кабинете пока нет (экран П7)
+    "site_speed_run": WORKER + " (сбор скорости PageSpeed)",
     # страницы сайта по данным Метрики (решение 872): пишет сборщик Метрики, кабинет читает по client_id из current
     "site_page_window": ROUTE + " (site/pages); запись: " + WORKER,
     # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета

@@ -349,6 +349,9 @@ ISOLATION = {
     # чтение статей читателями (Issue #858): пишет задание article_reading, кабинет читает по client_id из current
     "article_reading_week": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
     "article_reading_page": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
+    # вклад статей по дням (остаток Issue 865): пишет article_days в том же задании, кабинет читает по client_id
+    "article_day": ROUTE + " (articles-contribution, свои даты); запись: " + WORKER,
+    "article_day_page": ROUTE + " (articles-contribution, свои даты); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
     # админка, замеры пишет служба замеров (#661)
     "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,

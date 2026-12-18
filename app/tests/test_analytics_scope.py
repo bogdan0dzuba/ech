@@ -254,7 +254,9 @@ def test_scope_group_never_returns_whole_site_numbers_when_unsupported(web, db, 
         assert "visits" not in str(body["metrics"]) and body["baseline"] is None
 
 
-def test_scope_custom_range_is_unsupported_for_snapshots_not_replaced_by_other_period(web, db, cid):
+def test_scope_custom_range_uses_days_not_replaced_by_period_snapshot(web, db, cid):
+    """Свои даты под фильтром групп считаются суммой дней (article_days, остаток Issue 865); дней нет: «нет данных»
+    с причиной, снимок 28 дней вместо них не подставляется."""
     a = published(db, cid, "a", today() - timedelta(days=60), url="https://example.ru/blog/a/")
     snapshot(db, cid, "google_search", "28", {}, {"impressions": 1000, "clicks": 50},
              pages=[(a, {"impressions": 200, "clicks": 12})])
@@ -262,8 +264,8 @@ def test_scope_custom_range_is_unsupported_for_snapshots_not_replaced_by_other_p
     put(db, cid, "google_search", end - timedelta(days=59), end, lambda i: {"impressions": 10, "clicks": 1})
     body = periods(web, "google_search", "custom", scope="echo", **{"from": (end - timedelta(days=9)).isoformat(),
                                                                     "to": end.isoformat()})
-    assert body["scope"]["supported"] is False and body["scope"]["reason"] == "custom_range"
-    assert body["current"] is None and body["reason"] == "scope_unsupported"
+    assert body["scope"]["supported"] is True and body["scope"]["reason"] == "days_missing"
+    assert body["scope"]["text"] and body["current"] is None and body["reason"] == "days_missing"
 
 
 def test_scope_without_snapshot_or_articles_is_no_data_not_zero(web, db, cid):

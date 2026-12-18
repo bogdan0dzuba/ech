@@ -2479,6 +2479,62 @@ class ArticleReadingPage(Base):
     recirculated: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class ArticleDay(Base):
+    """Вклад статей за один день (остаток Issue 865, миграция 0087): то же, что article_window, но снимок одного дня,
+    чтобы считать «свои даты» суммой дней. Строка на клиента, источник и день; числа это последний удачный сбор дня
+    (сумма дней аддитивна: визиты по дню начала визита, показы и клики Search Console по странице за день). pages_fp:
+    отпечаток статей, вышедших не позже дня, на момент сбора; при другом наборе день не считается, пока не перечитан.
+    Пишет только echo_api.article_days; строки Google стираются при отключении Google
+    (connections.erase_google_data)."""
+
+    __tablename__ = "article_day"
+    __table_args__ = (
+        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_day_source"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_article_day_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_day_error"),
+        CheckConstraint("(fetched_at IS NULL) = (pages_fp IS NULL)", name="ck_article_day_snapshot"),
+        CheckConstraint("site_leads IS NULL OR leads_set IS NOT NULL", name="ck_article_day_leads_set"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    pages_fp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    articles: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    site_impressions: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ArticleDayPage(Base):
+    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки в полном отчете: ноль)."""
+
+    __tablename__ = "article_day_page"
+    __table_args__ = (
+        CheckConstraint("impressions >= 0 AND clicks >= 0 AND visits >= 0 AND (leads IS NULL OR leads >= 0)",
+                        name="ck_article_day_page_counts"),
+        ForeignKeyConstraint(["client_id", "source", "day"],
+                             ["article_day.client_id", "article_day.source", "article_day.day"],
+                             ondelete="CASCADE", name="fk_article_day_page_day"),
+        Index("ix_article_day_page_publication", "publication_id"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    impressions: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    clicks: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    visits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
 class IndexGate(Base):
     """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
 

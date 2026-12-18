@@ -182,6 +182,7 @@ const CONTRIB_REASON: Record<string, string> = {
   too_early: "С начала работы прошло слишком мало дней.",
   error: "Последний сбор не удался, повторим автоматически.",
   site_missing: "Адрес сайта не указан.",
+  days_missing: "Числа статей за эти даты еще собираются по дням: недостающие дни добавятся в ближайшие запуски сбора. Неполную сумму не показываем.",
 };
 /** Причины закрытого блока у сервера (article_contribution._google_gate и _metrika_gate): у каждого источника свои. */
 const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>> = {

@@ -2119,6 +2119,10 @@ export interface ContributionBlock {
   site: Record<string, number | null>;
   share: Record<string, number | null>;
   leads_reason?: "not_chosen" | "no_data";
+  /** Свои даты: сколько дней диапазона еще не собрано (тогда числа нет, неполная сумма не показывается). */
+  days_missing?: number | null;
+  /** Свои даты, Google: дней без строк у сайта, посчитанных нулем (позже есть окончательные данные). */
+  zero_days?: number;
 }
 export interface ContributionTop {
   publication_id: string;
@@ -2131,7 +2135,10 @@ export interface ContributionTop {
   leads: number | null;
 }
 export interface ArticlesContribution {
-  period: MetricPeriod;
+  /** custom: свои даты суммой дней (остаток Issue 865), они в range; data_from: диапазон начат до выхода первой статьи. */
+  period: AnalyticsPeriod;
+  range?: DateRange;
+  data_from?: string | null;
   /** ok: есть числа хоть одного источника; иначе reason (no_articles, not_collected_yet, start_unknown, too_early...). */
   status: "ok" | "no_data";
   reason: string | null;
@@ -2893,7 +2900,7 @@ export interface Api {
   /** range вместо days у своего диапазона; source оставляет только поиск этой системы (решение 879). */
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
-  getArticlesContribution(period: MetricPeriod): Promise<ArticlesContribution>;
+  getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;

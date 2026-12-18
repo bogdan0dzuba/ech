@@ -38,8 +38,8 @@ export function Overview({ period, range, system, scope, google, support, openTa
   const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period, opt), [api, period, rk]);
   const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period, opt) : Promise.resolve(null)), [api, period, rk, google.gsc]);
   const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period, opt) : Promise.resolve(null)), [api, period, rk, google.ga4]);
-  // вклад статей режиму поддержки закрыт (нет в ALLOWED_GET), а за свой диапазон снимков вклада нет (custom_range): не запрашиваем
-  const contrib = useAsync<ArticlesContribution | null>(() => (support || period === "custom" ? Promise.resolve(null) : api.getArticlesContribution(period as Exclude<AnalyticsPeriod, "custom">)), [api, period, support]);
+  // вклад статей режиму поддержки закрыт (нет в ALLOWED_GET); за свои даты сервер считает его суммой дней (article_days)
+  const contrib = useAsync<ArticlesContribution | null>(() => (support ? Promise.resolve(null) : api.getArticlesContribution(period, r)), [api, period, rk, support]);
   // Яндекс по адресам статей под фильтром групп (решение 879): сервер сам говорит, считается ли группа
   const yscope = useAsync<MetricPeriods | null>(
     () => (scope === "site" || support ? Promise.resolve(null) : api.getMetricPeriods("search", period, { ...opt, scope: scope === "echo" ? "echo" : "rest" })),
@@ -64,7 +64,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       )}
       <div className="an-bottom">
         <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />
-        <TopArticles period={period} system={system} scope={scope} google={google} support={support} contrib={contrib} />
+        <TopArticles system={system} scope={scope} google={google} support={support} contrib={contrib} />
       </div>
     </div>
   );
@@ -274,7 +274,6 @@ const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
     { id: "yscope:clicks", source: "search", key: "clicks", label: `Переходы ${where} из Яндекса`, kind: "int", system: "yandex", origin },
   ];
 };
-const CUSTOM_SCOPE_TEXT = "для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней и период с начала работы.";
 
 function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
   const [picked, setPicked] = useState<string | null>(null);
@@ -282,10 +281,10 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
-  // свой диапазон: снимков вклада за него нет (custom_range), числа Метрики и Google по группам не подставляются
   const { tiles, notes } = c ? scopeTiles(c, scope, system, google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
   if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
-  if (period === "custom") notes.unshift({ source: "Метрика и Google", text: CUSTOM_SCOPE_TEXT, connect: false });
+  // свои даты начаты до выхода первой статьи: дни до нее не наши, суммы с первой статьи
+  if (c?.data_from) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям с ${fmtDate(c.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
   // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
   const y = yandex.status === "ready" ? yandex.data : null;
   // у каждой статьи есть день вне охвата чтения (not_covered == articles): полной суммы нет, итог «нет данных», не 0;
@@ -430,10 +429,9 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   );
 }
 
-function TopArticles({ period, system, scope, google, support, contrib }: { period: AnalyticsPeriod; system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const body = (() => {
     if (support) return <p className="small muted">В режиме поддержки не показываются.</p>;
-    if (period === "custom") return <p className="small" data-role="unsupported">Числа по статьям собираются за 28 дней, 90 дней и с начала работы: для своего диапазона дат их нет.</p>;
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;

@@ -2387,10 +2387,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days, opts);
     },
-    async getArticlesContribution(period) {
+    async getArticlesContribution(period, range) {
       need();
       await delay(120);
-      return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+      return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getSitePages(period) {
       need();

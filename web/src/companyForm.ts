@@ -22,6 +22,14 @@ export function fieldLabel(id: string): string {
 
 export const isListField = (id: string) => LIST_FIELDS.has(id);
 
+/** Предел значения одной правки в знаках, как у сервера (brief.LIMITS, решение 967): у поля анкеты его предел
+ * (5000, у цен 2000, у тематики 1000), у своего ответа на вопрос 1000 (MAX_OWN). */
+export const QUESTION_OWN_MAX = 1000;
+export function valueLimit(field: string): number {
+  if (field.startsWith("q_")) return QUESTION_OWN_MAX;
+  return ALL_FIELDS.find((f) => f.id === field)?.limit ?? 5000;
+}
+
 /** Пометка значения текстом (не только цветом, раздел 6.1). */
 export type Mark = { kind: "found" | "suggested" | "confirmed" | "needs_input" | "client"; text: string; reason: string | null };
 

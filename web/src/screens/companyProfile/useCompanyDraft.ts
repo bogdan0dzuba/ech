@@ -7,15 +7,13 @@ import { useApi } from "../../api/context";
 import { activeProject, onBeforeProjectSwitch } from "../../api/project";
 import { ApiRequestError, type CompanyConfirmResult, type CompanyDraftOp, type CompanyProfileState } from "../../api/types";
 import { briefErrorText } from "../../brief-fields";
-import { applyOps, fieldLabel, refreshWaitText } from "../../companyForm";
+import { applyOps, fieldLabel, refreshWaitText, valueLimit } from "../../companyForm";
 import { errorText } from "../../errors";
 
 export const SAVE_DELAY_MS = 800;
 export const POLL_MS = 3000;
 /** Подряд перечитать черновик после 409 у автосохранения, прежде чем отложить повтор. */
 const CONFLICT_TRIES = 3;
-/** Предел значения операции на сервере (`Op.value`, раздел 8.3а): длиннее сервер ответит 422. */
-export const OP_VALUE_MAX = 6000;
 /** Повторов сохранения при сбое сети после ухода со страницы: правки не теряются от одного обрыва. */
 const UNMOUNTED_TRIES = 3;
 
@@ -42,11 +40,40 @@ export function draftErrorText(e: unknown): string {
   return errorText(e);
 }
 
-/** 422 без имени поля: если в пачке есть значение длиннее предела сервера, назвать поле и предел. */
+/** 422 без имени поля: если в пачке есть значение длиннее предела, назвать поле и предел. */
 function tooLongText(e: unknown, ops: CompanyDraftOp[]): string | null {
   if (!(e instanceof ApiRequestError) || e.status !== 422 || e.data.field) return null;
-  const long = ops.find((o) => (o.value ?? "").length > OP_VALUE_MAX);
-  return long ? `Поле «${fieldLabel(long.field)}»: слишком длинный текст, можно не больше ${OP_VALUE_MAX} знаков. Сократите его, и мы сохраним.` : null;
+  const long = ops.find((o) => (o.value ?? "").length > valueLimit(o.field));
+  return long ? `Поле «${fieldLabel(long.field)}»: слишком длинный текст, можно не больше ${valueLimit(long.field)} знаков. Сократите его, и мы сохраним.` : null;
+}
+
+/** Разбор отказа 422 по пачке операций (сервер применяет их по порядку одной записью): какие операции виноваты.
+ * fix: набор текста длиннее предела, клиент исправит его в том же поле (держим на экране, не шлем); drop: остальное
+ * виноватое (длинная новая строка, правка исчезнувшего элемента, недопустимое значение), его убираем; rest уходит
+ * снова сразу. Пустой список виноватых: виноватого не узнать, пачка снимается целиком. */
+export function split422(e: ApiRequestError, ops: CompanyDraftOp[], known: ReadonlySet<string>): { fix: CompanyDraftOp[]; drop: CompanyDraftOp[]; rest: CompanyDraftOp[]; text: string } {
+  const field = e.data.field;
+  const ofField = (o: CompanyDraftOp) => !field || o.field === field;
+  let guilty: CompanyDraftOp[] = [];
+  let text = draftErrorText(e);
+  if (e.code === "item_not_found") {
+    const added = new Set(ops.filter((o) => o.op === "add" && o.item_id).map((o) => o.item_id as string));
+    guilty = ops.filter((o) => ofField(o) && o.item_id && o.op !== "add" && !known.has(o.item_id) && !added.has(o.item_id));
+    if (!guilty.length && field) guilty = ops.filter((o) => o.field === field && o.item_id && o.op !== "add");
+    text = "Строку уже убрали или изменили в другом месте. Показываем сохраненное, остальные правки сохранены.";
+  } else if (e.code === "too_long" || (!field && ops.some((o) => (o.value ?? "").length > valueLimit(o.field)))) {
+    const limitOf = (o: CompanyDraftOp) => (field && e.data.limit && o.field === field ? e.data.limit : valueLimit(o.field));
+    guilty = ops.filter((o) => ofField(o) && (o.value ?? "").length > limitOf(o));
+    if (!guilty.length && field) guilty = ops.filter((o) => o.field === field && (o.op === "set_text" || o.op === "add"));
+    const g = guilty[0];
+    if (g) text = `Поле «${fieldLabel(g.field)}»: слишком длинный текст, можно не больше ${limitOf(g)} знаков. ${g.op === "set_text" ? "Сократите его, и мы сохраним." : "Строка не сохранена: добавьте ее короче."}`;
+  } else if (field) {
+    guilty = ops.filter((o) => o.field === field && o.op !== "rebase");
+  }
+  const long = e.code === "too_long" || (!field && guilty.length > 0 && e.code !== "item_not_found");
+  const fix = long ? guilty.filter((o) => o.op === "set_text") : [];
+  const drop = guilty.filter((o) => !fix.includes(o));
+  return { fix, drop, rest: ops.filter((o) => !guilty.includes(o)), text };
 }
 
 export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
@@ -79,6 +106,9 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     noSave: false,
     /** Последний круг сохранения кончился отказом по существу (422 и т.п.): flushAll не крутится по кругу. */
     failed: false,
+    /** Набор текста, отвергнутый как слишком длинный: на экране, но не уходит, пока клиент его не исправит. */
+    held: [] as CompanyDraftOp[],
+    heldText: null as string | null,
   });
   const mine = () => activeProject() === r.current.project;
 
@@ -98,7 +128,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     const st = r.current;
     const before = itemIds(st.server);
     if (!adopt(s)) return;
-    setView(applyOps(s, [...st.inflight, ...st.pending]));
+    setView(applyOps(s, [...st.inflight, ...st.held, ...st.pending]));
     setSavedAt(s.saved_at);
     if (highlight === "diff") {
       if (before.size > 0) {
@@ -153,6 +183,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     st.failed = false;
     setSaveStatus("saving");
     const run = (async () => {
+      let splitText: string | null = null; // снятая отказом 422 правка: текст остается и после сохранения остальных
       for (;;) {
         // Проект вкладки сменили: правки этого экрана в чужой черновик не пишем.
         if (!mine()) {
@@ -167,11 +198,11 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           st.inflight = [];
           st.conflicts = 0;
           st.fails = 0;
-          // Сохраненное теперь часть черновика сервера: следующий показ (опрос, перечитывание) его не потеряет.
+          // Сохраненное теперь часть черновика сервера: id новых элементов известны разбору отказа 422 (split422).
           if (st.server) st.server = { ...applyOps(st.server, sent), version: res.version };
           if (st.alive) {
             setSavedAt(res.saved_at || new Date().toISOString());
-            setSaveError(null);
+            setSaveError(splitText);
             setSaveStatus(st.pending.length ? "saving" : "saved");
           }
           return;
@@ -205,16 +236,36 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           // 501 (сервер до пакета П2) и 422 (значение не принято): ввод клиента остается на экране и в очереди, текст
           // называет причину. 501 больше не повторяем; после 422 повтор с ближайшей правкой (исправленный текст
           // заменяет прежний в той же операции).
-          if (e instanceof ApiRequestError && (e.status === 501 || e.status === 422)) {
-            if (e.status === 501) st.noSave = true;
-            const text = tooLongText(e, st.inflight) ?? draftErrorText(e);
+          if (e instanceof ApiRequestError && e.status === 501) {
+            st.noSave = true;
             st.pending = [...st.inflight, ...st.pending];
             st.inflight = [];
             if (st.alive) {
-              setSaveError(text);
+              setSaveError(draftErrorText(e));
               setSaveStatus("idle");
             }
             return;
+          }
+          // 422: виноватую операцию снимаем (или держим на экране, если это набор текста, который клиент сократит),
+          // остальные правки пачки уходят снова сразу. Иначе одна отвергнутая операция стопорила бы все следующие.
+          if (e instanceof ApiRequestError && e.status === 422) {
+            const known = new Set((st.server?.fields ?? []).flatMap((f) => f.items.map((i) => i.id)));
+            const { fix, drop, rest, text } = split422(e, st.inflight, known);
+            if (fix.length || drop.length) {
+              st.held = [...st.held, ...fix];
+              if (fix.length) st.heldText = text;
+              st.inflight = rest;
+              splitText = text;
+              if (st.alive) setSaveError(text);
+              if (drop.length) await reload(null).catch(() => undefined); // снятое пропадает с экрана
+              if (rest.length) {
+                st.failed = false;
+                continue;
+              }
+              st.failed = !!fix.length;
+              if (st.alive) setSaveStatus("idle");
+              return;
+            }
           }
           // Отказ по существу (403, приостановка): операции не применить, экран возвращаем к черновику сервера.
           st.inflight = [];
@@ -247,6 +298,23 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       if (!canWrite) return;
       // Набор текста в одном элементе: одна операция с последним значением, а не по операции на каждую букву. Ищем
       // по всей очереди: после отказа 422 исправленный текст заменяет непринятый, а не идет за ним следом.
+      // Исправление отвергнутого длинного текста: операция возвращается в очередь с новым значением.
+      if (op.op === "set_text") {
+        const h = st.held.findIndex((p) => p.field === op.field && p.item_id === op.item_id);
+        if (h >= 0) {
+          st.pending.push({ ...st.held[h], value: op.value });
+          st.held.splice(h, 1);
+          if (!st.held.length) st.heldText = null;
+          setView((v) => (v ? applyOps(v, [op]) : v));
+          if (st.noSave) return;
+          setSaveStatus("saving");
+          setSaveError(null);
+          if (st.timer) clearTimeout(st.timer);
+          st.failed = false;
+          if (!st.flight && !st.confirming) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
+          return;
+        }
+      }
       // Выбор в вопросе несет весь выбор целиком: последний заменяет прежний в очереди.
       const same =
         op.op === "set_text"
@@ -283,6 +351,8 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       }
       while (st.flight) await st.flight;
       if (!mine()) return { kind: "error", text: "Проект сменили в этой вкладке: откройте его снова и подтвердите." };
+      // Отвергнутый длинный текст еще не исправлен: подтверждать без него нельзя, клиент решил его записать.
+      if (st.held.length) return { kind: "error", text: st.heldText ?? "Сократите слишком длинный текст, затем подтвердите." };
       const ops = st.pending;
       st.pending = [];
       try {
@@ -384,7 +454,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       const st = r.current;
-      if (!st.pending.length && !st.inflight.length) return;
+      if (!st.pending.length && !st.inflight.length && !st.held.length) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -425,7 +495,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     }
   }, [api, reload]);
 
-  const dirty = () => r.current.pending.length > 0 || r.current.inflight.length > 0;
+  const dirty = () => r.current.pending.length > 0 || r.current.inflight.length > 0 || r.current.held.length > 0;
   const retryLoad = useCallback(() => {
     setLoad({ status: "loading" });
     reload(null).then(

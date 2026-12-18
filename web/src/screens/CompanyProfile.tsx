@@ -6,12 +6,12 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
-import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields } from "../companyForm";
+import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, valueLimit } from "../companyForm";
 import { errorText } from "../errors";
 import { Section } from "../ui/Hint";
 import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import Brief from "./Brief";
-import { draftErrorText, useCompanyDraft, type SaveStatus, OP_VALUE_MAX } from "./companyProfile/useCompanyDraft";
+import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
 import "../styles/company.css";
 
 type Draft = ReturnType<typeof useCompanyDraft>;
@@ -147,9 +147,9 @@ function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: C
     <div className="cp-add">
       <label className="sr-only" htmlFor={inputId}>{label}</label>
       {multiline ? (
-        <textarea id={inputId} className="input" rows={3} maxLength={OP_VALUE_MAX} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+        <textarea id={inputId} className="input" rows={3} maxLength={valueLimit(field.id)} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
       ) : (
-        <input id={inputId} className="input" maxLength={OP_VALUE_MAX} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} autoFocus />
+        <input id={inputId} className="input" maxLength={valueLimit(field.id)} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} autoFocus />
       )}
       <div className="row">
         <button type="button" className="btn sm" onClick={add} disabled={!text.trim()}>
@@ -171,10 +171,10 @@ function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit
   return (
     <div className={`cp-item${fresh.has(item.id) ? " fresh" : ""}`}>
       <label className="sr-only" htmlFor={id}>{fieldLabel(field.id)}</label>
-      <textarea id={id} className="input" rows={3} maxLength={OP_VALUE_MAX} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
-      {!readOnly && item.text.length > OP_VALUE_MAX - 500 && (
+      <textarea id={id} className="input" rows={3} maxLength={valueLimit(field.id)} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
+      {!readOnly && item.text.length > valueLimit(field.id) * 0.9 && (
         <span className="small muted">
-          {item.text.length} из {OP_VALUE_MAX} знаков
+          {item.text.length} из {valueLimit(field.id)} знаков
         </span>
       )}
       <MarkLine item={item} fresh={fresh.has(item.id)} />
@@ -294,7 +294,7 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
       {own !== null && (
         <div className="cp-add">
           <label className="sr-only" htmlFor={id}>{`${q.text} Свой вариант`}</label>
-          <input id={id} className="input" maxLength={OP_VALUE_MAX} value={own} onChange={(e) => setOwn(e.target.value)} autoFocus />
+          <input id={id} className="input" maxLength={valueLimit(q.id)} value={own} onChange={(e) => setOwn(e.target.value)} autoFocus />
           <div className="row">
             <button
               type="button"
@@ -656,7 +656,7 @@ export default function CompanyProfileScreen() {
       <>
         <Banner kind="warn">
           <span>
-            Не удалось загрузить новый вид «О компании»: {draftErrorText(draft.load.error).replace(/\.$/, "")}. Показана прежняя анкета, сведения в ней те же.{" "}
+            Сведения о компании открыты анкетой: сервер не ответил ({draftErrorText(draft.load.error).replace(/\.$/, "")}).{" "}
             <button type="button" className="cp-link" onClick={draft.retryLoad}>
               Повторить
             </button>

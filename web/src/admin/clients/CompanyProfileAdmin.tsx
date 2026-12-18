@@ -12,6 +12,8 @@ import { fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 const DROPPED: Record<string, string> = { injection: "признаки указаний для ИИ", pii: "личные данные", hidden: "скрытый текст" };
 const TRIGGER: Record<string, string> = { site_saved: "после сохранения сайта", start: "первый запуск из кабинета", refresh: "«Обновить информацию с сайта»" };
 
+const OFF_TEXT = "Для клиента «О компании» с сайта не включено: у него прежняя анкета (выключатель ECHO_COMPANY_PROFILE).";
+
 export function CompanyProfileAdmin({ id }: { id: string }) {
   const api = useApi();
   // Через Promise: у заглушек API без этого метода (тесты других разделов карточки) ошибка остается ошибкой раздела, а не карточки.
@@ -19,8 +21,10 @@ export function CompanyProfileAdmin({ id }: { id: string }) {
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем «О компании»" />;
   if (q.status === "error") {
     const off = q.error instanceof ApiRequestError && q.error.code === "feature_off";
-    return <p className="small muted">{off ? "Для клиента «О компании» с сайта не включено: у него прежняя анкета (выключатель ECHO_COMPANY_PROFILE)." : `Не загрузилось: ${errorText(q.error)}`}</p>;
+    return <p className="small muted">{off ? OFF_TEXT : `Не загрузилось: ${errorText(q.error)}`}</p>;
   }
+  // Вне выключателя сервер П2 отвечает 200 с enabled: false (решение 967, п. 12); 404 feature_off тоже понимаем.
+  if (!q.data.profile.enabled) return <p className="small muted">{OFF_TEXT}</p>;
   return <View d={q.data} />;
 }
 

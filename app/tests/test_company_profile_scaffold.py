@@ -334,8 +334,9 @@ def test_editor_roles_follow_membership_roles():
 
 
 def test_cabinet_editor_roles_match_server():
-    """Кабинет решает, показывать ли форму правки «О компании», по COMPANY_EDITOR_ROLES (web/src/screens/CompanyProfile.tsx).
-    Список обязан совпадать с EDITOR_ROLES сервера, иначе наблюдатель увидит форму и получит 403 или редактор не увидит."""
+    """Кабинет решает, показывать ли форму правки «О компании», по COMPANY_EDITOR_ROLES
+    (web/src/screens/CompanyProfile.tsx). Список обязан совпадать с EDITOR_ROLES сервера, иначе наблюдатель увидит
+    форму и получит 403 или редактор ее не увидит."""
     import re
     from pathlib import Path
 

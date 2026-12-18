@@ -21,7 +21,7 @@ import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
-import { companyDemoMode, demoAdminFacts, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
+import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   type AnalysisStage,
@@ -167,6 +167,7 @@ import {
   type PublishConnection,
   type PublishConnectionCheck,
   type PublishHandoff,
+  type AdminCompanyProfile,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -3737,13 +3738,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const sorted = [...have, ...rows.filter((c) => key(c) === null)];
       return { total: demoClients.length, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
     },
-    async getAdminCompanyProfile(clientId: string) {
+    async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
       await delay(120);
       needAdmin();
       if (!demoClients.some((x) => x.id === clientId)) throw new ApiRequestError("not_found", 404);
       // Демо: «О компании» включено у первого клиента (ВентПром) в выбранном виде ?mock_company=, у остальных выключено.
       const s = clientId === demoClients[0]?.id ? demoGet() : "off";
-      if (s === "off") throw new ApiRequestError("feature_off", 404);
+      // Вне выключателя сервер отвечает 200 с enabled: false (решение 967, п. 12).
+      if (s === "off") return { profile: { ...demoCompanyProfile("ready"), enabled: false, fields: [], questions: [] }, runs: [], dropped: {}, confirms: [], changes: [], facts: [] };
       return {
         profile: s,
         runs: [{ status: s.analysis.status, reason: s.analysis.status === "partial" ? "script_site" : s.analysis.status === "unavailable" ? "server_error" : null, reason_text: s.analysis.reason_text, trigger: "site_saved", pages_read: s.analysis.pages_read, facts: s.analysis.facts, extractor_version: "1", started_at: NOW, finished_at: s.analysis.finished_at }],

@@ -1,6 +1,6 @@
 // Синхронизация «О компании» с сервером (решение 935, раздел 8.3а, пакет П3): гонки опроса и сохранения, смена проекта,
 // отказы 501 и 422, уход со страницы, двойное подтверждение. Случаи П1-П7 пришли из приемки «сломай» PR 977.
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -192,18 +192,18 @@ describe("«О компании»: синхронизация с серверо�
     expect(screen.getByText(/Изменения на экране не потеряются/)).toBeTruthy();
   }, 15000);
 
-  it("П4 422 у длинного текста: ввод остается, текст называет поле и предел, исправление уходит одной операцией", async () => {
+  it("П4 422 у длинного текста (без поля в ответе): ввод остается, текст называет поле и предел, исправление уходит одной операцией", async () => {
     const srv = await fakeServer("ready");
     srv.setPatch(async (v, ops) => {
-      if (ops.some((o) => (o.value ?? "").length > 6000)) throw new ApiRequestError("http_422", 422);
+      if (ops.some((o) => (o.value ?? "").length > 5000)) throw new ApiRequestError("http_422", 422);
       return srv.doPatch(v, ops);
     });
     mount(srv.api);
     await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
-    expect(box().maxLength).toBe(6000);
+    expect(box().maxLength).toBe(5000);
     const long = "Описание ".repeat(800);
     fireEvent.change(box(), { target: { value: long } });
-    expect(await screen.findByText(/Поле «Чем занимается компания»: слишком длинный текст, можно не больше 6000 знаков/, undefined, SLOW)).toBeTruthy();
+    expect(await screen.findByText(/Поле «Чем занимается компания»: слишком длинный текст, можно не больше 5000 знаков/, undefined, SLOW)).toBeTruthy();
     expect(box().value.length).toBe(long.length);
     fireEvent.change(box(), { target: { value: "Коротко о компании" } });
     await waitFor(() => expect(companyText(srv.state)).toBe("Коротко о компании"), SLOW);
@@ -242,7 +242,7 @@ describe("«О компании»: синхронизация с серверо�
       },
     } as Api;
     mount(api);
-    expect(await screen.findByText(/Показана прежняя анкета/, undefined, SLOW)).toBeTruthy();
+    expect(await screen.findByText(/Сведения о компании открыты анкетой/, undefined, SLOW)).toBeTruthy();
     await waitFor(() => expect(screen.queryAllByRole("button", { name: "Сохранить раздел" }).length).toBeGreaterThan(0), SLOW);
     expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
   });
@@ -404,5 +404,119 @@ describe("включено ли «О компании»: сбой не запо�
     expect(await screen.findByText("включено", undefined, SLOW)).toBeTruthy();
     expect(get).toHaveBeenCalledTimes(2);
     resetCompanyOnCache();
+  });
+});
+
+/** Сервер как в PR 967: too_long по пределу поля, item_not_found по id; пачка применяется целиком или никак. */
+const LIMITS: Record<string, number> = { company: 5000, price_note: 2000, topic: 1000 };
+async function strictServer() {
+  const srv = await fakeServer("ready");
+  const check = (ops: CompanyDraftOp[]) => {
+    let s = srv.state;
+    for (const o of ops) {
+      const f = s.fields.find((x) => x.id === o.field);
+      const lim = LIMITS[o.field] ?? 5000;
+      if (f && (o.op === "add" || o.op === "set_text") && (o.value ?? "").length > lim) throw new ApiRequestError("too_long", 422, { field: o.field, limit: lim });
+      if (f && o.item_id && o.op !== "add" && !f.items.some((i) => i.id === o.item_id)) throw new ApiRequestError("item_not_found", 422, { field: o.field });
+      s = applyOps(s, [o]);
+    }
+  };
+  srv.setPatch(async (v, ops) => {
+    if (v === srv.state.version) check(ops);
+    return srv.doPatch(v, ops);
+  });
+  return srv;
+}
+const goal = (s: CompanyProfileState) => s.questions.find((q) => q.id === "q_goal")!.options.filter((o) => o.preselected).map((o) => o.id);
+
+describe("отказ 422 не стопорит очередь (повторная приемка «сломай», Р1-Р2)", () => {
+  it("Р1 своя цена длиннее предела поля: строка снята с текстом про предел, следующие правки сохраняются", async () => {
+    const srv = await strictServer();
+    mount(srv.api);
+    const block = await screen.findByRole("region", { name: "Цены, цифры и обещания" }, SLOW);
+    await userEvent.click(within(block).getAllByRole("button", { name: /Добавить свою|Дополнить/ })[0]);
+    const input = within(block).getByRole("textbox") as HTMLInputElement;
+    expect(input.maxLength).toBe(2000);
+    fireEvent.change(input, { target: { value: "Цена ".repeat(500) } });
+    await userEvent.click(within(block).getByRole("button", { name: "Добавить" }));
+    expect(await screen.findByText(/можно не больше 2000 знаков\. Строка не сохранена/, undefined, SLOW)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await waitFor(() => expect(goal(srv.state)).toContain("brand"), SLOW);
+    expect(screen.queryByText(/^Цена Цена/)).toBeNull();
+  }, 20000);
+
+  it("Р2 элемент убран в другой вкладке: правка его снята, ответ на вопрос сохранен", async () => {
+    const srv = await strictServer();
+    mount(srv.api);
+    await screen.findByRole("list", { name: "Услуги и товары" }, SLOW);
+    const s0 = srv.state;
+    Object.assign(s0, { ...applyOps(s0, [{ op: "remove", field: "services", item_id: "i4" }]), version: s0.version + 1 });
+    const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Выше: Расчет воздухообмена" }));
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await waitFor(() => expect(goal(srv.state)).toContain("brand"), SLOW);
+    expect(await screen.findByText(/Строку уже убрали или изменили в другом месте/, undefined, SLOW)).toBeTruthy();
+  }, 20000);
+
+  it("длинный текст описания держится на экране, подтверждение не уходит, пока его не сократят", async () => {
+    const srv = await strictServer();
+    mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const long = "а".repeat(5200);
+    fireEvent.change(box(), { target: { value: long } });
+    expect(await screen.findByText(/можно не больше 5000 знаков\. Сократите его/, undefined, SLOW)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await waitFor(() => expect(goal(srv.state)).toContain("brand"), SLOW);
+    expect(box().value.length).toBe(5200);
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    expect(await screen.findAllByText(/можно не больше 5000 знаков/)).not.toHaveLength(0);
+    expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(0);
+    fireEvent.change(box(), { target: { value: "Коротко" } });
+    await waitFor(() => expect(companyText(srv.state)).toBe("Коротко"), SLOW);
+  }, 20000);
+});
+
+describe("синхронизация: защиты внутри хука", () => {
+  it("повтор при сбое сети дольше ожидания смены проекта: после смены запись не идет", async () => {
+    const srv = await fakeServer("ready");
+    let fail = true;
+    srv.setPatch(async (v, ops) => {
+      if (fail) throw new ApiRequestError("network", 0);
+      return srv.doPatch(v, ops);
+    });
+    const r = mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    setActiveProject("project-B");
+    fail = false;
+    await sleep(4600);
+    expect(srv.patches().filter((p) => p.project === "project-B")).toHaveLength(0);
+    r.unmount();
+    setActiveProject(null);
+  }, 20000);
+
+  it("второе подтверждение, пока идет первое, не уходит", async () => {
+    const srv = await fakeServer("ready");
+    let gate!: () => void;
+    srv.setConfirm(async (b) => {
+      await new Promise<void>((r) => (gate = r));
+      return { confirmed_at: new Date().toISOString(), fields: b.seen, left: [], unseen: [] };
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"));
+    let first!: Promise<unknown>;
+    let second!: Awaited<ReturnType<typeof result.current.confirm>>;
+    await act(async () => {
+      first = result.current.confirm(["company"]);
+      second = await result.current.confirm(["company"]);
+    });
+    expect(second.kind).toBe("error");
+    await act(async () => {
+      gate();
+      await first;
+    });
+    expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1);
   });
 });

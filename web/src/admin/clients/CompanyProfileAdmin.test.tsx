@@ -27,6 +27,13 @@ describe("админка, раздел «О компании» (решение 9
     expect(screen.getByText(/a1b2c3d/).closest("li")!.textContent).toMatch(/Услуги и товары.*a1b2c3d.*d4e5f6a/);
   });
 
+  it("выключатель: 200 с enabled false (сервер П2) называет прежнюю анкету", async () => {
+    const profile = { ...demoCompanyProfile("ready"), enabled: false };
+    withApi(vi.fn().mockResolvedValue({ profile, runs: [], dropped: {}, confirms: [], changes: [], facts: [] }));
+    expect(await screen.findByText(/прежняя анкета/)).toBeTruthy();
+    expect(screen.queryByText(/Запуски изучения сайта/)).toBeNull();
+  });
+
   it("выключатель: 404 feature_off называет прежнюю анкету", async () => {
     withApi(vi.fn().mockRejectedValue(new ApiRequestError("feature_off", 404)));
     expect(await screen.findByText(/прежняя анкета/)).toBeTruthy();

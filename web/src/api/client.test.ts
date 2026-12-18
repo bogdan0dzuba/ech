@@ -195,7 +195,7 @@ describe("вход по почте: запросы", () => {
     })) as unknown as typeof fetch);
     expect(await lm.loginMethods()).toEqual({
       yandex: { linked: true, login: "ivan" }, email: { address: "a@b.ru" }, password: { set: true, set_at: "2026-12-18T10:00:00Z" },
-      available: { email: true, password: true }, fresh_until: null, can_unlink: { yandex: true, email: false },
+      available: { email: true, password: true }, password_needs_totp: false, fresh_until: null, can_unlink: { yandex: true, email: false },
     });
     const f = vi.fn().mockImplementation(() => Promise.resolve(json({ ok: true, sessions_ended: 2 })));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);

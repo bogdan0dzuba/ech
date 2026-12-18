@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, alerts
+from echo_api import access, alerts, mfa
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base, session_factory
@@ -578,6 +578,11 @@ def sign_in_password(db: Session, user: AppUser, settings: Settings) -> AppUser:
         raise AuthError("use_yandex")
     user.last_login_at = now()
     invited = access.apply_on_login(db, user, False)
+    if mfa.required(user) and not mfa.enrolled(mfa._row(db, user.id)):
+        # админ входит паролем только с приложением для кодов (решение 900, приемка PR 900 Н2); роль по приглашению
+        # не выдается этим входом: откат, человек входит по коду из письма
+        db.rollback()
+        raise AuthError("admin_needs_totp")
     _record_consents(db, user, settings.consent_version)
     db.commit()
     if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)

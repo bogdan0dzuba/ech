@@ -216,11 +216,17 @@ export function LoginMethodsCard() {
           <div>
             <b>Пароль</b>
             <p className="small muted">
-              {pwSet ? `Задан ${fmtDate(methods.password.set_at)}. Вход: почта и пароль, без письма.` : email ? "Не задан. По желанию: чтобы входить без письма." : "Сначала привяжите почту: пароль работает вместе с ней."}
+              {methods.password_needs_totp
+                ? "Администратору пароль доступен только вместе с приложением для кодов входа. Подключите его в разделе «Безопасность» админки."
+                : pwSet
+                  ? `Задан ${fmtDate(methods.password.set_at)}. Вход: почта и пароль, без письма.`
+                  : email
+                    ? "Не задан. По желанию: чтобы входить без письма."
+                    : "Сначала привяжите почту: пароль работает вместе с ней."}
             </p>
           </div>
           <div className="lm-actions">
-            {email && open !== "password" && (
+            {email && !methods.password_needs_totp && open !== "password" && (
               <button className="btn" onClick={() => show("password")}>
                 {pwSet ? "Сменить пароль" : "Задать пароль"}
               </button>

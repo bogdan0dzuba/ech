@@ -23,7 +23,7 @@ from datetime import timedelta
 
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
@@ -165,6 +165,16 @@ def set_at(db: Session, user_id):
     return None if row is None else row.set_at
 
 
+def still_current(db: Session, user_id, email: str, version) -> bool:
+    """После выдачи сеанса по паролю: пароль и почта те же, что проверены (решение 900). Берет строку человека
+    FOR UPDATE, как смена и удаление пароля и отвязка почты до записи: либо смена ждет этого commit и закрывает новый
+    сеанс своим end_user_sessions, либо она уже прошла, и здесь видна новая версия. Блокировка держится до commit
+    вызывающего."""
+    current_email = db.scalar(select(AppUser.email).where(AppUser.id == user_id).with_for_update())
+    current = db.scalar(select(UserPassword.set_at).where(UserPassword.user_id == user_id))
+    return current_email == email and version is not None and current == version
+
+
 def store(db: Session, user: AppUser, password: str) -> None:
     """Записать новый пароль (без commit). Проверку силы делает вызывающий."""
     blob = _seal(user.id, make_hash(password))
@@ -196,10 +206,14 @@ def matches(db: Session, user: AppUser, password) -> bool:
     if not _check(password, phc):
         return False
     try:
+        blob = None
         if not _current_params(phc):
-            row.hash_enc = _seal(user.id, make_hash(password))
+            blob = _seal(user.id, make_hash(password))
         elif crypto.needs_rewrap(row.hash_enc, user.id, "password", "hash"):
-            row.hash_enc = _seal(user.id, phc)
+            blob = _seal(user.id, phc)
+        if blob is not None:  # только если пароль не сменили за время проверки (иначе затерли бы новый хеш старым)
+            db.execute(update(UserPassword).where(UserPassword.user_id == user.id, UserPassword.set_at == row.set_at)
+                       .values(hash_enc=blob).execution_options(synchronize_session=False))
     except (crypto.CryptoError, Busy):
         pass  # пересчет не обязателен: вход по верному паролю от него не зависит
     return True

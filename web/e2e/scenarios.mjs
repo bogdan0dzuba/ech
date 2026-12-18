@@ -94,12 +94,23 @@ export const scenarios = {
     await page.getByText(/Осталось 4 попытки/).waitFor();
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
+    // новый аккаунт по почте: шаг с добровольным паролем (решение 900), его можно пропустить
+    await page.getByRole("heading", { name: "Почта подтверждена" }).waitFor();
+    await noOverflow("предложение пароля");
+    await noYo("предложение пароля");
+    await shot("1c-password-offer");
+    await page.getByLabel("Новый пароль", { exact: true }).fill("демо пароль 2026");
+    await page.getByRole("button", { name: "Показать новый пароль" }).click();
+    check((await page.getByLabel("Новый пароль", { exact: true }).getAttribute("type")) === "text", "кнопка «Показать» открывает пароль");
+    await page.getByRole("button", { name: "Пропустить" }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
     check(await accountShows(page, "ivan@example.ru"), "вход по почте виден в кнопке аккаунта");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
     await page.getByRole("heading", { name: "Способы входа" }).waitFor();
+    await page.getByRole("button", { name: "Задать пароль" }).waitFor(); // пароль после пропуска задается в настройках
+    await page.getByRole("heading", { name: "Сеансы" }).waitFor();
     await noYo("настройки по почте");
     await shot("3b-settings-email");
     await page.getByRole("button", { name: "Привязать Яндекс ID" }).click();

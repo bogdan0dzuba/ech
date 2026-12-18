@@ -1761,6 +1761,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         email: { address: a.email },
         password: { set: !!a.password, set_at: a.password ? a.passwordAt ?? NOW : null },
         available: { email: emailMethods, password: emailMethods },
+        password_needs_totp: false,
         fresh_until: state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString(),
         can_unlink: { yandex: a.yandexLinked && !!a.email, email: !!a.email && a.yandexLinked },
       };

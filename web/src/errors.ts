@@ -418,7 +418,8 @@ export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}):
 /**
  * Пароль, отвязка способов входа и сеансы (Issue #889). Коды сервера: bad_credentials (неверная почта или пароль, одинаково
  * для любого адреса), bad_password (неверный текущий пароль), password_short, password_long, password_weak, reauth_required,
- * email_required, no_password, last_method, not_linked, use_yandex, busy, password_login_disabled, current_session, not_found.
+ * email_required, no_password, last_method, not_linked, use_yandex, busy, password_login_disabled, current_session, not_found,
+ * admin_needs_totp (админ без приложения для кодов, решение 900).
  * Остальное (rate_limited, consent_required, disabled) как у входа по почте.
  */
 export function passwordErrorText(e: unknown): string {
@@ -428,6 +429,8 @@ export function passwordErrorText(e: unknown): string {
         return "Неверная почта или пароль. Если не помните пароль, войдите по коду из письма и задайте новый.";
       case "bad_password":
         return "Текущий пароль не подошел.";
+      case "admin_needs_totp":
+        return "Администратор входит по паролю только с приложением для кодов входа. Войдите по коду из письма и подключите приложение в разделе «Безопасность» админки.";
       case "password_short":
         return "Пароль слишком короткий: нужно не меньше 10 знаков. Удобно взять фразу из нескольких слов.";
       case "password_long":

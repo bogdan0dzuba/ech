@@ -207,14 +207,22 @@ def login_password(
     email = ea.normalize_email(body.email)
     if email is None:
         return JSONResponse({"error": "bad_email"}, status_code=422)
-    trust = request.cookies.get(TRUST_COOKIE)
+    user = db.scalar(select(AppUser).where(AppUser.email == email))
+    issued = ea.trust_issued(email, request.cookies.get(TRUST_COOKIE))
+    trusted = issued is not None
+    if trusted and user is not None:  # cookie, выданная до смены пароля, предел адреса не снимает
+        changed = passwords.set_at(db, user.id)
+        trusted = changed is None or issued >= int(changed.timestamp())
+    version = None
     try:
-        mac, iph = passwords.check_limits(db, email, _ip(request), ea.trusted(email, trust))
-        user = db.scalar(select(AppUser).where(AppUser.email == email))
+        mac, iph = passwords.check_limits(db, email, _ip(request), trusted)
         if user is None:
             passwords.burn(body.password)  # то же время, что у неверного пароля
             ok = False
         else:
+            # версия читается ДО проверки: смена между чтением и проверкой даст расхождение в still_current
+            # (отказ), а не пропуск; строка в карте сессии держится слабой ссылкой и может прочитаться заново
+            version = passwords.set_at(db, user.id)
             ok = passwords.matches(db, user, body.password)
     except passwords.RateLimited as e:
         return _limited(e)
@@ -232,6 +240,12 @@ def login_password(
         return JSONResponse({"error": e.code}, status_code=403)
     raw = svc.create_session(db, user, settings, method="password",
                              device=svc.device_label(request.headers.get("user-agent")))
+    # Смена или удаление пароля либо отвязка почты, прошедшие между проверкой и сеансом, закрыли прочие сеансы раньше,
+    # чем появился этот: такой сеанс закрываем здесь (решение 900, приемка PR 900 С1).
+    if not passwords.still_current(db, user.id, email, version):
+        svc.end_session(db, raw)
+        return _bad_credentials()
+    db.commit()
     response = JSONResponse({"ok": True})
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(email), settings, LOGIN_PATH, TRUST_DAYS * 86400)

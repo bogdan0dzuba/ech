@@ -448,6 +448,7 @@ function normalizeLoginMethods(raw: unknown): LoginMethods {
     email: { address: strOrNullField(em.address) },
     password: { set: pw.set === true, set_at: strOrNullField(pw.set_at) },
     available: { email: av.email === true, password: av.password === true },
+    password_needs_totp: r.password_needs_totp === true,
     fresh_until: strOrNullField(r.fresh_until),
     can_unlink: { yandex: un.yandex === true, email: un.email === true },
   };

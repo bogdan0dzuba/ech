@@ -898,6 +898,8 @@ export interface LoginMethods {
   email: { address: string | null };
   password: { set: boolean; set_at: string | null };
   available: { email: boolean; password: boolean };
+  /** Админ без приложения для кодов: пароль ему не задается и не дает входа (решение 900). */
+  password_needs_totp: boolean;
   /** До какого времени можно менять способы входа без текущего пароля; null = нужен новый вход. */
   fresh_until: string | null;
   can_unlink: { yandex: boolean; email: boolean };

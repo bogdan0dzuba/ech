@@ -92,6 +92,14 @@ describe("вход по паролю", () => {
     expect((screen.getByLabelText("Пароль") as HTMLInputElement).value).toBe("");
   });
 
+  it("админ без приложения для кодов: объяснение и вход по коду", async () => {
+    await setup({ loginPassword: vi.fn().mockRejectedValue(new ApiRequestError("admin_needs_totp", 403)) });
+    await toPassword();
+    await userEvent.type(screen.getByLabelText("Пароль"), "пароль из слов 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("только с приложением для кодов"));
+  });
+
   it("предел попыток: время ожидания словами, кнопка выключена", async () => {
     await setup({ loginPassword: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 600 })) });
     await toPassword();

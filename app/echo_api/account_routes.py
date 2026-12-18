@@ -24,9 +24,10 @@ from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import mfa, passwords
 from echo_api.api_routes import Account, account
+from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.email_routes import _ip, email_enabled, get_mailer, password_enabled
+from echo_api.email_routes import LOGIN_PATH, TRUST_COOKIE, TRUST_DAYS, _ip, email_enabled, get_mailer, password_enabled
 from echo_api.models import AppUser, PlatformAuditLog, UserSession, now
 from echo_api.source_limit import sessions as known_sessions
 
@@ -69,6 +70,8 @@ def login_methods(acc: Account = Depends(account), db: Session = Depends(get_db)
         "email": {"address": user.email},
         "password": {"set": passwords.has_password(db, user.id), "set_at": _iso(passwords.set_at(db, user.id))},
         "available": {"email": email_enabled(settings), "password": password_enabled(settings) and not owner},
+        # админ задает пароль только при подключенном приложении для кодов (решение 900)
+        "password_needs_totp": _needs_totp(db, user),
         "fresh_until": _iso(fresh),
         # отвязать можно, если остается другой способ входа; владелец платформы входит только Яндекс ID
         "can_unlink": {"yandex": has_yandex and has_email and not owner, "email": has_email and has_yandex},
@@ -115,6 +118,8 @@ def set_password(body: PasswordBody, request: Request, tasks: BackgroundTasks, a
         return _err("use_yandex", 403)
     if user.email is None:
         return _err("email_required", 409)
+    if _needs_totp(db, user):
+        return _err("admin_needs_totp", 403)
     weak = passwords.weakness(body.password, user.email)
     if weak is not None:
         return _err(weak, 422, min_length=passwords.MIN_LEN, max_length=passwords.MAX_LEN)
@@ -124,6 +129,9 @@ def set_password(body: PasswordBody, request: Request, tasks: BackgroundTasks, a
             return denied
     elif _fresh(db, acc) is None:
         return _err("reauth_required", 403)
+    # строка человека FOR UPDATE до записи и закрытия сеансов: вход паролем, идущий сейчас, либо уже выдал сеанс
+    # (его закроет end_user_sessions), либо увидит новую версию в passwords.still_current (решение 900)
+    _locked_user(db, user.id)
     try:
         passwords.store(db, user, body.password)
     except passwords.Busy:
@@ -134,7 +142,10 @@ def set_password(body: PasswordBody, request: Request, tasks: BackgroundTasks, a
     _audit(db, user, "account.password_changed" if had else "account.password_set", sessions_ended=ended)
     db.commit()
     _notify(tasks, sender, settings, user.email, "password_changed" if had else "password_set")
-    return {"ok": True, "sessions_ended": ended}
+    response = JSONResponse({"ok": True, "sessions_ended": ended})
+    # cookie доверия выдается заново: прежние, выданные до смены, предел адреса больше не снимают (решение 900)
+    put_cookie(response, TRUST_COOKIE, ea.trust_token(user.email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
+    return response
 
 
 @router.post("/api/account/password/remove")
@@ -147,12 +158,17 @@ def remove_password(body: CurrentPasswordBody, request: Request, tasks: Backgrou
         return _err("no_password", 409)
     if (denied := _proof(db, acc, request, body.current_password)) is not None:
         return denied
+    _locked_user(db, user.id)  # как в set_password: гонка со входом паролем
     passwords.remove(db, user.id)
     ended = svc.end_user_sessions(db, user.id, keep_session_id=acc.session.id)
     _audit(db, user, "account.password_removed", sessions_ended=ended)
     db.commit()
     _notify(tasks, sender, settings, user.email, "password_removed")
     return {"ok": True, "sessions_ended": ended}
+
+
+def _needs_totp(db: Session, user) -> bool:
+    return user.platform_role == "admin" and not mfa.enrolled(mfa._row(db, user.id))
 
 
 def _locked_user(db: Session, user_id) -> AppUser | None:

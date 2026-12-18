@@ -25,6 +25,7 @@ const methods = (over: Partial<LoginMethods> = {}): LoginMethods => ({
   email: { address: "ivan@example.ru" },
   password: { set: false, set_at: null },
   available: { email: true, password: true },
+  password_needs_totp: false,
   fresh_until: soon(),
   can_unlink: { yandex: true, email: true },
   ...over,
@@ -96,6 +97,12 @@ describe("способы входа: пароль", () => {
     await userEvent.type(screen.getByLabelText("Новый пароль"), "1234567890");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить пароль" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("легко угадать"));
+  });
+
+  it("админ без приложения для кодов: пароль не задается, объяснение", async () => {
+    await show(methods({ password_needs_totp: true }));
+    expect(await screen.findByText(/только вместе с приложением для кодов/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Задать пароль" })).toBeNull();
   });
 
   it("без почты: пароль не задается, объяснение", async () => {

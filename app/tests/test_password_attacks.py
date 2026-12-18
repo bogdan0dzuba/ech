@@ -151,3 +151,86 @@ def test_support_mode_cannot_touch_login_methods(web, box, db, gw, monkeypatch):
                          ("POST", "/api/account/password")):
         r = boss.request(method, path, json={"password": PW} if method == "POST" else None, headers=H)
         assert r.status_code == 403 and "support_forbidden" in r.text, (path, r.text)
+
+
+def test_old_password_login_during_change_gets_no_session(anna, db, monkeypatch):
+    """Приемка PR 900 С1: вход старым паролем, пока владелец меняет пароль. Смена закрывает прочие сеансы; сеанс,
+    выданный после ее commit по уже проверенному старому паролю, тоже не должен остаться."""
+    from echo_api.models import UserSession
+
+    original, fired = passwords._check, []
+
+    def change_during_check(password, phc):
+        result = original(password, phc)
+        if not fired and password == PW:
+            fired.append(set_pw(anna, "новый пароль 2027").status_code)  # владелец меняет пароль посреди проверки
+        return result
+
+    monkeypatch.setattr(passwords, "_check", change_during_check)
+    attacker = client()
+    r = pw_login(attacker)
+    assert fired == [200]
+    assert r.status_code == 400 and r.json() == {"error": "bad_credentials"}
+    assert attacker.get("/api/me").status_code == 401
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(UserSession).where(UserSession.method == "password")) == 0
+    assert anna.get("/api/me").status_code == 200  # сеанс владельца, который менял пароль, жив
+    monkeypatch.setattr(passwords, "_check", original)
+    assert pw_login(client(), password="новый пароль 2027").status_code == 200
+
+
+def test_trust_cookie_from_before_password_change_does_not_lift_email_limit(anna, db):
+    """Приемка PR 900 Н1: cookie доверия, выданная до установки или смены пароля, не снимает предел адреса; браузер,
+    где пароль меняли, получает cookie заново."""
+    from echo_api import email_auth as ea
+
+    old = client()
+    old.cookies.set("echo_email_trust", ea.trust_token("anna@mail.ru", int(time.time()) - 100), path="/auth/email")
+    codes = [pw_login(old, password="неверный пароль %d" % i).status_code for i in range(6)]
+    assert codes == [400] * 5 + [429]
+    assert pw_login(anna).status_code == 200  # cookie выдана заново при установке пароля
+
+
+def test_admin_password_needs_totp(web, box, db, monkeypatch):  # noqa: F811
+    """Приемка PR 900 Н2: админ задает пароль и входит им только с подключенным приложением для кодов."""
+    from sqlalchemy import text
+
+    from echo_api import mfa
+
+    code_login(web, box)
+    db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
+    db.commit()
+    assert set_pw(web).json() == {"error": "admin_needs_totp"}
+    assert web.get("/api/account/login-methods").json()["password_needs_totp"] is True
+    real = mfa.enrolled
+    monkeypatch.setattr(mfa, "enrolled", lambda row: True)
+    monkeypatch.setattr(mfa, "session_verified", lambda row, sess: True)  # код в этой сессии введен
+    db.execute(text("UPDATE user_session SET mfa_at = now()"))
+    db.commit()
+    r = set_pw(web)
+    assert r.status_code == 200, r.text
+    assert web.get("/api/account/login-methods").json()["password_needs_totp"] is False
+    assert pw_login(client()).status_code == 200
+    monkeypatch.setattr(mfa, "enrolled", real)  # приложение отключили: пароль не дает входа
+    r = pw_login(client())
+    assert r.status_code == 403 and r.json() == {"error": "admin_needs_totp"}
+
+
+def test_rehash_during_change_does_not_overwrite_new_password(anna, db, monkeypatch):
+    """Вход по старому паролю с устаревшими параметрами хеша пересчитывает строку. Если пароль сменили за время
+    проверки, пересчет не должен записать хеш старого пароля поверх нового."""
+    monkeypatch.setattr(passwords, "ARGON", {"memory_cost": 8192, "iterations": 1, "lanes": 1})
+    original, fired = passwords._check, []
+
+    def change_during_check(password, phc):
+        result = original(password, phc)
+        if not fired and password == PW:
+            fired.append(set_pw(anna, "новый пароль 2027").status_code)
+        return result
+
+    monkeypatch.setattr(passwords, "_check", change_during_check)
+    assert pw_login(client()).json() == {"error": "bad_credentials"}
+    assert fired == [200]
+    monkeypatch.setattr(passwords, "_check", original)
+    assert pw_login(client(), password="новый пароль 2027").status_code == 200
+    assert pw_login(client()).json() == {"error": "bad_credentials"}

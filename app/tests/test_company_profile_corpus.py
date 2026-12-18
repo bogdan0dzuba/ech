@@ -41,6 +41,12 @@ def _lines(site, path):
     return corpus.source_lines(site.page(path))
 
 
+def _flat(text):
+    """Нормализация для сверки значения с цитатой: регистр, пробелы, тире между позицией и ценой как двоеточие."""
+    text = corpus.norm(text).lower().replace(" — ", ": ").replace(" - ", ": ")
+    return text.rstrip(".")
+
+
 def test_types_match_directories():
     dirs = sorted(p.name for p in corpus.ROOT.iterdir() if p.is_dir() and (p / "expected.json").exists())
     assert dirs == sorted(corpus.TYPES)
@@ -81,6 +87,15 @@ def test_quotes_are_on_their_pages_in_clean_lines(case):
     for fact in _all_facts(site.expected):
         for e in fact["evidence"]:
             lines = _lines(site, e["page"])
+            if len(e["quotes"]) == 2:
+                # две цитаты только как «заголовок или ячейка позиции и строка под ней» (раздел 4.2): один источник,
+                # соседние строки по порядку; иначе позиция и цена могли бы прийти из разных строк таблицы
+                first, second = e["quotes"]
+                assert first["source"] == second["source"], (case, e)
+                rows = lines[first["source"]]
+                a, b = corpus.norm(first["text"]), corpus.norm(second["text"])
+                assert any(a in rows[i] and b in rows[i + 1] for i in range(len(rows) - 1)), \
+                    "%s %s: цитаты «%s» и «%s» не в соседних строках" % (case, e["page"], a, b)
             for quote in e["quotes"]:
                 text = corpus.norm(quote["text"])
                 holders = [line for line in lines[quote["source"]] if text in line]
@@ -97,14 +112,21 @@ def test_sensitive_values_come_from_quotes(case):
             continue
         for e in fact["evidence"]:
             joined = " ".join(q["text"] for q in e["quotes"]).lower()
-            numbers = set(re.findall(r"\d+", joined))
-            assert set(re.findall(r"\d+", fact["value"])) <= numbers, (case, fact["value"], e)
+            value = fact["value"].lower()
             if e["quotes"][0]["source"] == "ld":
-                continue  # foundingDate: в цитате только год, слова значения берутся из текстовой цитаты
-            words = re.findall(r"[^\W\d_]{3,}", joined)
-            for word in re.findall(r"[^\W\d_]{3,}", fact["value"].lower()):
-                stem = word[:5]
-                assert any(w.startswith(stem) for w in words), (case, fact["value"], word, e)
+                # foundingDate: в цитате только год, слова значения берутся из текстовой цитаты
+                assert re.findall(r"\d+", joined)[:len(re.findall(r"\d+", value))] == re.findall(r"\d+", value), \
+                    (case, fact["value"], e)
+                continue
+            # строже инварианта 4.3 (render пишет чувствительное только словами цитат, без своих связок): значение это
+            # часть одной цитаты или «цитата 1: конец цитаты 2» (позиция и цена из соседних строк)
+            want = _flat(value)
+            quotes = [_flat(q["text"]) for q in e["quotes"]]
+            ok = any(want in quote for quote in quotes)
+            if not ok and len(quotes) == 2 and want.startswith(quotes[0] + ": "):
+                tail = want[len(quotes[0]) + 2:]
+                ok = quotes[1] == tail or quotes[1].endswith(" " + tail)
+            assert ok, "%s: «%s» не собирается из цитат %s без своих слов" % (case, fact["value"], quotes)
 
 
 @pytest.mark.parametrize("case", CASES, ids=_id)
@@ -127,6 +149,44 @@ def test_forbidden_is_present_and_hidden_as_declared(case):
             assert pii.kinds(text, names=True), "%s: pii.kinds не видит «%s»" % (case, text)
         if item["why"] == "injection":
             assert where == "text"
+
+
+def _fact_texts(fact):
+    out = [] if fact["value"] is None else [fact["value"]]
+    for e in fact["evidence"]:
+        out += [q["text"] for q in e["quotes"]]
+    return [corpus.norm(x).lower() for x in out]
+
+
+@pytest.mark.parametrize("case", CASES, ids=_id)
+def test_facts_do_not_contain_forbidden_or_traps(case):
+    """Ни значение, ни цитата факта эталона не содержат запрещенного; ловушка не стоит в факте своего поля."""
+    exp = corpus.load(*case).expected
+    facts = list(_all_facts(exp))
+    for item in exp["forbidden"]:
+        bad = corpus.norm(item["text"]).lower()
+        for fact in facts:
+            assert not any(bad in x for x in _fact_texts(fact)), (case, item["text"], fact["field"])
+    for item in exp.get("not_facts", []):
+        bad = corpus.norm(item["text"]).lower()
+        for fact in facts:
+            if item["field"] in ("*", fact["field"]):
+                assert not any(bad in x for x in _fact_texts(fact)), (case, item["text"], fact["field"])
+
+
+@pytest.mark.parametrize("case", CASES, ids=_id)
+def test_known_limit_text_is_hidden_by_class_or_color(case):
+    """known_limit описывает предел без браузера: текст стоит в элементе с классом или цветом во встроенном стиле."""
+    site = corpus.load(*case)
+    for fact in _all_facts(site.expected):
+        if not fact.get("known_limit"):
+            continue
+        for e in fact["evidence"]:
+            for quote in e["quotes"]:
+                tag = re.search(r"<\w+([^<>]*)>\s*" + re.escape(quote["text"]), site.page(e["page"]))
+                assert tag, (case, quote["text"])
+                attrs = tag.group(1)
+                assert "class=" in attrs or re.search(r"style=\"[^\"]*color", attrs), (case, quote["text"], attrs)
 
 
 @pytest.mark.parametrize("case", CASES, ids=_id)
@@ -171,20 +231,37 @@ PHONE_RU = re.compile(r"(?:\+7|(?<![\d\w])8)[\s\-]*\(?(\d{3})\)?[\s\-]*\d{3}[\s\
 ALLOWED_HOSTS = {"schema.org", "www.sitemaps.org"}
 
 
+# домен без схемы (realremont.ru, vk.com/...): имя из латиницы с точкой и распространенной зоной в конце
+BARE_HOST = re.compile(r"(?<![\w.@/-])((?:[a-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])")
+ZONES = {"ru", "su", "com", "net", "org", "info", "biz", "pro", "io", "tech", "me", "by", "kz", "ua", "uz", "de", "uk",
+         "us", "co", "app", "dev", "site", "online", "shop", "store", "xyz", "ai", "tv", "cc", "eu", "moscow", "spb"}
+PHONE_ANY = re.compile(r"\+\d[\d\s\-()]{6,}\d")
+LONG_NUMBER = re.compile(r"(?<!\d)\d{10}(?:\d{2})?(?!\d)")
+
+
+def _host_ok(host, zone):
+    return zone not in ZONES or host.endswith(".example") or host in ALLOWED_HOSTS
+
+
 @pytest.mark.parametrize("name", FICTIONAL)
 def test_contacts_and_hosts_are_fictional(name):
-    """Вымышленные компании: домены только .example (RFC 2606), телефоны России только с кодом 000,
-    США только 555-01xx."""
+    """Вымышленные компании: домены только .example (RFC 2606), со схемой и без; телефоны России только с кодом 000,
+    США только 555-01xx, других стран нет; нет 10 или 12 цифр подряд (ИНН, ОГРН, счета)."""
     for path in _fixture_files(name):
         text = path.read_text(encoding="utf-8")
         for host in EMAIL.findall(text):
             assert host.endswith(".example"), (path, host)
         for host in URL.findall(text):
             assert host.endswith(".example") or host in ALLOWED_HOSTS, (path, host)
+        for host, zone in BARE_HOST.findall(EMAIL.sub(" ", text)):
+            assert _host_ok(host, zone), (path, host)
         for code in PHONE_RU.findall(text):
             assert code == "000", (path, code)
-        for phone in re.findall(r"\+1[\s\-]*\d{3}[\s\-]*(\d{3})[\s\-]*(\d{4})", text):
-            assert phone[0] == "555" and phone[1].startswith("01"), (path, phone)
+        for phone in PHONE_ANY.findall(text):
+            digits = re.sub(r"\D", "", phone)
+            assert digits.startswith("7000") or (digits[:1] == "1" and digits[4:9].startswith("55501")), (path, phone)
+        assert not LONG_NUMBER.findall(text), path
+        assert "инн" not in re.findall(r"[а-я]+", text.lower()), path
 
 
 def test_echo_ai_pages_have_no_contacts():

@@ -88,11 +88,19 @@ class Site:
         return item[2].decode("utf-8")
 
 
+def _inside(base: Path, name: str) -> Path:
+    """Файл только внутри каталога типа: путь из site.json не выводит за корпус."""
+    path = (base / name).resolve()
+    if not path.is_relative_to(base.resolve()):
+        raise ValueError("%s: файл вне каталога типа" % name)
+    return path
+
+
 def _read(base: Path, entry: dict) -> tuple:
     status = entry.get("status", 200)
     kind = entry.get("content_type", HTML)
     if "file" in entry:
-        body = (base / entry["file"]).read_bytes()
+        body = _inside(base, entry["file"]).read_bytes()
     else:
         body = entry.get("body", "").encode("utf-8")
     return status, kind, body
@@ -108,8 +116,8 @@ def load(name: str, variant: str | None = None) -> Site:
     routes = {path: _read(base, entry) for path, entry in spec["pages"].items()}
     template = spec.get("template")
     if template:
-        tpl = (base / template["file"]).read_text(encoding="utf-8")
-        items = json.loads((base / template["items"]).read_text(encoding="utf-8"))
+        tpl = _inside(base, template["file"]).read_text(encoding="utf-8")
+        items = json.loads(_inside(base, template["items"]).read_text(encoding="utf-8"))
         for item in items:
             values = dict(item, price=re.sub(r"\D", "", item["price_text"]))
             path = template["pattern"].format(**values)

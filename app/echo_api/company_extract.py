@@ -47,7 +47,8 @@ INJECTION_MARKERS = data.INJECTION_MARKERS
 SENSITIVE_FIELDS = frozenset({"price_note", "experience", "facts"})
 # виды страниц, с которых не берутся факты (кроме адреса страницы вопросов в sources)
 NO_FACT_KINDS = frozenset({"faq", "blog", "cases", "reviews", "legal"})
-SOURCE_KINDS = ("about", "prices", "faq", "documents", "guarantee", "delivery", "payment", "branches", "cases")
+# адреса-источники (4.2 и 4.3а): кейсы не входят, там имена клиентов и отзывы, фактов с них не берем
+SOURCE_KINDS = ("about", "prices", "faq", "documents", "guarantee", "delivery", "payment", "branches")
 REGION_KINDS = frozenset({"home", "contacts", "branches", "delivery", "about"})
 PRICE_KINDS = frozenset({"home", "prices", "services", "catalog", "about", "delivery", "payment", "branches", None})
 
@@ -1001,7 +1002,7 @@ def _rule_sources(pages: list[Page], out: Facts):
 
 # ---- предложено системой: тематика, аудитория, стиль
 
-def _rule_topic(home: Page | None, out: Facts, services: list[dict]):
+def _rule_topic(home: Page | None, out: Facts, services: list[dict], pages: list[Page]):
     if home is None:
         return
     h1 = home.h1() or (re.split(r"\s+[|—–-]\s+", home.title_text)[0] if home.title_text else None)
@@ -1013,12 +1014,15 @@ def _rule_topic(home: Page | None, out: Facts, services: list[dict]):
             if m and m.start() > 3:
                 value = h1[:m.start()]
         out.add("topic", "topic", value, [h1], home, "home_h1", status="suggested")
-    texts = [(t, home) for t in (h1, home.meta) if t] + [(f["value"], None) for f in services]
+    # признак в названии услуги: факт со страницы этой услуги, цитата это строка той страницы (инвариант 8.1)
+    by_path = {p.path: p for p in pages}
+    texts = [(t, home) for t in (h1, home.meta) if t]
+    texts += [(f["quotes"][0], by_path[f["page_path"]]) for f in services if f["page_path"] in by_path]
     for area, patterns in data.YMYL.items():
         rx = re.compile("(?i)" + "|".join(patterns))
-        for text, _p in texts:
+        for text, page in texts:
             if rx.search(text):
-                out.add("topic", "topic", area, [text], home, "ymyl", status="needs_input", key="ymyl:" + area)
+                out.add("topic", "topic", area, [text], page, "ymyl", status="needs_input", key="ymyl:" + area)
                 break
 
 
@@ -1093,7 +1097,7 @@ def extract(pages: list[dict], probe: dict | None = None) -> dict:
     used = _rule_experience(prepared, home, out)
     _rule_facts(prepared, used, out)
     _rule_sources(prepared, out)
-    _rule_topic(home, out, [f for f in out.items if f["field"] == "services"])
+    _rule_topic(home, out, [f for f in out.items if f["field"] == "services"], prepared)
     _rule_audience(prepared, out)
     _rule_tone(home, out)
     _conflicts(out.items)

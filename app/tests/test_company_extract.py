@@ -388,6 +388,24 @@ SYNTH = [
 ]
 
 
+def test_ymyl_from_service_name_quotes_service_page():
+    """Признак YMYL только в названии услуги: факт со страницы услуг, цитата есть на ней (замечание Н1 приемки)."""
+    pages = [_page("/", "<h1>Помощь бизнесу</h1><p>Мы помогаем компаниям каждый день.</p>"),
+             _page("/uslugi/", "<h1>Услуги</h1><h2>Юридическая консультация</h2>")]
+    res = ce.extract(pages)
+    assert _check_invariants(pages, res) == []
+    ymyl = [f for f in res["facts"] if f["rule"] == "ymyl"]
+    assert [(f["value"], f["page_path"], f["quotes"]) for f in ymyl] == [
+        ("Право", "/uslugi/", ["Юридическая консультация"])]
+
+
+def test_cases_page_is_not_a_source():
+    pages = [_page("/", "<h1>Ремонт квартир</h1><p>Делаем ремонт квартир под ключ.</p>"),
+             _page("/portfolio/", "<h1>Наши работы</h1><p>Квартира на 60 м², заказчик доволен.</p>")]
+    res = ce.extract(pages)
+    assert not [f for f in res["facts"] if f["field"] == "sources"]
+
+
 def test_every_rule_fires_and_keeps_invariants():
     fired = set()
     for name, variant in CASES:

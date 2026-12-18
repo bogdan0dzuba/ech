@@ -661,6 +661,33 @@ def test_routes_isolation_and_validation(web, db, gw, genv, ggw, fr):  # noqa: F
     assert TestClient(app).get("/api/site/articles-reading").status_code in (401, 403)  # без входа ничего нет
 
 
+def test_route_by_article_id_for_the_card(web, db, gw, genv, ggw, fr):  # noqa: F811
+    from test_article_results import new_article
+
+    from echo_api.models import Publication
+    cid = gworld(web, db, ggw, google=False)
+    a = published(db, cid, "a", date(2026, 11, 1), url="https://example.ru/blog/a/")
+    aid = db.get(Publication, a).article_id
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    collect(cid, gw, fr)
+    r = web.get("/api/articles/%s/reading" % aid, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["publication_id"] == str(a) and r.json()["boundary_confirmed"] is False  # неделя по настоящей дате
+    assert web.get("/api/articles/%s/reading" % aid, params={"weeks": 0}, headers=H).status_code == 422
+    assert web.get("/api/articles/%s/reading" % uuid.uuid4(), headers=H).status_code == 404
+    draft = new_article(db, cid, slug="draft")  # статья есть, вышедшей записи нет: «не вышла», не 404 и не ноль
+    r = web.get("/api/articles/%s/reading" % draft, headers=H)
+    assert r.status_code == 200
+    body = r.json()
+    got = (body["status"], body["reason"], body["publication_id"], body["weeks"])
+    assert got == ("no_data", "not_published", None, [])
+    other = make_client(db, n=9, counter=COUNTER)
+    stranger = published(db, other, "z", date(2026, 11, 1), url="https://example.ru/blog/z/")
+    assert web.get("/api/articles/%s/reading" % db.get(Publication, stranger).article_id,
+                   headers=H).status_code == 404  # статья чужого клиента
+
+
 # ---- запуск ------------------------------------------------------------------------------------------------------
 
 def test_run_counts_clients_and_failed_rules(db, gw, fr):

@@ -11,7 +11,7 @@ import { Badge, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../.
 import { safeHttps } from "../ManualPublishing";
 import { updatesDuring } from "../results";
 import "../../styles/articles.css";
-import ReaderSlot from "./ReaderSlot";
+import ReaderBehavior from "./ReaderBehavior";
 import { BLOCK_REASON, cell, fmtInt, fmtPos, googleIndexText, PERIOD_TEXT, systemState, yandexIndexText, type Span, type System } from "./cardView";
 
 const range = (from: string, to: string) => (from === to ? fmtDate(from) : `${fmtDate(from)} \u2013 ${fmtDate(to)}`);
@@ -67,7 +67,7 @@ function CardBody({ card, initialSystem }: { card: Card; initialSystem?: System 
         {item ? <SearchBlock card={card} initialSystem={initialSystem} /> : null}
         {Object.keys(card.periods).length ? <PeriodsBlock periods={card.periods} /> : null}
         <Block title="Как читают статью" id="reader-behavior">
-          <ReaderSlot articleId={card.article_id} />
+          <ReaderBehavior articleId={card.article_id} />
         </Block>
         <Block title="Что менялось" hint="Только действия, записанные в журнале: получение, согласование, правки текста, выход, снятие. Без имен людей и текстов.">
           <History card={card} />

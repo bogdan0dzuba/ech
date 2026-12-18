@@ -41,8 +41,11 @@ def test_start_shows_client_cabinet_read_only(web, db, gw, monkeypatch):
                          ("post", "/api/connections/yandex/start")):
         r = admin.request(method.upper(), path, json={}, headers=H)
         assert (r.status_code, r.json()) == (403, {"error": "support_read_only"}), path
-    for path in ("/api/notify/telegram", "/api/site/webmaster"):
+    for path in ("/api/notify/telegram", "/api/site/webmaster", "/api/site/articles-reading"):
         assert admin.get(path).json() == {"error": "support_forbidden"}, path
+    # чтение статей по статье: префикс /api/articles у поддержки открыт, запрет явный в самом маршруте (Issue #858)
+    r = admin.get("/api/articles/00000000-0000-0000-0000-000000000001/reading")
+    assert (r.status_code, r.json()) == (403, {"error": "support_forbidden"})
 
 
 def test_admin_routes_closed_in_support_mode_and_end_restores(web, db, gw, monkeypatch):

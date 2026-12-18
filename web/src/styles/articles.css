@@ -43,6 +43,10 @@
 .acard-block { min-width: 0; padding: 14px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; align-content: start; }
 .acard-h { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; display: flex; align-items: center; gap: 6px; }
 .acard-line { font-size: 14px; }
+/* Блок «Как читают статью» (Issue 858): элемент сетки блока карточки не раздувается таблицей недель, она прокручивается внутри .stable-wrap (приемка PR 923) */
+.reader { min-width: 0; display: grid; gap: 10px; }
+.reader .stable-wrap { max-width: 100%; }
+.reader .nowrap { white-space: nowrap; }
 .acard-tools { display: flex; gap: 8px; flex-wrap: wrap; }
 .acard .block { display: block; }
 .acard .acard-table th, .acard .acard-table td { padding: 8px 10px; }

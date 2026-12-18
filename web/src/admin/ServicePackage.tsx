@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type ServicePlan } from "../api/types";
+import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
 import { PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
@@ -46,6 +46,29 @@ const todayMsk = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europ
 export function daysLeft(lastDay: string | null | undefined): number | null {
   if (!lastDay) return null;
   return Math.round((Date.parse(lastDay + "T00:00:00Z") - Date.parse(todayMsk() + "T00:00:00Z")) / 86_400_000);
+}
+
+/** Тариф из приглашения с началом «после активации» (решение 945, п. 7): условия и кнопка «Активировать». */
+export function PendingActivationBlock({ p, internal = false, busy, onActivate }: { p: PendingActivation; internal?: boolean; busy: boolean; onActivate: () => void }) {
+  const term = p.kind === "trial" ? (p.trial_days ? `${p.trial_days} дн.` : null) : p.term_months ? `${p.term_months} мес.` : null;
+  const parts = [p.plan_title ?? "тариф удален", KIND_LABEL[p.kind].toLowerCase(), p.kind === "paid" ? `${rub(p.price_minor)} в месяц` : null, term].filter(Boolean);
+  return (
+    <div className="stack">
+      <Banner kind="warn">
+        {`Тариф ждет активации: ${parts.join(", ")}. Клиент зарегистрировался ${p.registered_at ? fmtDate(p.registered_at) : "по приглашению"}; дни не идут, пока тариф не активирован.`}
+      </Banner>
+      {internal && p.kind !== "free" ? (
+        <p className="small muted">Клиент отмечен внутренним проектом: ему назначается только «Бесплатно». Назначьте тариф ниже.</p>
+      ) : p.plan_active ? (
+        <div className="row">
+          <button className="btn primary sm" disabled={busy} onClick={onActivate}>Активировать с сегодняшнего дня</button>
+          <span className="xs muted">Или назначьте другой тариф ниже: ожидание тогда снимется.</span>
+        </div>
+      ) : (
+        <p className="small muted">Тариф из приглашения выключен в справочнике: назначьте тариф ниже.</p>
+      )}
+    </div>
+  );
 }
 
 /** Тариф и пакет одного клиента (Issue #601, решение 945): назначить, изменить, продлить, пробный период, приостановить
@@ -168,6 +191,8 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
           <p>{remainingText(v)}</p>
           <PackageMonths view={v} />
         </>
+      ) : v.pending_activation ? (
+        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты клиентов».")} />
       ) : (
         <p className="small">Тариф не назначен. Клиент видит это в «Настройках».</p>
       )}

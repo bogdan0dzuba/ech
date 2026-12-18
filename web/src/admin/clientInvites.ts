@@ -1,4 +1,4 @@
-import { ApiRequestError, type ClientInvite, type ClientInviteMailStatus } from "../api/types";
+import { ApiRequestError, type ClientInvite, type ClientInviteInput, type ClientInviteMailStatus, type InviteStartMode, type PackageKind } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
 
 /** Тексты и правила блока «Пригласить клиента» (раздел «Клиенты», миграция 0083). Логика на сервере, здесь только слова. */
@@ -17,7 +17,87 @@ export const SIGNUP_CLOSED_NOTE =
 export const INVITE_HINT =
   "Клиент получит письмо со ссылкой на кабинет и войдет по коду, который придет на этот адрес. Регистрация для него откроется сама, список «Команда → Регистрация» трогать не нужно.";
 export const SITE_HINT = "Для вас и для поиска. Адрес сайта клиент введет в кабинете сам: там проверка и первая диагностика.";
-export const PLAN_HINT = "Назначится в день регистрации клиента.";
+export const PLAN_HINT = "Назначение тарифа не подтверждает оплату. Дни с отправки приглашения не идут: обслуживание начинается не раньше регистрации клиента.";
+export const NOTE_HINT = "Видят только админы с разделом «Клиенты». Клиенту и в письмо не уходит.";
+export const CONTACT_HINT = "Станет контактом клиента в карточке после регистрации. В письмо не уходит.";
+
+export const START_LABEL: Record<InviteStartMode, string> = {
+  signup: "С регистрации клиента",
+  admin: "После активации администратором",
+  date: "С даты",
+};
+export const START_HINT: Record<InviteStartMode, string> = {
+  signup: "Тариф начнется в день, когда клиент впервые войдет.",
+  admin: "При регистрации тариф не начнется. В карточке клиента появится «Тариф ждет активации» и кнопка «Активировать».",
+  date: "Тариф начнется с этой даты. Если клиент зарегистрируется позже, то с дня регистрации.",
+};
+export const KIND_SHORT: Record<PackageKind, string> = { paid: "платный", trial: "пробный", free: "бесплатно" };
+
+/** Условия тарифа в строке приглашения: «Старт, пробный 14 дн., после активации». */
+export function termsText(inv: Pick<ClientInvite, "plan_title" | "kind" | "term_months" | "trial_days" | "start_mode" | "start_on" | "price_minor">, rub: (m: number | null | undefined) => string): string {
+  if (!inv.plan_title) return "без тарифа";
+  const parts = [`Тариф: ${inv.plan_title}`];
+  if (inv.kind) parts.push(KIND_SHORT[inv.kind]);
+  if (inv.kind === "paid" && inv.price_minor !== undefined) parts.push(`${rub(inv.price_minor)} в месяц`);
+  if (inv.kind === "trial" && inv.trial_days) parts.push(`${inv.trial_days} дн.`);
+  else if (inv.term_months) parts.push(`${inv.term_months} мес.`);
+  if (inv.start_mode === "admin") parts.push("после активации");
+  else if (inv.start_mode === "date" && inv.start_on) parts.push(`с ${inv.start_on.split("-").reverse().join(".")}`);
+  return parts.join(", ");
+}
+
+export interface InviteFormValues {
+  email: string;
+  company: string;
+  site: string;
+  contactName: string;
+  contactPhone: string;
+  note: string;
+  plan: string;
+  kind: PackageKind;
+  /** Цена в месяц, рубли как ввел админ; пусто: из тарифа. */
+  price: string;
+  months: string;
+  trialDays: string;
+  startMode: InviteStartMode;
+  startOn: string;
+}
+
+/** Тело запроса из формы. Ошибка ввода: строка с текстом для админа. Условия тарифа уходят только вместе с тарифом. */
+export function inviteInput(v: InviteFormValues): ClientInviteInput | string {
+  const out: ClientInviteInput = { email: v.email.trim() };
+  const put = (key: "company" | "site_url" | "contact_name" | "contact_phone" | "note", raw: string) => {
+    if (raw.trim()) out[key] = raw.trim();
+  };
+  put("company", v.company);
+  put("site_url", v.site);
+  put("contact_name", v.contactName);
+  put("contact_phone", v.contactPhone);
+  put("note", v.note);
+  if (!v.plan) return out;
+  out.plan_id = v.plan;
+  out.kind = v.kind;
+  if (v.kind === "paid" && v.price.trim()) {
+    const n = Number(v.price.replace(/\s/g, "").replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0 || n > 1_000_000_000) return "Цена в месяц: положительное число рублей, например 12 300.";
+    out.price_minor = Math.round(n * 100);
+  }
+  if (v.kind === "trial") {
+    const d = Number(v.trialDays);
+    if (!Number.isInteger(d) || d < 1 || d > 366) return "Пробный период: от 1 до 366 дней.";
+    out.trial_days = d;
+  } else if (v.months.trim()) {
+    const m = Number(v.months);
+    if (!Number.isInteger(m) || m < 1 || m > 36) return "Срок: от 1 до 36 месяцев.";
+    out.months = m;
+  }
+  out.start_mode = v.startMode;
+  if (v.startMode === "date") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.startOn)) return "Укажите дату начала обслуживания.";
+    out.start_on = v.startOn;
+  }
+  return out;
+}
 export const COMPANY_HINT = "Станет названием клиента в кабинете и в этом списке.";
 export const REAUTH_TEXT = "Чтобы приглашать клиентов, подтвердите вход.";
 export const REAUTH_HINT = "Приглашать, отправлять повторно и отменять можно 12 часов после входа или ввода кода; приглашение с тарифом требует входа не старше 10 минут.";
@@ -79,6 +159,17 @@ export const ERROR_TEXT: Record<string, string> = {
   resend_limit: "На этот адрес отправлено 5 писем, больше не отправляем. Передайте клиенту текст приглашения сами.",
   invite_save_failed: "Не удалось подтвердить сохранение. Обновите список перед повторной попыткой.",
   not_found: "Приглашения уже нет: его отменили. Список обновлен.",
+  bad_name: "Имя контакта: до 200 символов, без ссылок и адресов почты.",
+  bad_phone: "Телефон: цифры, пробелы, +, -, скобки, до 32 символов.",
+  invalid_note: "Комментарий: до 500 символов, без служебных символов.",
+  bad_price: "Цена задается только платному тарифу: положительное число рублей.",
+  bad_term: "Срок: от 1 до 36 месяцев у платного и бесплатного, днями у пробного.",
+  trial_needs_days: "Пробный период: от 1 до 366 дней.",
+  bad_kind: "Неизвестный вид тарифа. Обновите страницу.",
+  bad_start_mode: "Неизвестный способ начала. Обновите страницу.",
+  bad_start: "Дата начала: не раньше сегодняшнего дня и не дальше 400 дней вперед.",
+  terms_without_plan: "Условия задаются вместе с тарифом: выберите тариф.",
+  section_closed: "Тариф, цену и срок в приглашении задает только раздел «Финансы».",
 };
 
 export function inviteErrorText(e: unknown): string {

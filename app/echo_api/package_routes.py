@@ -300,6 +300,27 @@ def client_internal(client_id: str, body: InternalIn, admin: Admin = Depends(req
     return _reply(sp.admin_view(db, client.id))
 
 
+@admin_router.post("/clients/{client_id}/package/activate")
+def package_activate(client_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
+    """«Активировать» тариф из приглашения с началом «после активации» (решение 945, п. 7): пакет по условиям
+    приглашения с сегодняшнего дня по Москве."""
+    from echo_api import client_invites as ci
+
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    try:
+        grant = ci.activate(db, cid, admin.user)
+        pkg = sp.open_package(db, cid)
+        access.audit(db, admin.user, "package.assign", object_id=cid, package=str(pkg.id), plan=str(pkg.plan_id),
+                     started_on=pkg.started_on.isoformat(), carried=0, kind=pkg.kind, invite=str(grant.id))
+        db.commit()
+    except ci.InviteError as exc:
+        db.rollback()
+        return _reply({"error": exc.code}, exc.status)
+    return _reply(sp.admin_view(db, cid), 201)
+
+
 @admin_router.post("/clients/{client_id}/package/end")
 def package_end(client_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     cid = _client_id(db, client_id)

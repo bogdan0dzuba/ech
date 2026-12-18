@@ -7,16 +7,18 @@
 Правила:
 - приглашают только новый адрес: аккаунт с этим ключом уже есть -> already_registered (не дублируем и не объединяем);
 - одно действующее приглашение на адрес (already_invited); истекшее можно отправить заново (срок продлевается);
-- при регистрации (access.apply_on_login, created) название компании становится названием клиента, тариф назначается
-  пакетом с сегодняшней даты по Москве; сайт только для админа: адрес сайта клиент вводит сам (там проверка и
-  первая диагностика, put_site);
+- при регистрации (access.apply_on_login, created) название компании становится названием клиента, имя и телефон
+  контактом клиента (client_contacts.set_contacts), тариф назначается пакетом по началу обслуживания (решение 945,
+  п. 7): «с регистрации» (день регистрации по Москве), «с даты» (дата из приглашения, но не раньше дня регистрации:
+  дни до регистрации не идут), «после активации» (пакет не создается, карточка клиента предлагает активировать,
+  activate); сайт только для админа: адрес сайта клиент вводит сам (там проверка и первая диагностика, put_site);
 - вход уже существующего человека с ключом приглашения гасит приглашение, но его клиента не меняет;
 - отмена удаляет строку (как у приглашения админа), след остается в журнале платформы без адресов.
 Этапы после регистрации («Добавил сайт», «Подключает аналитику»...) считает модуль списка клиентов, не этот.
 """
 import re
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +30,9 @@ from echo_api.models import AccessGrant, AppUser, Client, Membership, ServicePla
 KIND = "client_invite"
 TTL = timedelta(days=14)
 COMPANY_MAX = 200
+NOTE_MAX = 500
+START_MODES = ("signup", "admin", "date")
+TRIAL_MAX_DAYS = 366
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _LINKISH = re.compile(r"://|www\.|@", re.IGNORECASE)
 
@@ -88,6 +93,74 @@ def clean_plan(db: Session, raw) -> ServicePlan | None:
     return plan
 
 
+def clean_contact(name, phone) -> tuple[str | None, str | None]:
+    """Имя и телефон контакта по правилам контакта клиента (решение 949): ошибка формата до создания приглашения, чтобы
+    перенос при регистрации не падал."""
+    from echo_api import client_contacts as cc
+
+    try:
+        return cc.clean_name(name), cc.clean_phone(phone)
+    except cc.ContactError as e:
+        raise InviteError(e.code) from None
+
+
+def clean_note(raw) -> str | None:
+    """Внутренний комментарий: одна строка без управляющих знаков, до 500 знаков. Клиенту и в письмо не уходит."""
+    if raw is None:
+        return None
+    value = " ".join(str(raw).split())
+    if _CONTROL.search(value) or len(value) > NOTE_MAX:
+        raise InviteError("invalid_note")
+    return value or None
+
+
+def clean_terms(plan: ServicePlan | None, *, kind=None, price_minor=None, months=None, trial_days=None,
+                start_mode=None, start_on: date | None = None, today: date | None = None) -> dict:
+    """Условия пакета и начало обслуживания (решение 945, п. 7) в поля строки приглашения. Без тарифа условий нет.
+    Цена фиксируется при приглашении (не передана: из тарифа), чтобы при регистрации назначилось то, что видел админ.
+    Срок: месяцами у платного и бесплатного (не передан: срок тарифа), днями у пробного (обязателен). Дата начала
+    не раньше сегодняшнего дня по Москве и не позже предела назначения пакета."""
+    from echo_api import service_package as sp
+
+    if plan is None:
+        if any(v is not None for v in (kind, price_minor, months, trial_days, start_mode, start_on)):
+            raise InviteError("terms_without_plan")
+        return {}
+    kind = kind or "paid"
+    if kind not in sp.KINDS:
+        raise InviteError("bad_kind")
+    mode = start_mode or "signup"
+    if mode not in START_MODES:
+        raise InviteError("bad_start_mode")
+    today = today or sp.today()
+    if mode == "date":
+        if not isinstance(start_on, date) or not today <= start_on <= today + timedelta(days=sp.START_FUTURE_DAYS):
+            raise InviteError("bad_start")
+    elif start_on is not None:
+        raise InviteError("bad_start")
+    try:
+        if kind == "paid":
+            cost = plan.price_minor if price_minor is None else sp.price(price_minor)
+        elif price_minor is not None:
+            raise InviteError("bad_price")  # у пробного и бесплатного цены нет (решение 945)
+        else:
+            cost = None
+        if kind == "trial":
+            if months is not None:
+                raise InviteError("bad_term")
+            days = sp._int(trial_days, 1, TRIAL_MAX_DAYS, "trial_needs_days")
+            term = None
+        else:
+            if trial_days is not None:
+                raise InviteError("bad_term")
+            days = None
+            term = None if months is None else sp._int(months, 1, 36, "bad_term")
+    except sp.PackageError as e:
+        raise InviteError(e.code) from None
+    return {"package_kind": kind, "price_minor": cost, "term_months": term, "trial_days": days,
+            "start_mode": mode, "start_on": start_on if mode == "date" else None}
+
+
 def status_of(grant: AccessGrant) -> str:
     if grant.used_at is not None:
         return "registered"
@@ -97,7 +170,8 @@ def status_of(grant: AccessGrant) -> str:
 
 
 def create(db: Session, actor: AppUser, *, email: str, identity: str, company: str | None, site_url: str | None,
-           plan: ServicePlan | None) -> AccessGrant:
+           plan: ServicePlan | None, contact_name: str | None = None, contact_phone: str | None = None,
+           note: str | None = None, terms: dict | None = None) -> AccessGrant:
     """Создать приглашение, не фиксируя транзакцию. Ключ человека блокируется через строки app_user и строку
     приглашения, поэтому два одновременных приглашения одного адреса дают одно (уникальный ключ kind + identity)."""
     if access.users_by_identity(db, identity, lock=True):
@@ -109,8 +183,10 @@ def create(db: Session, actor: AppUser, *, email: str, identity: str, company: s
             raise InviteError("already_invited", 409)
         db.delete(old)  # истекшее или использованное (аккаунт с тех пор удален): начинаем заново
         db.flush()
+    terms = terms or {}
     grant = AccessGrant(kind=KIND, identity=identity, label=email, created_by=actor.id, expires_at=now() + TTL,
-                        company=company, site_url=site_url, plan_id=plan.id if plan else None, mail_count=0)
+                        company=company, site_url=site_url, plan_id=plan.id if plan else None, mail_count=0,
+                        contact_name=contact_name, contact_phone=contact_phone, note=note, **terms)
     db.add(grant)
     try:
         db.flush()
@@ -118,7 +194,8 @@ def create(db: Session, actor: AppUser, *, email: str, identity: str, company: s
         db.rollback()
         raise InviteError("already_invited", 409) from None
     access.audit(db, actor, "client.invite", grant.id, company=company is not None, site=site_url is not None,
-                 plan=plan is not None)
+                 plan=plan is not None, contact=contact_name is not None or contact_phone is not None,
+                 note=note is not None, kind=terms.get("package_kind"), start=terms.get("start_mode"))
     return grant
 
 
@@ -196,27 +273,130 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
     applied = False
     for grant in grants:
         grant.used_at, grant.used_by = current, user.id
-        detail = {"created": created, "company": False, "plan": None}
+        detail = {"created": created, "company": False, "contact": False, "plan": None}
         if client_id is not None and not applied:
             applied = True  # несколько приглашений на ключи одного человека: применяется самое раннее
+            client = db.get(Client, client_id)
+            grant.invited_client_id = client_id  # к какому клиенту применено: ожидание активации только у него
             if grant.company:
-                db.get(Client, client_id).name = grant.company
+                client.name = grant.company
                 detail["company"] = True
+            if grant.contact_name or grant.contact_phone:
+                detail["contact"] = _set_contact(db, client, grant)
             if grant.plan_id is not None:
-                detail["plan"] = _assign_plan(db, client_id, grant.plan_id)
+                if grant.start_mode == "admin":
+                    detail["plan"] = "awaiting_activation"  # пакет создаст админ кнопкой «Активировать» (activate)
+                else:
+                    detail["plan"] = _assign_plan(db, client_id, grant, current)
         access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id) if client_id else None,
                      **detail)
     return len(grants)
 
 
-def _assign_plan(db: Session, client_id, plan_id) -> str:
-    """Тариф из приглашения: пакет с сегодняшнего дня по Москве. Отказ (тариф стал неактивным) регистрацию не
-    отменяет: вход важнее, тариф назначит админ; код отказа идет в журнал."""
-    from echo_api import service_package as sp
+def _set_contact(db: Session, client: Client, grant: AccessGrant) -> bool:
+    """Имя и телефон из приглашения в контакт клиента (решение 949, функция потока «Владельцы, почта и дубли»).
+    Формат проверен при приглашении; если правило с тех пор стало строже, регистрация важнее контакта."""
+    from echo_api import client_contacts as cc
 
+    fields = {}
+    if grant.contact_name:
+        fields["name"] = grant.contact_name
+    if grant.contact_phone:
+        fields["phone"] = grant.contact_phone
     try:
         with db.begin_nested():
-            sp.assign(db, client_id, None, plan_id, sp.today())
+            cc.set_contacts(db, client, by=grant.created_by, **fields)
+    except cc.ContactError:
+        return False  # копия остается в приглашении: админ видит, что не перенеслось, и вводит контакт сам
+    # после переноса источник контакта только клиент (решение 945, п. 7): копия в приглашении не расходится с ним
+    grant.contact_name = grant.contact_phone = None
+    return True
+
+
+def start_day(grant: AccessGrant, today: date) -> date:
+    """День начала обслуживания по приглашению: дата из приглашения, но не раньше сегодняшнего дня (регистрации или
+    активации); иначе сегодня. Дни с отправки приглашения не идут ни в одном варианте (решение 945, п. 7)."""
+    if grant.start_mode == "date" and grant.start_on is not None:
+        return max(grant.start_on, today)
+    return today
+
+
+def _package_args(grant: AccessGrant, started_on: date) -> dict:
+    """Условия пакета для service_package.assign. Строки до миграции 0096 условий не хранят: платный по тарифу."""
+    kind = grant.package_kind or "paid"
+    args = {"kind": kind}
+    if grant.package_kind is not None:
+        args["price_minor"] = grant.price_minor if kind == "paid" else None
+    if kind == "trial":
+        args["ends_on"] = started_on + timedelta(days=grant.trial_days - 1)
+    elif grant.term_months is not None:
+        args["months"] = grant.term_months
+    return args
+
+
+def _assign_plan(db: Session, client_id, grant: AccessGrant, at, actor=None) -> str:
+    """Тариф из приглашения: пакет с вида, цены и срока приглашения с дня начала (start_day). Отказ (тариф стал
+    неактивным) регистрацию не отменяет: вход важнее, тариф назначит админ; код отказа идет в журнал."""
+    from echo_api import service_package as sp
+
+    today = sp.today()
+    started = start_day(grant, today)
+    try:
+        with db.begin_nested():
+            sp.assign(db, client_id, actor, grant.plan_id, started, at=today, reason="приглашение",
+                      **_package_args(grant, started))
     except sp.PackageError as e:
         return e.code
+    grant.package_applied_at = at
     return "assigned"
+
+
+def pending_for(db: Session, client_id, lock: bool = False) -> AccessGrant | None:
+    """Приглашение, по которому создан этот клиент (invited_client_id) с началом «после активации», пакет еще не создан.
+    Только пока у клиента не было ни одного пакета: назначенный вручную тариф заменяет ожидание. Вход уже
+    существующего человека по приглашению клиента не создает, поэтому ожидания у его клиентов нет (приемка, С1)."""
+    from echo_api.models import ServicePackage
+
+    if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client_id).limit(1)) is not None:
+        return None
+    query = (select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.invited_client_id == client_id,
+                                       AccessGrant.start_mode == "admin", AccessGrant.plan_id.is_not(None),
+                                       AccessGrant.package_applied_at.is_(None))
+             .order_by(AccessGrant.created_at, AccessGrant.id).limit(1))
+    return db.scalar(query.with_for_update() if lock else query)
+
+
+def pending_view(db: Session, client_id, money: bool) -> dict | None:
+    """«Тариф ждет активации» в карточке клиента: тариф и условия из приглашения; цена только разделу «finance»."""
+    grant = pending_for(db, client_id)
+    if grant is None:
+        return None
+    plan = db.get(ServicePlan, grant.plan_id)
+    out = {"invite_id": str(grant.id), "plan_title": plan.title if plan else None,
+           "plan_active": bool(plan and plan.active), "kind": grant.package_kind or "paid",
+           "term_months": grant.term_months if grant.term_months is not None else (plan.term_months if plan else None),
+           "trial_days": grant.trial_days, "registered_at": grant.used_at.isoformat() if grant.used_at else None}
+    if money:
+        out["price_minor"] = grant.price_minor
+    return out
+
+
+def activate(db: Session, client_id, actor: AppUser) -> AccessGrant:
+    """Кнопка «Активировать»: пакет по условиям приглашения с сегодняшнего дня по Москве (раздел «finance»). Клиент
+    блокируется в service_package.assign; строка приглашения здесь, чтобы два нажатия не создали два пакета."""
+    from echo_api import service_package as sp
+
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update())
+    if client is None:
+        raise InviteError("not_found", 404)
+    grant = pending_for(db, client_id, lock=True)
+    if grant is None:
+        raise InviteError("nothing_to_activate", 409)
+    today = sp.today()
+    try:
+        sp.assign(db, client_id, actor, grant.plan_id, today, at=today, reason="активация по приглашению",
+                  **_package_args(grant, today))
+    except sp.PackageError as e:
+        raise InviteError(e.code, e.status) from None
+    grant.package_applied_at = now()
+    return grant

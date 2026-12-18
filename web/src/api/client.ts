@@ -2607,10 +2607,12 @@ export function normalizeNotifyCode(raw: unknown): NotifyCode {
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
-/** Заголовок аккаунта вкладки (docs/ACCOUNT-SWITCH.md): только для /api, маршруты входа /auth его не получают. */
+/** Заголовок аккаунта вкладки (docs/ACCOUNT-SWITCH.md): для /api и для выхода из текущего аккаунта (вкладка под прежним
+ * аккаунтом не закроет чужой текущий вход); остальные маршруты входа /auth его не получают. */
+const ACCOUNT_AUTH_PATHS = new Set(["/auth/logout", "/auth/logout-all"]);
 function accountHeader(path: string): Record<string, string> {
   const id = expectedAccount();
-  return id && !path.startsWith("/auth/") ? { [ACCOUNT_HEADER]: id } : {};
+  return id && (!path.startsWith("/auth/") || ACCOUNT_AUTH_PATHS.has(path)) ? { [ACCOUNT_HEADER]: id } : {};
 }
 
 const ACCOUNT_ROLES: ReadonlySet<string> = new Set(["client", "admin", "super_admin"]);

@@ -199,9 +199,13 @@ describe("заголовок аккаунта вкладки", () => {
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     await api.browserAccounts();
     await api.listProjects().catch(() => undefined);
+    await api.logout().catch(() => undefined);
+    await api.switchAccount("a".repeat(20)).catch(() => undefined);
     const headers = f.mock.calls.map((c) => (c[1] as RequestInit).headers as Record<string, string>);
     expect(headers[0][ACCOUNT_HEADER]).toBeUndefined();
     expect(headers[1][ACCOUNT_HEADER]).toBe("u1");
+    expect(headers[2][ACCOUNT_HEADER]).toBe("u1"); // выход из вкладки под прежним аккаунтом сервер отклонит
+    expect(headers[3][ACCOUNT_HEADER]).toBeUndefined();
   });
 
   it("событие 409 сбрасывает ожидаемый аккаунт", () => {

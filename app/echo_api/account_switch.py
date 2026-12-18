@@ -81,12 +81,17 @@ def peek(db: Session, raw: str | None):
     return user, sess
 
 
+def header_mismatch(request: Request, user_id) -> bool:
+    """Заголовок аккаунта вкладки есть и называет другого человека."""
+    asked = request.headers.get(HEADER)
+    return asked is not None and bool(asked.strip()) and asked.strip() != str(user_id)
+
+
 def check_header(request: Request, user: AppUser) -> None:
     """Вкладка, открытая под другим аккаунтом, после смены аккаунта в соседней вкладке шлет id прежнего человека:
     409 account_changed, запрос не выполняется, вкладка перезагружается. Без заголовка (переход по ссылке, старый
     кабинет) проверки нет: права решает сессия, заголовок только защищает от записи «не в тот аккаунт»."""
-    asked = request.headers.get(HEADER)
-    if asked is not None and asked.strip() and asked.strip() != str(user.id):
+    if header_mismatch(request, user.id):
         raise HTTPException(409, "account_changed")
 
 

@@ -262,6 +262,9 @@ def logout(request: Request, db: Session = Depends(get_db)):
     owner_id = None
     if raw:
         owner_id = db.scalar(select(UserSession.user_id).where(UserSession.token_hash == svc.hash_token(raw)))
+    if owner_id is not None and account_switch.header_mismatch(request, owner_id):
+        # вкладка показывает другой аккаунт (сменили в соседней вкладке): «Выйти» не закрывает чужой текущий вход
+        return JSONResponse({"error": "account_changed"}, status_code=409)
     if owner_id is not None:
         support_mod.end_open(db, owner_id)  # режим поддержки закрывается на сервере, не только в браузере
     svc.end_session(db, raw)  # commit тут же
@@ -277,6 +280,8 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
     if found is None:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if account_switch.header_mismatch(request, found[0].id):
+        return JSONResponse({"error": "account_changed"}, status_code=409)
     support_mod.end_open(db, found[0].id)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == found[0].id)).rowcount
     db.commit()

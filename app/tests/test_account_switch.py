@@ -251,3 +251,17 @@ def test_parse_limits():
     toks = ["a" * 43, "b" * 43, "a" * 43, "bad token", "c" * 43, "d" * 43, "e" * 43]
     assert acc.parse(".".join(toks)) == ["a" * 43, "b" * 43, "c" * 43, "d" * 43]
     assert acc.parse(None) == [] and acc.parse("") == []
+
+
+def test_logout_from_tab_of_previous_account_does_not_end_current(web, gw, box, db):
+    """Вкладка не успела перезагрузиться после смены аккаунта: ее «Выйти» не закрывает аккаунт, ставший текущим."""
+    two_accounts(web, gw, box)
+    client_id = me(web).json()["user"]["id"]
+    web.post("/auth/switch", json={"key": other_key(web)}, headers=H)
+    stale = {**H, "X-Echo-Account": client_id}
+    assert web.post("/auth/logout", headers=stale).status_code == 409
+    assert web.post("/auth/logout-all", headers=stale).status_code == 409
+    assert me(web).json()["user"]["yandex_login"] == "ivan"
+    assert count(db, UserSession) == 2
+    yandex_id = me(web).json()["user"]["id"]
+    assert web.post("/auth/logout", headers={**H, "X-Echo-Account": yandex_id}).status_code == 204

@@ -95,8 +95,25 @@ def test_held_client_is_not_checked(web, db, fake):  # noqa: F811
 def test_out_of_time_counts_not_checked(web, db, fake):  # noqa: F811
     connected(web, db, fake)
     checker = repo_access.Checker(transport=fake.transport(), app=app_gh.get_gateway())
-    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, Notes())
-    assert counts == {"not_checked": 1} and repo_health.failed(counts)
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, notes)
+    # Issue #1023: не хватило времени, но доступ проверялся недавно: обход по кругу, не сбой и без оповещения
+    assert counts == {"not_checked": 1} and not repo_health.failed(counts) and notes == []
+
+
+def test_access_unchecked_longer_than_stale_days_fails_and_tells_team(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '4 days', "
+                    "created_at = now() - interval '10 days'"))
+    db.commit()
+    checker = repo_access.Checker(transport=fake.transport(), app=app_gh.get_gateway())
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, notes)
+    assert counts == {"not_checked": 1, "stale": 1} and repo_health.failed(counts)
+    assert len(notes) == 1 and "дольше 3 суток" in notes[0] and "RECHECK_LIMIT" in notes[0]
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '2 days'"))  # в пределах срока
+    db.commit()
+    assert repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, Notes()) == {"not_checked": 1}
 
 
 # ---- сверка установок -------------------------------------------------------------------------------------------
@@ -171,8 +188,43 @@ def test_scan_not_configured_and_list_failure(appenv, monkeypatch):  # noqa: F81
 def test_scan_out_of_time(appenv):  # noqa: F811
     f = FakeApp()
     notes = Notes()
-    assert scan(f, notes, deadline=-1) == {"not_checked": 1}
-    assert "не проверено установок: 1" in notes[0]
+    counts = scan(f, notes, deadline=-1)
+    assert counts == {"not_checked": 1} and notes == [] and not repo_health.failed({"app_not_checked": 1})
+
+
+class Many:
+    """Шлюз со многими установками: какие установки разобраны, по чтению состава."""
+
+    def __init__(self, n):
+        self.items = [app_gh.Installation(i, 5000 + i, False, False) for i in range(1, n + 1)]
+        self.read = []
+
+    def installations(self):
+        return list(self.items)
+
+    def installation_repos(self, iid):
+        self.read.append(iid)
+        return []
+
+
+def test_installations_rotate_by_day_and_too_many_fails(appenv, monkeypatch):  # noqa: F811
+    from datetime import date, timedelta
+
+    monkeypatch.setattr(repo_health, "MAX_INSTALLATIONS", 2)
+    gw = Many(5)
+    seen = set()
+    day = date(2026, 12, 18)
+    for k in range(3):  # 5 установок по 2 за прогон: за 3 суток пройдены все
+        gw.read.clear()
+        counts = repo_health.scan_installations(gw, time.monotonic() + 60, Notes(), today=day + timedelta(days=k))
+        assert counts == {"installations": 2, "not_checked": 3} and len(gw.read) == 2
+        seen.update(gw.read)
+    assert seen == {1, 2, 3, 4, 5}
+    gw = Many(7)  # больше, чем 2 * 3 суток
+    notes = Notes()
+    counts = repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=day)
+    assert counts["too_many_installations"] == 1 and repo_health.failed({"app_too_many_installations": 1})
+    assert len(notes) == 1 and "поднимите MAX_INSTALLATIONS" in notes[0]
 
 
 def test_run_prefixes_scan_counters(web, db, fake):  # noqa: F811

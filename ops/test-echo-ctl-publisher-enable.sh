@@ -23,17 +23,19 @@ FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
 SEC=$(printf 'k%.0s' {1..43}); printf 'ECHO_MARKER_SECRET=%s\n' "$SEC" > "$ETC/publisher.env"
 : > "$T/etc-systemd/echo-publisher.service"; : > "$T/etc-systemd/echo-publisher.timer"
 timeout() { shift 2; "$@"; }
-SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0
+SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT=''
 systemctl() {
   echo "systemctl $*" >> "$T/calls"
   case "$1" in
     start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
     enable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=enabled; SC_TIMER_ACTIVE=active; fi; return "$SC_ENABLE_RC" ;;
     disable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive; fi; return "$SC_ENABLE_RC" ;;
+    status) printf '%s\n' "$SC_STATUS_TXT" ;;
+    cat) printf '[Unit]\nConditionPathExists=%s\nConditionPathExists=%s\nConditionPathExists=/nonexistent/echo-test-flag\n# ConditionPathExists=/commented secret\nConditionPathExists=/x-secret secret\nExecStart=/bin/sh -c secret\n' "$FLAG" "$ETC/publisher.env" ;;
     is-enabled) echo "$SC_TIMER_ENABLED" ;;
     is-active) echo "$SC_TIMER_ACTIVE" ;;
     show) case "$3" in
-        ActiveState) echo "$SC_ACTIVE" ;; ExecMainCode) echo "$SC_CODE" ;; ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
+        ActiveState) echo "$SC_ACTIVE" ;; ExecMainCode) echo "$SC_CODE" ;; ConditionResult) echo "$SC_COND" ;; NeedDaemonReload) echo "$SC_NDR" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
       esac ;;
   esac
 }
@@ -101,7 +103,19 @@ for fn in publisher_run publisher_enable; do
   rm -f "$ETC/publisher.env"; ln -s "$T/env.off" "$ETC/publisher.env"; [[ "$(run $fn)" == 3 ]] || fail "$fn: симлинк publisher.env принят"
   rm -f "$ETC/publisher.env"; mv "$T/env.off" "$ETC/publisher.env"
 done
-SC_COND=no; [[ "$(run publisher_run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
+SC_COND=no SC_NDR=yes SC_STATUS_TXT=$'Condition: start condition failed\n           └─ ConditionPathExists=/var/lib/echo/x-flag was not met\nConditionPathExists=/a?b=secret was not met\n/bin/sh: secret-client token ConditionPathExists=/in-journal was not met\n/bin/sh: ConditionPathExists=/in-journal2 was not met'; [[ "$(run publisher_run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
+grep -qxF 'publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): yes' "$T/log" || fail "нет NeedDaemonReload: $(cat "$T/log")"
+grep -qxF 'publisher-run: systemd: не выполнено ConditionPathExists=/var/lib/echo/x-flag' "$T/log" || fail "не названо условие из status: $(cat "$T/log")"
+grep -qxF "publisher-run: условие $FLAG: путь есть" "$T/log" || fail "нет проверки пути флага"
+grep -qxF 'publisher-run: условие /nonexistent/echo-test-flag: пути нет' "$T/log" || fail "нет проверки отсутствующего пути"
+grep -q 'secret' "$T/log" && fail "в журнал попал посторонний текст status/cat"
+grep -q 'in-journal' "$T/log" && fail "условие из середины строки status попало в журнал: $(cat "$T/log")"
+grep -q '/commented\|/x-secret' "$T/log" && fail "строка cat не по шаблону попала в журнал"
+grep -q '^systemctl status --no-pager --full --lines=0 echo-publisher.service' "$T/calls" || fail "status без --lines=0 (читается журнал службы): $(cat "$T/calls")"
+SC_NDR='yes; secret' SC_STATUS_TXT=''; run publisher_run >/dev/null
+grep -qxF 'publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): неизвестно' "$T/log" || fail "значение NeedDaemonReload не из yes|no не заменено: $(cat "$T/log")"
+grep -q secret "$T/log" && fail "посторонний текст NeedDaemonReload попал в журнал"
+SC_NDR=no SC_STATUS_TXT=''
 grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
 SC_COND=yes; [[ "$(run publisher_run)" == 0 ]] || fail "после возврата условий код не 0"
 

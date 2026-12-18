@@ -1,7 +1,7 @@
 // Главная: экран владельца бизнеса (решение 134, docs/SERVICE-CABINET.md, B14.11). Чистые функции, каждый случай проверяется тестом.
 // Правила чисел (AGENTS.md, «Честность» и «Отчеты клиентам»): null = «нет данных», не ноль; Яндекс и Google не складываются;
 // изменение «с начала работы» это наблюдение без контрольного сравнения, нашим результатом не называется.
-import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, PackageView, PublishedResults, StrategyState } from "./api/types";
+import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, PackageView, PublishedResults, StrategyState } from "./api/types";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealth";
@@ -176,10 +176,11 @@ export function tileView(p: MetricPeriods, key: string): TileView {
 // ---------- график ----------
 
 /** Точки одного показателя ряда: день без сбора или битое число = null (линия рвется), не ноль. */
-export function seriesPoints(s: MetricSeries, key: string): ChartPoint[] {
-  return s.points.map((p) => {
-    const v = p.values?.[key];
-    return { x: p.day, y: typeof v === "number" && Number.isFinite(v) ? v : null };
+/** Точки ряда по дням периода (Issue #808): день без чисел (пустой, не собран) = null, а не ноль. */
+export function dayPoints(p: MetricPeriods, key: string): ChartPoint[] {
+  return (p.days ?? []).map((d) => {
+    const v = d.state === "ok" ? d.values?.[key] : null;
+    return { x: d.day, y: typeof v === "number" && Number.isFinite(v) ? v : null };
   });
 }
 
@@ -192,8 +193,8 @@ export function alignPoints(list: ChartPoint[][]): ChartPoint[][] {
   });
 }
 
-/** Ряд годен для линии: статус ok и хотя бы одно число. */
-export const seriesUsable = (s: MetricSeries, key: string): boolean => s.status === "ok" && seriesPoints(s, key).some((p) => p.y !== null);
+/** Ряд годен для линии: хотя бы один день периода с числом (итога периода при этом может не быть: не все дни есть). */
+export const daysUsable = (p: MetricPeriods, key: string): boolean => dayPoints(p, key).some((x) => x.y !== null);
 
 // ---------- статьи ----------
 

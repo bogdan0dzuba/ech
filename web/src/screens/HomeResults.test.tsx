@@ -165,22 +165,36 @@ describe("Главная: результаты продвижения", () => {
 
 describe("Главная: график переходов", () => {
   beforeEach(() => window.localStorage.clear());
-  const pt = (day: string, clicks: number | null) => ({ day, values: clicks === null ? null : { clicks }, period: null, fetched_at: null, origin: null });
-  const series = (source: string, points: ReturnType<typeof pt>[], status = "ok", reason: string | null = null) => ({ source, title: "", origin: "", status, reason, kind: "window", weeks: 13, from: null, to: null, metrics: [], points });
+  const day = (d: string, clicks: number | null) => ({ day: d, state: clicks === null ? ("empty" as const) : ("ok" as const), values: clicks === null ? null : { clicks } });
 
-  it("две линии: Яндекс и Google, подпись про сумму за 28 дней; Google не подключен: линии нет, причина", async () => {
+  it("две линии по дням периода, тот же период, что у плиток; Google не подключен: линии нет, причина", async () => {
     await show({ ...base, google_available: true }, {
-      getMetricHistory: vi.fn((s: string) =>
-        Promise.resolve(s === "search" ? series(s, [pt("2026-12-01", 5), pt("2026-12-02", null), pt("2026-12-03", 7)]) : series(s, [], "no_data", "google_not_connected"))),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) =>
+        Promise.resolve(s === "search" ? ok(s, p, { clicks: 12, impressions: 90 }, { days: [day("2026-12-01", 5), day("2026-12-02", null), day("2026-12-03", 7)] })
+          : s === "google_search" ? closed(s, p, "no_data", "google_not_connected") : closed(s, p, "no_data", "not_collected_yet"))),
     });
-    await screen.findByText("сумма за 28 дней на каждую дату сбора");
+    await screen.findByText("переходов за день");
     expect(screen.getByText("Яндекс", { selector: "figcaption span" })).toBeTruthy();
     expect(screen.queryByText("Google", { selector: "figcaption span" })).toBeNull();
+    expect(document.querySelector('[data-block="search-chart"] [data-role="chart-note"]')!.textContent).toMatch(/^01\.12 – 03\.12, те же дни, что у чисел выше/);
     // название системы в причине с заглавной (#760): «google не подключен» было ошибкой
     const note = document.querySelector('[data-chart-note="Google"]');
     expect(note?.textContent).toMatch(/^Google: линии нет, Google не подключен\./);
     // пропуск рвет линию: точка-одиночка и отрезок, не ноль
     expect(document.querySelectorAll("figure polyline").length + document.querySelectorAll("figure circle").length).toBe(2);
+  });
+
+  it("смена периода меняет дни графика вместе с плитками (Issue #808), ряд окна сборщика не запрашивается", async () => {
+    const days = (n: number) => Array.from({ length: n }, (_, i) => day(new Date(Date.UTC(2026, 8, 1) + i * 86_400_000).toISOString().slice(0, 10), i));
+    const api = await show(base, {
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) =>
+        Promise.resolve(s === "search" ? ok(s, p, { clicks: 12, impressions: 90 }, { days: days(p === "90" ? 90 : 28) }) : closed(s, p, "no_data", "not_collected_yet"))),
+    });
+    const rows = () => document.querySelectorAll('[data-block="search-chart"] tbody tr').length;
+    await waitFor(() => expect(rows()).toBe(28));
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(rows()).toBe(90));
+    expect(api.getMetricHistory).not.toHaveBeenCalled();
   });
 });
 

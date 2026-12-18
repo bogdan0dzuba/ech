@@ -300,6 +300,9 @@ def _days(db: Session, client_id) -> list[dict]:
                 if key not in sh.GOOGLE_KEYS:
                     item["empty"] = str(int(cur["days_empty"])) if isinstance(cur.get("days_empty"), int) else "-"
                     item["since"] = _date(got.get("data_from"))
+                    # точек графика за 90 дней (Issue #808): дней с числами из скольких дней периода, без значений
+                    pts = got.get("days") or []
+                    item["chart"] = "%d/%d" % (sum(1 for p in pts if p.get("state") == "ok"), len(pts)) if pts else "-"
         out.append(item)
     return out
 
@@ -395,7 +398,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                 lines.append(_line(group, s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
         for d in v.get("days", []):
-            extra = "" if "empty" not in d else " empty90=%s since=%s" % (d["empty"], d["since"])
+            extra = "" if "empty" not in d else " empty90=%s since=%s chart90=%s" % (d["empty"], d["since"],
+                                                                                 d.get("chart", "-"))
             lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
                                                                     d.get("missing", "-"), extra))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")

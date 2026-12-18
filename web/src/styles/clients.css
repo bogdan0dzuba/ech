@@ -40,3 +40,12 @@
 .cl-action:first-child { border-top: 0; padding-top: 0; }
 .cl-action > div { min-width: 0; flex: 1 1 260px; }
 .cl-action .stack { min-width: min(100%, 260px); }
+
+/* Ход работы клиента (client_progress): шаги по порядку, значок и подпись, чтобы состояние читалось не только цветом */
+.cl-progress { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; }
+.cl-step { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: start; }
+.cl-step-mark { text-align: center; font-weight: 600; }
+.cl-step-done .cl-step-mark { color: var(--ok); }
+.cl-step-blocked .cl-step-mark { color: var(--crit); }
+.cl-step-wait .cl-step-mark { color: var(--muted); }
+.cl-step .block { display: block; }

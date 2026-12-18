@@ -352,6 +352,28 @@ class WorkflowTests(unittest.TestCase):
     def test_build_requires_go(self):
         self.assertIn("needs.verify.outputs.go == 'true'", self.jobs["build"]["if"])
 
+    def test_web_tests_run_on_verified_revision(self):
+        ci = yaml.safe_load((DEPLOY.parent / "ci.yml").read_text(encoding="utf-8"))
+        frontend = ci["jobs"]["frontend"]
+        self.assertEqual(frontend["defaults"]["run"]["working-directory"], "web")
+        test = step(ci["jobs"], "frontend", lambda s: s.get("run") == "npm test")
+        self.assertNotIn("if", test)
+        self.assertFalse(test.get("continue-on-error"))
+        self.assertEqual(test["env"]["VITE_APP_VERSION"], "${{ github.sha }}")
+        self.assertEqual(self.jobs["build"]["needs"], "verify")
+        checkout = step(self.jobs, "build", lambda s: s.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["ref"], "${{ needs.verify.outputs.sha }}")
+
+    def test_web_build_retests_only_on_manual_deploy(self):
+        web = step(self.jobs, "build", lambda s: s.get("working-directory") == "web")
+        self.assertEqual(web["env"]["VITE_APP_VERSION"], "${{ steps.rev.outputs.sha }}")
+        commands = [line.strip() for line in web["run"].splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(commands, [
+            "npm ci", 'if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then', "npm test", "fi",
+            "npm run build", "npm run check:bundle",
+        ])
+
     def test_deploy_regate_before_server_changes(self):
         d = self.jobs["deploy"]
         self.assertEqual(d["env"]["GO"], "1")

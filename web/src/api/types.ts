@@ -884,6 +884,32 @@ export interface NotifyChatPatch {
 export interface AuthMethods {
   yandex: boolean;
   email: boolean;
+  /** Вход по почте и паролю (Issue #889): работает поверх входа по почте. Нет в ответе = false. */
+  password?: boolean;
+}
+/** POST /auth/email/verify: created = аккаунт создан этим входом; password_offer = можно сразу предложить пароль. */
+export interface EmailLoginResult {
+  created: boolean;
+  password_offer: boolean;
+}
+/** GET /api/account/login-methods (Issue #889): способы входа человека для настроек. */
+export interface LoginMethods {
+  yandex: { linked: boolean; login: string | null };
+  email: { address: string | null };
+  password: { set: boolean; set_at: string | null };
+  available: { email: boolean; password: boolean };
+  /** До какого времени можно менять способы входа без текущего пароля; null = нужен новый вход. */
+  fresh_until: string | null;
+  can_unlink: { yandex: boolean; email: boolean };
+}
+/** Сеанс человека из GET /api/account/sessions. method: yandex, email, password, merge; null у сеансов до Issue #889. */
+export interface AccountSession {
+  id: string;
+  current: boolean;
+  method: string | null;
+  device: string | null;
+  created_at: string | null;
+  last_seen_at: string | null;
 }
 /** Ответ на запрос кода из письма: через сколько секунд можно запросить новый код и сколько секунд код действует. */
 export interface EmailCodeSent {
@@ -2356,7 +2382,24 @@ export interface Api {
   /** POST /auth/email/start с согласием: сервер отправляет код на почту и ставит cookie потока. Ответ одинаковый для нового и существующего адреса. */
   startEmailLogin(email: string): Promise<EmailCodeSent>;
   /** POST /auth/email/verify: код из письма, тот же браузер. После успеха сервер ставит cookie сессии. */
-  verifyEmailLogin(code: string): Promise<void>;
+  verifyEmailLogin(code: string): Promise<EmailLoginResult>;
+  /** POST /auth/email/password с согласием: вход по почте и паролю. Ошибки: bad_credentials (одинаково для любого адреса),
+   * rate_limited (retry_after), disabled, use_yandex, busy, password_login_disabled. */
+  loginPassword(email: string, password: string): Promise<void>;
+  /** GET /api/account/login-methods. */
+  loginMethods(): Promise<LoginMethods>;
+  /** POST /api/account/password: задать или сменить пароль. Ошибки: password_short, password_long, password_weak,
+   * reauth_required (нужен свежий вход или текущий пароль), bad_password, email_required, use_yandex, rate_limited. */
+  setPassword(password: string, currentPassword?: string): Promise<{ sessions_ended: number }>;
+  /** POST /api/account/password/remove. */
+  removePassword(currentPassword?: string): Promise<{ sessions_ended: number }>;
+  /** POST /api/account/yandex/unlink и /api/account/email/unlink: только в свежей сессии и если остается другой способ. */
+  unlinkYandex(): Promise<{ sessions_ended: number }>;
+  unlinkEmail(): Promise<{ sessions_ended: number }>;
+  /** GET /api/account/sessions: текущий первым. */
+  listSessions(): Promise<AccountSession[]>;
+  /** POST /api/account/sessions/{id}/end: завершить другой сеанс. */
+  endSession(id: string): Promise<void>;
   /** POST /api/account/email/start: код на новую почту вошедшего пользователя. */
   startAccountEmail(email: string): Promise<EmailCodeSent>;
   /** POST /api/account/email/verify: merged=true, если аккаунты объединены. */

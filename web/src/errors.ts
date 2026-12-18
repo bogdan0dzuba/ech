@@ -415,6 +415,50 @@ export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}):
   return errorText(e);
 }
 
+/**
+ * Пароль, отвязка способов входа и сеансы (Issue #889). Коды сервера: bad_credentials (неверная почта или пароль, одинаково
+ * для любого адреса), bad_password (неверный текущий пароль), password_short, password_long, password_weak, reauth_required,
+ * email_required, no_password, last_method, not_linked, use_yandex, busy, password_login_disabled, current_session, not_found.
+ * Остальное (rate_limited, consent_required, disabled) как у входа по почте.
+ */
+export function passwordErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "bad_credentials":
+        return "Неверная почта или пароль. Если не помните пароль, войдите по коду из письма и задайте новый.";
+      case "bad_password":
+        return "Текущий пароль не подошел.";
+      case "password_short":
+        return "Пароль слишком короткий: нужно не меньше 10 знаков. Удобно взять фразу из нескольких слов.";
+      case "password_long":
+        return "Пароль слишком длинный: не больше 128 знаков.";
+      case "password_weak":
+        return "Такой пароль легко угадать: он из частых, из одного-трех повторяющихся знаков или содержит имя вашей почты. Придумайте другой.";
+      case "reauth_required":
+        return "Это можно сделать в первые 10 минут после входа. Выйдите, войдите снова и повторите. Сменить пароль можно и сейчас, если ввести текущий.";
+      case "email_required":
+        return "Сначала привяжите почту: пароль работает вместе с ней.";
+      case "no_password":
+        return "Пароль не задан.";
+      case "last_method":
+        return "Это последний способ входа. Сначала привяжите другой, иначе вы не сможете войти.";
+      case "not_linked":
+        return "Этот способ входа уже отвязан. Обновите страницу.";
+      case "use_yandex":
+        return "В этот аккаунт входят только через Яндекс ID: пароль для него не задается.";
+      case "busy":
+        return "Сервер занят. Повторите через несколько секунд.";
+      case "password_login_disabled":
+        return "Вход по паролю сейчас выключен. Войдите по коду из письма или через Яндекс ID.";
+      case "current_session":
+        return "Это текущий сеанс: чтобы его закрыть, нажмите «Выйти».";
+      case "not_found":
+        return "Сеанс уже закрыт. Обновите список.";
+    }
+  }
+  return emailErrorText(e);
+}
+
 /** Возврат с привязки Яндекс ID: ?link_error=<код>. Незнакомый код показываем как есть. */
 const LINK_ERRORS: Record<string, string> = {
   denied: "Вы не дали доступ в Яндексе. Яндекс ID не привязан.",

@@ -155,8 +155,11 @@ import {
   type BriefPublic,
   type BriefRecipient,
   type DiscoverResponse,
+  type AccountSession,
   type AuthMethods,
   type EmailCodeSent,
+  type EmailLoginResult,
+  type LoginMethods,
   type Me,
   type NotifyBot,
   type NotifyBotWebhook,
@@ -430,6 +433,36 @@ export function normalizeAiKeyCheck(raw: unknown): AiKeyCheck {
 }
 
 const posInt = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback);
+const strOrNullField = (v: unknown): string | null => (typeof v === "string" ? v : null);
+function normalizeLoginMethods(raw: unknown): LoginMethods {
+  const r = asObj(raw);
+  const o = (v: unknown) => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  const ya = o(r.yandex), em = o(r.email), pw = o(r.password), av = o(r.available), un = o(r.can_unlink);
+  return {
+    yandex: { linked: ya.linked === true, login: strOrNullField(ya.login) },
+    email: { address: strOrNullField(em.address) },
+    password: { set: pw.set === true, set_at: strOrNullField(pw.set_at) },
+    available: { email: av.email === true, password: av.password === true },
+    fresh_until: strOrNullField(r.fresh_until),
+    can_unlink: { yandex: un.yandex === true, email: un.email === true },
+  };
+}
+function normalizeSessions(raw: unknown): AccountSession[] {
+  const list = asObj(raw).sessions;
+  if (!Array.isArray(list)) throw new ApiRequestError("bad_response", 502);
+  return list
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof (x as Record<string, unknown>).id === "string")
+    .map((x) => ({
+      id: x.id as string,
+      current: x.current === true,
+      method: strOrNullField(x.method),
+      device: strOrNullField(x.device),
+      created_at: strOrNullField(x.created_at),
+      last_seen_at: strOrNullField(x.last_seen_at),
+    }));
+}
+const endedCount = (raw: unknown) => ({ sessions_ended: posInt((raw as Record<string, unknown> | null)?.sessions_ended, 0) });
+
 function normalizeCodeSent(raw: unknown): EmailCodeSent {
   const r = (raw ?? {}) as Record<string, unknown>;
   return { resend_after: posInt(r.resend_after, 60), expires_in: posInt(r.expires_in, 900) };
@@ -2225,15 +2258,31 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     authMethods: async (): Promise<AuthMethods> => {
       // Любой сбой (сеть, не тот ответ): показываем только Яндекс, форму почты не выдумываем.
       try {
-        const r = await call<{ yandex?: unknown; email?: unknown }>("GET", "/auth/methods");
-        return { yandex: true, email: r?.email === true };
+        const r = await call<{ yandex?: unknown; email?: unknown; password?: unknown }>("GET", "/auth/methods");
+        const email = r?.email === true;
+        return { yandex: true, email, password: email && r?.password === true };
       } catch {
-        return { yandex: true, email: false };
+        return { yandex: true, email: false, password: false };
       }
     },
     startEmailLogin: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/auth/email/start", { email, consent: true })),
-    verifyEmailLogin: async (code: string) => {
-      await must("POST", "/auth/email/verify", { code });
+    verifyEmailLogin: async (code: string): Promise<EmailLoginResult> => {
+      const r = await must<{ created?: unknown; password_offer?: unknown } | null>("POST", "/auth/email/verify", { code });
+      return { created: r?.created === true, password_offer: r?.password_offer === true };
+    },
+    loginPassword: async (email: string, password: string) => {
+      await must("POST", "/auth/email/password", { email, password, consent: true });
+    },
+    loginMethods: async () => normalizeLoginMethods(await must<unknown>("GET", "/api/account/login-methods")),
+    setPassword: async (password: string, currentPassword?: string) =>
+      endedCount(await must<unknown>("POST", "/api/account/password", currentPassword ? { password, current_password: currentPassword } : { password })),
+    removePassword: async (currentPassword?: string) =>
+      endedCount(await must<unknown>("POST", "/api/account/password/remove", currentPassword ? { current_password: currentPassword } : {})),
+    unlinkYandex: async () => endedCount(await must<unknown>("POST", "/api/account/yandex/unlink")),
+    unlinkEmail: async () => endedCount(await must<unknown>("POST", "/api/account/email/unlink")),
+    listSessions: async () => normalizeSessions(await must<unknown>("GET", "/api/account/sessions")),
+    endSession: async (id: string) => {
+      await must("POST", `/api/account/sessions/${encodeURIComponent(id)}/end`);
     },
     startAccountEmail: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/api/account/email/start", { email })),
     verifyAccountEmail: async (code: string) => {

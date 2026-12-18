@@ -165,10 +165,49 @@ describe("форма /api/me", () => {
 describe("вход по почте: запросы", () => {
   const mk = (res: Response | Error) => vi.fn().mockImplementation(() => (res instanceof Error ? Promise.reject(res) : Promise.resolve(res)));
   it("способы входа: email=true только при явном true, сбой сети дает только Яндекс", async () => {
-    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true });
-    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
-    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
-    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true, password: false });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+  });
+  it("способы входа: пароль только вместе с почтой (Issue #889)", async () => {
+    const m = (body: unknown) => createHttpApi("https://api.test", mk(json(body)) as unknown as typeof fetch).authMethods();
+    expect(await m({ yandex: true, email: true, password: true })).toEqual({ yandex: true, email: true, password: true });
+    expect(await m({ yandex: true, email: false, password: true })).toEqual({ yandex: true, email: false, password: false });
+    expect(await m({ yandex: true, email: true, password: "yes" })).toEqual({ yandex: true, email: true, password: false });
+  });
+  it("вход по паролю: тело с согласием; ответ входа по коду несет created и password_offer", async () => {
+    const f = mk(json({ ok: true }));
+    await createHttpApi("https://api.test", f as unknown as typeof fetch).loginPassword("a@b.ru", "пароль из слов 1");
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("https://api.test/auth/email/password");
+    expect(init.credentials).toBe("include");
+    expect(JSON.parse(init.body)).toEqual({ email: "a@b.ru", password: "пароль из слов 1", consent: true });
+    const v = createHttpApi("https://api.test", mk(json({ ok: true, created: true, password_offer: true })) as unknown as typeof fetch);
+    expect(await v.verifyEmailLogin("123456")).toEqual({ created: true, password_offer: true });
+    const old = createHttpApi("https://api.test", mk(json({ ok: true })) as unknown as typeof fetch);
+    expect(await old.verifyEmailLogin("123456")).toEqual({ created: false, password_offer: false });
+  });
+  it("способы входа и сеансы: разбор ответа, пароль только при текущем, без лишних полей", async () => {
+    const lm = createHttpApi("https://api.test", mk(json({
+      yandex: { linked: true, login: "ivan" }, email: { address: "a@b.ru" }, password: { set: true, set_at: "2026-12-18T10:00:00Z" },
+      available: { email: true, password: true }, fresh_until: null, can_unlink: { yandex: true, email: "да" },
+    })) as unknown as typeof fetch);
+    expect(await lm.loginMethods()).toEqual({
+      yandex: { linked: true, login: "ivan" }, email: { address: "a@b.ru" }, password: { set: true, set_at: "2026-12-18T10:00:00Z" },
+      available: { email: true, password: true }, fresh_until: null, can_unlink: { yandex: true, email: false },
+    });
+    const f = vi.fn().mockImplementation(() => Promise.resolve(json({ ok: true, sessions_ended: 2 })));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.setPassword("новый пароль 1")).toEqual({ sessions_ended: 2 });
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ password: "новый пароль 1" });
+    await api.setPassword("новый пароль 1", "старый пароль");
+    expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ password: "новый пароль 1", current_password: "старый пароль" });
+    const s = createHttpApi("https://api.test", mk(json({ sessions: [{ id: "a", current: true, method: "email", device: null, created_at: null, last_seen_at: null }, { bad: 1 }] })) as unknown as typeof fetch);
+    expect(await s.listSessions()).toEqual([{ id: "a", current: true, method: "email", device: null, created_at: null, last_seen_at: null }]);
+    const e = mk(json({ ok: true }));
+    await createHttpApi("https://api.test", e as unknown as typeof fetch).endSession("a/b");
+    expect(e.mock.calls[0][0]).toBe("https://api.test/api/account/sessions/a%2Fb/end");
   });
   it("запрос кода: тело с согласием, cookie включены", async () => {
     const f = mk(json({ sent: true, resend_after: 60, expires_in: 900 }));

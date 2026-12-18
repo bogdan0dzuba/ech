@@ -194,8 +194,6 @@ import {
   type HomeResults,
   type HomeDone,
   type HomeStatus,
-  type ContributionBlock,
-  type ArticlesContribution,
   type InsightAction,
   type InsightChange,
   type MetricDay,
@@ -205,6 +203,8 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticlesContribution,
+  type ContributionBlock,
   type PageGroup,
   type PageNumbers,
   type SitePageGroupSum,
@@ -1348,38 +1348,6 @@ const nonNeg = (v: unknown): number | null => {
   const n = finite(v);
   return n === null || n < 0 ? null : n;
 };
-const nullMap = (v: unknown, keys: string[]): Record<string, number | null> => {
-  const r = asObj(v);
-  return Object.fromEntries(keys.map((k) => [k, finite(r[k])]));
-};
-
-function contributionBlock(v: unknown, keys: string[]): ContributionBlock | null {
-  if (!isRec(v)) return null;
-  const status = v.status === "ok" || v.status === "error" ? v.status : "no_data";
-  return {
-    source: str(v.source), status, reason: strOrNull(v.reason), from: strOrNull(v.from), to: strOrNull(v.to),
-    fetched_at: strOrNull(v.fetched_at), stale: typeof v.stale === "boolean" ? v.stale : null, articles: nonNeg(v.articles),
-    // без статуса ok чисел нет: даже если ответ их прислал, на экран они не идут
-    values: status === "ok" ? nullMap(v.values, keys) : nullMap({}, keys), site: status === "ok" ? nullMap(v.site, keys) : nullMap({}, keys),
-    share: status === "ok" ? nullMap(v.share, keys) : nullMap({}, keys),
-    ...(typeof v.leads_reason === "string" ? { leads_reason: v.leads_reason } : {}),
-  };
-}
-
-export function normalizeContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
-  const r = asObj(raw);
-  return {
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
-    status: r.status === "ok" ? "ok" : "no_data",
-    reason: strOrNull(r.reason),
-    google_search: contributionBlock(r.google_search, ["impressions", "clicks"]),
-    metrika: contributionBlock(r.metrika, ["visits", "leads"]),
-    top: (Array.isArray(r.top) ? r.top : []).filter(isRec).flatMap((t) =>
-      typeof t.url === "string" && typeof t.published_on === "string"
-        ? [{ publication_id: str(t.publication_id), title: strOrNull(t.title), url: t.url, published_on: t.published_on, impressions: nonNeg(t.impressions), clicks: nonNeg(t.clicks), visits: nonNeg(t.visits), leads: nonNeg(t.leads) }]
-        : []),
-  };
-}
 
 const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
 
@@ -1418,7 +1386,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       improved: { status: homeStatus(imp.status), reason: strOrNull(imp.reason), period: nonNeg(imp.period), total: nonNeg(imp.total) },
     },
     results: {
-      articles: normalizeContribution(res.articles, period),
+      articles: normalizeArticlesContribution(res.articles, period),
       yandex: { status: homeStatus(yr.status), reason: strOrNull(yr.reason), impressions: nonNeg(yr.impressions), clicks: nonNeg(yr.clicks), days: nonNeg(yr.days), days_total: nonNeg(yr.days_total), from: strOrNull(yr.from), to: strOrNull(yr.to), source: str(yr.source, "Яндекс Вебмастер") },
     },
     history: (Array.isArray(r.history) ? r.history : []).filter(isRec).flatMap((m) =>
@@ -1542,6 +1510,60 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
+const shareMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  // сервер отдает проценты с одним знаком (article_contribution._share): 0..100, остальное = нет данных
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 100 ? x : null;
+  return out;
+};
+const nonNegMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 ? x : null;
+  return out;
+};
+const isoDay = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+function contributionBlock(v: unknown): ContributionBlock | null {
+  if (!isRec(v)) return null;
+  const status = v.status === "ok" || v.status === "error" ? v.status : "no_data";
+  const ok = status === "ok";
+  return {
+    source: str(v.source),
+    status,
+    reason: strOrNull(v.reason),
+    from: isoDay(v.from),
+    to: isoDay(v.to),
+    fetched_at: strOrNull(v.fetched_at),
+    stale: v.stale === true ? true : v.stale === false ? false : null,
+    articles: nonNegOrNull(v.articles),
+    // числа только у ok: иначе «нет данных», а не ноль
+    values: ok ? nonNegMap(v.values) : {},
+    site: ok ? nonNegMap(v.site) : {},
+    share: ok ? shareMap(v.share) : {},
+    ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+  };
+}
+
+/** Вклад статей Echo AI (решение 864). Незнакомое значение = нет данных; строка «лучших статей» без адреса отбрасывается. */
+export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
+  const r = asObj(raw);
+  const num = (x: unknown) => { const n = finiteOrNull(x); return n !== null && n >= 0 ? n : null; };
+  const top = (Array.isArray(r.top) ? r.top.filter(isRec) : [])
+    .filter((t) => typeof t.url === "string" && t.url !== "" && typeof t.publication_id === "string")
+    .map((t) => ({
+      publication_id: str(t.publication_id), title: strOrNull(t.title), url: str(t.url), published_on: isoDay(t.published_on) ?? "",
+      impressions: num(t.impressions), clicks: num(t.clicks), visits: num(t.visits), leads: num(t.leads),
+    }));
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    google_search: contributionBlock(r.google_search),
+    metrika: contributionBlock(r.metrika),
+    top,
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -2473,6 +2495,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getArticlesContribution: async (period: MetricPeriod) =>
+      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),

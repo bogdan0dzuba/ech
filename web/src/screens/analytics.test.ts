@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { MetricPeriods, MetricSeries, TrafficSources } from "../api/types";
+import type { ArticlesContribution, MetricPeriods, MetricSeries, TrafficSources } from "../api/types";
 import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays } from "./analytics";
 import { reasonByCode } from "./siteHealth";
+import { contribConnect, contribReason, pct, scopeTiles } from "./analytics/overviewModel";
 
 const series = (source: string, rows: (Record<string, number | null> | null)[], over: Partial<MetricSeries> = {}): MetricSeries => ({
   source, title: source, origin: "", status: "ok", reason: null, kind: "window", weeks: 13, from: null, to: null, metrics: [],
@@ -178,3 +179,31 @@ describe("ряды графика по дням периода (Issue #808)", ()
     expect(tilesFor("yandex").map((t) => t.source)).toEqual(["search", "goals"]);
   });
 });
+
+describe("плитки охвата по вкладу статей", () => {
+  const c = {
+    period: "28", status: "ok", reason: null, top: [],
+    google_search: { source: "Google Search Console", status: "ok", reason: null, from: null, to: null, fetched_at: null, stale: false, articles: 3, values: { impressions: 50, clicks: 5 }, site: { impressions: 500, clicks: 50 }, share: { impressions: 10, clicks: 10 } },
+    metrika: { source: "Яндекс Метрика", status: "ok", reason: null, from: null, to: null, fetched_at: null, stale: false, articles: 3, values: { visits: 5, leads: 1 }, site: { visits: 50, leads: 4 }, share: { visits: 10, leads: 25 } },
+  } as unknown as ArticlesContribution;
+  it("Google скрыт у клиента: ни плиток, ни пояснений Google", () => {
+    const { tiles, notes } = scopeTiles(c, "echo", "all", { gsc: false, ga4: false });
+    expect(tiles.map((t) => t.id)).toEqual(["metrika:visits", "metrika:leads"]);
+    expect(notes.some((n) => n.source.includes("Google"))).toBe(false);
+  });
+  it("причина Google сервера своими словами, не «Данных пока нет»", () => {
+    const closed = { ...c, google_search: { ...c.google_search!, status: "no_data", reason: "not_connected", values: {}, site: {}, share: {} } } as ArticlesContribution;
+    const { notes } = scopeTiles(closed, "echo", "all");
+    expect(notes.find((n) => n.source === "Google Search Console")).toMatchObject({ text: "Google не подключен.", connect: true });
+    expect(contribReason("not_connected", "metrika")).toBe("Яндекс не подключен.");
+    expect(contribConnect("error")).toBe(false);
+  });
+  it("доля в процентах как у сервера: одна десятая, у остальных 100 минус доля", () => {
+    expect(pct(25.7)).toBe("25,7%");
+    expect(pct(0.7)).toBe("0,7%");
+    const rest = scopeTiles(c, "rest", "all").tiles.find((t) => t.id === "metrika:leads")!;
+    expect(rest.value).toBe("3");
+    expect(rest.foot).toContain("75% от 4 заявок из поиска");
+  });
+});
+

@@ -1788,33 +1788,6 @@ export type HomeDone =
   | { kind: "improved"; day: string; title: string | null; field: string }
   | { kind: "plan_approved"; day: string; version: number };
 
-/** Блок источника во вкладе статей (решение 864): числа статей, итог сайта на той же основе, доля. */
-export interface ContributionBlock {
-  source: string;
-  status: "ok" | "no_data" | "error";
-  reason: string | null;
-  from: string | null;
-  to: string | null;
-  fetched_at: string | null;
-  stale: boolean | null;
-  articles: number | null;
-  values: Record<string, number | null>;
-  site: Record<string, number | null>;
-  share: Record<string, number | null>;
-  /** У Метрики: not_chosen (цели-заявки не выбраны), no_data. */
-  leads_reason?: string;
-}
-
-/** GET /api/site/articles-contribution: вариант «Статьи Echo AI» (решение 864). */
-export interface ArticlesContribution {
-  period: MetricPeriod;
-  status: "ok" | "no_data";
-  reason: string | null;
-  google_search: ContributionBlock | null;
-  metrika: ContributionBlock | null;
-  top: { publication_id: string; title: string | null; url: string; published_on: string; impressions: number | null; clicks: number | null; visits: number | null; leads: number | null }[];
-}
-
 export interface MetricPeriods {
   source: string;
   title: string;
@@ -1845,6 +1818,47 @@ export interface MetricPeriods {
    * там сравнение с исходным срезом, а не с рядом дней.
    */
   previous_days?: MetricDay[];
+}
+
+/**
+ * Вклад статей Echo AI за период (GET /api/site/articles-contribution, Issue #604, решение 864): только то, что пришло
+ * через адреса наших вышедших статей. google_search: показы и клики Google по страницам статей; metrika: визиты людей из
+ * поиска, вошедших через страницу статьи, и заявки в них. site: итог сайта на той же основе (числа статей входят в него),
+ * share: доля статей от сайта в процентах 0..100 с одним знаком, как round(part*100/whole, 1) у сервера. null = нет данных, не ноль. Показов и кликов Яндекса по статьям здесь нет (#608).
+ * Режиму поддержки маршрут закрыт (нет в ALLOWED_GET).
+ */
+export interface ContributionBlock {
+  source: string;
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  articles: number | null;
+  values: Record<string, number | null>;
+  site: Record<string, number | null>;
+  share: Record<string, number | null>;
+  leads_reason?: "not_chosen" | "no_data";
+}
+export interface ContributionTop {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string;
+  impressions: number | null;
+  clicks: number | null;
+  visits: number | null;
+  leads: number | null;
+}
+export interface ArticlesContribution {
+  period: MetricPeriod;
+  /** ok: есть числа хоть одного источника; иначе reason (no_articles, not_collected_yet, start_unknown, too_early...). */
+  status: "ok" | "no_data";
+  reason: string | null;
+  google_search: ContributionBlock | null;
+  metrika: ContributionBlock | null;
+  top: ContributionTop[];
 }
 
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
@@ -2567,6 +2581,8 @@ export interface Api {
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
   getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
+  /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
+  getArticlesContribution(period: MetricPeriod): Promise<ArticlesContribution>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;

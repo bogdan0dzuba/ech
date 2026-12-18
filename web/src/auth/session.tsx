@@ -7,6 +7,7 @@ import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
+import { clearBriefDrafts, pruneBriefDrafts } from "../briefDrafts";
 import { clearReturn, rememberReturn, takeReturn } from "./returnTo";
 
 type SessionState =
@@ -32,9 +33,11 @@ interface Ctx {
 }
 const SessionCtx = createContext<Ctx | null>(null);
 
-/** Проект вкладки совпадает с тем, что назвал сервер; в режиме «поддержка» проекта вкладки нет (заголовок игнорируется). */
+/** Проект вкладки совпадает с тем, что назвал сервер; в режиме «поддержка» проекта вкладки нет (заголовок игнорируется).
+ * Несохраненные правки анкеты другого человека, вошедшего раньше в этой вкладке, не храним (Issue #694). */
 function remember(me: Me | null) {
   setActiveProject(me && !me.support ? me.client.id : null);
+  if (me?.user?.id) pruneBriefDrafts(me.user.id);
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -73,6 +76,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await api.logout();
     clearReturn();
     clearDiscoverCache();
+    clearBriefDrafts();
     setActiveProject(null);
     setState({ status: "anon", reason: "logout" });
   }, [api]);

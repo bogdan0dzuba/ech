@@ -174,10 +174,12 @@ export function ReconnectBanner() {
   const notice = reconnectNotice(me);
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
-  const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
+  // Плашка видна на всех экранах: с «Подключений» и шага мастера возвращаем туда же, с остальных на Главную (Issue #695).
   // Право на GA4, уже выданное, повторное согласие не отнимает (решение 802, решение 103, п. 2)
   // GA4 сервер попросит сам, если ресурс GA4 выбран; иначе только Search Console (решение 802: GA4 только по согласию клиента).
-  const startGoogle = () => beginGoogleConnect(api, null).catch((e) => toast(googleErrorText(e)));
+  const here = () => window.location.pathname + window.location.search;
+  const start = () => beginConnect(api, here()).catch((e) => toast(errorText(e)));
+  const startGoogle = () => beginGoogleConnect(api, here()).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (
@@ -387,6 +389,7 @@ export default function Layout() {
               <ReconnectBanner />
               <AuditPendingClaim />
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
+              {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               <Outlet key={me.client.id} />
             </>
           )}

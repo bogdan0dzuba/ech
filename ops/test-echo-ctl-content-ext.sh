@@ -96,7 +96,7 @@ PY_RC=0; PY_SUMMARY="итого: created 2, skipped 1"
 run_py_as_echo() {  # подставной python: alembic на head; импорт печатает отчет с именами клиентов и файлов, как настоящий
   shift 2
   if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
-  [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha ]] || { echo "неожиданный вызов: $*"; return 9; }
+  [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha && $7 == --topic-sets && $# == 7 ]] || { echo "неожиданный вызов: $*"; return 9; }
   printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
   # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
   if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi
@@ -111,14 +111,15 @@ mkext() {  # mkext SHA [КЛИЕНТ...]: каталог коммита, как 
   # Как в workflow: сначала все файлы (tar), потом chmod -R. chmod от не члена группы снимает setgid с каталогов, поэтому файлы после него
   # получили бы основную группу echo-deploy: это не открывает их соседям (o-rwx, каталог 2750), но копирование откажет. EXTRA: сколько еще файлов.
   local s=$1; shift; rm -rf "${EXT:?}/$s"
-  runuser -u nobody -- /bin/bash -c 'umask 027; set -e; d=$1/$2; n=$3; shift 3
+  runuser -u nobody -- /bin/bash -c 'umask 027; set -e; d=$1/$2; n=$3; pre=$4; shift 4
     for c in "${@:-kuhni}"; do
       mkdir -p "$d/content/$c/2026-12/channels"
       printf -- "---\ntitle: x\n---\nтекст\n" > "$d/content/$c/2026-12/01-kak-vybrat.md"
       printf -- "---\narticle: 01-kak-vybrat\n---\nx\n" > "$d/content/$c/2026-12/channels/01-kak-vybrat.tg.md"
     done
     for ((i = 1; i <= n; i++)); do : > "$d/content/${1:-kuhni}/2026-12/$(printf %05d "$i")-x.md"; done
-    chmod -R u+rwX,g+rX,g-w,o-rwx "$d"' _ "$EXT" "$s" "${EXTRA:-0}" "$@"
+    t=$d/content/${1:-kuhni}/topics; eval "$pre"   # PRE: дополнительные файлы до chmod -R, как кладет их tar в workflow (группа каталога у всех)
+    chmod -R u+rwX,g+rX,g-w,o-rwx "$d"' _ "$EXT" "$s" "${EXTRA:-0}" "${PRE:-:}" "$@"
 }
 run() {  # run SHA CT: вызов отдельной командой (errexit как в echo-ctl), stdout и stderr раздельно, код в $rc
   : > "$T/py-calls"; set +e
@@ -183,6 +184,29 @@ PY_SUMMARY=$'итого: created 1 kuhni'; run "$C" "$now"; [[ $rc == 0 ]] || fa
 grep -q '^итого: нет данных' "$T/out" || fail "неожиданный итог не заменен"
 PY_SUMMARY="итого: нет файлов"; run "$C" "$now"; grep -qx 'итого: нет файлов' "$T/out" || fail "итог «нет файлов» не прошел"
 PY_SUMMARY="итого: created 2, skipped 1"
+# наборы тем (З5): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json проходит проверку состава только в снимке ech-content (CT_TOPICS=1), в релизе кода нет
+T1='mkdir -p "$t"; printf "{}\n" > "$t/2026-12-17.json"; printf "{}\n" > "$t/2026-12-18.json"'
+PRE=$T1 mkext "$C"; run "$C" "$now"
+[[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "набор тем в каталоге коммита отвергнут"; }
+grep -q 'kuhni/topics/2026-12-17.json' "$T/py-calls" || fail "набор тем не попал в снимок для импорта"
+noleak "набор тем"
+for bad in 2026-12.json 2026-12-17.JSON 2026-12-17.json.bak 2026-12-17.md 'x y.json'; do
+  PRE='mkdir -p "$t"; printf "{}\n" > "$t/'"$bad"'"' mkext "$C"; : > "$LOG"; run "$C" "$now"
+  [[ $rc != 0 && ! -s $T/py-calls ]] || fail "недопустимое имя набора тем принято: $bad"
+  noleak "имя набора тем $bad"
+done
+PRE=$T1'; mkdir "$t/sub"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "вложенный каталог в topics принят"
+PRE=$T1'; ln -s /etc/hostname "$t/2026-12-19.json"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка вместо набора тем принята"
+PRE=$T1'; head -c 1100000 /dev/zero > "$t/2026-12-19.json"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "набор тем больше 1 МБ принят"
+[[ "$(grep -c '^CT_TOPICS=0' "$here/echo-ctl")" == 1 ]] || fail "в echo-ctl нет глобального CT_TOPICS=0 (значение из окружения вызова не должно расширять проверку релиза)"
+mkdir -p "$T/rel/kuhni/topics"; printf '{}\n' > "$T/rel/kuhni/topics/2026-12-17.json"
+( set -e; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "релиз кода принял набор тем (CT_TOPICS не задан)"
+( set -e; CT_TOPICS=1; check_content_tree "$T/rel" ) >/dev/null 2>&1 || fail "набор тем отвергнут при CT_TOPICS=1"
+( set -e; CT_TOPICS=0; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "набор тем принят при CT_TOPICS=0"
+rm -rf "$T/rel"; mkext "$C"
 # миграции не на head и нет окружения python: отказ до снимка
 eval "$(declare -f run_py_as_echo | sed '1s/^run_py_as_echo/run_py_ok/')"
 run_py_as_echo() { [[ "$*" == *"alembic current"* ]] && { echo "abc123"; return 0; }; run_py_ok "$@"; }

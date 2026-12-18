@@ -7,9 +7,10 @@
   1. каждый файл в content/ добавлен или изменен обычным файлом (режим 100644): ссылка, исполняемый файл и подмодуль нет;
   2. файл `.md` в каталоге месяца content/<клиент>/<ГГГГ-ММ>[/channels]/ имеет имя, которое примет сервер (как
      scripts/content_ext_pack.py), иначе он молча не доставляется;
-  3. имя каталога клиента: латиница в нижнем регистре, цифры, дефис;
-  4. один коммит main (первый родитель, то есть слитый PR или прямой пуш целиком) добавляет или меняет статьи не больше
-     чем одного клиента (удаления не считаются): слитый PR генерации и ручная правка не смешивают клиентов. Это защита от
+  3. имя каталога клиента: латиница в нижнем регистре, цифры, дефис; файл в `content/<клиент>/topics/` (наборы тем, З5,
+     решение 828) называется `ГГГГ-ММ-ДД.json` (как scripts/content_ext_pack.py), иначе он молча не доставляется;
+  4. один коммит main (первый родитель, то есть слитый PR или прямой пуш целиком) добавляет или меняет статьи и наборы
+     тем не больше чем одного клиента (удаления не считаются): слитый PR генерации и ручная правка не смешивают клиентов. Это защита от
      ошибки, а не от умысла: два коммита подряд пункт обходят. Коммит-нарушитель остается в диапазоне, пока отметка
      сервера не сдвинется, а она не сдвинется, пока доставка красная: новый коммит в main не помогает, выход один:
      проверить коммит и запустить доставку вручную с reimport (проверка всего дерева, пункт 4 пропускается).
@@ -31,7 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from content_ext_pack import FILE_RE  # noqa: E402  то же правило имени, что у упаковки статей для сервера
+from content_ext_pack import FILE_RE, TOPICS_RE  # noqa: E402  то же правило имени, что у упаковки статей и наборов тем для сервера
 
 CLIENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MONTH_PART = re.compile(r"^[0-9]{4}-[0-9]{2}$")
@@ -75,6 +76,12 @@ def is_article_path(path: str) -> bool:
     return len(parts) >= 4 and parts[0] == "content" and bool(MONTH_PART.match(parts[2]))
 
 
+def is_topics_path(path: str) -> bool:
+    """Каталог наборов тем клиента (З5, решение 828): content/<клиент>/topics/..., любой файл внутри."""
+    parts = path.split("/")
+    return len(parts) >= 4 and parts[0] == "content" and parts[2] == "topics"
+
+
 def check_entry(status: str, mode: str, path: str) -> list[str]:
     """Нарушения одного изменения пути (удаление нарушением не бывает)."""
     if status == "D" or not path.startswith("content/"):
@@ -87,11 +94,14 @@ def check_entry(status: str, mode: str, path: str) -> list[str]:
         bad.append("%s: имя каталога клиента не по формату" % path)
     elif is_article_path(path) and ".md" in parts[-1] and not FILE_RE.fullmatch(path):
         bad.append("%s: имя файла статьи, которое сервер не примет" % path)
+    elif is_topics_path(path) and not TOPICS_RE.fullmatch(path):
+        bad.append("%s: имя файла набора тем, которое сервер не примет (нужно topics/ГГГГ-ММ-ДД.json)" % path)
     return bad
 
 
 def article_client(path: str) -> str | None:
-    return path.split("/")[1] if is_article_path(path) and CLIENT_RE.match(path.split("/")[1]) else None
+    """Клиент статьи или набора тем (наборы считаются в правиле «один коммит, один клиент»)."""
+    return path.split("/")[1] if (is_article_path(path) or is_topics_path(path)) and CLIENT_RE.match(path.split("/")[1]) else None
 
 
 def check(repo: Path, base: str, head: str) -> tuple[list[str], int]:

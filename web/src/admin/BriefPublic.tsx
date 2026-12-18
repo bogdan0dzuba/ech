@@ -37,6 +37,11 @@ export function briefPublicErrorText(e: unknown): string {
 
 /** Облачный бриф клиента для владельца (Issue #96, решение 20): просмотр, отметка «просмотрено», выгрузка текста файла
  * content/<клиент>/brief-public.md. Просмотр и выгрузка только у super_admin, остальным сервер ответит 403. */
+/** Папка клиента со случайным slug (c-xxxxxxxx, client_slug.RANDOM_RE). Выгрузку не закрываем: сервер в начале выгрузки сам
+ * заменяет случайный slug именем из адреса сайта (решение 825, client_slug.auto_assign), а slug с привязками не меняется вовсе.
+ * Панель только предупреждает, под каким именем может лечь файл (Issue #696). */
+export const RANDOM_SLUG_PATH = /^content\/c-[0-9a-f]{8}\//;
+
 export default function BriefPublicPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getClientBriefPublic(clientId), [api, clientId]);
@@ -52,6 +57,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
   if (q.status === "error") return <ErrorState title="Не удалось загрузить облачный бриф" hint={briefPublicErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
   const problems = briefPublicProblems(v);
+  const randomSlug = v.path !== null && RANDOM_SLUG_PATH.test(v.path);
 
   async function run(kind: "approve" | "export") {
     setBusy(true);
@@ -91,6 +97,11 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
               <li key={p}>{p}</li>
             ))}
           </ul>
+        </Banner>
+      )}
+      {randomSlug && (
+        <Banner kind="info">
+          Имя папки клиента пока случайное (c-xxxxxxxx). При выгрузке оно само заменится именем из адреса сайта, если сайт клиента сохранен, имя свободно и у клиента еще нет статей, блога и прежних выгрузок брифа; иначе файл ляжет в папку со случайным именем. Нужно другое имя и привязок еще нет: переименуйте клиента в списке клиентов до выгрузки.
         </Banner>
       )}
       <p className="small">

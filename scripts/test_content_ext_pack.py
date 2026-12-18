@@ -68,6 +68,38 @@ class Pack(unittest.TestCase):
         for n in self.names():  # тот же шаблон, что проверяет сервер
             self.assertRegex(n[len("content/"):], SERVER_RE)
 
+    def test_topic_sets_of_external_clients_are_packed(self):
+        write(self.root, "content/kuhni/topics/2026-12-17.json", "{}")
+        write(self.root, "content/kuhni/topics/2026-12-18.json", "{}")
+        write(self.root, "content/echo-ai/topics/2026-12-17.json", "{}")   # публичный клиент: наборы идут вручную
+        write(self.root, "content/kuhni/topics/2026-12-17.md", "x")
+        write(self.root, "content/kuhni/topics/2026-12.json", "{}")
+        write(self.root, "content/kuhni/topics/2026-12-17.json.bak", "{}")
+        write(self.root, "content/kuhni/topics/sub/2026-12-17.json", "{}")
+        write(self.root, "content/kuhni/Topics/2026-12-17.json", "{}")
+        r = run(self.root, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([n for n in sorted(self.names()) if "/topics/" in n],
+                         ["content/kuhni/topics/2026-12-17.json", "content/kuhni/topics/2026-12-18.json"])
+
+    def test_only_topic_sets_still_make_an_archive(self):
+        for f in list(self.root.glob("content/*/2*")):
+            import shutil
+            shutil.rmtree(f)
+        write(self.root, "content/kuhni/topics/2026-12-17.json", "{}")
+        r = run(self.root, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("файлов: 1, "), r.stdout)
+        self.assertEqual(self.names(), ["content/kuhni/topics/2026-12-17.json"])
+
+    def test_topic_set_symlink_is_not_packed(self):
+        write(self.root, "content/kuhni/outside.json", "{}")
+        (self.root / "content/kuhni/topics").mkdir()
+        (self.root / "content/kuhni/topics/2026-12-17.json").symlink_to(self.root / "content/kuhni/outside.json")
+        r = run(self.root, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([n for n in self.names() if "topics" in n], [])
+
     def test_name_with_trailing_newline_is_skipped(self):
         # в Python `$` совпадает перед последним \n, сервер (bash =~) такое имя отвергает и останавливает весь каталог
         write(self.root, "content/kuhni/2026-12/02-bad.md\n")
@@ -188,10 +220,23 @@ class Boundary(unittest.TestCase):
 
     def test_same_file_pattern_as_server(self):
         ctl = ECHO_CTL.read_text(encoding="utf-8")
-        m = re.search(r'f\) \[\[ "\$rel" =~ \^(.+?)\$ \]\]', ctl)
+        m = re.search(r'f\) if \[\[ "\$rel" =~ \^(.+?)\$ \]\]; then :', ctl)
         self.assertIsNotNone(m)
         self.assertEqual("^content/" + m.group(1).replace("[a-z0-9][a-z0-9-]{0,63}", "([a-z0-9][a-z0-9-]{0,63})", 1) + "$",
                          pack.FILE_RE.pattern)
+
+    def test_same_topics_pattern_as_server(self):
+        """Наборы тем (З5): шаблон файла и каталога у сервера только при CT_TOPICS=1 и тот же, что у упаковки."""
+        ctl = ECHO_CTL.read_text(encoding="utf-8")
+        m = re.search(r'elif \[\[ \$\{CT_TOPICS:-\} == 1 && "\$rel" =~ \^(\[a-z0-9\]\[a-z0-9-\]\{0,63\}/topics/.+?)\$ \]\]; then :', ctl)
+        self.assertIsNotNone(m)
+        self.assertEqual("^content/" + m.group(1).replace("[a-z0-9][a-z0-9-]{0,63}", "([a-z0-9][a-z0-9-]{0,63})", 1) + "$",
+                         pack.TOPICS_RE.pattern)
+        self.assertIn('elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :', ctl)
+        # релиз кода (content-import) наборов тем не принимает: флаг только в снимке ech-content
+        code = [l for l in ctl.splitlines() if not l.lstrip().startswith("#")]
+        self.assertEqual(sum("CT_TOPICS=1" in l and "=~" not in l for l in code), 1)
+        self.assertIn("CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1", ctl)
 
 
 class Workflow(unittest.TestCase):

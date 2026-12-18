@@ -38,7 +38,7 @@ describe("шаг, на который возвращаемся (Issue #577)", ()
   });
 
   it("только путь мастера: чужой адрес, внешний адрес и лишние параметры не запоминаются", () => {
-    for (const bad of ["https://x.example/connect?step=site", "x/connect?step=site", " /connect?step=site", "https://evil.example/", "//evil.example", "/connect?step=metrika&next=https://evil.example", "/settings", "/connect?step=unknown", "/connect?step=metrika&guided=1&x=1", "javascript:alert(1)", "", null, undefined]) {
+    for (const bad of ["https://x.example/connect?step=site", "x/connect?step=site", " /connect?step=site", "https://evil.example/", "//evil.example", "/connect?step=metrika&next=https://evil.example", "/settings", "/connect?step=unknown", "/connect?step=metrika&guided=1&x=1", "/connect?x=1", "/connect/", "/connectx", "/connect?", "/connect&step=site", "javascript:alert(1)", "", null, undefined]) {
       rememberReturn("yandex", bad as string);
       expect(takeReturn("yandex")).toBeNull();
     }
@@ -97,6 +97,21 @@ describe("плашка после подключения: выбор проси�
     expect(googleReturnText(me({}, [g]), "wizard")).toEqual({ ok: true, text: "Google подключен." });
     const bad = googleReturnText(me({}, [{ ...g, status: "revoked" }]), "wizard");
     expect(bad.ok).toBe(false);
+  });
+});
+
+describe("экран «Подключения» как место возврата (Issue #695)", () => {
+  it("/connect запоминается, адрес возврата получает параметры через «?»", () => {
+    rememberReturn("google", "/connect");
+    expect(takeReturn("google")).toBe("/connect");
+    expect(pathWithReturn("/connect", new URLSearchParams("connected=google&x=1"))).toBe("/connect?connected=google");
+    expect(pathWithReturn("/connect?step=site", new URLSearchParams("connected=1"))).toBe("/connect?step=site&connected=1");
+  });
+
+  it("на самом экране «Подключения» плашка говорит «ниже», а не «на экране «Подключения»»", () => {
+    expect(yandexReturnNotice(me(), "list").text).toBe("Яндекс подключен. Теперь выберите счетчик и сайт ниже.");
+    expect(yandexReturnNotice(me({ metrika_counter_id: "1" }), "list").text).toBe("Яндекс подключен. Осталось выбрать сайт в Вебмастере ниже.");
+    expect(googleReturnText(me({}, [g]), "list").text).toBe("Google подключен. Теперь выберите сайт Search Console ниже.") // GA4 по желанию (решение 802);
   });
 });
 

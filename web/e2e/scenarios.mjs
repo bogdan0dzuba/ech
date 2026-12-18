@@ -655,6 +655,45 @@ export const scenarios = {
     check((await page.locator('[data-step="brief"]').count()) === 0, "бриф заполнен: шага нет среди оставшихся");
   },
 
+  async briefDraft({ page, check, noOverflow, noYo, shot, start }) {
+    // Несохраненные правки анкеты не пропадают молча (Issue #694): переход в меню и обновление страницы.
+    await start("fresh", "/brief");
+    await page.locator("#f-experience").waitFor();
+    await page.locator("#f-experience").fill("С 2010 года, 120 объектов");
+    await page.locator("#f-tone").fill("Спокойно, по делу");
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Главная" }).click();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    // Меню решения 134: анкета во вкладке «О компании» раздела «Настройки»
+    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Настройки" }).click();
+    await page.locator("nav.tabs").getByRole("link", { name: "О компании" }).click();
+    await page.locator("#f-experience").waitFor();
+    check((await page.locator("#f-experience").inputValue()) === "С 2010 года, 120 объектов", "правка «Опыт компании» вернулась после перехода в меню");
+    check((await page.locator("#f-tone").inputValue()) === "Спокойно, по делу", "правка «Тон текстов» вернулась после перехода в меню");
+    check((await page.getByText(/Вернули правки, которые вы не сохранили/).count()) === 2, "у двух разделов плашка о вернувшихся правках");
+    await noOverflow("анкета с вернувшимися правками");
+    await noYo("анкета с вернувшимися правками");
+    await shot("10b-brief-draft");
+    // Обновление страницы: браузер переспрашивает (beforeunload), после согласия правки на месте
+    let asked = false;
+    page.once("dialog", (d) => {
+      asked = d.type() === "beforeunload";
+      void d.accept();
+    });
+    await page.reload();
+    await page.locator("#f-experience").waitFor();
+    check(asked, "при обновлении с несохраненными правками браузер переспросил");
+    check((await page.locator("#f-experience").inputValue()) === "С 2010 года, 120 объектов", "правка на месте после обновления страницы");
+    // Сохранение раздела: правки забыты, плашки нет
+    await page.getByRole("region", { name: "Опыт и источники" }).getByRole("button", { name: "Сохранить раздел" }).click();
+    await page.getByText("Сохранено: Опыт и источники").waitFor();
+    await page.getByRole("region", { name: "Тон и правила" }).getByRole("button", { name: "Отменить правки" }).click();
+    check((await page.locator("#f-tone").inputValue()) === "", "«Отменить правки» вернула сохраненное");
+    check((await page.getByText(/Вернули правки/).count()) === 0, "после сохранения и отмены плашек нет");
+  },
+
   async revoke({ page, check, go, shot, start }) {
     await start("connected", "/settings");
     await page.getByRole("button", { name: "Отозвать доступ" }).click();
@@ -698,6 +737,13 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
     await page.getByText("Яндекс подключен.", { exact: true }).waitFor();
     check(page.url().includes("/connect?step=metrika") && !page.url().includes("connected="), "возврат на шаг мастера, параметры убраны из адреса");
+    // Подключали с экрана «Подключения» (Issue #695): возврат туда же, а не на «Обзор»
+    await page.evaluate(() => sessionStorage.setItem("echo.connect.return.v1", JSON.stringify({ provider: "yandex", path: "/connect", at: Date.now() })));
+    await go("/?connected=1");
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    await page.getByText(/^Яндекс подключен\./).first().waitFor();
+    check(new URL(page.url()).pathname === "/connect" && !page.url().includes("connected="), "возврат на «Подключения», параметры убраны из адреса");
+    check((await page.getByText(/на экране «Подключения»/).count()) === 0, "плашка не отправляет на тот же экран");
   },
 
   async adminKeys({ page, check, go, noOverflow, noYo, shot }) {

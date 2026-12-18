@@ -71,6 +71,15 @@ describe("Набор тем стратегии (админка)", () => {
     expect(screen.getByTestId("strategy-tech").textContent).toContain("Набор тем: не загружен");
   });
 
+  it("число тем со склонением в техническом разделе: «4 темы», «1 тема», «5 тем», «21 тема» (Issue #696)", async () => {
+    for (const [count, text] of [[4, "4 темы"], [1, "1 тема"], [5, "5 тем"], [21, "21 тема"]] as const) {
+      open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ topic_set: { source: "manual", generator: null, count, imported_at: "2026-12-15T10:00:00Z", brief_sha: "a".repeat(64) } })) });
+      await screen.findByTestId("brief-sha");
+      expect(screen.getByTestId("strategy-tech").textContent).toContain(`Набор тем: ${text}, ручной`);
+      cleanup();
+    }
+  });
+
   it("загрузка: JSON уходит как есть, неверный JSON не отправляется", async () => {
     const api = open();
     const area = await screen.findByLabelText(/Набор тем в JSON/);

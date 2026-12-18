@@ -12,7 +12,7 @@
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
-#   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
+#   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
@@ -63,6 +63,7 @@ PUBLIC_CLIENTS="echo-ai"
 # Пределы состава: релиз несет статьи одного коммита ech, а каталог ech-content всю историю всех внешних клиентов (импорт ничего не
 # удаляет, поэтому возить надо все: правка старой статьи тоже доставляется). Такие же пределы в scripts/content_ext_pack.py.
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
+CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 
 install -d -m 0750 -o root -g root "$LOGDIR"
@@ -124,8 +125,13 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
     case "$t" in
-      d) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]] || die "content: недопустимый каталог $rel" ;;
-      f) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]] || die "content: недопустимый файл $rel" ;;
+      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7)
+      d) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :
+         else die "content: недопустимый каталог $rel"; fi ;;
+      f) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$ ]]; then :
+         else die "content: недопустимый файл $rel"; fi ;;
       *) die "content: ссылка или не обычный файл: $rel" ;;
     esac
   done < <(find "$d" -mindepth 1 -printf '%y %P\0')
@@ -221,7 +227,7 @@ content_clients_check() {  # content_clients_check DIR release|ext
   done <<< "$entries"
 }
 # Отметка последнего импорта ech-content (корень $STATE, echo-deploy ее не подделает). Формат: «sha=<40 hex> at=<время UTC> ct=<время коммита> missing=<N> rc=<0|3>».
-# missing: каталогов клиентов без записи в базе (workflow повторяет импорт того же коммита, пока их больше нуля); rc 3: статья уже в публикации.
+# missing: каталогов клиентов без записи в базе (workflow повторяет импорт того же коммита, пока их больше нуля); rc 3: статья уже в публикации или набор тем не принят.
 # ct: время коммита; импорт более старого коммита отвергается (ошибка запуска, а не защита от echo-deploy: время передает он же).
 ext_marker_file() { printf '%s' "$STATE/content-ext-imported"; }
 ext_marker() {  # печатает «SHA CT MISSING RC» из отметки или пусто (нет файла, ссылка, чужой владелец или неверный формат)
@@ -289,7 +295,7 @@ content_import_ext() {  # content_import_ext SHA CT
   log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
   # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
   set +e
-  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES
+  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1
     snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
   rc=$?
   set -e
@@ -298,13 +304,13 @@ content_import_ext() {  # content_import_ext SHA CT
   chgrp echo "$work" || die "не удалось передать рабочий каталог импорта группе echo"   # процессов идентификатора копирования уже нет (kill_content_procs)
   trap '' PIPE   # обрыв SSH не должен убить импорт и запись отметки
   rc=0
-  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" --topic-sets >"$work/out.txt" 2>&1 || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | sed "s/^/content-import-ext $sha: /" >> "$LOG" || true
   missing=$(grep -c $'^skipped\t[^\t]*\t[^\t]*\t[^\t]*\tclient_missing$' "$work/out.txt" || true)
   [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999
   summary=$(grep -E '^итого: ' "$work/out.txt" | tail -n 1 || true)
   [[ "$summary" =~ ^итого:\ (нет\ файлов|[a-z_]+\ [0-9]+(,\ [a-z_]+\ [0-9]+)*)$ ]] || summary="итого: нет данных (отчет в журнале сервера)"
-  log "content-import-ext $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации), без записи в базе: $missing"
+  log "content-import-ext $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации или набор тем не принят), без записи в базе: $missing"
   # Отметка после 0 и 3 (повтор того же коммита дал бы тот же отказ); после 1 workflow повторит импорт следующим запуском.
   if (( rc == 0 || rc == 3 )); then ext_marker_write "$sha" "$ct" "$missing" "$rc" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта ech-content записать не удалось"; fi
   { printf '%s\n' "$summary"; printf 'клиентов без записи в базе: %s\n' "$missing"; } || true

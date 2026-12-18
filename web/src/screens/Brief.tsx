@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
+import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type FieldDraft, type SectionDraft } from "../briefDrafts";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { errorText } from "../errors";
 import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, joinChannels, overLimitText, parseChannels, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
@@ -11,28 +13,99 @@ function WhereTag({ where }: { where: FieldDef["where"] }) {
   return where === "cloud" ? <span className="where cloud" title="Попадет в облачный бриф для ИИ-автора статей">Читает ИИ-автор</span> : <span className="where" title="Хранится на сервере в России, в облако не уходит">Только у нас на сервере</span>;
 }
 
-function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; onSaved: (b: BriefDto) => void }) {
+/** Поле хранится во вкладке, пока не сохранено: только поля для ИИ-автора. Контакты (`where: "server"`: имя, телефон, почта)
+ * в хранилище браузера не кладем: их три коротких, потеря дешевле копии личных данных во вкладке (приемка PR 705, С4). */
+const keepsDraft = (f: FieldDef) => f.where === "cloud";
+
+/** Правка поля: что введено и от какого сохраненного значения начинали (base). Поле без правки всегда показывает сохраненное:
+ * чужое сохранение нетронутого поля не становится «вашей правкой» (приемка PR 705, Н2). base не переезжает до сохранения
+ * или отмены: так «сохранили в другом месте» видно при каждом открытии, а не один раз (С2). */
+type Edits = Record<string, FieldDraft>;
+
+/** Правки раздела, оставленные в этой вкладке (Issue #694). */
+function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null): Edits {
+  const edits: Edits = {};
+  for (const f of def.fields) {
+    const d = stored?.[f.id];
+    if (d && keepsDraft(f) && d.value !== (saved[f.id] ?? "")) edits[f.id] = { base: d.base, value: d.value };
+  }
+  return edits;
+}
+
+function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void }) {
   const api = useApi();
-  const [draft, setDraft] = useState<BriefData>(() => Object.fromEntries(def.fields.map((f) => [f.id, saved[f.id] ?? ""])));
+  const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
+  const [edits, setEdits] = useState<Edits>(initial);
+  const [restored, setRestored] = useState(Object.keys(initial).length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
 
-  const dirty = def.fields.some((f) => (draft[f.id] ?? "") !== (saved[f.id] ?? ""));
+  const savedOf = (id: string) => saved[id as BriefField] ?? "";
+  // Что на экране: правка, если она отличается от сохраненного, иначе сохраненное (в том числе пришедшее из другого места).
+  const live = (id: string) => (id in edits && edits[id].value !== savedOf(id) ? edits[id] : null);
+  const shown = (id: BriefField) => live(id)?.value ?? savedOf(id);
+  const dirty = def.fields.some((f) => live(f.id) !== null);
+  // Правку начинали от одного сохраненного значения, а сейчас сохранено другое: раздел сохранили в другом месте.
+  const conflict = def.fields.some((f) => {
+    const e = live(f.id);
+    return e !== null && e.base !== savedOf(f.id);
+  });
   // Ни одно поле раздела не сохранено: «Сохранено» у пустого раздела вводило в заблуждение (E2E #558).
   // У каналов пустое поле законный выбор «только сайт», поэтому там пометка «Только сайт».
-  const empty = def.fields.every((f) => !(saved[f.id] ?? "").trim());
+  const empty = def.fields.every((f) => !savedOf(f.id).trim());
   const pii: Partial<Record<BriefField, string[]>> = {};
-  for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(draft[f.id] ?? "");
+  for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(shown(f.id));
   const hasPii = Object.values(pii).some((x) => x && x.length > 0);
   // Длиннее предела сервера: говорим сразу и у самого поля, а не отказом после нажатия (предел не режем через maxLength:
   // вставленный длинный текст молча обрезался бы).
   const over: Partial<Record<BriefField, string>> = {};
   for (const f of def.fields) {
-    const t = f.channels ? null : overLimitText(f, draft[f.id] ?? "");
+    const t = f.channels ? null : overLimitText(f, shown(f.id));
     if (t) over[f.id] = t;
   }
   const hasOver = Object.keys(over).length > 0;
+
+  // Введенное, но не сохраненное помнится во вкладке до сохранения раздела: переход в меню, обновление страницы и вход
+  // после истекшего сеанса его не теряют (Issue #694). Только поля с правкой; совпало с сохраненным: запись снимается.
+  useEffect(() => {
+    if (!owner) return;
+    const fields: SectionDraft = {};
+    for (const f of def.fields) {
+      const e = edits[f.id];
+      if (keepsDraft(f) && e && e.value !== (saved[f.id] ?? "")) fields[f.id] = e;
+    }
+    saveSectionDraft(owner, def.id, fields);
+  }, [owner, def, edits, saved]);
+
+  /** Правка поля: base запоминается при первом отличии от сохраненного, правка снимается, когда поле снова совпало с сохраненным. */
+  function edit(id: BriefField, value: string) {
+    const now = savedOf(id);
+    setEdits((m) => {
+      const rest = { ...m };
+      if (value === now) delete rest[id];
+      else rest[id] = { base: m[id] && m[id].value !== now ? m[id].base : now, value };
+      return rest;
+    });
+  }
+
+  // Закрытие или обновление вкладки с несохраненными правками: браузер переспросит (правки во вкладке живут, пока она открыта).
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function discard() {
+    setEdits({});
+    setRestored(false);
+    setShowErrors(false);
+    if (owner) clearSectionDraft(owner, def.id);
+  }
 
   async function save() {
     setShowErrors(true);
@@ -40,12 +113,24 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
     setBusy(true);
     setError(null);
     try {
+      const sent: BriefData = Object.fromEntries(def.fields.map((f) => [f.id, shown(f.id)]));
       const patch: BriefData = {};
-      for (const f of def.fields) patch[f.id] = (draft[f.id] ?? "").trim();
+      for (const f of def.fields) patch[f.id] = (sent[f.id] ?? "").trim();
       const b = await api.saveBrief(patch);
-      setDraft((d) => ({ ...d, ...patch }));
+      // На экране и в базе правок то, что сохранил сервер (он еще убирает невидимые знаки), а не отправленное (Н1).
+      // Пока шел запрос, поле могли поправить: такое введенное не затираем, оно остается правкой от только что сохраненного
+      // значения (С1); если введенное совпало с сохраненным, правки нет (Ж2).
+      const stored = (id: string) => b.data[id as BriefField] ?? "";
+      setEdits((m) => {
+        const next: Edits = {};
+        for (const [id, e] of Object.entries(m)) {
+          if (e.value !== (sent[id as BriefField] ?? "") && e.value !== stored(id)) next[id] = { base: stored(id), value: e.value };
+        }
+        return next;
+      });
       onSaved(b);
       setShowErrors(false);
+      setRestored(false);
       toast(`Сохранено: ${def.title}`);
     } catch (e) {
       setError(briefErrorText(e));
@@ -61,6 +146,17 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
         {dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : empty ? <Badge plain>{def.id === "channels" ? "Только сайт" : "Не заполнено"}</Badge> : <Badge plain>Сохранено</Badge>}
       </div>
       <p className="small muted">{def.lead}</p>
+      {dirty && (restored || conflict) && (
+        <Banner kind={conflict ? "warn" : "info"}>
+          {restored ? "Вернули правки, которые вы не сохранили. " : ""}
+          {conflict
+            ? "После начала этих правок раздел сохранили в другом месте (другая вкладка или другой человек): проверьте поля, сохранение заменит сохраненное."
+            : "Сохраните раздел или отмените правки."}{" "}
+          <button className="btn sm" onClick={discard}>
+            Отменить правки
+          </button>
+        </Banner>
+      )}
       <div className="field-group">
         {def.fields.map((f) => {
           const id = `f-${f.id}`;
@@ -69,8 +165,8 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
           const common = {
             id,
             className: `input ${found.length || tooLong ? "invalid" : ""}`,
-            value: draft[f.id] ?? "",
-            onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [f.id]: e.target.value }),
+            value: shown(f.id),
+            onChange: (e: { target: { value: string } }) => edit(f.id, e.target.value),
             placeholder: f.placeholder,
             "aria-invalid": found.length > 0 || !!tooLong,
             "aria-describedby": `${id}-d`,
@@ -94,10 +190,10 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
                     <label className="row" key={c}>
                       <input
                         type="checkbox"
-                        checked={parseChannels(draft[f.id]).includes(c)}
+                        checked={parseChannels(shown(f.id)).includes(c)}
                         onChange={(e) => {
-                          const now = parseChannels(draft[f.id]).filter((x) => x !== c);
-                          setDraft({ ...draft, [f.id]: joinChannels(e.target.checked ? [...now, c] : now) });
+                          const now = parseChannels(shown(f.id)).filter((x) => x !== c);
+                          edit(f.id, joinChannels(e.target.checked ? [...now, c] : now));
                         }}
                       />{" "}
                       {CHANNEL_LABELS[c]}
@@ -112,9 +208,9 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
                     {tooLong}
                   </p>
                 )}
-                {!tooLong && !f.channels && textLength(draft[f.id] ?? "") > f.limit * 0.8 && (
+                {!tooLong && !f.channels && textLength(shown(f.id)) > f.limit * 0.8 && (
                   <p className="small muted">
-                    {textLength(draft[f.id] ?? "")} из {f.limit} знаков
+                    {textLength(shown(f.id))} из {f.limit} знаков
                   </p>
                 )}
                 {found.length > 0 && (
@@ -141,6 +237,12 @@ export default function Brief() {
   const api = useApi();
   const q = useAsync(() => api.getBrief(), [api]);
   const [override, setOverride] = useState<BriefDto | null>(null);
+  // Чьи правки помнить: человек и проект. Вне сессии (отдельные тесты экрана) правки во вкладке не храним.
+  const session = useSessionOptional();
+  // Режим поддержки (админ смотрит клиента): правки во вкладке не храним, иначе после закрытия поддержки они показались бы
+  // вместо данных клиента (приемка PR 705, С3).
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const owner = me && !me.support ? draftOwner(me.user.id, me.client.id) : null;
 
   if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
@@ -154,7 +256,7 @@ export default function Brief() {
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>
       {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} onSaved={setOverride} />
+        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} />
       ))}
       <BriefPublicCard version={brief.updated_at} />
     </>

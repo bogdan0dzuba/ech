@@ -45,7 +45,16 @@ from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import publish_pace, service_hold, site_baseline
-from echo_api.models import Article, ArticleMedia, ArticleVariant, Client, Publication, PublisherGuard, Site
+from echo_api.models import (
+    Article,
+    ArticleMedia,
+    ArticleVariant,
+    Client,
+    Publication,
+    PublisherGuard,
+    RepoBlobApproval,
+    Site,
+)
 
 from . import live_page, media, restore_guard
 from .base import (
@@ -121,6 +130,10 @@ AWAITING_ALERTS = {
     "pr_files_foreign_7d": "в слитом PR кроме статьи другие файлы, за 7 суток никто не решил: строка остановлена",
     "merged_not_live_48h": "PR слит 48 часов назад, страницы нет: возможно, сборка сайта упала",
     "merged_not_live_7d": "PR слит 7 суток назад, страницы так и нет",
+    "merged_held_48h": "PR статьи слит с правкой владельца сайта, выкладка блога держит этот файл 48 часов: решите "
+                       "в «Ждет решения» (файлы блога)",
+    "merged_held_rejected": "правку владельца сайта в слитом PR статьи не выпустили: на сайте статьи нет, решите судьбу "
+                            "публикации",
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
     "tilda_page_not_live_6h": "запись в потоке Тильды есть, а страница на сайте за 6 часов не открылась или показывает "
@@ -842,6 +855,28 @@ class Publisher:
                                   published_sha256=None, needs_human=True, reconcile_after=None, reconcile_errors=0)
             return
         merged = fr.merged_at or started
+        if not own and fr.base_blob:
+            # решение 895, часть 5в: слитый файл не наш (правка владельца сайта), а выкладку делаем мы и она его держит
+            # до решения человека в «Ждет решения» (repo_blob_approval). Сроки 48 часов и 7 суток не идут, пока ждет, и
+            # отсчитываются от решения: страница не может выйти раньше, это не «сборка сайта упала»
+            # Ждет дольше 48 часов: оповещение и «нужен человек» (решает очередь файлов, страница сама не выйдет).
+            # Отказ человека: статья с правкой не выйдет, исход известен сразу (failed, решает человек).
+            hold = self._blob_hold(pub.client_id, fr.path, fr.base_blob)
+            if hold is not None and hold[0] == "pending":
+                if now - merged >= LIVE_ALERT and not pub.needs_human:
+                    self._awaiting_to(pub, now, report, "awaiting", "merged_held_48h", needs_human=True,
+                                      reconcile_after=now + LIVE_SLOW, reconcile_errors=0)
+                    return
+                self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, reconcile_errors=0,
+                                   last_reason=pub.last_reason if pub.needs_human else "merged_held")
+                report.add("follow_merged_held")
+                return
+            if hold is not None and hold[0] == "rejected":
+                self._awaiting_to(pub, now, report, "failed", "merged_held_rejected", needs_human=True,
+                                  maybe_posted=False)
+                return
+            if hold is not None:
+                merged = max(merged, hold[1])
         since = now - merged
         if since >= LIVE_MAX:
             self._awaiting_to(pub, now, report, "failed", "merged_not_live_7d", needs_human=True, maybe_posted=True)
@@ -853,6 +888,24 @@ class Publisher:
             self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
                                last_reason=pub.last_reason if pub.needs_human else "merged_waiting_live")
             report.add("follow_merged_waiting")
+
+    def _blob_hold(self, client_id, path: str, blob: str):
+        """Состояние версии blob файла path клиента в очереди выкладки (repo_blob_approval): ("pending", None),
+        (состояние позднего решения человека, его время) или None (файл не держался, обычный клиент со своим сборщиком сайта). Путь обязателен: тот же blob
+        по другому пути (копия файла) к этой статье не относится."""
+        if not path:
+            return None
+        with self._sessions() as db:
+            rows = db.execute(select(RepoBlobApproval.state, RepoBlobApproval.decided_at)
+                              .where(RepoBlobApproval.client_id == client_id, RepoBlobApproval.path == path,
+                                     RepoBlobApproval.blob_sha == blob)).all()
+        if any(st == "pending" for st, _ in rows):
+            return ("pending", None)
+        decided = [(at, st) for st, at in rows if at is not None]
+        if not decided:
+            return None
+        at, st = max(decided)  # позднее решение важнее
+        return (st, at)
 
     # ---------- 3. захват ----------
     def claim(self, client_id, adapters: dict, report: RunReport) -> Claimed | None:

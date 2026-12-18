@@ -96,6 +96,7 @@ SWITCH_LOCK=/run/echo/deploy-switch.lock   # блокировка deploy-switch:
 SITE_FALLBACK=$ROOT/current/site
 SITE_NAME_RE='^[0-9a-f]{40}-[0-9a-f]{40}$'
 SITE_LIST_RE='^[0-9a-f]{40} blog/[a-z0-9]+(-[a-z0-9]+)*\.md$'
+SITE_BUILDS_OWNER=echo-deploy   # site-live-gc удаляет старые сборки от имени владельца каталога, не root
 SITE_MAX_FILES=5000
 
 current_release() {  # печатает 40 знаков текущего релиза или пусто (как current_id в deploy-switch)
@@ -197,6 +198,53 @@ site_live_follow() {  # после переключения или отката 
   log "site-live-follow: $live -> сайт релиза без статей (сборки $cur-$dh с выложенным перечнем нет; соберет site-blog-sync)"
   echo "site-live=fallback"; return 5
 }
+site_live_gc() {  # очистка старых сборок блога под блокировкой выкладки (приемка «сломай» PR 1001, Н1): ссылка не сменится,
+  # пока считаем, что оставить. Остаются: сборка по ссылке, 5 самых новых, самая новая под каждый релиз на сервере;
+  # исходники blog/<хеш>.tar у оставшихся и у выложенного перечня (запись root). Временные старше часа удаляются.
+  local live dh all keep d h n=0 m=0
+  site_locks
+  live=$(site_live_name); dh=$(site_deployed_hash)
+  [[ "$live" != unknown ]] || die "site-live-gc: $SITE_LIVE указывает не туда: нужен человек"
+  [[ "$dh" != bad ]] || die "site-live-gc: запись $SITE_STATE/deployed испорчена: нужен человек"
+  [[ -d "$SITE_BUILDS" && ! -L "$SITE_BUILDS" ]] || die "site-live-gc: нет каталога $SITE_BUILDS"
+  # только настоящие каталоги (не симлинки), новые первыми по времени изменения
+  all=$(find "$SITE_BUILDS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | cut -d' ' -f2 | grep -E "$SITE_NAME_RE") \
+    || [[ $? -eq 1 ]] || die "site-live-gc: перечень сборок не прочитан"
+  keep=$( { [[ ! "$live" =~ $SITE_NAME_RE ]] || echo "$live"
+            head -n 5 <<< "$all"
+            for d in "$ROOT"/releases/*; do
+              d=${d##*/}; [[ "$d" =~ ^[0-9a-f]{40}$ ]] || continue
+              grep -E "^$d-[0-9a-f]{40}\$" <<< "$all" | head -n 1
+            done; } | sort -u)
+  for d in $all; do
+    grep -qx -- "$d" <<< "$keep" && continue
+    [[ -d "$SITE_BUILDS/$d" && ! -L "$SITE_BUILDS/$d" ]] || continue
+    # сначала переименование (имя вне SITE_NAME_RE): прерванное удаление не оставит неполную сборку под верным именем,
+    # остаток уберет очистка временных (приемка «сломай» PR 1006, Н3)
+    if runuser -u "$SITE_BUILDS_OWNER" -- mv -T -- "$SITE_BUILDS/$d" "$SITE_BUILDS/$d.gc.$$" \
+       && runuser -u "$SITE_BUILDS_OWNER" -- rm -rf -- "$SITE_BUILDS/$d.gc.$$"; then
+      n=$((n+1))
+    else
+      log "site-live-gc: $d не удалена"
+    fi
+  done
+  if [[ -d "$SITE_BUILDS/blog" && ! -L "$SITE_BUILDS/blog" ]]; then
+    for d in "$SITE_BUILDS"/blog/*.tar; do
+      d=${d##*/}; [[ "$d" =~ ^[0-9a-f]{40}\.tar$ && -f "$SITE_BUILDS/blog/$d" && ! -L "$SITE_BUILDS/blog/$d" ]] || continue
+      h=${d%.tar}
+      [[ "$h" == "$dh" ]] && continue
+      grep -q -- "-$h\$" <<< "$keep" && continue
+      if runuser -u "$SITE_BUILDS_OWNER" -- rm -f -- "$SITE_BUILDS/blog/$d"; then m=$((m+1)); else log "site-live-gc: blog/$d не удален"; fi
+    done
+    runuser -u "$SITE_BUILDS_OWNER" -- find "$SITE_BUILDS/blog" -maxdepth 1 -type f \( -name '*.tar.tmp' -o -name '*.tar.tmp.*' \) -mmin +60 -delete || true
+  fi
+  runuser -u "$SITE_BUILDS_OWNER" -- find "$SITE_BUILDS" -mindepth 1 -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.tmp.*' -o -name '*.gc.*' \) -mmin +60 \
+    -exec rm -rf -- {} + || true
+  # копии перечней root: временные после сбоя site-live-set (Issue #993, Ж9)
+  [[ ! -d "$SITE_STATE/lists" ]] || find "$SITE_STATE/lists" -maxdepth 1 -type f -name '.*' -mmin +60 -delete || true
+  [[ $n -eq 0 && $m -eq 0 ]] || log "site-live-gc: удалено сборок $n, исходников $m"
+  echo "site-live-gc: удалено сборок $n, исходников $m, осталось сборок $(find "$SITE_BUILDS" -mindepth 1 -maxdepth 1 -type d | grep -cE "/[0-9a-f]{40}-[0-9a-f]{40}\$" || true)"
+}
 site_live_status() {
   local cur live
   local dh
@@ -222,6 +270,10 @@ case "${1:-}" in
   site-live-status)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     site_live_status; exit 0 ;;
+  site-live-gc)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    rc=0; site_live_gc || rc=$?
+    exit "$rc" ;;
 esac
 install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 8>/run/echo/echo-ctl.lock
@@ -537,7 +589,21 @@ site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНД
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
-  run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
+  # круг решения (decide) шлет команде оповещение о новых удержанных файлах (только числа, решение 1006 (4)): ему нужны
+  # чат (TELEGRAM_ALERT_CHAT_ID из api.env) и ключ расшифровки токена бота (token.env), как службам API и публикатора
+  # (тот же пользователь echo). Значения только в окружении подоболочки, не в аргументах. Нет файлов: без оповещения.
+  local chat=""
+  TENV=()
+  if [[ "$1" == decide ]]; then
+    [[ ! -f "$ETC/token.env" ]] || load_token_env "$ETC/token.env"   # без подоболочки: испорченный файл останавливает
+    if [[ -f "$ETC/api.env" && ! -L "$ETC/api.env" ]]; then
+      chat=$(sed -n 's/^TELEGRAM_ALERT_CHAT_ID=//p' "$ETC/api.env" | head -n 1)
+      [[ "$chat" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$ ]] || chat=""
+    fi
+  fi
+  ( for l in "${TENV[@]}"; do export "${l?}"; done
+    [[ -z "$chat" ]] || export TELEGRAM_ALERT_CHAT_ID="$chat"
+    run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" ) <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$sl_work/err" | head -c 4096 | sed "s/^/site-blog $1: /" >> "$LOG" || true
   printf '%s' "$rc"
 }
@@ -589,6 +655,7 @@ site_live_set() {  # site_live_set ИМЯ ОЖИДАЕМЫЙ: сборка ИМ�
   if [[ "$cur" != "$code" ]]; then log "site-live-set: сборка под код $code, а текущий релиз ${cur:-нет}"; exit 6; fi
   # копия перечня у root до сверки: решение и запись «что выложено» относятся к одним и тем же байтам
   install -d -m 0700 -o root -g root "$SITE_STATE" "$SITE_STATE/lists" || die "site-live-set: не создан $SITE_STATE/lists"
+  sl_list=$SITE_STATE/lists/.$hash.$$
   install -m 0600 -o root -g root "$SITE_BUILDS/$name/blog.list" "$SITE_STATE/lists/.$hash.$$" \
     || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня не записана"; }
   if ! site_list_ok "$SITE_STATE/lists/.$hash.$$" || [[ "$(sha1sum < "$SITE_STATE/lists/.$hash.$$" | cut -c1-40)" != "$hash" ]]; then
@@ -609,6 +676,7 @@ site_live_set() {  # site_live_set ИМЯ ОЖИДАЕМЫЙ: сборка ИМ�
   fi
   mv -T -- "$SITE_STATE/lists/.$hash.$$" "$SITE_STATE/lists/$hash.list" \
     || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня $hash не сохранена"; }
+  sl_list=""
   # код текущего релиза сверяется второй раз под блокировкой deploy-switch: выкат мог переключить current, пока шла сверка
   exec 9>"$SWITCH_LOCK"
   flock -w 300 9 || die "переключение релиза еще выполняется"
@@ -1174,7 +1242,8 @@ case "$cmd" in
   site-live-set)
     [[ $# -eq 3 ]] || die "site-live-set ИМЯ ОЖИДАЕМЫЙ"
     trap '' PIPE HUP   # обрыв SSH не должен останавливать переключение симлинка
-    sl_work=""; trap 'rm -rf -- "${sl_work:-}"' EXIT; trap 'exit 1' INT TERM
+    # sl_list: скрытая копия перечня до mv; после die внутри сверки она не остается (Issue #993, Ж9)
+    sl_work=""; sl_list=""; trap 'rm -rf -- "${sl_work:-}"; [[ -z "${sl_list:-}" ]] || rm -f -- "$sl_list"' EXIT; trap 'exit 1' INT TERM
     rc=0; site_live_set "$2" "$3" || rc=$?
     exit "$rc" ;;
   content-input)
@@ -1366,5 +1435,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

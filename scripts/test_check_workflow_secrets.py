@@ -180,6 +180,10 @@ class T(unittest.TestCase):
             "${{ !cancelled() && github.ref == 'refs/heads/main' && !needs.build.result == 'success' }}",
             "${{ always() && github.ref == 'refs/heads/main' && !(needs.build.result == 'success') }}",
             "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.other.result == 'success' }}",
+            # хвост приемки «сломай» PR 1001: сравнение результата требования с чем-то еще
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.build.result == 'success') == false }}",
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' == false }}",
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && format('{0}', needs.build.result == 'success') }}",
         ):
             e = self.wr(deploy_if=bad)
             self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), (bad, e))

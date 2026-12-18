@@ -155,6 +155,9 @@ import {
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionArticle,
+  type AdminBlogFile,
+  type BlogFileKind,
+  type BlogFileOutcome,
   type AdminAttentionPublication,
   type AttentionAction,
   type AttentionChannel,
@@ -1535,6 +1538,29 @@ function normalizeAttentionArticle(raw: unknown): AdminAttentionArticle | null {
   };
 }
 
+const BLOG_FILE_KINDS: BlogFileKind[] = ["new", "edit", "delete"];
+
+function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (!BLOG_FILE_KINDS.includes(r.kind as BlogFileKind)) return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    repo: str(r.repo),
+    path: str(r.path),
+    kind: r.kind as BlogFileKind,
+    base_sha: str(r.base_sha),
+    blob_sha: str(r.blob_sha),
+    first_seen_at: str(r.first_seen_at),
+    last_seen_at: str(r.last_seen_at),
+    history_url: str(r.history_url),
+  };
+}
+
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
@@ -1542,6 +1568,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   return {
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),
       unknown_needs_human: countOr0(c.unknown_needs_human),
@@ -1549,6 +1576,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
       awaiting_needs_human: countOr0(c.awaiting_needs_human),
       revision_requested: countOr0(c.revision_requested),
       rejected: countOr0(c.rejected),
+      blog_files: countOr0(c.blog_files),
     },
     limit: countOr0(r.limit),
   };
@@ -3148,6 +3176,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/decision`, {
           outcome,
           ...(url ? { url } : {}),
+          ...(confirmed ? { confirmed: true } : {}),
+        }),
+      );
+      return { status: str(r.status) };
+    },
+    decideBlogFile: async (fileId: string, outcome: BlogFileOutcome, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/files/${encodeURIComponent(fileId)}/decision`, {
+          outcome,
           ...(confirmed ? { confirmed: true } : {}),
         }),
       );

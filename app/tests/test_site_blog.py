@@ -84,9 +84,50 @@ def test_our_version_deleted_by_human_does_not_return_by_itself():
     f = F(ours={"blog/a.md": B1}, approved={("blog/a.md", B1, "")})
     d = sb.decide({"blog/a.md": B1}, {}, f)
     assert d.tree == {} and d.held == [("blog/a.md", "new", "", B1)]
-    # новое решение на возврат открывает его
+    # новое решение на возврат открывает его, если оно позже одобренного удаления
     f.approved.add(("blog/a.md", "", B1))
+    f.approved_at.update({("blog/a.md", B1, ""): 1.0, ("blog/a.md", "", B1): 2.0})
     assert sb.decide({"blog/a.md": B1}, {}, f).tree == {"blog/a.md": B1}
+
+
+def test_approved_file_deleted_by_human_does_not_return_by_old_approval():
+    # Issue #993, Ж8: человек одобрил новый чужой файл ("" -> B1), потом его удаление (B1 -> ""); ключ кладет B1 снова
+    f = F(approved={("blog/x.md", "", B1), ("blog/x.md", B1, "")},
+          approved_at={("blog/x.md", "", B1): 1.0, ("blog/x.md", B1, ""): 2.0})
+    d = sb.decide({"blog/x.md": B1}, {}, f)
+    assert d.tree == {} and d.held == [("blog/x.md", "new", "", B1)]
+    # возврат одобрен снова, позже удаления: выходит
+    f.approved_at[("blog/x.md", "", B1)] = 3.0
+    assert sb.decide({"blog/x.md": B1}, {}, f).tree == {"blog/x.md": B1}
+    # то же для правки: одобрена B1 -> B2, затем удаление B2; ключ возвращает B2 поверх выложенной B1
+    f = F(approved={("blog/x.md", B1, B2), ("blog/x.md", B2, "")},
+          approved_at={("blog/x.md", B1, B2): 1.0, ("blog/x.md", B2, ""): 2.0})
+    d = sb.decide({"blog/x.md": B2}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "edit", B1, B2)]
+
+
+def test_equal_times_hold():
+    # Н5 приемки «сломай» PR 1006: возврат и удаление одобрены в одно время: порядок неизвестен, файл держится
+    f = F(approved={("blog/x.md", "", B1), ("blog/x.md", B1, "")},
+          approved_at={("blog/x.md", "", B1): 2.0, ("blog/x.md", B1, ""): 2.0})
+    assert sb.decide({"blog/x.md": B1}, {}, f).held == [("blog/x.md", "new", "", B1)]
+    d = sb.decide({}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "delete", B1, "")]
+
+
+def test_deletion_after_return_needs_new_decision():
+    # Н1 приемки «сломай» PR 1006 (зеркало Ж8): новый файл одобрен (1), удаление (2), возврат (3); новое удаление
+    # по старому одобрению (2) не проходит, файл держится до решения
+    f = F(approved={("blog/x.md", "", B1), ("blog/x.md", B1, "")},
+          approved_at={("blog/x.md", "", B1): 3.0, ("blog/x.md", B1, ""): 2.0})
+    d = sb.decide({}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "delete", B1, "")]
+    # удаление одобрено снова, позже возврата: проходит
+    f.approved_at[("blog/x.md", B1, "")] = 4.0
+    assert sb.decide({}, {"blog/x.md": B1}, f).tree == {}
+    # наша версия без одобренного прихода: одобренное удаление действует
+    f = F(ours={"blog/a.md": B1}, approved={("blog/a.md", B1, "")}, approved_at={("blog/a.md", B1, ""): 1.0})
+    assert sb.decide({}, {"blog/a.md": B1}, f).tree == {}
 
 
 def test_manifest_hash_is_sha1_of_sorted_lines():
@@ -302,3 +343,126 @@ def test_main_codes(db, monkeypatch, capsys):
     monkeypatch.setattr(sb, "load_facts", lambda db: (_ for _ in ()).throw(sb.Ambiguous("repo_many_clients")))
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     assert sb.main(["decide"]) == 3
+
+
+# ---------- часть 5в: очередь «Ждет решения» и оповещение ----------
+
+REAL_ALERT = sb._alert
+
+
+@pytest.fixture(autouse=True)
+def alerts_sent(monkeypatch):
+    sent = []
+    monkeypatch.setattr(sb, "_alert", lambda added, capped: sent.append((added, capped)))
+    return sent
+
+
+def test_returned_after_approved_deletion_is_asked_again(db, monkeypatch, capsys, alerts_sent):
+    """Issue #993, Ж8: одобрен новый файл, затем его удаление; ключ кладет файл снова: прежнее одобрение строки
+    становится вопросом заново (pending), файл держится; повторное одобрение выпускает его."""
+    blog_client(db)
+    uid = make_user(db)
+    lines = ["H %s blog/x.md" % B1]
+    run(db, "decide", lines, monkeypatch, capsys)
+    row = db.scalar(select(RepoBlobApproval))
+    sb.decide_file(db, row.id, "approve", user_id=uid, at=sb.now(), confirmed=True)
+    db.commit()
+    _, out = run(db, "decide", lines, monkeypatch, capsys)
+    assert out["tree"] == [["blog/x.md", B1, "head"]]
+    # файл удалили, человек одобрил удаление
+    _, out = run(db, "decide", ["D %s blog/x.md" % B1], monkeypatch, capsys)
+    dele = db.scalar(select(RepoBlobApproval).where(RepoBlobApproval.blob_sha == ""))
+    sb.decide_file(db, dele.id, "approve", user_id=uid, at=sb.now(), confirmed=True)
+    db.commit()
+    _, out = run(db, "decide", ["D %s blog/x.md" % B1], monkeypatch, capsys)
+    assert out["tree"] == [] and out["held"] == []
+    # ключ вернул тот же файл
+    alerts_sent.clear()
+    _, out = run(db, "decide", lines, monkeypatch, capsys)
+    assert out["tree"] == [] and out["held"] == [["blog/x.md", "new", "", B1]] and out["new_pending"] == 1
+    assert alerts_sent == [(1, 0)]
+    again = db.scalar(select(RepoBlobApproval).where(RepoBlobApproval.base_sha == "", RepoBlobApproval.blob_sha == B1))
+    assert again.state == "pending" and again.decided_at is None and again.decided_by is None
+    assert [f["path"] for f in sb.pending_files(db)] == ["blog/x.md"]
+    sb.decide_file(db, again.id, "approve", user_id=uid, at=sb.now(), confirmed=True)
+    db.commit()
+    _, out = run(db, "decide", lines, monkeypatch, capsys)
+    assert out["tree"] == [["blog/x.md", B1, "head"]] and out["new_pending"] == 0
+
+
+def test_pending_files_and_file_decision_rules(db, monkeypatch, capsys, alerts_sent):
+    cid = blog_client(db)
+    published(db, cid, "pervaya", B1)
+    run(db, "decide", ["D %s blog/pervaya.md" % B1, "H %s blog/pervaya.md" % B2, "H %s blog/novaya.md" % B3],
+        monkeypatch, capsys)
+    assert alerts_sent == [(2, 0)]
+    files = sb.pending_files(db)
+    assert [(f["path"], f["kind"], f["base_sha"], f["blob_sha"]) for f in files] == [
+        ("blog/novaya.md", "new", "", B3), ("blog/pervaya.md", "edit", B1, B2)]
+    f = files[1]
+    assert f["client_id"] == str(cid) and f["client_slug"] == "echo-ai" and f["repo"] == "o/echo-ai-blog"
+    assert f["history_url"] == "https://github.com/o/echo-ai-blog/commits/main/blog/pervaya.md"
+    assert sb.pending_count(db) == 2
+    uid = make_user(db)
+    rid = uuid.UUID(f["id"])
+    for outcome, confirmed, code in (("maybe", True, "bad_outcome"), ("approve", False, "confirm_required")):
+        with pytest.raises(sb.FileDecisionError) as e:
+            sb.decide_file(db, rid, outcome, user_id=uid, at=sb.now(), confirmed=confirmed)
+        assert e.value.code == code
+    with pytest.raises(sb.FileDecisionError) as e:
+        sb.decide_file(db, uuid.uuid4(), "reject", user_id=uid, at=sb.now())
+    assert e.value.code == "not_found" and e.value.status == 404
+    sb.decide_file(db, rid, "reject", user_id=uid, at=sb.now())   # отказ без подтверждения: файл просто держится
+    db.commit()
+    with pytest.raises(sb.FileDecisionError) as e:
+        sb.decide_file(db, rid, "approve", user_id=uid, at=sb.now(), confirmed=True)
+    assert e.value.code == "not_waiting"
+    assert [x["path"] for x in sb.pending_files(db)] == ["blog/novaya.md"]
+    # отклоненная правка держится и не возвращается в очередь
+    alerts_sent.clear()
+    _, out = run(db, "decide", ["D %s blog/pervaya.md" % B1, "H %s blog/pervaya.md" % B2], monkeypatch, capsys)
+    assert out["tree"] == [["blog/pervaya.md", B1, "deployed"]] and out["new_pending"] == 0 and alerts_sent == [(0, 0)]
+
+
+def test_file_decision_locks_row(db, monkeypatch, capsys, alerts_sent):
+    """Н5 приемки «сломай» PR 1006: решение берет строку FOR UPDATE: второе решение того же файла ждет первое, а не
+    читает «pending» и проходит проверки по устаревшему состоянию."""
+    from sqlalchemy import text as sql
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    cid = blog_client(db)
+    run(db, "decide", ["H %s blog/novaya.md" % B3], monkeypatch, capsys)
+    rid = uuid.UUID(sb.pending_files(db)[0]["id"])
+    uid = make_user(db)
+    db.commit()
+    sb.decide_file(db, rid, "reject", user_id=uid, at=sb.now())   # строка заблокирована до commit
+    other = Session(bind=db.get_bind())
+    try:
+        other.execute(sql("SET lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError):
+            # без блокировки чтение увидело бы pending и ответило бы confirm_required до записи
+            sb.decide_file(other, rid, "approve", user_id=uid, at=sb.now(), confirmed=False)
+    finally:
+        other.rollback()
+        other.close()
+    db.commit()
+    assert cid is not None
+
+
+def test_history_url_only_for_plain_repo_and_blog_path():
+    assert sb._history_url("o/echo-ai-blog", "blog/a.md") == "https://github.com/o/echo-ai-blog/commits/main/blog/a.md"
+    for repo, path in (("", "blog/a.md"), ("o/r?x=1", "blog/a.md"), ("o/../r", "blog/a.md"), ("o/r", "README.md")):
+        assert sb._history_url(repo, path) is None
+
+
+def test_alert_text_has_numbers_only(monkeypatch):
+    sent = []
+    from echo_api import alerts
+    monkeypatch.setattr(alerts, "send", lambda text: sent.append(text) or True)
+    REAL_ALERT(0, 0)
+    REAL_ALERT(3, 2)
+    assert sent == ["Блог echo-ai.tech: 3 новых файлов ждут решения (админка, «Ждет решения»); еще 2 не записаны "
+                    "из-за предела за круг"]
+    monkeypatch.setattr(alerts, "send", lambda text: 1 / 0)
+    REAL_ALERT(1, 0)   # сбой оповещения не ломает решение

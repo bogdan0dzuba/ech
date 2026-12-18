@@ -185,6 +185,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/index-gate", "PUT"),
               # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
               ("/api/admin/publications/attention", "GET"),
+              ("/api/admin/publications/files/{file_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
               # правила улучшения статей на вымышленных примерах (Issue #859), раздел «clients»

@@ -144,6 +144,7 @@ class FollowResult:
     base_blob: str | None = None
     base_title: str = ""  # заголовок и фрагмент первого абзаца из слитого файла (для проверки правки владельца)
     base_fragment: str = ""
+    path: str = ""  # путь файла статьи в репозитории (для очереди выкладки repo_blob_approval, решение 895, часть 5в)
 
 
 @dataclass(frozen=True)
@@ -731,7 +732,7 @@ class RepoChannel:
             current = self._contents(path, base_ref) if isinstance(base_ref, str) else None
             blob = current.get("sha") if current and current.get("type") == "file" else None
             title, fragment = self._read_back(current)
-            return FollowResult(state, _parse_time(r.data.get("merged_at")), files_ok, blob, title, fragment)
+            return FollowResult(state, _parse_time(r.data.get("merged_at")), files_ok, blob, title, fragment, path)
         except (_Transport, _Limited):
             raise ReconcileError("repo: GitHub недоступен") from None
         except AccessProblem as e:

@@ -61,6 +61,9 @@ PY
     [[ "\${2%-*}" == "\$(cat \$S/current)" ]] || exit 6
     mkdir -p \$S/lists; cp "\$O/site-builds/\$2/blog.list" "\$S/lists/\${2#*-}.list"; echo "\${2#*-}" > \$S/deployed
     ln -sfn "\$O/site-builds/\$2" "\$O/site-live"; echo "site-live=\$2" ;;
+  site-live-gc)   # настоящая очистка проверяется в ops/test-echo-ctl-site-live.sh (сценарий 14)
+    [[ ! -f \$S/gc-absent ]] || { echo "echo-ctl: команды: status | site-live-set ИМЯ ОЖИДАЕМЫЙ" >&2; exit 1; }
+    echo gc >> \$S/gc.calls; echo "site-live-gc: удалено сборок 0, исходников 0, осталось сборок 1" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -152,7 +155,9 @@ run_all
 [[ "$(basename "$(readlink "$O/site-live")")" == "$CODE-$H2" && ! -e "$O/site-live/blog/novaya" ]] || fail "4б: страницы не из выложенного"
 grep -q 'slug в шапке не равен имени файла' "$T/build.out" && grep -q 'собран выложенный перечень' "$T/build.out" || fail "4б: нет причины"
 # проверка истории идет от последней годной вершины: прочитанным коммитом осталась прежняя
-grep -qx "blog_commit=$(meta last)" "$O/site-live/site-version.txt" || fail "4б: коммит сдвинулся"
+# (сборка CODE-H2 уже на сервере и не перезаписывается, поэтому смотрим собранную, а не выложенную; приемка «сломай» PR 1001)
+[[ -n "$(meta last)" && "$(meta last)" != "$(meta commit)" ]] || fail "4б: сценарий без нового коммита"
+grep -qx "blog_commit=$(meta last)" "$T/b/site/site-version.txt" || fail "4б: коммит сдвинулся"
 git -C "$R" rm -q blog/plohaya.md blog/novaya.md; git -C "$R" commit -qm fix
 # Ж1 приемки PR 1001: после отката ссылка на сайт релиза без site-version.txt, а прочитанный коммит берется из сборки
 mkdir -p "$O/relsite"; ln -sfn "$O/relsite" "$O/site-live"
@@ -213,6 +218,11 @@ for i in 1 2 3 4 5; do
   rmdir "$O/site-builds/$n2.tmp"; rm -rf "${O:?}/site-builds/$n2"
 done
 rm -f "$T/state/set-rc"
+
+# 7б. очистка делает сервер (site-live-gc под блокировкой выкладки); сервер без команды: пропуск с пометкой, не сбой
+[[ -s "$T/state/gc.calls" ]] || fail "7б: очистка на сервере не вызвана"
+touch "$T/state/gc-absent"; rc=0; bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1 || rc=$?; rm -f "$T/state/gc-absent"
+[[ $rc == 0 ]] && grep -q 'нет echo-ctl site-live-gc' "$T/o" || { cat "$T/o"; fail "7б: rc=$rc"; }
 
 # 8. очистка: выложенная сборка и ее исходник остаются
 live=$(basename "$(readlink "$O/site-live")")

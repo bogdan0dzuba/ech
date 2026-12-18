@@ -1,5 +1,5 @@
 // Тексты и правила экрана «Ждет решения» (Issue #621, решение 150). Без React и без сети.
-import { ApiRequestError, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel } from "../api/types";
+import { ApiRequestError, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel, type BlogFileKind } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
 import { REAUTH_TEXT } from "./totp";
 
@@ -84,4 +84,34 @@ export function attentionErrorText(e: unknown): string {
     }
   }
   return aiKeyErrorText(e);
+}
+
+/** Файлы блога, которые держит выкладка (решение 895, часть 5в): что изменилось и что даст одобрение. */
+export const BLOG_FILE_KIND: Record<BlogFileKind, { label: string; tone: "warn" | "crit"; approve: string }> = {
+  new: { label: "Новый файл", tone: "warn", approve: "статья выйдет на сайт" },
+  edit: { label: "Правка", tone: "warn", approve: "правка выйдет на сайт" },
+  delete: { label: "Удаление", tone: "crit", approve: "статья пропадет с сайта" },
+};
+
+export const BLOG_FILES_NOTE =
+  "Эти файлы в репозитории статей изменил не наш публикатор. Пока вы не решите, на сайте остается прежняя версия (или файла нет). Текст читайте в репозитории по ссылке «История файла». Решение выходит со следующей сборкой блога, до 15 минут.";
+export const CONFIRM_BLOG_APPROVE = "Я прочитал текст в репозитории и согласен его выпустить";
+export const CONFIRM_BLOG_DELETE = "Я проверил в репозитории, что статью удалили намеренно, и согласен убрать ее с сайта";
+export const NO_HISTORY_NOTE = "Ссылки нет: подключение репозитория снято, откройте репозиторий клиента вручную";
+export const CONFIRM_BLOG_REJECT = "Файл останется в репозитории, но на сайт не выйдет, и спрашивать о нем больше не будем (новая правка файла придет сюда снова).";
+
+export function blogFileErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "not_found":
+        return "Такого файла в очереди нет. Обновите список.";
+      case "not_waiting":
+        return "По файлу уже решили: обновите список.";
+      case "bad_outcome":
+        return "Такого решения для файла нет.";
+      case "confirm_required":
+        return "Нужно подтверждение: отметьте, что прочитали текст в репозитории.";
+    }
+  }
+  return attentionErrorText(e);
 }

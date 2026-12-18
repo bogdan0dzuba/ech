@@ -34,6 +34,7 @@ import {
   type AdminAttention,
   type AdminAttentionPublication,
   type AttentionOutcome,
+  type BlogFileOutcome,
   type AdminDeletion,
   type AdminDeletionList,
   type ClientStatus,
@@ -199,6 +200,11 @@ let demoAttentionPubs: AdminAttentionPublication[] = [
 const demoAttentionArticles: AdminAttention["articles"] = [
   { id: "a4", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", slug: "ceny-na-fasady", title: "Цены на фасады для кухни", status: "revision_requested", comment: "Уберите абзац про рассрочку.\nИ поправьте цену на МДФ.", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z" },
   { id: "a5", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", slug: "led-lenta", title: "Светодиодная лента: как подобрать", status: "rejected", comment: "Не подходит. Звоните на 8 900 000-00-00.", comment_pii: ["phone"], content_sha256: "b".repeat(64), updated_at: "2026-12-14T09:00:00Z" },
+];
+// Файлы блога, которые держит выкладка (решение 895, часть 5в): вымышленный репозиторий.
+let demoBlogFiles: AdminAttention["files"] = [
+  { id: "f1", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", repo: "light-example/blog", path: "blog/svet-v-vannoy.md", kind: "new", base_sha: "", blob_sha: "c".repeat(40), first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:15:00Z", history_url: "https://github.com/light-example/blog/commits/main/blog/svet-v-vannoy.md" },
+  { id: "f2", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", repo: "light-example/blog", path: "blog/led-lenta.md", kind: "delete", base_sha: "d".repeat(40), blob_sha: "", first_seen_at: "2026-12-15T11:00:00Z", last_seen_at: "2026-12-15T11:15:00Z", history_url: "https://github.com/light-example/blog/commits/main/blog/led-lenta.md" },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -2141,6 +2147,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return {
         publications: demoAttentionPubs,
         articles: demoAttentionArticles,
+        files: demoBlogFiles,
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -2148,6 +2155,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           awaiting_needs_human: c("awaiting").filter((p) => p.needs_human).length,
           revision_requested: demoAttentionArticles.filter((a) => a.status === "revision_requested").length,
           rejected: demoAttentionArticles.filter((a) => a.status === "rejected").length,
+          blog_files: demoBlogFiles.length,
         },
         limit: 200,
       };
@@ -2161,6 +2169,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (outcome === "published" && url && !/^https:\/\//.test(url)) throw new ApiRequestError("invalid_url", 400);
       demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
       return { status: outcome === "published" ? "published" : outcome === "failed" ? "failed" : "queued" };
+    },
+    async decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean) {
+      needFresh();
+      await delay(120);
+      if (outcome !== "approve" && outcome !== "reject") throw new ApiRequestError("bad_outcome", 400);
+      if (!demoBlogFiles.some((f) => f.id === fileId)) throw new ApiRequestError("not_found", 404);
+      if (outcome === "approve" && !confirmed) throw new ApiRequestError("confirm_required", 409);
+      demoBlogFiles = demoBlogFiles.filter((f) => f.id !== fileId);
+      return { status: outcome === "approve" ? "approved" : "rejected" };
     },
     async retryPublication(clientId: string, publicationId: string, confirmed?: boolean) {
       needFresh();

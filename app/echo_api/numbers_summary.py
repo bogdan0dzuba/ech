@@ -22,7 +22,9 @@
   число несобранных дней (решение 805), без значений;
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
   статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
-  адресов нет.
+  адресов нет;
+- строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
+  (числа, без имен и адресов).
 """
 import re
 import sys
@@ -42,8 +44,10 @@ from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import (
+    AppUser,
     Client,
     Connection,
+    Membership,
     Site,
     SiteMetric,
     SitePageWindow,
@@ -300,11 +304,22 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
     out["report"] = _report(db, client.id)
     out["publish"] = _publish(db, client.id, site)
+    out["members"] = _members(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     return out
+
+
+def _members(db: Session, client_id) -> dict:
+    """Кто в клиенте, без имен и адресов: сколько людей, сколько владельцев, у скольких вход по почте и через Яндекс ID,
+    сколько сотрудников платформы. Нужна, чтобы отличить двух клиентов с одним сайтом (Issue #899) по способу входа."""
+    rows = db.execute(select(Membership.role, AppUser.email, AppUser.yandex_uid, AppUser.platform_role)
+                      .join(AppUser, AppUser.id == Membership.user_id).where(Membership.client_id == client_id)).all()
+    return {"total": len(rows), "owners": sum(1 for r in rows if r[0] == "owner"),
+            "email": sum(1 for r in rows if r[1]), "yandex": sum(1 for r in rows if r[2]),
+            "staff": sum(1 for r in rows if r[3] in ("admin", "super_admin"))}
 
 
 def _publish(db: Session, client_id, site) -> dict:
@@ -461,6 +476,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         lines.append("  publish: engine=%s place=%s state=%s kind=%s reason=%s fix=%s handoff=%s repo=%s format=%s" % (
             p["engine"], p["place"], p["state"], p["kind"], p["reason"], p["fix"], p["handoff"], p["repo"],
             p["format"]))
+        m = v["members"]
+        lines.append("  members: total=%d owners=%d email=%d yandex=%d staff=%d" % (
+            m["total"], m["owners"], m["email"], m["yandex"], m["staff"]))
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))

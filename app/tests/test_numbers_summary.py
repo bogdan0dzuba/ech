@@ -12,7 +12,7 @@ from echo_api import connections, crypto, numbers_summary
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
-from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetric, WmSync, now
 
 # значения, которых в выводе быть не должно: метрики, адреса, имена, идентификаторы, коды подтверждения, токены
 NAME = "Секретное Имя Клиента"
@@ -482,3 +482,20 @@ def test_days_line_names_metrika_without_visits_not_other(db):
     goals = lines_of(out, "days goals:")[0]
     assert "p28=no_data/metrika_no_visits p90=no_data/metrika_no_visits" in goals, goals
     assert "reason=metrika_no_visits" in lines_of(out, "metrika/goals:")[0]
+
+
+def test_members_line_counts_login_kinds_without_names_or_addresses(db):
+    """Строка members различает клиентов по способу входа (Issue #899); адресов и имен в выводе нет."""
+    a = new_client(db, created=now() - timedelta(days=2))
+    b = new_client(db, created=now() - timedelta(days=1))
+    mail = AppUser(email="walkthrough-owner@example.test", display_name="Проверка", platform_role="client")
+    ya = AppUser(yandex_uid="777", yandex_login="ya-owner-login", display_name="Яндекс", platform_role="admin")
+    db.add_all([mail, ya])
+    db.flush()
+    db.add_all([Membership(user_id=ya.id, client_id=a.id, role="owner"),
+                Membership(user_id=mail.id, client_id=b.id, role="owner")])
+    db.commit()
+    out = summary(db)
+    assert [ln.strip() for ln in lines_of(out, "members:")] == [
+        "members: total=1 owners=1 email=0 yandex=1 staff=1", "members: total=1 owners=1 email=1 yandex=0 staff=0"]
+    assert "walkthrough" not in out and "ya-owner-login" not in out and "Проверка" not in out

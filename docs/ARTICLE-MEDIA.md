@@ -63,5 +63,5 @@
 ## 7. Что не входит в этот этап
 
 - Загрузка в медиатеку WordPress, `featured_media`, отложенный выход, проверка страницы после выхода: этап 2.
-- Доставка файлов `*.media/` из `ech-content` на сервер (`content_ext_pack.py`, `deploy.yml`, `ops/echo-ctl`): этап 3, root-код, две приемки. Тот же этап расширяет границу веток генерации (`scripts/check_gen_branch.py`, решение 130): она пропускает только `NN-slug.md` и `channels/*.md`, и без этого тред-автор не добавит `.media/` в `ech-content`. До него картинки доходят до сервера только из публичного `content/echo-ai`.
+- Доставка файлов `*.media/` из `ech-content` на сервер (решение 888, этап 3): `scripts/content_ext_pack.py` кладет в архив `<основа>.media/<имя>` внешних клиентов, `ops/echo-ctl` (`check_content_tree`) принимает их только в снимке `ech-content` (`CT_MEDIA=1`), граница веток генерации (`scripts/check_gen_branch.py`) пропускает `NN-slug.media/<имя>` рядом со своей статьей, граница main (`scripts/check_content_range.py`) требует имя, которое примет сервер. Содержимое картинок проверяют CI закрытого репозитория (`check_articles.py`), доставка (`content-deliver.yml`) и импорт (`media.py`). Публичный клиент (Echo AI) идет релизом кода (`deploy.yml`), картинок не несет: его релиз их не принимает.
 - Репозиторий сайта, Тильда, Telegram: картинки не принимают (`media_unsupported`).

@@ -28,25 +28,8 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 YANDEX = {"active": "connected", "needs_action": "action_required", "revoked": "revoked"}
 
 
-@router.get("/clients")
-def clients_list(
-    limit: int = Query(100, ge=1, le=200),
-    offset: int = Query(0, ge=0, le=100000),
-    q: str = Query("", max_length=100),  # поиск по названию, адресу сайта и почте владельца
-    stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected|ready)$"),
-    problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
-    no_email: bool = False,  # только без подтвержденной почты владельца
-    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
-    dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
-    admin: Admin = Depends(require_clients),
-    db: Session = Depends(get_db),
-):
-    """Список клиентов для админки (раздел «Клиенты»): основное сразу, подробности в карточке `/clients/{id}/overview`.
-    Поиск, фильтры и сортировка на сервере по всем клиентам; страница режется после них. Нет значения (нет почты,
-    сайта, входов) в конце сортировки и в ответе null."""
-    total = db.scalar(select(func.count()).select_from(Client))
-    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc")
-    page = rows[offset:offset + limit]
+def _items(db: Session, page: list[dict]) -> list[dict]:
+    """Строки списка (и поля действий карточки) для уже посчитанных клиентов `client_overview`."""
     ids = [r["id"] for r in page]
     extra = {
         r[0]: r for r in db.execute(
@@ -64,15 +47,6 @@ def clients_list(
     blocked = client_slug.blocked_ids(db, ids)
     baselines = sb.list_states(db, ids)  # исходный срез: кто ждет его перед первой статьей (#625)
     gate_closed = index_gate.closed_ids(db, ids)  # калитка индексации закрыта (Issue #609)
-    summary = db.execute(
-        select(
-            func.count(Site.id),
-            func.count(Connection.id).filter(Connection.status == "active"),
-        )
-        .select_from(Client)
-        .outerjoin(Site, Site.client_id == Client.id)
-        .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
-    ).one()
     items = []
     for r in page:
         _id, paused_at, paused_reason, paused_role, login, status = extra[r["id"]]
@@ -92,7 +66,7 @@ def clients_list(
             "baseline": baselines[r["id"]],
             # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
             "index_gate_closed": r["id"] in gate_closed,
-            # владелец для связи (Issue Клиенты 18.12): почта подтвержденная или null, способы входа, число людей
+            # владелец для связи: почта подтвержденная или null, способы входа, число людей клиента
             "owner": None if owner is None else {
                 "email": owner["email"], "login_methods": owner["login_methods"], "is_staff": owner["is_staff"],
                 "members": owner["members"]},
@@ -103,6 +77,37 @@ def clients_list(
             "publish": r["publish"],  # connected, manual, ...; null: проверка не нужна или не вышла
             "problem": r["problem"],
         })
+    return items
+
+
+@router.get("/clients")
+def clients_list(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=100000),
+    q: str = Query("", max_length=100),  # поиск по названию, адресу сайта и почте владельца
+    stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected|ready)$"),
+    problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
+    no_email: bool = False,  # только без подтвержденной почты владельца
+    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
+    dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
+    admin: Admin = Depends(require_clients),
+    db: Session = Depends(get_db),
+):
+    """Список клиентов для админки (раздел «Клиенты»): основное сразу, подробности в карточке `/clients/{id}/overview`.
+    Поиск, фильтры и сортировка на сервере по всем клиентам; страница режется после них. Нет значения (нет почты,
+    сайта, входов) в конце сортировки и в ответе null."""
+    total = db.scalar(select(func.count()).select_from(Client))
+    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc")
+    items = _items(db, rows[offset:offset + limit])
+    summary = db.execute(
+        select(
+            func.count(Site.id),
+            func.count(Connection.id).filter(Connection.status == "active"),
+        )
+        .select_from(Client)
+        .outerjoin(Site, Site.client_id == Client.id)
+        .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
+    ).one()
     return {
         "total": total,
         "with_site": summary[0],
@@ -119,7 +124,10 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     """Карточка клиента: кто, как связаться, что подключено, какие данные идут, где проблема, что делать дальше.
     Числа Google не отдаются (решение 110); оплаты в разделе «ДДС и финансы»."""
     client = _client(db, client_id)
-    return client_overview.card(db, client)
+    data = client_overview.card(db, client)
+    data["row"] = _items(db, client_overview.rows_for(db, [client.id]))[0]  # поля строки списка: паузы, срез, slug
+    data["can_rename_slug"] = admin.user.platform_role == "super_admin"
+    return data
 
 
 class PauseIn(BaseModel):

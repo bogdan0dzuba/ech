@@ -127,6 +127,10 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"
     assert {"where": "metrika", "reason": "refresh_rejected"} in card["problems"]
     assert card["site"]["url"] == "https://example.test"
+    # поля строки списка для действий карточки (пауза, срез, slug) приходят тем же построителем, что у списка
+    row = card["row"]
+    assert row["id"] == str(cid) and row["slug"].startswith("c-") and row["stage"] == card["stage"]
+    assert {"publishing_paused", "baseline", "slug_locked"} <= set(row) and card["can_rename_slug"] is True
 
 
 def test_card_without_email_is_honest(web, db, gw, monkeypatch):

@@ -126,12 +126,9 @@ def problem_of(info: dict) -> bool:
     return any(v["state"] == "problem" for v in info["sources"].values()) or info.get("publish") == "error"
 
 
-def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
-               sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
-    """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
-    Размер ограничен числом клиентов, запросов фиксированное число; тяжелая проверка публикации только у клиентов с
-    подключенной аналитикой."""
-    base = _matching(db, q)
+def _derive(db: Session, base: list[tuple]) -> list[dict]:
+    """Производные поля клиентов из строк (id, название, slug, создан, статус, адрес сайта): владелец, тариф, этап,
+    источники, публикация, признак проблемы."""
     ids = [r[0] for r in base]
     who = owners(db, ids)
     infos = stage_mod.stages(db, ids, publish_state)
@@ -146,6 +143,23 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
             "publish": info["publish"], "problem": problem_of(info),
             "last_activity_at": owner["last_activity_at"] if owner else None,
         })
+    return rows
+
+
+def rows_for(db: Session, client_ids) -> list[dict]:
+    """Те же строки для заданных клиентов (карточка берет у них поля списка для действий)."""
+    base = db.execute(
+        select(Client.id, Client.name, Client.slug, Client.created_at, Client.status, Site.url)
+        .outerjoin(Site, Site.client_id == Client.id).where(Client.id.in_(list(client_ids)))).all()
+    return _derive(db, base)
+
+
+def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
+               sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
+    """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
+    Размер ограничен числом клиентов, запросов фиксированное число; тяжелая проверка публикации только у клиентов с
+    подключенной аналитикой."""
+    rows = _derive(db, _matching(db, q))
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:
         counts[r["stage"]] += 1

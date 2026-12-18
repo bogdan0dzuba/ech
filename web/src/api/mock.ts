@@ -139,6 +139,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type AdminClientCard,
   type AdminClientList,
   type PublishingState,
   type TotpSetup,
@@ -1380,8 +1381,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
   const demoClients: AdminClient[] = [
-    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 } },
-    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 } },
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
+      owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
+      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", problem: false },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
+      owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, problem: false },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -3280,9 +3285,47 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
       return demoExportsView();
     },
-    async listClients(): Promise<AdminClientList> {
+    async listClients(query = {}): Promise<AdminClientList> {
       await delay(150);
-      return { total: demoClients.length, with_site: 2, yandex_connected: 1, can_rename_slug: state.scenario === "admin", items: demoClients.map((c) => ({ ...c })) };
+      needAdmin();
+      const q = (query.q ?? "").trim().toLowerCase();
+      const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
+      for (const c of hit) counts[c.stage] += 1;
+      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email));
+      const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
+      const sign = query.dir === "asc" ? 1 : -1;
+      const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
+      const sorted = [...have, ...rows.filter((c) => key(c) === null)];
+      return { total: demoClients.length, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
+    },
+    async getClientOverview(clientId: string): Promise<AdminClientCard> {
+      await delay(120);
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      const part = (key: string, title: string, status: string, observed: string | null, have: number, total: number) => ({ key, title, status, reason: null, observed_at: observed, have, total });
+      return {
+        id: c.id,
+        name: c.name,
+        slug: c.slug,
+        created_at: c.created_at,
+        site: c.site_url ? { url: c.site_url, engine: "wordpress", blog_place: null } : null,
+        owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", display_name: "Владелец (демо)", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
+        plan: c.plan && { title: c.plan.title, articles_per_month: 8, term_months: 3, started_on: "2026-12-10" },
+        stage: c.stage,
+        sources: [
+          { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
+          { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
+          { key: "gsc", state: c.sources.gsc, reason: null, parts: [] },
+          { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
+        ],
+        publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
+        problems: c.publish === "action_required" ? [{ where: "publish", reason: "no_access" }] : [],
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "publish_action_required", who: "client", reason: "no_access" },
+        row: { ...c },
+        can_rename_slug: state.scenario === "admin",
+      };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {

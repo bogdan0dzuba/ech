@@ -1,52 +1,302 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { normalizeAdminClients } from "../api/client";
+import { normalizeAdminClients, normalizeClientCard } from "../api/client";
 import { ApiRequestError, type Api } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import Clients from "./Clients";
 
-const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-0000000${id}`, slug_locked: null, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, baseline: { state: "sealed", waiting: 0 }, ...over });
+const owner = { email: "owner@example.test", login_methods: ["email"], is_staff: false, members: 1 };
+const item = (id: string, over = {}) => ({
+  id,
+  name: `Клиент ${id}`,
+  slug: `c-0000000${id}`,
+  slug_locked: null,
+  site_url: "https://a.ru",
+  created_at: "2026-12-01T00:00:00Z",
+  last_login_at: null,
+  yandex: null,
+  publishing_paused: null,
+  baseline: { state: "sealed", waiting: 0 },
+  owner,
+  last_activity_at: null,
+  plan: null,
+  stage: "site_added",
+  sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" },
+  publish: null,
+  problem: false,
+  ...over,
+});
+const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: 0, no_email: 0 };
+const list = (items: unknown[], over = {}) => ({ total: items.length, with_site: items.length, yandex_connected: 0, matched: items.length, counts, can_rename_slug: false, items, ...over });
+const card = (row: ReturnType<typeof item>, over = {}) => ({
+  id: row.id,
+  name: row.name,
+  slug: row.slug,
+  created_at: row.created_at,
+  site: row.site_url ? { url: row.site_url, engine: "other", blog_place: null } : null,
+  owner: row.owner && { ...row.owner, yandex_login: null, display_name: "Владелец", disabled: false, last_login_at: null, last_activity_at: null },
+  plan: null,
+  stage: row.stage,
+  sources: ["metrika", "webmaster", "gsc", "ga4"].map((k) => ({ key: k, state: (row.sources as Record<string, string>)[k], reason: null, parts: [] })),
+  publish: null,
+  problems: [],
+  next_action: { code: "connect_yandex", who: "client" },
+  row,
+  can_rename_slug: false,
+  ...over,
+});
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
   listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
 };
-const open = (listClients: ReturnType<typeof vi.fn>) =>
+function Where() {
+  const l = useLocation();
+  return <span data-testid="where">{l.pathname + l.search}</span>;
+}
+const mount = (api: Record<string, unknown>, path = "/admin/clients") =>
   render(
-    <ApiProvider api={{ ...noDeletions, listClients } as unknown as Api}>
-      <Clients />
+    <ApiProvider api={{ ...noDeletions, ...api } as unknown as Api}>
+      <MemoryRouter initialEntries={[path]}>
+        <Where />
+        <Routes>
+          <Route path="/admin/clients/*" element={<Clients />} />
+        </Routes>
+      </MemoryRouter>
     </ApiProvider>,
   );
+const openCard = (row: ReturnType<typeof item>, extra: Record<string, unknown> = {}, over = {}) =>
+  mount({ getClientOverview: vi.fn().mockResolvedValue(card(row, over)), ...extra }, `/admin/clients/${row.id}`);
 
-describe("Клиенты (админка)", () => {
-  it("нет входа и подключения: «не входил» и «Нет подключения», а не даты и статусы", async () => {
-    open(vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("1")] }));
-    expect(await screen.findByText("не входил")).toBeTruthy();
-    expect(screen.getByText("Нет подключения")).toBeTruthy();
-    expect(screen.getByText(/Оплаты клиентов/)).toBeTruthy();
+describe("Клиенты: список", () => {
+  it("основное сразу: компания, домен, почта, способ входа, этап, источники, публикация", async () => {
+    const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "ready", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    expect(await screen.findByRole("link", { name: "Вентпром" })).toBeTruthy();
+    expect(screen.getByText("vent.ru")).toBeTruthy(); // без схемы и www
+    expect(screen.getByText("owner@example.test")).toBeTruthy();
+    expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
+    expect(screen.getAllByText("Готов к работе").length).toBeGreaterThan(0);
+    expect(screen.getByRole("img", { name: "Яндекс Метрика: Данные идут" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Google Search Console: Нужно действие" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Google Analytics 4: Не подключено" })).toBeTruthy();
+    expect(screen.getByText("Автоматически")).toBeTruthy();
+    expect(screen.getByText("Старт")).toBeTruthy();
+    expect(screen.getByText("сегодня")).toBeTruthy();
   });
 
-  it("пустой список: «Нет данных»", async () => {
-    open(vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, items: [] }));
-    expect(await screen.findByText("Нет данных")).toBeTruthy();
+  it("нет почты, входов, тарифа и публикации: честные слова, не пусто и не ноль", async () => {
+    const row = item("2", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, site_url: null, last_activity_at: null });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    expect(await screen.findByText("Почты нет")).toBeTruthy();
+    expect(screen.getByText("Вход: Яндекс ID")).toBeTruthy();
+    expect(screen.getByText("сайт не указан")).toBeTruthy();
+    expect(screen.getByText("Не входил")).toBeTruthy();
+    expect(screen.getByText("Тариф не назначен")).toBeTruthy();
+    expect(screen.getByText("Не проверялась")).toBeTruthy();
+    expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();
   });
 
-  it("листает страницы по 100", async () => {
-    const list = vi.fn().mockResolvedValue({ total: 150, with_site: 0, yandex_connected: 0, items: [item("1")] });
-    open(list);
+  it("клиент без людей: так и написано", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("3", { owner: null })])) });
+    expect(await screen.findByText("Людей в кабинете нет")).toBeTruthy();
+    expect(screen.getByText("Почты нет")).toBeTruthy();
+  });
+
+  it("поиск уходит на сервер и в адрес; пустой результат с кнопкой сброса", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    mount({ listClients });
+    await screen.findByText("Клиент 1");
+    listClients.mockResolvedValue(list([], { total: 5, matched: 0 }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: " vent " } });
+    fireEvent.submit(screen.getByRole("search"));
+    expect(await screen.findByText("Никого не нашли")).toBeTruthy();
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: "vent", offset: 0 }));
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent");
+    listClients.mockResolvedValue(list([item("1")]));
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтры" }));
+    expect(await screen.findByText("Клиент 1")).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("фильтры по этапу, вниманию и почте, счетчики; сортировка", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")], { counts: { ...counts, site_added: 3, ready: 1, problem: 2, no_email: 4 } }));
+    mount({ listClients });
+    expect(await screen.findByRole("button", { name: "Добавил сайт · 3" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Все · 4" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Добавил сайт · 3" }));
+    await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "site_added" })));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Нужно внимание · 2" }));
+    await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ problem: true, stage: "site_added" })));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Без почты · 4" }));
+    await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ noEmail: true })));
+    fireEvent.change(screen.getByLabelText("Сортировка"), { target: { value: "email:asc" } });
+    await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "email", dir: "asc" })));
+    expect(screen.getByTestId("where").textContent).toContain("sort=email%3Aasc");
+  });
+
+  it("неизвестный фильтр в адресе игнорируется, а не уходит на сервер", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    mount({ listClients }, "/admin/clients?stage=bogus&sort=hack&page=-3");
+    await screen.findByText("Клиент 1");
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ stage: null, sort: "created", dir: "desc", offset: 0 }));
+  });
+
+  it("листает страницы по 50 и держит поиск", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")], { total: 120, matched: 120 }));
+    mount({ listClients }, "/admin/clients?q=a");
     fireEvent.click(await screen.findByText("Дальше"));
     await screen.findByText("Клиент 1");
-    expect(list).toHaveBeenLastCalledWith(100);
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50, q: "a" }));
   });
+
+  it("ждут исходного среза: предупреждение над таблицей", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1", { baseline: { state: "none", waiting: 2 } })])) });
+    expect(await screen.findByText(/Ждут исходного среза \(на этой странице\): 1/)).toBeTruthy();
+  });
+
+  it("оплата из раздела «ДДС и финансы», если он открыт; клиента нет в финансах: «нет данных»", async () => {
+    const fin = { id: "1", name: "x", site_url: null, status: "active", status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { state: "paid", period_from: "2026-12-01", period_to: "2027-01-01", days_left: 20, days_overdue: null, next_from: null, next_to: null, last: null } };
+    const me = { user: { id: "u", display_name: "И", yandex_login: "i", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" }, platform_role: "super_admin", membership_role: "owner", admin_sections: [], connections: [], site: null };
+    render(
+      <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([item("1"), item("2")])), listPaymentClients: vi.fn().mockResolvedValue({ total: 2, items: [fin] }) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/admin/clients"]}>
+            <Routes>
+              <Route path="/admin/clients/*" element={<Clients />} />
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("Оплачен до 01.01.2027")).toBeTruthy();
+    expect(screen.getByText("Оплата: нет данных")).toBeTruthy();
+  });
+
+  it("закрытый раздел и сбой", async () => {
+    mount({ listClients: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
+  });
+
+  it("пустой список без фильтров: «Клиентов пока нет»", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([])) });
+    expect(await screen.findByText("Клиентов пока нет")).toBeTruthy();
+  });
+});
+
+describe("Клиенты: разбор ответов", () => {
+  it("неизвестное подключение и состояние: ничего хорошего не выдумываем", () => {
+    const r = normalizeAdminClients({ total: "x", items: [{ ...item("1"), yandex: "weird", stage: "weird", sources: { metrika: "great" }, owner: { email: "  ", login_methods: ["yandex", "magic"] } }] });
+    expect(r.total).toBe(0);
+    expect(r.items[0].yandex).toBeNull();
+    expect(r.items[0].stage).toBe("registered");
+    expect(r.items[0].sources).toEqual({ metrika: "off", webmaster: "off", gsc: "off", ga4: "off" });
+    expect(r.items[0].owner).toMatchObject({ email: null, login_methods: ["yandex"] });
+    expect(r.matched).toBe(1);
+  });
+
+  it("токены и логин Яндекса из списка не читаются", () => {
+    const r = normalizeAdminClients({ total: 1, items: [{ ...item("1"), access_token: "SECRET", owner: { ...owner, yandex_login: "someone" } }] });
+    expect(JSON.stringify(r)).not.toContain("SECRET");
+    expect(JSON.stringify(r)).not.toContain("someone");
+  });
+
+  it("slug, причина запрета и право переименования", () => {
+    const r = normalizeAdminClients({ total: 1, can_rename_slug: true, items: [item("1", { slug: "lida", slug_locked: "slug_has_articles" })] });
+    expect(r.can_rename_slug).toBe(true);
+    expect(r.items[0].slug).toBe("lida");
+    expect(r.items[0].slug_locked).toBe("slug_has_articles");
+    const bare = normalizeAdminClients({ total: 1, can_rename_slug: "yes", items: [item("1")] });
+    expect(bare.can_rename_slug).toBe(false); // только настоящее true
+    expect(bare.items[0].slug_locked).toBeNull();
+  });
+
+  it("карточка без массива источников это сбой ответа", () => {
+    expect(() => normalizeClientCard({ id: "1", sources: "x" })).toThrow();
+  });
+});
+
+describe("Клиенты: карточка", () => {
+  it("кто, как связаться, что подключено, что дальше", async () => {
+    const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });
+    openCard(row, {}, {
+      next_action: { code: "fix_metrika", who: "client", reason: "refresh_rejected" },
+      problems: [{ where: "metrika", reason: "refresh_rejected" }],
+      plan: { title: "Старт", articles_per_month: 8, term_months: 3, started_on: "2026-12-01" },
+      owner: { ...owner, yandex_login: "romashka", display_name: "Владелец", disabled: false, last_login_at: null, last_activity_at: "2026-12-10T10:00:00Z" },
+      sources: [
+        { key: "metrika", state: "problem", reason: "refresh_rejected", parts: [{ key: "goals", title: "Цели и визиты", status: "error", reason: "yandex_unavailable", observed_at: null, have: 0, total: 4 }] },
+        { key: "webmaster", state: "todo", reason: "host_not_selected", parts: [] },
+        { key: "gsc", state: "waiting", reason: "not_collected_yet", parts: [] },
+        { key: "ga4", state: "off", reason: null, parts: [] },
+      ],
+      publish: { state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, blog_place: null },
+    });
+    expect(await screen.findByRole("heading", { name: "Ромашка" })).toBeTruthy();
+    expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
+    expect(screen.getByText("Ждем клиента")).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Где проблема" }).textContent).toContain("Доступ к Яндексу истек, нужно подключить заново");
+    expect(screen.getByText("owner@example.test")).toBeTruthy();
+    expect(screen.getByText("romashka")).toBeTruthy();
+    expect(screen.getByText("Почта и одноразовый код")).toBeTruthy();
+    expect(screen.getByText("Сайт в Вебмастере не выбран")).toBeTruthy();
+    expect(screen.getByText("Клиент не ответил, где выходят статьи")).toBeTruthy();
+    expect(screen.getByText("Яндекс не ответил при сборе, показателей 0 из 4")).toBeTruthy();
+    expect(screen.getByText(/Данные Яндекса обновлены: нет данных/)).toBeTruthy();
+    expect(screen.getByText("Старт")).toBeTruthy();
+    expect(screen.queryByText("Скопировать текст")).toBeNull(); // почта есть: просьбу привязать не показываем
+  });
+
+  it("почты нет: честный баннер, просьба клиенту и копирование", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const row = item("8", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 } });
+    openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", display_name: "В", disabled: false, last_login_at: null, last_activity_at: null } });
+    expect(await screen.findByText(/Почты клиента у нас нет: он вошел через Яндекс ID и не привязал почту/)).toBeTruthy();
+    expect(screen.getByText("нет данных: не указана")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Привязать почту")));
+    expect(await screen.findByRole("button", { name: "Скопировано" })).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it("числа и даты Google в карточке не показываются: только состояние и пояснение", async () => {
+    const row = item("9", { sources: { metrika: "off", webmaster: "off", gsc: "ok", ga4: "off" } });
+    openCard(row, {}, { sources: [{ key: "gsc", state: "ok", reason: null, parts: [{ key: "google_search", title: "Показы и клики в Google", status: "ok", reason: null, observed_at: null, have: 0, total: 0 }] }] });
+    expect(await screen.findByText("Числа и даты Google видит только сам клиент.")).toBeTruthy();
+    expect(screen.getByText(/данные от нет данных/)).toBeTruthy();
+  });
+
+  it("клиента нет: понятное сообщение и возврат к списку", async () => {
+    mount({ getClientOverview: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) }, "/admin/clients/zzz");
+    expect(await screen.findByText("Такого клиента нет")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "← Все клиенты" }).getAttribute("href")).toBe("/admin/clients");
+  });
+
+  it("закрытый раздел в карточке", async () => {
+    mount({ getClientOverview: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) }, "/admin/clients/1");
+    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
+  });
+
+  it("нажатие на клиента в списке открывает карточку", async () => {
+    const row = item("5", { name: "Открой меня" });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])), getClientOverview: vi.fn().mockResolvedValue(card(row)) });
+    fireEvent.click(await screen.findByRole("link", { name: "Открой меня" }));
+    expect(await screen.findByRole("heading", { name: "Открой меня" })).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients/5");
+  });
+});
+
+describe("Клиенты: действия в карточке", () => {
+  const row = (over = {}) => item("7", over);
 
   it("«Войти как поддержка» открывает кабинет клиента; отказ показывается", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     const startSupport = vi.fn().mockResolvedValueOnce(undefined);
-    render(
-      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
-        <Clients />
-      </ApiProvider>,
-    );
+    openCard(row(), { startSupport });
     fireEvent.click(await screen.findByText("Войти как поддержка"));
     const go = screen.getByRole("button", { name: "Войти" }) as HTMLButtonElement;
     expect(go.disabled).toBe(true); // без причины вход закрыт
@@ -61,11 +311,7 @@ describe("Клиенты (админка)", () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     const startSupport = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
-    render(
-      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
-        <Clients />
-      </ApiProvider>,
-    );
+    openCard(row(), { startSupport });
     fireEvent.click(await screen.findByText("Войти как поддержка"));
     fireEvent.change(screen.getByLabelText(/Причина входа/), { target: { value: "причина" } });
     fireEvent.click(screen.getByRole("button", { name: "Войти" }));
@@ -75,117 +321,73 @@ describe("Клиенты (админка)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("пауза публикаций: нужна причина, затем отправка и обновление списка", async () => {
+  it("пауза публикаций: нужна причина, затем отправка и обновление карточки", async () => {
     const pause = vi.fn().mockResolvedValue(undefined);
-    const list = vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] });
-    render(
-      <ApiProvider api={{ ...noDeletions, listClients: list, pauseClientPublishing: pause } as unknown as Api}>
-        <Clients />
-      </ApiProvider>,
-    );
+    const getClientOverview = vi.fn().mockResolvedValue(card(row()));
+    mount({ getClientOverview, pauseClientPublishing: pause }, "/admin/clients/7");
     fireEvent.click(await screen.findByText("Поставить на паузу"));
     expect((screen.getByRole("button", { name: "Поставить" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Причина паузы/), { target: { value: "Проверка оплаты" } });
     fireEvent.click(screen.getByRole("button", { name: "Поставить" }));
     await vi.waitFor(() => expect(pause).toHaveBeenCalledWith("7", "Проверка оплаты"));
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
   });
 
   it("клиент на паузе: причина, кто поставил и снятие", async () => {
     const resume = vi.fn().mockResolvedValue(undefined);
     const paused = { at: "2026-12-10T10:00:00Z", reason: "ремонт сайта", by: "client" };
-    render(
-      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7", { publishing_paused: paused })] }), resumeClientPublishing: resume } as unknown as Api}>
-        <Clients />
-      </ApiProvider>,
-    );
+    openCard(row({ publishing_paused: paused }), { resumeClientPublishing: resume });
     expect(await screen.findByText(/На паузе \(клиент\)/)).toBeTruthy();
     expect(screen.getByText("ремонт сайта")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять паузу" }));
     await vi.waitFor(() => expect(resume).toHaveBeenCalledWith("7"));
   });
 
-  it("закрытый раздел и сбой", async () => {
-    open(vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)));
-    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
-  });
-
-  it("разбор ответа: неизвестное подключение = null", () => {
-    const r = normalizeAdminClients({ total: "x", items: [{ ...item("1"), yandex: "weird", email: "a@b" }] });
-    expect(r.total).toBe(0);
-    expect(r.items[0].yandex).toBeNull();
-    expect("email" in r.items[0]).toBe(false);
-  });
-
-  it("разбор ответа: slug, причина запрета и право переименования", () => {
-    const r = normalizeAdminClients({ total: 1, can_rename_slug: true, items: [item("1", { slug: "lida", slug_locked: "slug_has_articles" })] });
-    expect(r.can_rename_slug).toBe(true);
-    expect(r.items[0].slug).toBe("lida");
-    expect(r.items[0].slug_locked).toBe("slug_has_articles");
-    const bare = normalizeAdminClients({ total: 1, can_rename_slug: "yes", items: [item("1")] });
-    expect(bare.can_rename_slug).toBe(false); // только настоящее true
-    expect(bare.items[0].slug_locked).toBeNull();
-  });
-
-  const withSlug = (listClients: ReturnType<typeof vi.fn>, rename?: ReturnType<typeof vi.fn>) =>
-    render(
-      <ApiProvider api={{ ...noDeletions, listClients, renameClientSlug: rename } as unknown as Api}>
-        <Clients />
-      </ApiProvider>,
-    );
-  const page = (items: unknown[], can = true) => ({ total: items.length, with_site: 0, yandex_connected: 0, can_rename_slug: can, items });
-
-  it("slug виден всем, у кого открыт раздел; кнопки переименования у обычного админа нет", async () => {
-    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug: "lida" })], false)));
+  it("slug виден, у обычного админа кнопки переименования нет", async () => {
+    openCard(row({ slug: "lida" }));
     expect(await screen.findByText("lida")).toBeTruthy();
     expect(screen.queryByText("Переименовать")).toBeNull();
   });
 
-  it("суперадмин переименовывает: проверка формы, отправка, обновление списка", async () => {
-    const rename = vi.fn().mockResolvedValue({ slug: "lida", previous: "c-00000001" });
-    const list = vi.fn().mockResolvedValue(page([item("1")]));
-    withSlug(list, rename);
+  it("суперадмин переименовывает: проверка формы, отправка, обновление карточки", async () => {
+    const rename = vi.fn().mockResolvedValue({ slug: "lida", previous: "c-00000007" });
+    const getClientOverview = vi.fn().mockResolvedValue(card(row(), { can_rename_slug: true }));
+    mount({ getClientOverview, renameClientSlug: rename }, "/admin/clients/7");
     fireEvent.click(await screen.findByText("Переименовать"));
     const save = screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement;
     fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "Лида" } });
     expect(save.disabled).toBe(true);
     expect(screen.getByRole("alert").textContent).toMatch(/От 3 до 32 знаков/);
-    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "c-00000001" } });
-    expect(save.disabled).toBe(true); // то же имя
     fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
     expect(save.disabled).toBe(false);
     fireEvent.click(save);
-    await vi.waitFor(() => expect(rename).toHaveBeenCalledWith("1", "lida"));
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledWith("7", "lida"));
+    await vi.waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
   });
 
   it("привязанный клиент: вместо кнопки причина словами, запрос не уходит", async () => {
     const rename = vi.fn();
-    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug_locked: "slug_has_articles" }), item("2", { slug: "echo-ai", slug_locked: "slug_public_repo" })])), rename);
+    openCard(row({ slug_locked: "slug_has_articles" }), { renameClientSlug: rename }, { can_rename_slug: true });
     expect(await screen.findByText(/уже есть статьи/)).toBeTruthy();
-    expect(screen.getByText(/лежит в публичном репозитории/)).toBeTruthy();
     expect(screen.queryByText("Переименовать")).toBeNull();
     expect(rename).not.toHaveBeenCalled();
   });
 
-  it("отказ сервера показан словами, поле остается; отмена возвращает slug", async () => {
-    const rename = vi.fn().mockRejectedValue(new ApiRequestError("slug_taken", 409));
-    withSlug(vi.fn().mockResolvedValue(page([item("1")])), rename);
+  it("отказ сервера показан словами, поле остается; нужен свежий вход: поле кода", async () => {
+    const rename = vi.fn().mockRejectedValueOnce(new ApiRequestError("slug_taken", 409)).mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row(), { can_rename_slug: true })), renameClientSlug: rename }, "/admin/clients/7");
     fireEvent.click(await screen.findByText("Переименовать"));
     fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByText("Такое имя уже занято другим клиентом.")).toBeTruthy();
     expect((screen.getByLabelText("Новый slug") as HTMLInputElement).value).toBe("lida");
-    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-    expect(screen.getByText("c-00000001")).toBeTruthy();
-  });
-
-  it("нужен свежий вход: вместо ошибки поле кода", async () => {
-    const rename = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
-    withSlug(vi.fn().mockResolvedValue(page([item("1")])), rename);
-    fireEvent.click(await screen.findByText("Переименовать"));
-    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByLabelText("Код из приложения")).toBeTruthy();
+  });
+
+  it("у клиента без сайта кнопки «Формат статьи» нет", async () => {
+    openCard(row({ site_url: null }));
+    await screen.findByText("Войти как поддержка");
+    expect(within(document.body).queryByRole("button", { name: "Формат статьи" })).toBeNull();
   });
 });

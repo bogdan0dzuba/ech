@@ -42,4 +42,44 @@ describe("Запросы Яндекса на экране «Набор тем» 
     fireEvent.click(screen.getByText("Показать все (60)"));
     expect(screen.getByText("запрос 59")).toBeTruthy();
   });
+
+  it("кандидаты тем: полоса словами, клики без числа это «нет данных», строка без позиции не рисуется", async () => {
+    show({
+      status: "ok",
+      rows: [{ query: "ремонт котла", shows: 120, clicks: 3, position: 5 }],
+      candidates: {
+        status: "ok", min_shows: 20, max_words: 3,
+        bands: [{ band: "top3", from: 4, to: 6, text: "рядом с первой тройкой" }, { band: "page1", from: 11, to: 20, text: "рядом с первой страницей" }],
+        items: [
+          { query: "ремонт котла", band: "top3", shows: 120, clicks: null, queries: 3, position: 5.1 },
+          { query: "без позиции", band: "page1", shows: 50, clicks: 1, queries: 1 },
+        ],
+      },
+    });
+    const block = await screen.findByTestId("webmaster-candidates");
+    expect(block.textContent).toContain("рядом с первой тройкой");
+    expect(block.textContent).toContain("и еще 2 похожих");
+    expect(block.textContent).toContain("нет данных");
+    expect(block.textContent).not.toContain("без позиции");
+    expect(block.textContent).toContain("решение 153");
+  });
+
+  it("нет свежего снимка: причина словами, а не пустая таблица", async () => {
+    show({ status: "ok", rows: [], candidates: { status: "no_data", reason: "stale", reason_text: "снимок запросов старше 7 дней: сбор, похоже, остановлен", items: [] } });
+    const block = await screen.findByTestId("webmaster-candidates");
+    expect(block.textContent).toContain("Нет данных: снимок запросов старше 7 дней");
+    expect(block.querySelector("table")).toBeNull();
+  });
+
+  it("данные есть, подходящих нет: так и написано, с условиями отбора", async () => {
+    show({ status: "ok", rows: [], candidates: { status: "ok", min_shows: 20, max_words: 3, bands: [{ band: "top3", from: 4, to: 6, text: "x" }, { band: "page1", from: 11, to: 20, text: "y" }], items: [] } });
+    const block = await screen.findByTestId("webmaster-candidates");
+    expect(block.textContent).toContain("Подходящих запросов нет");
+    expect(block.textContent).toContain("4-6 или 11-20");
+  });
+
+  it("старый ответ сервера без кандидатов не ломает экран", async () => {
+    show({ status: "ok", rows: [] });
+    expect((await screen.findByTestId("webmaster-candidates")).textContent).toContain("Нет данных");
+  });
 });

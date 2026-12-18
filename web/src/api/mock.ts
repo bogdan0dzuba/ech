@@ -812,6 +812,24 @@ const demoWebmasterQueries: AdminWebmasterQueries = {
     { query: "шкаф купе на заказ", shows: 110, clicks: null, position: 9.4 },
     { query: "диван раскладной", shows: 40, clicks: 1, position: 12.1 },
   ],
+  candidates: {
+    status: "ok",
+    reason: null,
+    reason_text: null,
+    fetched_at: "2026-12-16T05:10:00Z",
+    min_shows: 20,
+    max_words: 3,
+    per_band: 3,
+    total: 10,
+    bands: [
+      { band: "top3", from: 4, to: 6, text: "рядом с первой тройкой" },
+      { band: "page1", from: 11, to: 20, text: "рядом с первой страницей" },
+    ],
+    items: [
+      { query: "кухонный уголок", band: "top3", shows: 320, clicks: 14, queries: 1, position: 6.2 },
+      { query: "диван раскладной", band: "page1", shows: 40, clicks: 1, queries: 1, position: 12.1 },
+    ],
+  },
 };
 
 let demoAdminStrategy: AdminStrategyTopics = {

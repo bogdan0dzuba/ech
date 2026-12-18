@@ -132,9 +132,10 @@ def _domain(url: str | None) -> str | None:
 def problem_of(info: dict) -> bool:
     """Нужно внимание: обязательный источник (Метрика, Вебмастер) требует действия (повторное разрешение, действие
     клиента, техническая ошибка) или публикация сломана. Нет визитов, ожидание первых данных и короткая история не
-    проблема; необязательные GSC и GA4 (решение 802) флаг не ставят, их сбой виден на их значке (решение 946)."""
+    проблема; разовая техническая ошибка при недавних числах (`grace`) тоже; необязательные GSC и GA4 (решение 802) флаг
+    не ставят, их сбой виден на их значке (решение 946)."""
     src = info["sources"]
-    return (any(src[k]["state"] in stage_mod.ATTENTION for k in stage_mod.REQUIRED)
+    return (any(stage_mod.needs_attention(src[k]) for k in stage_mod.REQUIRED)
             or info.get("publish") == "error")
 
 
@@ -252,7 +253,8 @@ def card(db: Session, client: Client) -> dict:
         select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"])
     parts = source_titles(db, cid)
     sources = [{"key": k, "state": v["state"], "reason": v["reason"], "checked_at": v["checked_at"],
-                "checked": v["checked"], "fresh_visits": v.get("fresh_visits"), "parts": parts.get(k, [])}
+                "checked": v["checked"], "fresh_visits": v.get("fresh_visits"), "grace": bool(v.get("grace")),
+                "parts": parts.get(k, [])}
                for k, v in info["sources"].items()]
     # Где нужно действие: все четыре источника, необязательные тоже (с пометкой на экране), но флаг списка ставят
     # только обязательные (problem_of)

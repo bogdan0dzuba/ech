@@ -44,8 +44,9 @@ export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark
  * «не подключен» нейтральные (это выбор клиента, не неисправность). Google без чисел и дат для админа (решение 110): у него
  * «данные поступают» звучит как «подключено и выбрано».
  */
-export function sourceLook(source: ClientSourceKey, state: ClientSourceState): { label: string; tone?: Tone; mark: string } {
-  const s = STATE[state];
+export function sourceLook(source: ClientSourceKey, state: ClientSourceState, d?: Pick<ClientSourceDetail, "grace">): { label: string; tone?: Tone; mark: string } {
+  // разовая техническая ошибка при недавних числах (приемка PR 946, Н3): желтая, сбор повторится сам
+  const s = state === "error" && d?.grace ? { label: "Разовый сбой сбора", tone: "warn" as Tone, mark: "×" } : STATE[state];
   if (!SOURCE[source].optional) return s;
   if (state === "ok") return { ...s, label: "Подключено и выбрано" };
   if (state === "todo") return { label: "Не выбрано (необязательно)", mark: "–" };
@@ -55,7 +56,7 @@ export function sourceLook(source: ClientSourceKey, state: ClientSourceState): {
 }
 
 /** Что делать по источнику: одна фраза для админа. Решает сервер (состояние и причина), здесь только слова. */
-export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, d: Pick<ClientSourceDetail, "reason" | "fresh_visits">): string {
+export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, d: Pick<ClientSourceDetail, "reason" | "fresh_visits" | "grace">): string {
   const optional = SOURCE[source].optional === true;
   const google = source === "gsc" || source === "ga4";
   const service = google ? "Google" : "Яндекс";
@@ -82,6 +83,7 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (d.reason === "host_not_found" || d.reason === "not_found") return `Клиенту проверить, что ${source === "metrika" ? "счетчик" : "сайт"} существует, и выбрать заново в «Подключениях».${tail}`;
       return `Клиенту открыть «Подключения» и выполнить шаг, который там предложен.${tail}`;
     case "error":
+      if (d.grace) return `Ничего пока: прежние данные свежие, сбор повторится сам. Если сбой держится больше суток, значок станет красным.${tail}`;
       return `Разобраться нам: сбой сбора или сервиса. Сбор повторится сам; если ошибка держится больше суток, смотреть журнал сервера.${tail}`;
     case "off":
       if (d.reason === "site_missing") return "Сначала клиент добавляет сайт.";

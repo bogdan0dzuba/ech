@@ -1330,6 +1330,8 @@ export interface ClientSourceDetail {
   checked: "data" | "access" | null;
   /** Есть ли визиты в оперативных числах последних дней (решение 937); null: их нет. Только у Метрики. */
   fresh_visits?: boolean | null;
+  /** Техническая ошибка разовая: прежние данные получены недавно, «Нужно внимание» не ставится. */
+  grace?: boolean;
 }
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {

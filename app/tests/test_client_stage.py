@@ -101,6 +101,18 @@ def test_numbers_fresh_stale_and_failed(db):
     assert states(db, cid)["metrika"] == "ok" and states(db, cid)["webmaster"] == "ok"
     sh.record_error(db, cid, "goals", "114964106", "yandex_unavailable")
     assert states(db, cid)["metrika"] == "error"  # техническая ошибка сбора: разбираемся мы (решение 946)
+    # разовый сбой при свежих числах: желтый, «Нужно внимание» не ставит (приемка PR 946, Н3)
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["metrika"]["grace"] is True and client_overview.problem_of(info) is False
+    lasting = make(db, yandex="active", **CHOSEN)
+    rec(db, lasting, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=3))
+    rec(db, lasting, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    sh.record_error(db, lasting, "goals", "114964106", "timeout")
+    info = cs.stages(db, [lasting])[lasting]
+    assert info["sources"]["metrika"]["grace"] is False and client_overview.problem_of(info) is True
+    bare = make(db, yandex="active", **CHOSEN)  # чисел не было никогда: ошибка сразу требует внимания
+    sh.record_error(db, bare, "goals", "114964106", "yandex_unavailable")
+    assert cs.source_states(db, [bare])[bare]["metrika"]["grace"] is False
     sh.record_error(db, cid, "goals", "114964106", "token_rejected")
     assert states(db, cid)["metrika"] == "reauth"
     sh.record_error(db, cid, "goals", "114964106", "not_found")
@@ -110,15 +122,15 @@ def test_numbers_fresh_stale_and_failed(db):
     assert states(db, old)["metrika"] == "stale"
 
 
-def fresh(db, cid, visits):
+def fresh(db, cid, visits, ago=0):
     """Оперативные числа Метрики последних дней (решение 937): строки grain fresh по нынешнему счетчику."""
-    day = fn._today()  # noqa: SLF001
+    day = fn._today() - timedelta(days=ago)  # noqa: SLF001
     db.add(SiteMetricHistory(client_id=cid, source="goals", subject="114964106", day=day, grain=fn.GRAIN,
                              origin="observed", data={"visits": visits}, fetched_at=now()))
     db.commit()
 
 
-def test_metrika_without_visits_is_not_a_problem(db):
+def test_metrika_without_visits_is_not_a_problem(db, monkeypatch):
     """echo-ai.tech 18.12: счетчик встал сегодня, окно анализа кончается раньше, Метрика ответила «визитов нет»
     (no_rows, решение 876). Это подключено и проверено, а не сбой: не красный значок и не «Нужно внимание»."""
     cid = make(db, yandex="active", **CHOSEN)
@@ -131,7 +143,13 @@ def test_metrika_without_visits_is_not_a_problem(db):
     assert info["stage"] == "analytics_connected" and client_overview.problem_of(info) is False
     assert cs.next_action(info["stage"], info["sources"]) == {"code": "check_counter", "who": "client",
                                                               "reason": "metrika_no_visits"}
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    fresh(db, cid, 3, ago=60)  # строка двухмесячной давности (сбор падал): не «визиты в последних днях» (С2)
+    assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
     fresh(db, cid, 7)  # в последних днях визиты есть: окно анализа их еще не включило
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "off")  # выключенный сбор: на прежние строки не опираемся
+    assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
     info = cs.stages(db, [cid])[cid]
     assert info["sources"]["metrika"]["fresh_visits"] is True
     assert cs.next_action(info["stage"], info["sources"])["code"] == "visits_delayed"

@@ -957,9 +957,29 @@ export const scenarios = {
     await pop.waitFor();
     check((await pop.textContent()).includes("Последняя проверка данных"), "в окошке значка дата последней проверки");
     await shot("clients-source-pop");
-    const box = await pop.boundingBox();
-    const vw = page.viewportSize()?.width ?? 0;
-    check(box !== null && box.x >= 0 && box.x + box.width <= vw + 1, `окошко значка в пределах экрана (${box ? Math.round(box.x + box.width) : "-"} из ${vw})`);
+    await page.keyboard.press("Escape");
+    // каждый значок: окошко в пределах экрана и не дает рамке таблицы прокрутки вбок (приемка PR 946, С1)
+    const chips = page.locator("button.cl-chip");
+    const n = await chips.count();
+    for (let i = 0; i < n; i++) {
+      const c = chips.nth(i);
+      await c.scrollIntoViewIfNeeded();
+      await c.click();
+      const id = await c.getAttribute("aria-controls");
+      const p = page.locator(`[id="${id}"]`);
+      await p.waitFor();
+      const r = await page.evaluate((pid) => {
+        const el = document.getElementById(pid);
+        const b = el.getBoundingClientRect();
+        const wraps = [...document.querySelectorAll(".table-wrap")].map((w) => w.scrollWidth - w.clientWidth);
+        return { left: b.left, right: b.right, vw: document.documentElement.clientWidth, over: Math.max(0, ...wraps), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      }, id);
+      const name = await c.getAttribute("aria-label");
+      check(r.left >= 0 && r.right <= r.vw + 1, `окошко значка ${i + 1} (${name}) в пределах экрана: ${Math.round(r.left)}..${Math.round(r.right)} из ${r.vw}`);
+      check(r.over <= 1, `окошко значка ${i + 1} (${name}) дает рамке таблицы прокрутку вбок на ${r.over} px`);
+      check(r.doc <= 1, `окошко значка ${i + 1} (${name}) дает странице прокрутку вбок на ${r.doc} px`);
+      await page.keyboard.press("Escape");
+    }
     await page.keyboard.press("Escape");
     await shot("clients-list");
     // поиск по почте оставляет одного клиента, счетчики и сброс работают

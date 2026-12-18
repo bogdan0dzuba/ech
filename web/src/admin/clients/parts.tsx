@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AdminClient, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
 import { Badge } from "../../ui/kit";
 import { fmtDateTime } from "../aiKeys";
@@ -22,24 +22,48 @@ const NO_DETAIL: ClientSourceDetail = { reason: null, checked_at: null, checked:
 /** Причина, дата последней проверки и что делать: одни и те же строки в подсказке при наведении и в окне по нажатию. */
 export function sourceLines(source: ClientSourceKey, state: ClientSourceState, d: ClientSourceDetail): { title: string; reason: string | null; checked: string; advice: string } {
   return {
-    title: `${SOURCE[source].label}: ${sourceLook(source, state).label}`,
+    title: `${SOURCE[source].label}: ${sourceLook(source, state, d).label}`,
     reason: state === "ok" ? null : reasonText(d.reason),
     checked: checkedText(d, fmtDateTime),
     advice: sourceAdvice(source, state, d),
   };
 }
 
+/** Окошко прижато к краям видимой области: над или под значком, не шире экрана (приемка PR 946, С1). */
+function place(btn: HTMLElement, pop: HTMLElement): { left: number; top: number } {
+  const b = btn.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight;
+  const w = pop.offsetWidth;
+  const h = pop.offsetHeight;
+  const left = Math.max(8, Math.min(b.left, vw - w - 8));
+  const below = b.bottom + 6;
+  const top = below + h > vh - 8 && b.top - h - 6 >= 8 ? b.top - h - 6 : below;
+  return { left, top };
+}
+
 /**
  * Один источник значком: метка, короткое имя. Наведение показывает подсказку, нажатие (и с телефона) открывает окошко с
- * причиной, датой последней проверки и рекомендуемым действием (решение 946). Закрывается повторным нажатием, Esc или
- * нажатием вне окошка.
+ * причиной, датой последней проверки и рекомендуемым действием (решение 946). Окошко стоит поверх страницы
+ * (position: fixed от значка, прижато к краям экрана), поэтому не раздвигает таблицу и не дает ей прокрутки вбок.
+ * Закрывается повторным нажатием, Esc, нажатием вне окошка и уходом фокуса; при прокрутке едет за значком.
  */
 export function SourceChip({ source, state, detail = NO_DETAIL }: { source: ClientSourceKey; state: ClientSourceState; detail?: ClientSourceDetail }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const id = useId();
   const box = useRef<HTMLSpanElement>(null);
-  const look = sourceLook(source, state);
+  const btn = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLSpanElement>(null);
+  const look = sourceLook(source, state, detail);
   const l = sourceLines(source, state, detail);
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    if (btn.current && pop.current) setPos(place(btn.current, pop.current));
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const away = (e: Event) => {
@@ -48,17 +72,34 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    // прокрутка любой рамки и смена размера: окошко едет за значком (закрывать нельзя: прокрутка от нажатия
+    // приходит кадром позже и закрыла бы только что открытое окошко)
+    const follow = () => {
+      if (btn.current && pop.current) setPos(place(btn.current, pop.current));
+    };
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", esc);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
     return () => {
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("keydown", esc);
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
     };
   }, [open]);
   const hover = [l.title, l.reason, l.checked, `Что делать: ${l.advice}`].filter(Boolean).join("\n");
   return (
-    <span className="cl-chip-box" ref={box}>
+    <span
+      className="cl-chip-box"
+      ref={box}
+      onBlur={(e) => {
+        // фокус ушел за пределы значка и окошка (Tab на соседний значок): закрыть (приемка PR 946, Н1)
+        if (open && !(e.relatedTarget instanceof Node && box.current?.contains(e.relatedTarget))) setOpen(false);
+      }}
+    >
       <button
+        ref={btn}
         type="button"
         className={`cl-chip ${look.tone ?? "plain"}`}
         data-source={source}
@@ -66,14 +107,22 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
         title={hover}
         aria-label={l.title}
         aria-expanded={open}
-        aria-controls={id}
+        aria-controls={open ? id : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         <span aria-hidden="true">{look.mark}</span>
         <span aria-hidden="true">{SOURCE[source].short}</span>
       </button>
       {open && (
-        <span id={id} className="cl-pop" role="group" aria-label={l.title}>
+        <span
+          ref={pop}
+          id={id}
+          className="cl-pop"
+          role="group"
+          aria-label={l.title}
+          tabIndex={-1}
+          style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}
+        >
           <b>{l.title}</b>
           {l.reason && <span>{l.reason}</span>}
           <span className="muted">{l.checked}</span>

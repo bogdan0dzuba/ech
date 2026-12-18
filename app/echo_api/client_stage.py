@@ -28,6 +28,7 @@ GA4) в этапы не входит: он необязателен (решен�
 """
 import uuid
 from collections import defaultdict
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -44,9 +45,17 @@ REQUIRED = ("metrika", "webmaster")  # GSC и GA4 необязательны (р
 # Состояния, в которых источник подключен и выбран: для этапа это «подключено», даже если чисел нет
 CONNECTED = ("ok", "stale", "waiting", "no_visits")
 ATTENTION = ("reauth", "problem", "error")  # нужно действие: клиента (reauth, problem) или наше (error)
+
+
+def needs_attention(state: dict) -> bool:
+    """Нужно действие по источнику. Разовая техническая ошибка при недавних числах (grace) не в счет."""
+    return state["state"] in ATTENTION and not state.get("grace")
 # Коды сбоя сбора по смыслу: доступ отклонен (разрешить заново), объект пропал (действие клиента), остальное техника
 _REAUTH_CODES = frozenset({"token_rejected", "forbidden", "scope_missing"})
 _CLIENT_CODES = frozenset({"not_found"})
+# Техническая ошибка при прежних числах, полученных не раньше этого срока, считается разовой (приемка PR 946, Н3):
+# значок желтый, «Нужно внимание» не ставится; сбор повторится сам. Дольше: ошибка держится, нужно разобраться.
+ERROR_GRACE = timedelta(hours=36)
 # источник админки -> ключ site_health, по строке которого видны свежесть и сбой
 _METRIC = {"metrika": "goals", "webmaster": "search", "gsc": "google_search", "ga4": "google_traffic"}
 _WM_ROWS = ("indexing", "search", "diagnostics")
@@ -83,7 +92,12 @@ def _row_state(key: str, row: SiteMetric | None, site: Site, google: bool) -> di
         code = row.error if row.error in sh.ERROR_CODES else "error"
         if code in _REAUTH_CODES:
             return _s("reauth", code, at, "data")
-        return _s("problem" if code in _CLIENT_CODES else "error", code, at, "data")
+        if code in _CLIENT_CODES:
+            return _s("problem", code, at, "data")
+        out = _s("error", code, at, "data")
+        # разовый сбой: числа того же объекта есть и получены недавно (record_error оставляет их дату в fetched_at)
+        out["grace"] = bool(row.data) and sh._aware(at) - sh._aware(row.fetched_at) <= ERROR_GRACE  # noqa: SLF001
+        return out
     if not row.data:
         return _s("waiting", "no_numbers", at, "data")
     return _s("stale" if sh.data_old(spec, row) else "ok", None, at, "data")
@@ -171,9 +185,14 @@ def _fresh_visits(db: Session, ids: list, sites: dict) -> dict:
     from echo_api import fresh_numbers as fn  # оперативные числа: grain fresh в истории
 
     out: dict = {}
+    if not fn.enabled():
+        return out  # оперативный сбор выключен: прежние строки не обновляются, на них не опираемся
+    # только окно кабинета клиента (последние FRESH_DAYS по Москве): строки старше остаются при сбое сбора и
+    # говорили бы о визитах двухмесячной давности как о свежих (приемка PR 946, С2)
+    first, _last = fn.window(fn._today())  # noqa: SLF001 - то же окно, что у fresh_numbers.view
     q = select(SiteMetricHistory.client_id, SiteMetricHistory.subject, SiteMetricHistory.data).where(
         SiteMetricHistory.client_id.in_(ids), SiteMetricHistory.source == "goals",
-        SiteMetricHistory.grain == fn.GRAIN)
+        SiteMetricHistory.grain == fn.GRAIN, SiteMetricHistory.day >= first)
     for cid, subject, data in db.execute(q):
         site = sites.get(cid)
         if site is None or subject != sh.subject_of("goals", site):

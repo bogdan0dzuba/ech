@@ -228,14 +228,21 @@ describe("Клиенты: состояния источников (решени�
     const m = await screen.findByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" });
     expect(m.getAttribute("title")).toContain("Последняя проверка данных: 18.12.2026, 16:40 МСК"); // и при наведении
     expect(m.getAttribute("aria-expanded")).toBe("false");
+    expect(m.hasAttribute("aria-controls")).toBe(false); // закрыто: ссылки на несуществующий элемент нет (Н2)
     fireEvent.click(m);
     expect(m.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(m.getAttribute("aria-controls") ?? "")).toBeTruthy();
     const pop = screen.getByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" });
     expect(pop.textContent).toContain("Метрика проверена: визитов за период анализа нет");
     expect(pop.textContent).toContain("Последняя проверка данных: 18.12.2026, 16:40 МСК");
     expect(pop.textContent).toContain("визиты за последние дни есть");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" })).toBeNull();
+    // фокус ушел на соседний значок (Tab): окошко закрывается (Н1)
+    fireEvent.click(m);
+    const wm = screen.getByRole("button", { name: "Яндекс Вебмастер: Данные поступают" });
+    fireEvent.blur(m, { relatedTarget: wm });
+    expect(m.getAttribute("aria-expanded")).toBe("false");
     // Google: дата проверки доступа, не данных (решение 110)
     fireEvent.click(screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано" }));
     expect(screen.getByRole("group", { name: "Google Search Console: Подключено и выбрано" }).textContent).toContain("Последняя проверка доступа");
@@ -252,6 +259,16 @@ describe("Клиенты: состояния источников (решени�
     fireEvent.click(screen.getByRole("button", { name: "Яндекс Вебмастер: Техническая ошибка" }));
     expect(screen.getByRole("group", { name: "Яндекс Вебмастер: Техническая ошибка" }).textContent).toContain("Разобраться нам");
     expect(screen.getByText("Нужно внимание")).toBeTruthy();
+  });
+
+  it("разовый сбой при свежих данных: желтый, без «Нужно внимание» (Н3)", async () => {
+    const row = item("12", { sources: { metrika: "error", webmaster: "ok", gsc: "off", ga4: "off" }, source_details: { metrika: { reason: "yandex_unavailable", checked_at: "2026-12-18T13:40:00Z", checked: "data", grace: true } } });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    const m = await screen.findByRole("button", { name: "Яндекс Метрика: Разовый сбой сбора" });
+    expect(m.className).toContain("warn");
+    fireEvent.click(m);
+    expect(screen.getByRole("group", { name: "Яндекс Метрика: Разовый сбой сбора" }).textContent).toContain("сбор повторится сам");
+    expect(screen.queryByText("Нужно внимание")).toBeNull();
   });
 
   it("разбор подробностей: неизвестное не выдумывается", () => {

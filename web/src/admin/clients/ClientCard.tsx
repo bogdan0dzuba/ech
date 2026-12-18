@@ -193,7 +193,7 @@ function UpdatedAt({ sources }: { sources: AdminClientSource[] }) {
 }
 
 function SourceRow({ s }: { s: AdminClientSource }) {
-  const st = sourceLook(s.key, s.state);
+  const st = sourceLook(s.key, s.state, s);
   const l = sourceLines(s.key, s.state, s);
   const google = s.key === "gsc" || s.key === "ga4";
   return (

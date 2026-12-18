@@ -904,6 +904,7 @@ const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no
 function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
   const o = raw && typeof raw === "object" ? asObj(raw) : {};
   const out: ClientSourceDetail = { reason: strOrNull(o.reason), checked_at: strOrNull(o.checked_at), checked: o.checked === "data" || o.checked === "access" ? o.checked : null };
+  if (o.grace === true) out.grace = true;
   if (metrika) out.fresh_visits = typeof o.fresh_visits === "boolean" ? o.fresh_visits : null;
   return out;
 }

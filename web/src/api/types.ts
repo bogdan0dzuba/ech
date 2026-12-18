@@ -1638,7 +1638,7 @@ export interface FinClient {
   commerce?: FinCommerce | null;
 }
 /** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
-export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free";
+export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
 export interface FinCommerce {
   finance_status: FinanceStatus;
   /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */

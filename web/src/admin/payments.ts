@@ -159,6 +159,8 @@ export function financeText(c: FinCommerce | null | undefined): { label: string;
       return { label: "Просрочено", tone: "crit", next };
     case "free":
       return { label: "Бесплатно" };
+    case "ended":
+      return { label: "Договор завершен" };
   }
 }
 

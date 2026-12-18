@@ -68,7 +68,6 @@ function List() {
                 <th>Последний заход</th>
                 <th>Оплачено с, по</th>
                 <th>Состояние оплаты</th>
-                <th>Финансовый статус</th>
                 <th>Последняя сумма</th>
               </tr>
             </thead>
@@ -82,8 +81,11 @@ function List() {
                   <td data-label="Статус"><StatusBadge status={c.status} /></td>
                   <td className="nowrap" data-label="Последний заход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                   <td className="nowrap" data-label="Оплачено с, по">{c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
-                  <td data-label="Состояние оплаты"><StateBadge s={c.payment} /></td>
-                  <td data-label="Финансовый статус"><FinanceCell c={c.commerce} /></td>
+                  <td data-label="Состояние оплаты">
+                    <StateBadge s={c.payment} />
+                    <div className="xs muted">Договор:</div>
+                    <FinanceCell c={c.commerce} />
+                  </td>
                   <td className="nowrap" data-label="Последняя сумма">{c.payment.last ? fmtMoney(c.payment.last.amount_minor, c.payment.last.currency) : "нет данных"}</td>
                 </tr>
               ))}

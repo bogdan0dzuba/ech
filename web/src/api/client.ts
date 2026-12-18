@@ -1143,7 +1143,7 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
   };
 }
 
-const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free"];
+const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
 
 export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!raw || typeof raw !== "object") return null;

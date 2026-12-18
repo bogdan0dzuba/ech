@@ -59,6 +59,8 @@ describe("финансовый статус (решение 945)", () => {
     expect(financeText(c({})).label).toBe("Оплачено до 28.02.2027");
     expect(financeText(c({ finance_status: "free" })).label).toBe("Бесплатно");
     expect(financeText(c({ finance_status: "ended" })).label).toBe("Договор завершен");
+    expect(financeText(c({ finance_status: "ended", paid_beyond_term_until: "2027-02-28" })).beyond).toBe("Оплачено сверх срока договора до 28.02.2027");
+    expect(financeText(c({})).beyond).toBeUndefined();
     expect(financeText(c({ finance_status: "overdue", next_payment_on: "2026-12-01" })).next).toBe("Следующий платеж: 01.12.2026");
   });
   it("показатели: средний без данных не ноль", () => {

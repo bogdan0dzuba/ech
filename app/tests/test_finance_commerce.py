@@ -282,3 +282,38 @@ def test_overdue_has_no_days_left_and_deleted_alone_is_ended(db):
     assert one(db, paused)["finance_status"] == "awaiting_payment"  # пауза не завершает договор
     summary, _ = commerce.build(db, ON, [gone.id, paused.id])
     assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, 0)
+
+
+def test_paid_beyond_term_is_shown(db):
+    """Н1 приемки PR 955: оплата на 3 месяца при пакете на 1: «оплачено до» по договору обрезано сроком, а переплата
+    видна отдельным полем; после срока договор завершен."""
+    client, _ = setup(db, months=1)
+    paid(db, client, date(2026, 12, 1), date(2027, 2, 28))
+    row = one(db, client)
+    assert (row["paid_until"], row["paid_beyond_term_until"]) == ("2026-12-31", "2027-02-28")
+    exact, _ = setup(db, months=1)
+    paid(db, exact, date(2026, 12, 1), date(2026, 12, 31))
+    assert one(db, exact)["paid_beyond_term_until"] is None
+
+
+def test_one_day_payment_on_first_day_and_one_day_gap(db):
+    """Н2 приемки: оплата одного первого дня считается; разрыв в один день между оплатами рвет «оплачено до»."""
+    one_day, _ = setup(db, months=1)
+    paid(db, one_day, date(2026, 12, 1), date(2026, 12, 1))
+    row = one(db, one_day)
+    assert (row["paid_until"], row["next_payment_on"]) == ("2026-12-01", "2026-12-02")
+    gap, _ = setup(db, months=3)
+    paid(db, gap, date(2026, 12, 1), date(2026, 12, 9))
+    paid(db, gap, date(2026, 12, 11), date(2027, 1, 31))  # 10.12 не оплачен
+    row = one(db, gap)
+    assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("overdue", "2026-12-09",
+                                                                                  "2026-12-10")
+
+
+def test_debt_after_term_is_not_monthly_revenue(db):
+    """Н2 приемки: пакет после срока с долгом остается «просрочено» и ожидаемым, но не входит в выручку месяца."""
+    client, _ = setup(db, months=1, started=date(2026, 10, 1))
+    paid(db, client, date(2026, 10, 1), date(2026, 10, 15))
+    assert one(db, client)["finance_status"] == "overdue"
+    summary, _ = commerce.build(db, ON, [client.id])
+    assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, PRICE)

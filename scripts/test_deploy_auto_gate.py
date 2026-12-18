@@ -551,6 +551,20 @@ class CliTests(unittest.TestCase):
         rc, go, out = self.run_gate("--stage", "verify", B)
         self.assertEqual((rc, go), (1, "false"), out)
         self.assertIn("::error title=Нужен ручной выкат::", out)
+        # шаг 3 #931: у промежуточных коммитов нет своего CI main, поэтому называем полный SHA проверенного коммита
+        self.assertIn("ref = %s)" % B, out)
+        self.assertNotIn("ref = main", out)
+
+    def test_rollback_annotation_names_no_sha(self):
+        # после ручного отката выбранный коммит содержит откаченный код: его SHA в аннотации быть не должно
+        Handler.body = (A + "\n").encode()
+        self.put("runs_10_jobs", {"jobs": rolled_back()})
+        for stage in ("verify", "deploy"):
+            rc, go, out = self.run_gate("--stage", stage, "--prev", A, B)
+            self.assertEqual((rc, go), (1, "false"), out)
+            self.assertIn("ручной откат", out)
+            self.assertNotIn(B, out)
+            self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
 
     def test_skip_is_green_notice(self):
         rc, go, out = self.run_gate("--stage", "deploy", "--prev", B, B)
@@ -605,6 +619,19 @@ class WorkflowTests(unittest.TestCase):
         cls.wf = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))
         cls.jobs = cls.wf["jobs"]
         cls.on = cls.wf[True] if True in cls.wf else cls.wf["on"]  # PyYAML читает on как True
+
+    def test_ci_main_is_one_group_without_cancel(self):
+        # решение 932 (6), шаг 3 #931: push в main одной группой ci-main, идущий не прерывается; PR по ветке с отменой
+        ci = yaml.safe_load((DEPLOY.parent / "ci.yml").read_text(encoding="utf-8"))
+        on = ci[True] if True in ci else ci["on"]
+        self.assertEqual(set(on), {"pull_request", "push"})
+        self.assertEqual(on["push"], {"branches": ["main"]})
+        c = ci["concurrency"]
+        self.assertEqual(c["group"],
+                         "${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'ci-main' }}")
+        self.assertEqual(c["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertNotIn("queue", c)  # по умолчанию один ожидающий: пачка слияний дает один запуск вершины
+        self.assertNotIn("run_id", c["group"])
 
     def test_trigger_is_ci_completion_on_main(self):
         self.assertNotIn("push", self.on)

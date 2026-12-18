@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -128,6 +128,11 @@ jobs:
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;
             sync-env)      ssh $SSH_OPTS echo "$ctl sync-env" ;;
             publisher-init) ssh $SSH_OPTS echo "$ctl publisher-init" ;;
+            # публикатор (решения 74, 98): publisher-run один проход вручную без таймера (итог: Result, ExecMainStatus, счетчики), publisher-enable включает таймер только после
+            # успешного прохода, при отсутствии запрета после восстановления базы и ожидающих решения человека, publisher-disable выключает; публикует только согласованное
+            publisher-run) ssh $SSH_OPTS echo "$ctl publisher-run" ;;
+            publisher-enable) ssh $SSH_OPTS echo "$ctl publisher-enable" ;;
+            publisher-disable) ssh $SSH_OPTS echo "$ctl publisher-disable" ;;
             # разовый запуск проверки токенов и сбора чисел (Issue 511): ждет итог до 10 минут; в журнал идут Result, ExecMainStatus, строка «итог:» проверки токенов со счетчиками и по одной строке сборщиков чисел (Метрика, Вебмастер, Google, результаты статей): только закрытые коды и числа, решение 133; повторяет оповещения о сбоях и тратит суточные лимиты сборщиков: не по расписанию
             token-health-run) ssh $SSH_OPTS echo "$ctl token-health-run" ;;
             set-public)

@@ -8,6 +8,7 @@
 # после переключения, и сервер мог откатить релиз сам (коды 10 и 11 команды switch только поясняют причину).
 # Работает и со старым deploy-switch (без кодов 10 и 11, без отката при сбое перезапуска).
 # База данных автоматически не откатывается (миграции только расширяющие, решение 21).
+# После сверки страницы echo-ai.tech переводятся на текущий релиз: echo-ctl site-live-follow (решение 895, часть 5а).
 # Тестовые подмены через окружение: SSH_BIN, CHECK_HEALTH, CHECK_API, STATUS_RETRIES, STATUS_DELAY.
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -116,8 +117,26 @@ manual_rollback() {
   summary "### Ручной откат: $before -> $CUR, $what"
 }
 
+# Страницы echo-ai.tech (решение 895, часть 5а) идут из /opt/echo/site-live, а не из current: после любого исхода сверки
+# (откат, сервер откатил сам, неожиданное состояние) они переводятся на сборку под фактический текущий релиз, иначе на сайт
+# релиза без статей блога. Сбой этого шага не меняет итог отката: /version.txt и API от site-live не зависят.
+site_follow() {
+  local rc=0 out
+  out=$(remote "sudo -n /opt/echo/bin/echo-ctl site-live-follow" 2>&1) || rc=$?
+  case "$rc" in
+    0) echo "страницы сайта: $(grep -m1 '^site-live=' <<< "$out" || true)" ;;
+    5) echo "::warning::страницы сайта переведены на сайт релиза без статей блога: сборки под текущий релиз нет (ее соберет синхронизация блога)"
+       summary "### Блог echo-ai.tech: статьи не отдаются до сборки под текущий релиз (синхронизация блога, до 15 минут)" ;;
+    *) echo "::warning::страницы сайта не сверены с текущим релизом (echo-ctl site-live-follow, код $rc)"
+       summary "### Нужен человек: страницы echo-ai.tech не сверены с текущим релизом (echo-ctl site-live-follow, код $rc)" ;;
+  esac
+}
+
 case "${1:-}" in
-  after-failure) shift; after_failure "$@" ;;
-  manual-rollback) manual_rollback ;;
+  after-failure)
+    shift; rc=0; after_failure "$@" || rc=$?
+    (( rc == 2 )) || site_follow   # 2: неверные аргументы, к серверу не обращались
+    exit "$rc" ;;
+  manual-rollback) rc=0; manual_rollback || rc=$?; site_follow; exit "$rc" ;;
   *) echo "команды: after-failure <sha> <prev|none> <0|1> | manual-rollback" >&2; exit 2 ;;
 esac

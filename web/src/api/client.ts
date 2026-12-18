@@ -80,6 +80,8 @@ import {
   type AdminRepoFormat,
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
+  type WebmasterCandidate,
+  type WebmasterCandidates,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -143,6 +145,7 @@ import {
   type OwnerState,
   type ClientLoginMethod,
   type ClientSourceKey,
+  type ClientSourceDetail,
   type ClientSourceState,
   type ClientCommerce,
   type ClientStage,
@@ -937,7 +940,15 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+/** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
+function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
+  const o = raw && typeof raw === "object" ? asObj(raw) : {};
+  const out: ClientSourceDetail = { reason: strOrNull(o.reason), checked_at: strOrNull(o.checked_at), checked: o.checked === "data" || o.checked === "access" ? o.checked : null };
+  if (o.grace === true) out.grace = true;
+  if (metrika) out.fresh_visits = typeof o.fresh_visits === "boolean" ? o.fresh_visits : null;
+  return out;
+}
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
 
 /** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
@@ -975,6 +986,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
   const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const det = o.source_details && typeof o.source_details === "object" ? asObj(o.source_details) : {};
   const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
   return {
     id: reqId(o.id),
@@ -1001,6 +1013,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    source_details: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceDetail(det[k], k === "metrika")])) as Record<ClientSourceKey, ClientSourceDetail>,
     publish: strOrNull(o.publish),
     ready: o.ready === true,
     problem: o.problem === true,
@@ -1064,7 +1077,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       .map((o) => ({
         key: o.key as ClientSourceKey,
         state: sourceState(o.state),
-        reason: strOrNull(o.reason),
+        ...sourceDetail(o, o.key === "metrika"),
         parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
           const q = asObj(p);
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
@@ -1072,7 +1085,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       })),
     ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
-    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason), state: CLIENT_SOURCE_STATES.includes(asObj(p).state as ClientSourceState) ? (asObj(p).state as ClientSourceState) : undefined })),
     next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
     // старый ответ без next_publish: «нет данных», а не «все в порядке»
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
@@ -1241,6 +1254,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     days_paid_left: intOrNull(o.days_paid_left),
     next_payment_on: strOrNull(o.next_payment_on),
     last_paid_on: strOrNull(o.last_paid_on),
+    paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
   };
 }
 
@@ -2629,6 +2643,43 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     dropped_pii: num(r.dropped_pii) ?? 0,
     enabled: r.enabled === true,
     rows,
+    candidates: normalizeWebmasterCandidates(r.candidates),
+  };
+}
+
+function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 980 кандидатов не присылал
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const band = (v: unknown): "top3" | "page1" | null => (v === "top3" || v === "page1" ? v : null);
+  const items: WebmasterCandidate[] = [];
+  for (const x of Array.isArray(r.items) ? r.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const o = asObj(x);
+    const b = band(o.band);
+    const shows = num(o.shows);
+    const position = num(o.position);
+    if (typeof o.query !== "string" || b === null || shows === null || position === null) continue; // строка без числа не рисуется
+    items.push({ query: o.query, band: b, shows, clicks: num(o.clicks), queries: num(o.queries) ?? 1, position });
+  }
+  const bands = (Array.isArray(r.bands) ? r.bands : []).flatMap((x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return [];
+    const o = asObj(x);
+    const b = band(o.band);
+    const from = num(o.from);
+    const to = num(o.to);
+    return b !== null && from !== null && to !== null && typeof o.text === "string" ? [{ band: b, from, to, text: o.text }] : [];
+  });
+  return {
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    fetched_at: strOrNull(r.fetched_at),
+    min_shows: num(r.min_shows) ?? 20,
+    max_words: num(r.max_words) ?? 3,
+    per_band: num(r.per_band) ?? 3,
+    total: num(r.total) ?? 10,
+    bands,
+    items,
   };
 }
 

@@ -1366,11 +1366,13 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
+  /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
+  source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
   /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
   ready: boolean;
-  /** Нужно внимание: источник в сбое или публикация сломана. */
+  /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
   /** Состояние владельца и его почты (решение 949): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
   owner_state?: OwnerState;
@@ -1385,8 +1387,22 @@ export type OwnerState = "absent" | "no_email" | "pending" | "yandex_only" | "ve
 /** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
-/** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
+/**
+ * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
+ * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ */
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+/** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
+export interface ClientSourceDetail {
+  reason: string | null;
+  checked_at: string | null;
+  checked: "data" | "access" | null;
+  /** Есть ли визиты в оперативных числах последних дней (решение 937); null: их нет. Только у Метрики. */
+  fresh_visits?: boolean | null;
+  /** Техническая ошибка разовая: прежние данные получены недавно, «Нужно внимание» не ставится. */
+  grace?: boolean;
+}
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {
   /** Имя владельца от Яндекс ID; null: не известно (при входе по почте имени нет). */
@@ -1430,7 +1446,7 @@ export interface AdminClientCard {
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
-  problems: { where: string; reason: string | null }[];
+  problems: { where: string; reason: string | null; state?: ClientSourceState }[];
   /** Следующее действие по аналитике. */
   next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
   /** Следующее действие по публикации статей, отдельно от аналитики (решение 926). */
@@ -1496,10 +1512,9 @@ export interface AdminClientDup {
   brief: boolean;
   site_off: boolean;
 }
-export interface AdminClientSource {
+export interface AdminClientSource extends ClientSourceDetail {
   key: ClientSourceKey;
   state: ClientSourceState;
-  reason: string | null;
   /** Из каких частей состоит источник: подпись, статус, дата данных (у Google даты нет, решение 110), сколько показателей получено. */
   parts: { key: string; title: string; status: string; reason: string | null; observed_at: string | null; have: number; total: number }[];
 }
@@ -1738,6 +1753,8 @@ export interface FinCommerce {
   days_paid_left: number | null;
   next_payment_on: string | null;
   last_paid_on: string | null;
+  /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
+  paid_beyond_term_until: string | null;
 }
 /** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
 export interface FinCommerceSummary {
@@ -3752,6 +3769,34 @@ export interface AdminRepoFormatSuggestion {
   };
 }
 
+/** Кандидат темы из запросов Яндекса (Issue #679, решение 980): запрос с показами и позицией рядом с границей топ-3 или первой страницы. */
+export interface WebmasterCandidate {
+  query: string;
+  /** top3: позиция 4-6; page1: позиция 11-20 (по округленной средней). */
+  band: "top3" | "page1";
+  shows: number;
+  /** null: у части запросов группы клики неизвестны («нет данных», не ноль). */
+  clicks: number | null;
+  /** Сколько запросов Яндекса сложено в эту тему. */
+  queries: number;
+  position: number;
+}
+
+export interface WebmasterCandidates {
+  /** ok: отбор сделан (items может быть пуст); no_data: свежего снимка нет, причина в reason_text. */
+  status: "ok" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  fetched_at: string | null;
+  min_shows: number;
+  max_words: number;
+  /** Сколько тем берется на полосу и сколько всего (параметры сервера). */
+  per_band: number;
+  total: number;
+  bands: { band: "top3" | "page1"; from: number; to: number; text: string }[];
+  items: WebmasterCandidate[];
+}
+
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 export interface AdminWebmasterQueries {
   /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
@@ -3766,6 +3811,7 @@ export interface AdminWebmasterQueries {
   dropped_pii: number;
   enabled: boolean;
   rows: WebmasterQueryRow[];
+  candidates: WebmasterCandidates;
 }
 
 export interface AdminStrategyTopics {

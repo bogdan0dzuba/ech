@@ -110,6 +110,11 @@ class Facts:
     def approval_time(self, key: tuple[str, str, str]) -> float | None:
         return self.approved_at.get(key, 0.0) if key in self.approved else None
 
+    def arrival_time(self, path: str, blob: str) -> float | None:
+        """Позднее одобрение перехода файла path к версии blob (возврат, правка); None: так версия не приходила."""
+        times = [self.approved_at.get(k, 0.0) for k in self.approved if k[0] == path and k[2] == blob]
+        return max(times) if times else None
+
     def digest(self) -> str:
         """Хеш решений: меняется при новой публикации, снятии статьи и решении человека (синхронизация сравнивает
         его с /site-version.txt и собирает сайт заново, даже если вершина репозитория та же)."""
@@ -148,7 +153,11 @@ def decide(head: dict[str, str], deployed: dict[str, str], facts: Facts) -> Deci
                 if d is not None:
                     tree[path], source[path] = d, "deployed"
         elif d is not None:
-            if path in facts.withdrawn or (path, d, "") in facts.approved:
+            # одобренное удаление действует, только если оно позже, чем эта версия вернулась по одобрению (зеркало Ж8,
+            # приемка «сломай» PR 1006, Н1); равное время: держится
+            deleted_at = facts.approval_time((path, d, ""))
+            arrived_at = facts.arrival_time(path, d)
+            if path in facts.withdrawn or (deleted_at is not None and (arrived_at is None or deleted_at > arrived_at)):
                 continue
             held.append((path, DELETE, d, ""))
             tree[path], source[path] = d, "deployed"

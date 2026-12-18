@@ -10,7 +10,9 @@ import {
   BLOG_FILES_NOTE,
   blogFileErrorText,
   CONFIRM_BLOG_APPROVE,
+  CONFIRM_BLOG_DELETE,
   CONFIRM_BLOG_REJECT,
+  NO_HISTORY_NOTE,
   CHANNEL_LABEL,
   CONFIRM_NOT_PUBLISHED,
   CONFIRM_RETRY,
@@ -291,7 +293,7 @@ export default function Attention() {
                         <code>{f.path}</code>
                         {f.repo && <div className="xs muted">{f.repo}</div>}
                         <div className="xs">
-                          <ExtLink href={f.history_url}>История файла</ExtLink>
+                          {safeHttpsUrl(f.history_url) ? <ExtLink href={f.history_url}>История файла</ExtLink> : <span className="muted">{NO_HISTORY_NOTE}</span>}
                         </div>
                       </td>
                       <td>
@@ -313,7 +315,8 @@ export default function Attention() {
                         {here?.kind === "blog_approve" && (
                           <span className="stack">
                             <label className="xs">
-                              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> {CONFIRM_BLOG_APPROVE}
+                              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />{" "}
+                              {f.kind === "delete" ? CONFIRM_BLOG_DELETE : CONFIRM_BLOG_APPROVE}
                             </label>
                             <span className="row">
                               <button className="btn primary sm" disabled={busy || !checked} onClick={() => void decideFile(f, "approve")}>

@@ -164,9 +164,10 @@ describe("файлы блога (решение 895, часть 5в)", () => {
     expect(screen.getByText("Новый файл")).toBeTruthy();
     expect(screen.getByText("Удаление")).toBeTruthy();
     expect(screen.getByText(/статья пропадет с сайта/)).toBeTruthy();
-    // ссылка только https: у второго файла ссылки нет
+    // ссылка только https: у второго файла ссылки нет, вместо нее подсказка
     const links = screen.getAllByRole("link", { name: "История файла" });
     expect(links).toHaveLength(1);
+    expect(screen.getByText(/Ссылки нет: подключение репозитория снято/)).toBeTruthy();
     expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
     await userEvent.click(screen.getAllByRole("button", { name: "Выпустить" })[0]);
     const go = screen.getByRole("button", { name: "Подтвердить: выпустить" });
@@ -175,6 +176,13 @@ describe("файлы блога (решение 895, часть 5в)", () => {
     await userEvent.click(go);
     await waitFor(() => expect(decideBlogFile).toHaveBeenCalledWith("f1", "approve", true));
     await waitFor(() => expect(api.listAttention).toHaveBeenCalledTimes(2));
+  });
+
+  it("у удаления отметка про намеренное удаление, а не про прочтение текста", async () => {
+    show({ decideBlogFile: vi.fn() }, data([], [], [file({ kind: "delete", base_sha: "d".repeat(40), blob_sha: "" })]));
+    await userEvent.click(await screen.findByRole("button", { name: "Выпустить" }));
+    expect(screen.getByText(/статью удалили намеренно/)).toBeTruthy();
+    expect(screen.queryByText(/прочитал текст в репозитории/)).toBeNull();
   });
 
   it("«Не выпускать» спрашивает подтверждение и шлет reject без подтверждения прочтения", async () => {

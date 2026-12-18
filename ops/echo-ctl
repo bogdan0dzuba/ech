@@ -219,7 +219,14 @@ site_live_gc() {  # очистка старых сборок блога под �
   for d in $all; do
     grep -qx -- "$d" <<< "$keep" && continue
     [[ -d "$SITE_BUILDS/$d" && ! -L "$SITE_BUILDS/$d" ]] || continue
-    runuser -u "$SITE_BUILDS_OWNER" -- rm -rf -- "$SITE_BUILDS/$d" && n=$((n+1)) || log "site-live-gc: $d не удалена"
+    # сначала переименование (имя вне SITE_NAME_RE): прерванное удаление не оставит неполную сборку под верным именем,
+    # остаток уберет очистка временных (приемка «сломай» PR 1006, Н3)
+    if runuser -u "$SITE_BUILDS_OWNER" -- mv -T -- "$SITE_BUILDS/$d" "$SITE_BUILDS/$d.gc.$$" \
+       && runuser -u "$SITE_BUILDS_OWNER" -- rm -rf -- "$SITE_BUILDS/$d.gc.$$"; then
+      n=$((n+1))
+    else
+      log "site-live-gc: $d не удалена"
+    fi
   done
   if [[ -d "$SITE_BUILDS/blog" && ! -L "$SITE_BUILDS/blog" ]]; then
     for d in "$SITE_BUILDS"/blog/*.tar; do
@@ -227,11 +234,11 @@ site_live_gc() {  # очистка старых сборок блога под �
       h=${d%.tar}
       [[ "$h" == "$dh" ]] && continue
       grep -q -- "-$h\$" <<< "$keep" && continue
-      runuser -u "$SITE_BUILDS_OWNER" -- rm -f -- "$SITE_BUILDS/blog/$d" && m=$((m+1)) || log "site-live-gc: blog/$d не удален"
+      if runuser -u "$SITE_BUILDS_OWNER" -- rm -f -- "$SITE_BUILDS/blog/$d"; then m=$((m+1)); else log "site-live-gc: blog/$d не удален"; fi
     done
     runuser -u "$SITE_BUILDS_OWNER" -- find "$SITE_BUILDS/blog" -maxdepth 1 -type f \( -name '*.tar.tmp' -o -name '*.tar.tmp.*' \) -mmin +60 -delete || true
   fi
-  runuser -u "$SITE_BUILDS_OWNER" -- find "$SITE_BUILDS" -mindepth 1 -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.tmp.*' \) -mmin +60 \
+  runuser -u "$SITE_BUILDS_OWNER" -- find "$SITE_BUILDS" -mindepth 1 -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.tmp.*' -o -name '*.gc.*' \) -mmin +60 \
     -exec rm -rf -- {} + || true
   # копии перечней root: временные после сбоя site-live-set (Issue #993, Ж9)
   [[ ! -d "$SITE_STATE/lists" ]] || find "$SITE_STATE/lists" -maxdepth 1 -type f -name '.*' -mmin +60 -delete || true
@@ -582,7 +589,21 @@ site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНД
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
-  run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
+  # круг решения (decide) шлет команде оповещение о новых удержанных файлах (только числа, решение 1006 (4)): ему нужны
+  # чат (TELEGRAM_ALERT_CHAT_ID из api.env) и ключ расшифровки токена бота (token.env), как службам API и публикатора
+  # (тот же пользователь echo). Значения только в окружении подоболочки, не в аргументах. Нет файлов: без оповещения.
+  local chat=""
+  TENV=()
+  if [[ "$1" == decide ]]; then
+    [[ ! -f "$ETC/token.env" ]] || load_token_env "$ETC/token.env"   # без подоболочки: испорченный файл останавливает
+    if [[ -f "$ETC/api.env" && ! -L "$ETC/api.env" ]]; then
+      chat=$(sed -n 's/^TELEGRAM_ALERT_CHAT_ID=//p' "$ETC/api.env" | head -n 1)
+      [[ "$chat" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$ ]] || chat=""
+    fi
+  fi
+  ( for l in "${TENV[@]}"; do export "${l?}"; done
+    [[ -z "$chat" ]] || export TELEGRAM_ALERT_CHAT_ID="$chat"
+    run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" ) <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$sl_work/err" | head -c 4096 | sed "s/^/site-blog $1: /" >> "$LOG" || true
   printf '%s' "$rc"
 }

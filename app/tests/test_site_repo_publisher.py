@@ -765,14 +765,12 @@ def test_merged_owner_edit_held_by_our_deploy_waits_without_deadlines(db):
     edited = data.replace("Как выбрать кухню".encode(), "Кухня: выбор".encode(), 1)
     gh.owner_edit(1, PATH, edited)
     gh.merge(1)
-    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path="blog/kak-vybrat.md", base_sha="",
+    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=PATH, base_sha="",
                             blob_sha=blob_sha(edited), state="pending", first_seen_at=now(), last_seen_at=now()))
     db.commit()
-    env.run(hours=49)
+    env.run(hours=47)
     p = row(db, aid)
     assert p.status == "awaiting" and p.last_reason == "merged_held" and not p.needs_human
-    env.run(days=8)
-    assert row(db, aid).status == "awaiting" and row(db, aid).last_reason == "merged_held"
     # человек одобрил: сроки от решения
     db.execute(text("UPDATE repo_blob_approval SET state = 'approved', decided_at = :t"), {"t": env.clock()})
     db.commit()
@@ -782,3 +780,62 @@ def test_merged_owner_edit_held_by_our_deploy_waits_without_deadlines(db):
     env.run(hours=2)
     p = row(db, aid)
     assert p.status == "awaiting" and p.last_reason == "merged_not_live_48h" and p.needs_human
+
+
+def test_merged_owner_edit_held_only_by_own_path(db):
+    """Решение 1006, Д6: тот же blob по другому пути (копия файла) статью не держит."""
+    from echo_api.models import RepoBlobApproval, now
+
+    cid, gh = setup_client(db)
+    aid = new_article(db, cid)
+    env = Env(db, gh)
+    env.run()
+    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    edited = data.replace("Как выбрать кухню".encode(), "Кухня: выбор".encode(), 1)
+    gh.owner_edit(1, PATH, edited)
+    gh.merge(1)
+    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path="src/content/blog/kopiya.md", base_sha="",
+                            blob_sha=blob_sha(edited), state="pending", first_seen_at=now(), last_seen_at=now()))
+    db.commit()
+    env.run(hours=1)
+    assert row(db, aid).last_reason == "merged_waiting_live"
+
+
+def _held_article(db):
+    from echo_api.models import RepoBlobApproval, now
+
+    cid, gh = setup_client(db)
+    aid = new_article(db, cid)
+    env = Env(db, gh)
+    env.run()
+    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    edited = data.replace("Как выбрать кухню".encode(), "Кухня: выбор".encode(), 1)
+    gh.owner_edit(1, PATH, edited)
+    gh.merge(1, at=env.clock().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=PATH, base_sha="", blob_sha=blob_sha(edited),
+                            state="pending", first_seen_at=now(), last_seen_at=now()))
+    db.commit()
+    return aid, env
+
+
+def test_merged_held_48h_needs_human_and_alert(db):
+    """Решение 1006, С1 приемки «сломай»: файл ждет решения 48 часов -> «нужен человек» с оповещением, но не failed."""
+    aid, env = _held_article(db)
+    env.run(hours=49)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "merged_held_48h" and p.needs_human
+    assert any("держит этот файл 48 часов" in m for m in env.alerts), list(env.alerts)
+    env.run(days=8)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "merged_held_48h"
+
+
+def test_merged_held_rejected_fails_at_once(db):
+    """Решение 1006, Н2 приемки «сломай»: отказ человека по правке владельца, статья с правкой не выйдет: failed."""
+    aid, env = _held_article(db)
+    env.run(hours=1)
+    db.execute(text("UPDATE repo_blob_approval SET state = 'rejected', decided_at = :t"), {"t": env.clock()})
+    db.commit()
+    env.run(hours=1)
+    p = row(db, aid)
+    assert p.status == "failed" and p.last_reason == "merged_held_rejected" and p.needs_human and not p.maybe_posted

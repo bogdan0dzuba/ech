@@ -316,9 +316,56 @@ ln -sfn "$G/$(gname "$A" 1)" "$ROOT/site-live"
 ( exec 7>"$SITE_LOCK"; flock 7; sleep 8 ) & lp=$!; sleep 0.5
 try site_live_gc; wait "$lp"
 [[ $rc == 1 ]] || fail "14: gc без блокировки rc=$rc"
-# настоящий вызов
+# испорченная запись выложенного перечня: отказ, ничего не удаляется (Н5 приемки «сломай» PR 1006)
+cp "$STATE/site-live/deployed" "$T/dep.saved"; echo zz > "$STATE/site-live/deployed"
+mkdir "$G/$(gname "$A" 13)"; touch -d '-5 hours' "$G/$(gname "$A" 13)"
+try site_live_gc; [[ $rc == 1 && -d "$G/$(gname "$A" 13)" ]] || fail "14: gc с испорченной записью rc=$rc"
+cp "$T/dep.saved" "$STATE/site-live/deployed"
+# настоящий вызов: каждое удаление от имени владельца сборок (заглушка runuser пишет вызовы), сборка сначала
+# переименовывается (С2 и Н3 приемки «сломай» PR 1006)
+cat > "$T/bin-real/runuser" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$T/runuser.log"
+[[ "\$1" == -u && "\$3" == -- ]] || exit 99
+shift 3; exec "\$@"
+STUB
+chmod +x "$T/bin-real/runuser"; : > "$T/runuser.log"
+: > "$G/blog/$(printf '%040d' 13).tar"; mkdir "$G/old2.tmp.abcdef"; touch -d '-2 hours' "$G/old2.tmp.abcdef"
 rc=0; "$E" site-live-gc > "$T/o" 2>"$T/e" || rc=$?
-[[ $rc == 0 ]] && grep -q '^site-live-gc: удалено сборок 0' "$T/o" || { cat "$T/e"; fail "14: echo-ctl site-live-gc rc=$rc $(cat "$T/o")"; }
+rm -f "$T/bin-real/runuser"
+[[ $rc == 0 ]] && grep -q '^site-live-gc: удалено сборок 1, исходников 1' "$T/o" || { cat "$T/e"; fail "14: echo-ctl site-live-gc rc=$rc $(cat "$T/o")"; }
+[[ ! -e "$G/$(gname "$A" 13)" && ! -e "$G/blog/$(printf '%040d' 13).tar" && ! -e "$G/old2.tmp.abcdef" ]] || fail "14: настоящий вызов не удалил"
+grep -qx "\-u root -- mv -T -- $G/$(gname "$A" 13) $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
+  && grep -qx "\-u root -- rm -rf -- $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
+  && grep -qx "\-u root -- rm -f -- $G/blog/$(printf '%040d' 13).tar" "$T/runuser.log" \
+  && grep -q "^-u root -- find $G -mindepth 1" "$T/runuser.log" || fail "14: удаление не через runuser: $(cat "$T/runuser.log")"
+[[ -z "$(find "$G" -maxdepth 1 -name '*.gc.*')" ]] || fail "14: остался переименованный каталог"
 rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] || fail "14: лишний аргумент принят"
+
+# 15. site_py передает кругу решения чат оповещений и ключ токена бота (решение 1006 (4), Д1 приемки PR 1006), сверке нет;
+# значения только в окружении процесса, не в аргументах
+(
+  eval "$(sed -n '/^site_py() {/,/^}/p' "$here/echo-ctl")"
+  eval "$(sed -n '/^load_token_env() {/,/^}/p' "$here/echo-ctl")"
+  ETC=$T/etc; VENVS=$T/venvs; mkdir -p "$ETC" "$VENVS/v1/bin"; printf '#!/bin/sh\n' > "$VENVS/v1/bin/python"; chmod +x "$VENVS/v1/bin/python"
+  K=$(printf 'k%.0s' {1..43})
+  printf 'TOKEN_ENC_KEY=%s\n' "$K" > "$ETC/token.env"
+  printf 'YANDEX_CLIENT_ID=x\nTELEGRAM_ALERT_CHAT_ID=-1001234567\n' > "$ETC/api.env"
+  current_release() { echo "$A"; }; release_api() { echo "$T/api"; }; lock_id() { echo v1; }
+  run_py_as_echo() {
+    if [[ "$*" == *alembic* ]]; then echo '0095 (head)'; return 0; fi
+    { echo "args=$*"; env | grep -E '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' | sort || true; } > "$T/py.env"
+  }
+  sl_work=$T/slw; mkdir -p "$sl_work"; : > "$sl_work/in"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] || fail "15: decide rc=$rc"
+  grep -qx "TOKEN_ENC_KEY=$K" "$T/py.env" && grep -qx 'TELEGRAM_ALERT_CHAT_ID=-1001234567' "$T/py.env" || fail "15: decide без окружения: $(cat "$T/py.env")"
+  ! grep -q "$K" <<< "$(grep '^args=' "$T/py.env")" || fail "15: ключ в аргументах"
+  rc=$(site_py verify); [[ "$rc" == 0 ]] || fail "15: verify rc=$rc"
+  ! grep -qE '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' "$T/py.env" || fail "15: сверке переданы ключи"
+  [[ -z "${TOKEN_ENC_KEY:-}" && -z "${TELEGRAM_ALERT_CHAT_ID:-}" ]] || fail "15: ключи остались в окружении echo-ctl"
+  # чат не того вида не передается; нет файлов: решение идет без оповещения
+  printf 'TELEGRAM_ALERT_CHAT_ID=1; rm -rf /\n' > "$ETC/api.env"; rm -f "$ETC/token.env"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] && ! grep -qE '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' "$T/py.env" || fail "15: чат не того вида передан"
+) || exit 1
 
 echo "echo-ctl site-live: все проверки прошли"

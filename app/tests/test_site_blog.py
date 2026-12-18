@@ -106,6 +106,30 @@ def test_approved_file_deleted_by_human_does_not_return_by_old_approval():
     assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "edit", B1, B2)]
 
 
+def test_equal_times_hold():
+    # Н5 приемки «сломай» PR 1006: возврат и удаление одобрены в одно время: порядок неизвестен, файл держится
+    f = F(approved={("blog/x.md", "", B1), ("blog/x.md", B1, "")},
+          approved_at={("blog/x.md", "", B1): 2.0, ("blog/x.md", B1, ""): 2.0})
+    assert sb.decide({"blog/x.md": B1}, {}, f).held == [("blog/x.md", "new", "", B1)]
+    d = sb.decide({}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "delete", B1, "")]
+
+
+def test_deletion_after_return_needs_new_decision():
+    # Н1 приемки «сломай» PR 1006 (зеркало Ж8): новый файл одобрен (1), удаление (2), возврат (3); новое удаление
+    # по старому одобрению (2) не проходит, файл держится до решения
+    f = F(approved={("blog/x.md", "", B1), ("blog/x.md", B1, "")},
+          approved_at={("blog/x.md", "", B1): 3.0, ("blog/x.md", B1, ""): 2.0})
+    d = sb.decide({}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "delete", B1, "")]
+    # удаление одобрено снова, позже возврата: проходит
+    f.approved_at[("blog/x.md", B1, "")] = 4.0
+    assert sb.decide({}, {"blog/x.md": B1}, f).tree == {}
+    # наша версия без одобренного прихода: одобренное удаление действует
+    f = F(ours={"blog/a.md": B1}, approved={("blog/a.md", B1, "")}, approved_at={("blog/a.md", B1, ""): 1.0})
+    assert sb.decide({}, {"blog/a.md": B1}, f).tree == {}
+
+
 def test_manifest_hash_is_sha1_of_sorted_lines():
     files = {"blog/b.md": B2, "blog/a.md": B1}
     text_ = "%s blog/a.md\n%s blog/b.md\n" % (B1, B2)
@@ -398,6 +422,32 @@ def test_pending_files_and_file_decision_rules(db, monkeypatch, capsys, alerts_s
     alerts_sent.clear()
     _, out = run(db, "decide", ["D %s blog/pervaya.md" % B1, "H %s blog/pervaya.md" % B2], monkeypatch, capsys)
     assert out["tree"] == [["blog/pervaya.md", B1, "deployed"]] and out["new_pending"] == 0 and alerts_sent == [(0, 0)]
+
+
+def test_file_decision_locks_row(db, monkeypatch, capsys, alerts_sent):
+    """Н5 приемки «сломай» PR 1006: решение берет строку FOR UPDATE: второе решение того же файла ждет первое, а не
+    читает «pending» и проходит проверки по устаревшему состоянию."""
+    from sqlalchemy import text as sql
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    cid = blog_client(db)
+    run(db, "decide", ["H %s blog/novaya.md" % B3], monkeypatch, capsys)
+    rid = uuid.UUID(sb.pending_files(db)[0]["id"])
+    uid = make_user(db)
+    db.commit()
+    sb.decide_file(db, rid, "reject", user_id=uid, at=sb.now())   # строка заблокирована до commit
+    other = Session(bind=db.get_bind())
+    try:
+        other.execute(sql("SET lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError):
+            # без блокировки чтение увидело бы pending и ответило бы confirm_required до записи
+            sb.decide_file(other, rid, "approve", user_id=uid, at=sb.now(), confirmed=False)
+    finally:
+        other.rollback()
+        other.close()
+    db.commit()
+    assert cid is not None
 
 
 def test_history_url_only_for_plain_repo_and_blog_path():

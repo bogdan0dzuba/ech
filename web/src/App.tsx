@@ -10,6 +10,7 @@ import Published from "./screens/Published";
 import Brief from "./screens/Brief";
 import Connect from "./screens/Connect";
 import Guide from "./screens/Guide";
+import Handoff from "./screens/Handoff";
 import Help from "./screens/Help";
 import Home from "./screens/Home";
 import Layout from "./screens/Layout";
@@ -31,6 +32,8 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
+        {/* задание помощнику по ссылке без входа: данные только в части адреса после #, на сервер не уходят */}
+        <Route path="/handoff" element={<Handoff />} />
         <Route element={<RequireAuth />}>
           <Route element={<Layout />}>
             <Route index element={<Home />} />

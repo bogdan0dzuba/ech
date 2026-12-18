@@ -22,6 +22,8 @@ READ ONLY): токен у границы срока это отказ `token_exp
   время (сумма, среднее) и посетители;
 - s1, s2: разрезы глубины прокрутки и части прочтения (каждый только после p0 и независимо друг от друга; группы
   расшифровываются позже, здесь только число строк).
+Полная остановка клиента (service_hold: заявка на удаление одобрена или просрочена, клиент закрыт или удален): отказ
+`service_hold` до обращения к Метрике, как у сборщика (#627).
 Контентная аналитика явно выключена (publisher.enabled = false в параметрах счетчика): пробы p и s не идут
 (`skipped reason=content_off`), включение это действие владельца на счетчике, мы его не делаем.
 
@@ -47,7 +49,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, lead_goals
+from echo_api import crypto, lead_goals, service_hold
 from echo_api.models import Site
 from echo_api.yandex_api import METRIKA_COUNTER, METRIKA_STAT, ApiError, host_of
 
@@ -155,7 +157,7 @@ def _counter_fields(data: dict, cid: int) -> tuple[tuple, bool, object]:
         return (("shape", 0),), False, None
     try:
         same = int(counter.get("id")) == cid
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Infinity и NaN в номере счетчика
         same = False
     name = counter.get("time_zone_name")
     offset = counter.get("time_zone_offset")
@@ -320,6 +322,9 @@ def load_target(db: Session, label: str):
     if len(sites) > 1:
         raise Refused("many_sites")
     site = sites[0]
+    # как у сборщика: остановленному клиенту обращений к Метрике нет (#627)
+    if service_hold.is_held(db, site.client_id, service_hold.FULL):
+        raise Refused("service_hold")
     conn = conns.get(db, site.client_id)
     if conn is None or conn.status == "revoked" or conn.access_token_enc is None:
         raise Refused("not_connected")

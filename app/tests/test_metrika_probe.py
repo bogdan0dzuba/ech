@@ -417,3 +417,60 @@ def test_scroll_and_read_slices_are_independent_of_each_other():
     assert got["s1"].ok and dict(got["s2"].fields)["http"] == 400
     got = by(probe(Metrika(p0=bad)))  # без p0 не идут оба
     assert dict(got["s1"].fields) == dict(got["s2"].fields) == {"skipped": "need_p0"}
+
+
+@pytest.mark.parametrize("how", ["deleted", "closed", "approved"])
+def test_load_target_refuses_fully_held_client_like_the_collector(db, how):
+    from echo_api.models import DeletionRequest, now
+
+    cid = make_site(db)
+    if how == "approved":
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="approved", created_at=now()))
+    else:
+        db.get(Client, cid).status = how
+    db.commit()
+    with pytest.raises(mp.Refused) as e:
+        mp.load_target(db, "lida")
+    assert e.value.code == "service_hold"
+
+
+def test_main_does_not_call_metrika_for_held_client(db, capsys):
+    from echo_api.database import get_engine
+
+    class Boom:
+        def request(self, *a, **k):
+            raise AssertionError("к Метрике обращаться нельзя")
+
+    cid = make_site(db)
+    db.get(Client, cid).status = "deleted"
+    db.commit()
+    assert mp.main(["lida"], api=Boom(), engine=get_engine(), today=TODAY) == 3
+    assert capsys.readouterr().out.strip() == "metrika-probe: refused reason=service_hold"
+
+
+@pytest.mark.parametrize("url", ["https://notlida-ai.ru", "https://lida-ai.ru.example.com",
+                                 "https://example.com/lida-ai.ru"])
+def test_load_target_does_not_take_lookalike_domains(db, url):
+    make_site(db, url=url)
+    with pytest.raises(mp.Refused) as e:
+        mp.load_target(db, "lida")
+    assert e.value.code == "no_site_or_counter"
+
+
+@pytest.mark.parametrize("bad_id", [float("inf"), float("nan"), "x", None, 10**400])
+def test_garbage_counter_id_is_a_failed_probe_not_a_crash(bad_id):
+    api = Metrika()
+    api.counter = lambda label: {"counter": {"id": bad_id, "time_zone_name": "Europe/Moscow"}}
+    got = by(probe(api))
+    assert dict(got["m0"].fields)["id_ok"] == 0 and got["m0"].ok is False
+    assert dict(got["v0"].fields) == {"skipped": "need_m0"}
+
+
+def test_rounded_row_count_flag_is_reported():
+    def rounded(params):
+        names = params["metrics"].split(",")
+        return 200, {"query": {"metrics": names}, "sampled": False, "total_rows": 100000, "total_rows_rounded": True,
+                     "totals": [1] * len(names), "data": [{"dimensions": [{"name": "x"}], "metrics": [1] * len(names)}]}
+
+    got = by(probe(Metrika(p0=rounded)))
+    assert dict(got["p0"].fields)["rounded"] == 1 and got["p0"].ok

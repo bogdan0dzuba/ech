@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -68,6 +69,23 @@ class Base(unittest.TestCase):
                              check=True, env=env, capture_output=True, text=True).stdout.strip()
         self.git("update-ref", f"refs/remotes/origin/{name}", sha)
 
+    def work_branch(self, name, files, age_h=1.0, parent="HEAD"):
+        """Ветка origin с изменением файлов поверх parent (работа автора), HEAD не меняется."""
+        ts = int(self.now - age_h * 3600)
+        env = {**GIT_ENV, "GIT_AUTHOR_DATE": f"{ts} +0000", "GIT_COMMITTER_DATE": f"{ts} +0000",
+               "GIT_INDEX_FILE": str(self.repo / ".git" / "tmp-index")}
+        run = lambda *a, **k: subprocess.run(["git", "-C", str(self.repo), *a], check=True, env=env,
+                                             capture_output=True, text=True, **k).stdout.strip()
+        run("read-tree", parent)
+        for rel, body in files.items():
+            blob = run("hash-object", "-w", "--stdin", input=body)
+            run("update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")
+        sha = run("commit-tree", run("write-tree"), "-p", parent, "-m", name)
+        self.git("update-ref", f"refs/remotes/origin/{name}", sha)
+
+    def stamp(self, age_h):
+        return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(int(self.now - age_h * 3600)))
+
     @property
     def now(self):
         return self.t + 10 * 86400
@@ -81,7 +99,7 @@ class Base(unittest.TestCase):
 
 class Queue(Base):
     def test_empty_repo(self):
-        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": []})
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": []})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -131,6 +149,92 @@ class Queue(Base):
         i = self.one(self.run_queue(["plan/kuhni/2026-12-18"]))
         self.assertEqual((i["action"], i["reason"]), (None, "plan_pr_open"))
         self.assertIsNone(self.run_queue(["plan/kuhni/2026-12-18"])["next"])
+
+    def test_plan_branch_without_pr_does_not_hold_topics(self):
+        # приемки на 1fee323: слитая или брошенная plan/ без PR не держит набор тем навсегда
+        self.client()
+        self.commit()
+        self.branch("plan/kuhni/2026-12-18", age_h=50)
+        i = self.one(self.run_queue())
+        self.assertEqual(i["action"], "topics")
+
+    def test_merged_gen_branch_is_removed_not_rejected(self):
+        # приемки на 1fee323 п. 1: ветка, оставшаяся после squash-слияния, не отказ и не захват
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        base = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True).stdout.strip()
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)  # squash: тот же файл в main
+        self.commit()
+        for age in (0.5, cq.ABANDON_H + 1):
+            self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE},
+                             age_h=age, parent=base)
+            i = self.one(self.run_queue())
+            self.assertEqual((i["action"], i["branch"], i["code"]), ("cleanup", "gen/kuhni/2026-12-18-1", "merged"))
+
+    def test_merged_branch_cleaned_before_new_claim_check(self):
+        # слитая старая ветка рядом с новым захватом: снимается слитая, а не новый захват
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE}, 30)
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        self.branch("gen/kuhni/2026-12-19-1", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["branch"], i["code"]), ("gen/kuhni/2026-12-18-1", "merged"))
+
+    def test_merged_topics_branch_is_removed(self):
+        sha = self.client()
+        self.commit()
+        body = json.dumps({"source": "model", "brief_sha": sha, "topics": []})
+        self.work_branch("topics/kuhni/2026-12-18", {"content/kuhni/topics/2026-12-18.json": body}, age_h=2)
+        self.put("content/kuhni/topics/2026-12-18.json", body)
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["code"]), ("cleanup", "merged"))
+
+    def test_unmerged_work_without_pr_is_abandoned_not_merged(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE},
+                         age_h=cq.ABANDON_H + 1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["code"]), ("cleanup", "abandoned"))
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE}, 1)
+        self.assertEqual(self.one(self.run_queue())["reason"], "in_progress")
+
+    def test_conflicting_branch_is_not_merged(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE + "x"},
+                         age_h=cq.ABANDON_H + 1)
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["code"], "abandoned")
+
+    def test_same_day_rejections_count_by_stamp(self):
+        # приемки на 1fee323 п. 2: отказы одной ветки за день различаются временем в имени и все считаются
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-2026-12-18", age_h=0.5)
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_expired_rejections_listed_for_deletion(self):
+        # срок хранения rejected/ (тексты клиента вне main): старше REJECT_DAYS уходят в expired и не считаются
+        self.client()
+        self.commit()
+        old = f"rejected/gen/kuhni/{self.stamp(cq.REJECT_DAYS * 24 + 1)}-2026-12-01-1"
+        self.branch(old, age_h=1)  # вершина свежая, срок считается по времени отказа в имени
+        self.branch(f"rejected/gen/kuhni/{self.stamp(1)}-2026-12-18-1", age_h=1)
+        res = self.run_queue()
+        self.assertEqual(res["expired"], [old])
+        self.assertEqual(self.one(res)["rejected"], {"gen": 1})
+        self.assertIn("expired: " + old, cq.text(res))
 
     def test_topics_branch_without_pr_is_claim_in_progress(self):
         self.client()

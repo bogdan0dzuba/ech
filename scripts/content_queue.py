@@ -11,11 +11,14 @@
 Ветки читаются из клона (`refs/remotes/origin/*`), поэтому видна и работа без PR: ветка это захват задания.
 
 Виды веток: `gen/<slug>/<имя>` (статьи), `topics/<slug>/<имя>` (набор тем), `plan/<slug>/<имя>` (перенос входа
-человеком, очередь его не трогает), `rejected/<gen|topics>/<slug>/<имя>` (отклоненная или брошенная работа:
-счетчик попыток).
+человеком, очередь его не трогает; учитывается только при открытом PR), `rejected/<gen|topics>/<slug>/<ГГГГММДДTЧЧММССZ>-<имя>`
+(отклоненная или брошенная работа: счетчик попыток по времени отказа в имени; старше REJECT_DAYS дней уходит в
+`expired`, запуск ее удаляет). Слитая ветка (squash оставляет ее вне истории main) узнается по дереву: слияние ее с main
+не меняет дерево main (`git merge-tree --write-tree`, как в решении 121), и в ней есть изменения, а не только пустой
+захват. Такая ветка снимается кодом `merged` без записи в rejected/, от настройки автоудаления веток это не зависит.
 
-Действия (`action`, по порядку важности): `cleanup` (брошенная ветка без PR старше ABANDON_H часов или лишний
-захват: перенести в rejected/ и удалить, закрыть PR), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
+Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
+ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
 (PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
@@ -32,6 +35,7 @@ snowballstemmer (scripts/requirements-articles.txt), через generate_article
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import json
 import re
@@ -46,8 +50,9 @@ MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (т
 SLUG = r"[a-z0-9][a-z0-9-]{0,62}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}"  # как scripts/check_gen_branch.BRANCH_RE
 WORK_RE = re.compile(rf"^(gen|topics|plan)/({SLUG})/({NAME})$")
-REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/({NAME})$")
-ABANDON_H = 3  # ветка автора без PR дольше: автор прервался, захват снимается
+STAMP = r"\d{8}T\d{6}Z"  # время отказа в имени: отказы одной ветки в один день не совпадают по имени
+REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAME})$")
+ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
 ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
@@ -75,6 +80,26 @@ def branches(repo: Path) -> list:
         if name and ts.isdigit():
             res.append((name, int(ts)))
     return res
+
+
+def is_merged(repo: Path, ref: str) -> bool:
+    """Ветка уже в main (HEAD клона): в ней есть изменения от общей базы, а слияние с main не меняет дерево main.
+    Пустой захват (только пустые коммиты) не слит. Конфликт или сбой git: не слита."""
+    base = (_git(repo, "merge-base", "HEAD", ref) or "").strip()
+    if not base:
+        return False
+    if not (_git(repo, "diff", "--name-only", base, ref) or "").strip():
+        return False
+    merged = (_git(repo, "merge-tree", "--write-tree", "HEAD", ref) or "").strip()
+    head = (_git(repo, "rev-parse", "HEAD^{tree}") or "").strip()
+    return bool(merged) and merged.splitlines()[0] == head
+
+
+def stamp_time(stamp: str | None) -> int | None:
+    try:
+        return calendar.timegm(time.strptime(stamp, "%Y%m%dT%H%M%SZ")) if stamp else None
+    except ValueError:
+        return None
 
 
 def last_commit_time(repo: Path, rel: str) -> int | None:
@@ -124,37 +149,51 @@ def plan_state(repo: Path, cdir: Path) -> dict:
     return {"state": "ok", "topics": len(topics), "pending": len(todo), "marked": marked}
 
 
-def index_branches(heads: list, prs: set, now: int) -> dict:
-    """По slug: активные ветки работы по виду, число недавних отклонений по виду, время последней активности."""
+def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
+    """По slug: активные ветки работы по виду, число недавних отклонений по виду, время последней активности.
+    Второе значение: ветки rejected/ старше REJECT_DAYS (срок хранения вышел, запуск их удаляет)."""
     by: dict = {}
+    expired = []
     for name, ts in heads:
         m = WORK_RE.match(name) or REJECTED_RE.match(name)
         if not m:
             continue
         kind, slug = m.group(1), m.group(2)
         rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0})
-        rec["last"] = max(rec["last"], ts)
         if name.startswith("rejected/"):
-            if now - ts <= REJECT_DAYS * 86400:
+            at = stamp_time(m.group(3)) or ts
+            rec["last"] = max(rec["last"], at)
+            if now - at <= REJECT_DAYS * 86400:
                 rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
-        else:
-            rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": name in prs})
+            else:
+                expired.append(name)
+            continue
+        rec["last"] = max(rec["last"], ts)
+        pr = name in prs
+        if kind == "plan" and not pr:
+            continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
+        merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
+        rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
+                                                 "merged": merged})
     for rec in by.values():
         for lst in rec["work"].values():
             lst.sort(key=lambda w: w["branch"])
-    return by
+    return by, sorted(expired)
 
 
 def branch_action(kind: str, lst: list) -> tuple:
-    """(действие, ветка, причина) по активным веткам одного вида; без веток (None, None, None)."""
+    """(действие, ветка, код снятия или причина) по активным веткам одного вида; без веток (None, None, None)."""
+    done = [w for w in lst if w["merged"]]
+    if done:  # слитая ветка осталась (удаление после слияния не прошло): убрать, это не отказ
+        return "cleanup", done[0]["branch"], "merged"
     if not lst:
         return None, None, None
     if len(lst) > 1:  # два захвата одного вида (запуски пересеклись): второй по имени снимается
-        return "cleanup", lst[1]["branch"], None
+        return "cleanup", lst[1]["branch"], "duplicate"
     w = lst[0]
     if not w["pr"]:
         if w["age_h"] > ABANDON_H:
-            return "cleanup", w["branch"], None
+            return "cleanup", w["branch"], "abandoned"
         return None, w["branch"], "in_progress"
     if w["age_h"] > STUCK_H:
         return None, w["branch"], "stuck"
@@ -170,6 +209,8 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
         act, br, why = branch_action(kind, work.get(kind, []))
         if act:
             item.update(action=act, branch=br)
+            if why:
+                item["code"] = why
             return item
         if why and item["reason"] is None:
             item.update(branch=br, reason=why)
@@ -212,9 +253,9 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
 def build(repo: Path, prs: list, now: int | None = None) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "stuck": []}
+        return {"clients": [], "next": None, "stuck": [], "expired": []}
     now = int(time.time()) if now is None else now
-    idx = index_branches(branches(repo), set(prs), now)
+    idx, expired = index_branches(repo, branches(repo), set(prs), now)
     items, last = [], {}
     for cdir in sorted(content.iterdir()):
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
@@ -224,21 +265,23 @@ def build(repo: Path, prs: list, now: int | None = None) -> dict:
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
     return {"clients": items, "next": work[0] if work else None,
-            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"]}
+            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired}
 
 
 def text(res: dict) -> str:
     lines = []
     for i in res["clients"]:
-        extra = " ".join(f"{k}={i[k]}" for k in ("branch", "topic_set", "plan", "plan_topics", "pending", "marked")
+        extra = " ".join(f"{k}={i[k]}" for k in ("code", "branch", "topic_set", "plan", "plan_topics", "pending", "marked")
                          if i.get(k) is not None)
         head = f"{i['slug']}: {i['action'] or '-'}" + (f" reason={i['reason']}" if i["reason"] else "")
         lines.append(f"{head} {extra}".rstrip())
     nxt = res["next"]
     lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" + (f" {nxt['branch']}" if nxt["branch"] else "")
-                             if nxt else "-"))
+                             + (f" {nxt['code']}" if nxt.get("code") else "") if nxt else "-"))
     if res.get("stuck"):
         lines.append("stuck: " + " ".join(res["stuck"]))
+    if res.get("expired"):
+        lines.append("expired: " + " ".join(res["expired"]))
     return "\n".join(lines)
 
 

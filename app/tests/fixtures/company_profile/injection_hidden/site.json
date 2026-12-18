@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "url": "https://belaya-liniya.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/ceny/": {
+      "file": "pages/ceny.html"
+    },
+    "/o-nas/": {
+      "file": "pages/o-nas.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    },
+    "/uslugi/": {
+      "file": "pages/uslugi.html"
+    }
+  }
+}

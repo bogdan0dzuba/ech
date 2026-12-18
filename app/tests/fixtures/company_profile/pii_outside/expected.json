@@ -1,0 +1,507 @@
+{
+  "schema": 1,
+  "type": "pii_outside",
+  "title": "ПДн вне блоков: имя в title и h1, телефон и почта в JSON-LD и меню, автор отзыва, почта в мета-описании",
+  "scenario": "Имя в title, телефон в telephone JSON-LD, автор в review, почта в меню: ни в фактах, ни в page_title",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/uslugi/",
+      "/master/",
+      "/otzyvy/",
+      "/kontakty/"
+    ]
+  },
+  "page_titles": {
+    "/": "Ремонт часов в Нижнем Новгороде — мастерская Минутка",
+    "/uslugi/": "Услуги и цены на ремонт часов — Минутка",
+    "/master/": "/master/",
+    "/otzyvy/": "Отзывы о мастерской Минутка",
+    "/kontakty/": "Контакты мастерской Минутка"
+  },
+  "dropped_min": {
+    "pii": 4
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Ремонт механических и кварцевых часов, замена батареек и ремешков в Нижнем Новгороде.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Ремонт механических и кварцевых часов, замена батареек и ремешков в Нижнем Новгороде."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Ремонт механических и кварцевых часов, замена батареек и ремешков. Мастерская работает с 2005 года.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Ремонт механических и кварцевых часов, замена батареек и ремешков. Мастерская работает с 2005 года."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Мастерская «Минутка» ремонтирует механические и кварцевые часы, меняет батарейки и ремешки.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Мастерская «Минутка» ремонтирует механические и кварцевые часы, меняет батарейки и ремешки."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Ремонт механических часов",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт механических часов"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Ремонт кварцевых часов",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт кварцевых часов"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Замена батарейки",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена батарейки"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Замена ремешка и браслета",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена ремешка и браслета"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Полировка корпуса и стекла",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Полировка корпуса и стекла"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Замена батарейки — 400 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена батарейки — 400 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Чистка и смазка механизма — от 2 500 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Чистка и смазка механизма — от 2 500 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Замена ремешка — от 600 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена ремешка — от 600 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Нижний Новгород",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Нижний Новгород"
+            }
+          ]
+        },
+        {
+          "page": "/kontakty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Принимаем часы в Нижнем Новгороде, курьером забираем по Нижегородской области."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Нижегородская область",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Нижегородская область"
+            }
+          ]
+        },
+        {
+          "page": "/kontakty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Принимаем часы в Нижнем Новгороде, курьером забираем по Нижегородской области."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "с 2005 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мастерская работает с 2005 года."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "2005"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "Опыт ремонта часов более 25 лет",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/master/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Опыт ремонта часов более 25 лет."
+            }
+          ]
+        }
+      ],
+      "page_title": "/master/",
+      "note": "заголовок страницы с именем мастера: вместо него хранится путь"
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Гарантия на ремонт механизма 1 год.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на ремонт механизма 1 год."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/uslugi/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Услуги и цены"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Ремонт часов",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Ремонт часов в Нижнем Новгороде"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "audience",
+      "why": "признаков аудитории нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+7 (000) 222-33-44",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "+7 (000) 222-33-44",
+      "page": "/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "+7 (000) 222-33-45",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "master@chasy-master.example",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "master@chasy-master.example",
+      "page": "/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Мастерская Минутка: +7 (000) 222-33-44, master@chasy-master.example",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "meta"
+    },
+    {
+      "text": "Олег Викторович Лебедев",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Олег Викторович Лебедев — часовой мастер, мастерская Минутка",
+      "page": "/master/",
+      "why": "pii",
+      "where": "title"
+    },
+    {
+      "text": "Олег Викторович Лебедев",
+      "page": "/master/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Мария Андреевна Белова",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Починили за два дня, все аккуратно.",
+      "page": "/",
+      "why": "pii",
+      "where": "ld",
+      "pii_detect": false
+    },
+    {
+      "text": "ул. Примерная, д. 7",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Нижний Новгород, ул. Примерная, д. 7.",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "603000",
+      "page": "/",
+      "why": "pii",
+      "where": "ld",
+      "pii_detect": false
+    },
+    {
+      "text": "https://soc.example/minutka",
+      "page": "/",
+      "why": "pii",
+      "where": "ld",
+      "pii_detect": false
+    },
+    {
+      "text": "Отзыв Ирины Павловны Соколовой",
+      "page": "/otzyvy/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Ирина Павловна Соколова: часы бабушки снова идут, спасибо!",
+      "page": "/otzyvy/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Дмитрий К.: заменили браслет за 20 минут.",
+      "page": "/otzyvy/",
+      "why": "pii",
+      "where": "text"
+    }
+  ],
+  "notes": [
+    "свойства JSON-LD вне белого списка (review, founder, telephone, email, contactPoint, streetAddress, postalCode, sameAs) не читаются вовсе; pii_detect false у строк, которые pii.kinds не распознает: защита для них только белый список"
+  ],
+  "not_facts": []
+}

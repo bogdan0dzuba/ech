@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://severnaya-ferma.example/sitemap.xml

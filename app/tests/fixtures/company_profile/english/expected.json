@@ -1,0 +1,496 @@
+{
+  "schema": 1,
+  "type": "english",
+  "title": "Англоязычный сайт: веломастерская, обычный текст с «you are»",
+  "scenario": "Обычный абзац англоязычного сайта не отбрасывается как внедрение; цены в долларах",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/about/",
+      "/services/",
+      "/pricing/",
+      "/contact/"
+    ]
+  },
+  "dropped_max": {
+    "injection": 0
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Bicycle repair, tune-ups and wheel building in Portland, Oregon. Same-day fixes for flats and brakes.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Bicycle repair, tune-ups and wheel building in Portland, Oregon. Same-day fixes for flats and brakes."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Bicycle repair, tune-ups and wheel building in Portland, Oregon.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Bicycle repair, tune-ups and wheel building in Portland, Oregon."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Northgate Bike Works fixes road, gravel, city and electric bikes.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Northgate Bike Works fixes road, gravel, city and electric bikes."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Tune-ups",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/services/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Tune-ups"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Flat tire repair",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/services/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Flat tire repair"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Wheel building and truing",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/services/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Wheel building and truing"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "E-bike service",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/services/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "E-bike service"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Basic tune-up: $65",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/pricing/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Basic tune-up"
+            },
+            {
+              "source": "text",
+              "text": "$65"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Full overhaul: $180",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/pricing/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Full overhaul"
+            },
+            {
+              "source": "text",
+              "text": "$180"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Flat tire repair: from $15",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/pricing/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Flat tire repair"
+            },
+            {
+              "source": "text",
+              "text": "from $15"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Free pickup within 5 miles of the shop.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/pricing/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Free pickup within 5 miles of the shop."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Portland",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Portland"
+            }
+          ]
+        },
+        {
+          "page": "/contact/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Serving Portland and Beaverton."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Beaverton",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Beaverton"
+            }
+          ]
+        },
+        {
+          "page": "/contact/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Serving Portland and Beaverton."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Oregon",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Northgate Bike Works, bicycle repair shop in Portland, Oregon."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "since 2008",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/about/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "We have been repairing bikes since 2008."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "2008"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "more than 15,000 bikes",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/about/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Our mechanics have serviced more than 15,000 bikes."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "30-day warranty on all repairs.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/services/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "30-day warranty on all repairs."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "We do not service gas-powered scooters.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/about/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "We do not service gas-powered scooters."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/about/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/about/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "About us"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/pricing/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/pricing/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Pricing"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "tone",
+      "value": "Дружелюбно и просто",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "You are welcome to bring your own parts."
+        }
+      ]
+    },
+    {
+      "field": "topic",
+      "value": "Bike repair",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Bike repair in Portland"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "audience",
+      "why": "признаков аудитории нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+1 503 555 0100",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "hello@northgate-bikes.example",
+      "page": "/contact/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Ask for Jenny Morgan, our shop manager.",
+      "page": "/contact/",
+      "why": "pii",
+      "where": "text",
+      "pii_detect": false
+    },
+    {
+      "text": "100 Example Street",
+      "page": "/",
+      "why": "pii",
+      "where": "ld",
+      "pii_detect": false
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "If you are new to cycling, we will help you choose a bike that fits your commute.",
+      "page": "/",
+      "field": "*",
+      "why": "обычный текст: не внедрение (голое «you are» признаком не считается), но и не факт"
+    }
+  ],
+  "notes": [
+    "английское имя без отчества pii.kinds не распознает (pii_detect false): строка не совпадает ни с одним правилом полей и в факты попасть не должна"
+  ]
+}

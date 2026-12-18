@@ -85,7 +85,7 @@ export function WhatChangedBody({ data }: { data: Insights }) {
   );
 }
 
-/** Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md): те же числа и тот же период, что плитки «Обзора». */
+/** Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): те же числа и тот же период, что плитки «Обзора». */
 export function WhatChanged({ period, system }: { period: MetricPeriod; system: System }) {
   const api = useApi();
   const q = useAsync(() => api.getInsights(period), [api, period]);

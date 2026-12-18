@@ -139,6 +139,61 @@ export default function Home() {
       Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
     </p>
   );
+  // Карточка запуска: без сайта она первая (чисел еще нет), с сайтом идет после результатов: результат виден сразу,
+  // а первый обязательный шаг и так стоит в «Нужно от вас» (пункт 7 поручения 18.12: на телефоне результаты высоко).
+  const launchCard = mode === "card" ? (
+    <>
+      <section className="sec stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
+        <div className="panel-title" style={{ marginBottom: 0 }}>
+          <h2 id="steps-h">Запуск</h2>
+          <span className="small muted" data-testid="launch-progress">
+            выполнено {progress.done} из {progress.total}
+          </span>
+        </div>
+        {summaryLine}
+        <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
+              шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
+          {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
+            const label = badgeOf(s);
+            const link = STEP_LINKS[s.id];
+            return (
+              <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
+                <div className="grow">
+                  <div className="title">
+                    {s.title}
+                    {s.optional && (
+                      <>
+                        {" "}
+                        <Badge plain>По желанию</Badge>
+                      </>
+                    )}
+                  </div>
+                  <div className="small muted">{s.note}</div>
+                </div>
+                <div className="row" style={{ flexShrink: 0 }}>
+                  <Badge tone={label.tone}>{label.label}</Badge>
+                  {link && s.state !== "done" && s.state !== "not_offered" && (
+                    <Link className="btn sm" to={link}>
+                      Открыть
+                    </Link>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+        <div className="row">
+          <Link className="btn sm" to="/connect">
+            Все подключения
+          </Link>
+        </div>
+      </section>
+      <FirstDiagnostics me={me} />
+    </>
+  ) : null;
+
   return (
     <>
       <PageHead
@@ -196,58 +251,7 @@ export default function Home() {
             ))}
           </section>
         )}
-        {mode === "card" ? (
-          <>
-            <section className="sec stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
-              <div className="panel-title" style={{ marginBottom: 0 }}>
-                <h2 id="steps-h">Запуск</h2>
-                <span className="small muted" data-testid="launch-progress">
-                  выполнено {progress.done} из {progress.total}
-                </span>
-              </div>
-              {summaryLine}
-              <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
-                    шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
-                {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
-                  const label = badgeOf(s);
-                  const link = STEP_LINKS[s.id];
-                  return (
-                    <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
-                      <div className="grow">
-                        <div className="title">
-                          {s.title}
-                          {s.optional && (
-                            <>
-                              {" "}
-                              <Badge plain>По желанию</Badge>
-                            </>
-                          )}
-                        </div>
-                        <div className="small muted">{s.note}</div>
-                      </div>
-                      <div className="row" style={{ flexShrink: 0 }}>
-                        <Badge tone={label.tone}>{label.label}</Badge>
-                        {link && s.state !== "done" && s.state !== "not_offered" && (
-                          <Link className="btn sm" to={link}>
-                            Открыть
-                          </Link>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-              {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-              <div className="row">
-                <Link className="btn sm" to="/connect">
-                  Все подключения
-                </Link>
-              </div>
-            </section>
-            <FirstDiagnostics me={me} />
-          </>
-        ) : null}
+        {!me.site && launchCard}
         {me.site ? (
           <>
             <Section
@@ -279,6 +283,7 @@ export default function Home() {
                 <TopOfPeriod data={res} />
               </div>
             )}
+            {launchCard}
           </>
         ) : (
           <Section title="Работа и результаты">

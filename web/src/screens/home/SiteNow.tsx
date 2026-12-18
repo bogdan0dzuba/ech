@@ -123,9 +123,6 @@ function Changes({ q }: { q: Block<Insights> & { retry: () => void } }) {
           </li>
         ))}
       </ul>
-      <Link className="small" to="/analytics">
-        Подробно в «Аналитике»
-      </Link>
     </div>
   );
 }

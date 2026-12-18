@@ -38,6 +38,7 @@ describe("проверка версии (решение 939)", () => {
     expect(reloadOnce(B, s, reload)).toBe(true);
     expect(reloadOnce(B, s, reload)).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(reloadOnce(B, null, reload)).toBe(false); // хранилища нет вовсе (Firefox dom.storage.enabled=false)
     const broken = { getItem: () => { throw new Error("closed"); }, setItem: () => undefined };
     expect(reloadOnce(A, broken, reload)).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
@@ -122,5 +123,48 @@ describe("VersionWatch", () => {
     await act(async () => screen.getByText("перейти").click());
     expect(reload).not.toHaveBeenCalled();
     expect(screen.getByRole("status")).toBeTruthy();
+  });
+
+  it("хранилище закрыто (запрет cookie): ни перехода, ни сбой чанка не перезагружают, плашка видна", async () => {
+    const spy = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    try {
+      vi.stubGlobal("fetch", vi.fn(() => reply(B)));
+      const reload = vi.fn();
+      render(
+        <MemoryRouter>
+          <Go />
+          <VersionWatch st={createVersionState(A)} reload={reload} />
+        </MemoryRouter>,
+      );
+      expect(await screen.findByRole("status")).toBeTruthy();
+      await act(async () => screen.getByText("перейти").click());
+      const ev = new Event("vite:preloadError", { cancelable: true });
+      for (let i = 0; i < 3; i++) window.dispatchEvent(ev);
+      expect(reload).not.toHaveBeenCalled();
+      expect(ev.defaultPrevented).toBe(false); // исходная ошибка загрузки не заглушена
+      expect(screen.getByRole("status")).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("сбой чанка: одна перезагрузка, ошибка заглушена только тогда", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => reply(A)));
+    const reload = vi.fn();
+    render(
+      <MemoryRouter>
+        <VersionWatch st={createVersionState(A)} reload={reload} />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    const first = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(first);
+    const second = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(second);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(first.defaultPrevented).toBe(true);
+    expect(second.defaultPrevented).toBe(false);
   });
 });

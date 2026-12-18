@@ -47,9 +47,11 @@ export async function checkVersion(st: VersionState, now: number, fetcher: typeo
 
 /** Перезагрузка один раз на версию сервера: true, если перезагрузка начата. */
 export function reloadOnce(newer: string, storage: Pick<Storage, "getItem" | "setItem"> | null, reload: () => void): boolean {
+  // без хранилища отметку не поставить: перезагрузка шла бы на каждом переходе (приемка PR 939, С1)
+  if (!storage) return false;
   try {
-    if (storage?.getItem(KEY) === newer) return false;
-    storage?.setItem(KEY, newer);
+    if (storage.getItem(KEY) === newer) return false;
+    storage.setItem(KEY, newer);
   } catch {
     // хранилище закрыто (приватный режим): без отметки перезагрузку не делаем, чтобы не зациклиться
     return false;

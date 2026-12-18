@@ -46,9 +46,10 @@ export default function VersionWatch({ st = versionState, reload = reloadPage }:
       void checkVersion(st, Date.now()).then((v) => v && setNewer(v));
     };
     // чанк прежней версии удален выкатом (например, админка): страница загружается заново один раз
+    // исходную ошибку глушим, только если перезагрузка началась: иначе lazy упал бы с непонятной ошибкой (приемка, С2);
+    // отметка по своей версии, чтобы сбой чанка следующей версии в той же вкладке тоже перезагружал
     const onChunk = (e: Event) => {
-      e.preventDefault();
-      reloadOnce(st.newer ?? "chunk", session(), () => reloadRef.current());
+      if (reloadOnce(st.newer ?? `chunk-${st.mine}`, session(), () => reloadRef.current())) e.preventDefault();
     };
     document.addEventListener("visibilitychange", onShow);
     window.addEventListener("vite:preloadError", onChunk);

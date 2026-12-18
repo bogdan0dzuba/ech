@@ -446,7 +446,7 @@ describe("автопредложение формата статьи (решен
 
   it("product_code: честный текст и три варианта, подтверждение не запрещено", async () => {
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ product_code: true })) });
-    expect(await screen.findByText(/Приложение получит запись во весь репозиторий, в том числе в код/)).toBeTruthy();
+    expect(await screen.findByText(/Доступ дает запись во весь репозиторий, в том числе в код/)).toBeTruthy();
     expect(screen.getByText(/обязательная проверка сборки/)).toBeTruthy();
     expect(screen.getByText("отдельный репозиторий статей")).toBeTruthy();
     expect(screen.getByText("блог на поддомене")).toBeTruthy();

@@ -180,6 +180,7 @@ const FORMAT_REASON_TEXTS: Record<string, string> = {
   contract_invalid: "файл .echo-ai.json не прошел проверку",
   contract_dir_missing: "каталога из .echo-ai.json нет в репозитории",
   contract_fields_mismatch: "поля статей сайта не совпадают с .echo-ai.json",
+  contract_html_unverified: "сайт собран не на Astro: статью в HTML команда сначала проверит пробным файлом",
   not_astro: "сайт собран не на Astro, такой формат настраивает команда",
   no_collection: "не нашли каталог статей",
   mdx_majority: "статьи в формате MDX",
@@ -213,7 +214,7 @@ export function exampleArticleUrl(template: string | null | undefined): string |
   return typeof template === "string" && template ? template.split("{slug}").join("nazvanie-stati") : null;
 }
 
-export const PRODUCT_CODE_NOTE = "Приложение получит запись во весь репозиторий, в том числе в код. Мы меняем только файл статьи через запрос на слияние.";
+export const PRODUCT_CODE_NOTE = "Доступ дает запись во весь репозиторий, в том числе в код. Мы меняем только файл статьи через запрос на слияние.";
 export const PRODUCT_CODE_OPTIONS = [
   "правило ветки «только через запрос на слияние и обязательная проверка сборки»",
   "отдельный репозиторий статей",

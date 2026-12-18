@@ -979,3 +979,56 @@ def test_admin_format_marks_source_admin(web, db, remote):
     connect(web)
     confirm_format(db)
     assert row(db).format_source == "admin" and web.get(URL).json()["format_source"] == "admin"
+
+
+def test_confirm_refused_under_service_hold_and_needs_action(web, db, remote, det):
+    """Подтверждение предложения: полная остановка обслуживания 409 service_hold; сломанный доступ 409 needs_action,
+    как у изучения (приемка «сломай» PR 1018, С2 M15 и Ж2)."""
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    db.execute(text("UPDATE client SET status = NULL"))
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'token_invalid'"))
+    db.commit()
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "needs_action"})
+    assert row(db).format_confirmed_at is None
+
+
+def test_store_proposal_drops_other_repo_and_revoked(web, db, remote):
+    """Предложение составлено по одному репозиторию, а доступ уже к другому или отключен: не сохраняется
+    (приемка «сломай» PR 1018, С2 M4 и M27)."""
+    from echo_api.models import Client
+
+    owner_with_site(web)
+    connect(web)
+    cid = db.scalar(select(Client.id))
+    body = {"repo": "acme-web/other", "format": None, "warnings": ["no_collection"], "evidence": {"source": "detect"}}
+    assert repo_access.store_proposal(db, cid, None, body, "client") is None
+    assert row(db).format_proposal is None
+    assert repo_access.store_proposal(db, cid, None, dict(body, repo=REPO.upper()), "client") is not None
+    assert row(db).format_proposal["repo"] == REPO  # регистр имени не важен, сохраняется имя из строки доступа
+    assert web.delete(URL, headers=H).status_code == 200
+    assert repo_access.store_proposal(db, cid, None, dict(body, repo=REPO), "client") is None
+    db.expire_all()
+    assert row(db).format_proposal is None
+
+
+def test_admin_format_clears_proposal_and_site_change_clears_source(web, db, remote, det):
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    assert detect(web, db).json()["proposal"] is not None
+    confirm_format(db)
+    db.expire_all()
+    assert row(db).format_proposal is None and web.get(URL).json()["proposal"] is None  # «сломай» PR 1018, Ж4
+    assert row(db).format_source == "admin"
+    unlimit(db)
+    assert web.put("/api/site", json={"url": "other.example", "engine": "static"}, headers=H).status_code == 200
+    db.expire_all()
+    assert row(db).format is None and row(db).format_source is None  # Ж3, M13

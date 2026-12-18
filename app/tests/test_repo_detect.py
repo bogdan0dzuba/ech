@@ -693,7 +693,8 @@ def test_contract_wrapped_form_from_handoff():
     s = run(contract_site({"echo_ai": 1, "format": CONTRACT}), Live())
     assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json() and "contract_invalid" not in s.warnings
     for bad in ({"echo_ai": 2, "format": CONTRACT}, {"echo_ai": 1, "format": CONTRACT, "x": 1},
-                {"echo_ai": 1, "format": "x"}):
+                {"echo_ai": 1, "format": "x"}, {"echo_ai": True, "format": CONTRACT},
+                {"echo_ai": 1.0, "format": CONTRACT}, {"echo_ai": "1", "format": CONTRACT}):
         s = run(contract_site(bad), Live())
         assert s.format is None and "contract_invalid" in s.warnings, bad
 
@@ -706,6 +707,35 @@ def test_contract_wins_over_astro_and_confirms_url_by_existing_article():
     assert s.evidence["source"] == "contract" and s.format["dir"] == "blog" and s.format["generator"] == "custom"
     assert s.evidence["url_confirmed"] is True and s.warnings == []
     assert s.evidence["deploy_workflows"] == ["deploy.yml"] and s.evidence["files"] == {"md": 2}
+
+
+def test_contract_deploy_filter_checked_against_contract_dir():
+    """Сборка по push с фильтром paths мимо каталога статей договора: статья после слияния сайт не пересоберет
+    (приемка «сломай» PR 1018, С2, M22)."""
+    files = {".github/workflows/deploy.yml": b"on:\n  push:\n    branches: [main]\n    paths: ['src/**']\n",
+             "blog/alpha.md": blog_post("alpha")}
+    s = run(contract_site(files=files), Live({SITE + "/blog/alpha/"}))
+    assert "no_deploy_workflow" in s.warnings and s.evidence["deploy_workflows"] == []
+    files[".github/workflows/deploy.yml"] = b"on:\n  push:\n    branches: [main]\n    paths: ['blog/**']\n"
+    s = run(contract_site(files=files), Live({SITE + "/blog/alpha/"}))
+    assert "no_deploy_workflow" not in s.warnings and s.evidence["deploy_workflows"] == ["deploy.yml"]
+
+
+ASTRO_HTML = {"generator": "astro", "dir": "blog", "file": "{slug}.md", "url": SITE + "/blog/{slug}/",
+              "fields": {"title": "title", "description": "description", "date": "date"}, "body": "html"}
+
+
+def test_contract_html_body_without_astro_goes_to_team():
+    """Договор astro с телом html на сайте не на Astro (Jekyll, Hugo): шаблонизатор обработает {{ }} в статье, поэтому
+    без проверки пробным файлом решает команда (CONNECT-HANDOFF, решения 847 (2), 809 (5); «сломай» PR 1018, С1)."""
+    post = b"---\ntitle: A\ndescription: D\ndate: 2026-11-01\n---\n\n<p>{{ site.title }}</p>\n"
+    files = {"_config.yml": b"title: x\n", "Gemfile": b"gem 'jekyll'\n", ".github/workflows/deploy.yml": DEPLOY,
+             "blog/alpha.md": post}
+    s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
+    assert s.format is not None and "contract_html_unverified" in s.warnings
+    files["package.json"] = PKG  # сайт на Astro: html его сборщик принимает как есть
+    s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
+    assert "contract_html_unverified" not in s.warnings and s.warnings == []
 
 
 def test_contract_fields_not_in_articles_warns():

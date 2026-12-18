@@ -426,6 +426,7 @@ def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | 
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()
     row.format_source = "admin"
+    row.format_proposal, row.format_proposed_at = None, None  # формат решен: прежнее предложение больше не нужно
     _audit(db, client_id, admin_user_id, "repo.format", role="admin", dir=fmt.dir, file=fmt.file)
     db.commit()
     return row
@@ -484,7 +485,8 @@ def store_proposal(db: Session, client_id, user_id, body: dict, role: str) -> Re
 
 def confirm_proposal(db: Session, client_id, user_id, seen: str) -> RepoAccess:
     """Владелец клиента подтверждает предложение высокой уверенности. ConnectError: no_access 409, format_confirmed 409
-    (формат уже подтвержден: менять его через команду), no_proposal 409, proposal_changed 409 (отпечаток не тот, что
+    (формат уже подтвержден: менять его через команду), needs_action 409 (доступ сломан: сначала клиент чинит доступ,
+    как у изучения репозитория), no_proposal 409, proposal_changed 409 (отпечаток не тот, что
     видел клиент, или предложение устарело), team_review 409 (предложение проверяет команда). FormatError: формат не
     проходит разбор с нынешним адресом сайта."""
     row = get(db, client_id, lock=True)
@@ -494,6 +496,9 @@ def confirm_proposal(db: Session, client_id, user_id, seen: str) -> RepoAccess:
     if row.format_confirmed_at is not None and row.format is not None:
         db.rollback()
         raise ConnectError("format_confirmed", 409)
+    if row.status == "needs_action":
+        db.rollback()
+        raise ConnectError("needs_action", 409)
     prop = row.format_proposal
     if not isinstance(prop, dict) or row.format_proposed_at is None:
         db.rollback()

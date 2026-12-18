@@ -732,9 +732,10 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     out.evidence["source"] = "contract"
     raw = _strict_json(_text(client, CONTRACT, branch))
     # две формы: обертка из задания агенту и ТЗ (`{"echo_ai": 1, "format": {...}}`, docs/CONNECT-HANDOFF.md, раздел 4)
-    # и сам формат (echo-ai-blog); у обертки других ключей нет, версия только 1
+    # и сам формат (echo-ai-blog); у обертки других ключей нет, версия только 1 (целое: True и 1.0 не версия)
     if isinstance(raw, dict) and "format" in raw and set(raw) <= {"echo_ai", "format"}:
-        raw = raw["format"] if raw.get("echo_ai") == 1 and isinstance(raw.get("format"), dict) else None
+        version = raw.get("echo_ai")
+        raw = raw["format"] if type(version) is int and version == 1 and isinstance(raw.get("format"), dict) else None
     try:
         if raw is None:
             raise FormatError("format_json")
@@ -747,6 +748,11 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
         return
     out.evidence["generator"] = fmt.generator
     out.evidence["dir"] = fmt.dir
+    if fmt.body == "html" and not is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
+        # тело html годится только сборщику Astro: Liquid, Hugo, Nunjucks обработают {{ }} и {% %} в тексте статьи, Hugo
+        # выбросит сырой HTML. Для сайта не на Astro метка astro с html допустима только после проверки шаблонизатора
+        # пробным файлом (решения 847 (2), 809 (5), docs/CONNECT-HANDOFF.md): решает команда (приемка «сломай» PR 1018, С1)
+        out.warnings.append("contract_html_unverified")
     if not any(p.startswith(fmt.dir + "/") for p in paths):
         out.warnings.append("contract_dir_missing")  # каталога в ветке нет: первая статья его создаст, но проверить нечем
     one = r"/([^/]+)\.md" if fmt.file == "{slug}.md" else r"/([^/]+)/index\.md"

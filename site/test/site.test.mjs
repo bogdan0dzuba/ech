@@ -248,3 +248,13 @@ test('Google: главная описывает подключение (толь
   assert.match(cab, /href="https:\/\/app\.echo-ai\.tech"/);
   assert.ok(!/личный кабинет в разработке/.test(read(out, 'llms.txt')));
 });
+
+test('Политика: раздел о данных Google по коду (#486, #483)', () => {
+  const p = read(out, 'politika-konfidencialnosti/index.html');
+  const ru = p.slice(p.indexOf('id="dannye-google"'), p.indexOf('id="google-user-data"'));
+  for (const x of ['webmasters.readonly', 'analytics.readonly', 'не сохраняются', 'за 28 дней', 'Здоровье сайта', 'Отключить Google', 'до 56 дней', 'Удаление данных', 'myaccount.google.com/permissions', 'Limited Use', 'обучения моделей']) assert.ok(ru.includes(x), x);
+  const en = p.slice(p.indexOf('id="google-user-data"'));
+  assert.ok(p.includes('<section lang="en" aria-labelledby="google-user-data">'));
+  for (const x of ['Limited Use', 'transfer to any other app', 'train AI or machine learning models', 'myaccount.google.com/permissions', 'Disconnect Google', 'up to 56 days']) assert.ok(en.includes(x), x);
+  assert.ok(!/в разработке/.test(p));
+});

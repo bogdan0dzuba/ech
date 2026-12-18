@@ -30,7 +30,6 @@ from echo_api import webmaster_queries as wq
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
-from echo_api.service_package import month_cap_view
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
@@ -74,15 +73,7 @@ def _client_id(db: Session, raw: str):
 
 
 def _view(db: Session, cid) -> dict:
-    out = svc.topic_set_view(db, cid)
-    # потолок из тарифа, исключение отдельным полем с причиной (PR #825, З3): стабильный ответ для экрана
-    cap = month_cap_view(db, cid)
-    out["month_articles"], out["month_articles_source"] = cap["value"], cap["source"]
-    out["month_tariff"], out["month_override"] = cap["tariff"], cap["override"]
-    out["brief_sha"] = svc.cloud_brief_sha(db, cid)
-    out["review"] = svc.review_view(db, cid)
-    out.update(strategy_steps.build(db, cid, out))  # шаги и темы плана для ymyl (PR #833)
-    return out
+    return strategy_steps.screen(db, cid)  # тот же расчет берет «Ход работы» карточки клиента (client_progress)
 
 
 def _key_ref(key: str) -> str:

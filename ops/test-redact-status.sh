@@ -62,4 +62,14 @@ grep -q 'fakemail' <<< "$out7" && fail "ECHO_ADMIN_INVITE_MAIL: посторон
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: off' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL с пробелами и кавычками потерян"
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL: «не задан» потерян"
 [[ $(grep -cxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out7") -eq 2 ]] || fail "ECHO_ADMIN_INVITE_MAIL: ожидалось 2 строки «задан»"
+# ECHO_COMPANY_PROFILE (решение 935): off, all и число клиентов проходят, id клиентов и посторонние значения нет
+in8=$'== несекретные настройки (значения)\nECHO_COMPANY_PROFILE=all\n ECHO_COMPANY_PROFILE = "off"\nECHO_COMPANY_PROFILE=clients:fa000001-0000-4000-8000-00000000fa01,fa000002-0000-4000-8000-00000000fa02\nECHO_COMPANY_PROFILE=fakeprofile23\n== несекретные настройки (режим)\nECHO_COMPANY_PROFILE: off\nECHO_COMPANY_PROFILE: clients, клиентов: 2\nECHO_COMPANY_PROFILE: не задан\nECHO_COMPANY_PROFILE: clients:fa000003-0000-4000-8000-00000000fa03\nECHO_COMPANY_PROFILE: fakeprofile24\n'
+out8=$("$here/redact-status.sh" <<< "$in8")
+grep -q 'fakeprofile\|fa00000' <<< "$out8" && fail "ECHO_COMPANY_PROFILE: id клиента или постороннее значение прошло"
+grep -qxF 'ECHO_COMPANY_PROFILE: all' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: all потерян"
+grep -qxF 'ECHO_COMPANY_PROFILE: off' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: off потерян"
+grep -qxF 'ECHO_COMPANY_PROFILE: clients, клиентов: 2' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: число клиентов потеряно"
+grep -qxF 'ECHO_COMPANY_PROFILE: не задан' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: «не задан» потерян"
+grep -qxF 'ECHO_COMPANY_PROFILE: clients' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: clients без id из строки значения потерян"
+[[ $(grep -cxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out8") -eq 3 ]] || fail "ECHO_COMPANY_PROFILE: ожидалось 3 строки «задан»"
 echo "redact-status: все проверки прошли"

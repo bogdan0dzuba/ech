@@ -56,10 +56,14 @@ def get_site_health_periods(source: str, period: str = "28", scope: str = "all",
 
 
 @router.get("/health/insights")
-def get_site_health_insights(period: str = "28", cur: Current = Depends(current), db: Session = Depends(get_db)):
+def get_site_health_insights(period: str = "28", date_from: str | None = Query(None, alias="from"),
+                             date_to: str | None = Query(None, alias="to"), cur: Current = Depends(current),
+                             db: Session = Depends(get_db)):
+    """period = 28, 90, start или custom (с from и to, YYYY-MM-DD по Москве, решение 879)."""
     try:
-        return insights.build(db, cur.client.id, period, hide_google=cur.support is not None)
-    except metric_days.DaysError as exc:
+        custom = analytics_scope.parse_range(period, date_from, date_to)
+        return insights.build(db, cur.client.id, period, hide_google=cur.support is not None, custom=custom)
+    except (metric_days.DaysError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None
 
 

@@ -59,6 +59,31 @@ describe("Что изменилось и что делать", () => {
     expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings");
   });
 
+  it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {
+    const custom = { period: "custom" as const, range: { from: "2025-11-01", to: "2025-11-14" } };
+    const note = () => document.querySelector('[data-role="actions-today"]')?.textContent ?? null;
+    const drop = body().actions[1];
+    const goals = body().actions[0];
+    // DO-2 и DO-3: пометка с оговоркой про проверку падения
+    let v = draw(body(custom));
+    expect(note()).toBe("Шаги, кроме проверки падения, по состоянию на сегодня, а не на выбранные даты.");
+    v.unmount();
+    // только DO-2: пометка без оговорки
+    v = draw(body({ ...custom, actions: [goals] }));
+    expect(note()).toBe("Шаги по состоянию на сегодня, а не на выбранные даты.");
+    v.unmount();
+    // только DO-3: он посчитан за выбранные даты, пометки нет
+    v = draw(body({ ...custom, actions: [drop] }));
+    expect(note()).toBeNull();
+    v.unmount();
+    // 28 дней и свои даты без шагов: пометки нет
+    v = draw(body());
+    expect(note()).toBeNull();
+    v.unmount();
+    draw(body({ ...custom, actions: [], nothing_to_do: true }));
+    expect(note()).toBeNull();
+  });
+
   it("система Google: только Google, Яндекс не смешивается", () => {
     const g = forSystem(body(), "google");
     expect(g.changes.map((c) => c.system)).toEqual(["google"]);
@@ -141,8 +166,8 @@ describe("Что изменилось и что делать", () => {
     };
     render(<MemoryRouter initialEntries={["/analytics"]}><ApiProvider api={api as unknown as Api}><Analytics /></ApiProvider></MemoryRouter>);
     await screen.findByLabelText("Что изменилось и что делать");
-    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("28"));
+    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("28", undefined));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
-    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("90"));
+    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("90", undefined));
   });
 });

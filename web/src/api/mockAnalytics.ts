@@ -450,10 +450,11 @@ const INSIGHT_SOURCES: { source: MetricDaySource; system: "yandex" | "google"; m
 ];
 
 /** Демо «Что изменилось и что делать»: те же демо-числа периода, упрощенные правила сервера (порог 10%, база 20). */
-export function demoInsights(st: MockAnalyticsState, period: MetricPeriod): Insights {
+export function demoInsights(st: MockAnalyticsState, period: AnalyticsPeriod, range?: DateRange): Insights {
   const changes: InsightChange[] = [];
+  const opts = period === "custom" && range ? { range } : {};
   for (const s of INSIGHT_SOURCES) {
-    const p = demoPeriods(st, s.source, period);
+    const p = demoPeriods(st, s.source, period, opts);
     const now = p.current?.values[s.metric];
     const before = p.previous?.values[s.metric];
     if (p.status !== "ok" || now == null || before == null) continue;
@@ -469,14 +470,17 @@ export function demoInsights(st: MockAnalyticsState, period: MetricPeriod): Insi
   }
   const order = { down: 0, up: 1, small_base: 2, flat: 3 } as const;
   changes.sort((a, b) => order[a.trend] - order[b.trend]);
-  const goals = demoPeriods(st, "goals", period);
+  const goals = demoPeriods(st, "goals", period, opts);
   // как у сервера: просим отметить цели-заявки, только если Метрика дает визиты, а заявок нет
   const actions: Insights["actions"] = goals.status === "ok" && goals.current?.values.leads == null
     ? [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и не сравниваются.", link: "/settings", link_text: "Выбрать цели-заявки" }]
     : [];
   return {
     period,
-    caption: period === "start" ? "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения" : `за ${period} дней к прошлым ${period} дням`,
+    ...(period === "custom" && range ? { range } : {}),
+    caption: period === "start" ? "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения"
+      : period === "custom" ? "за выбранные даты к прошлому периоду той же длины сразу перед ними"
+      : `за ${period} дней к прошлым ${period} дням`,
     status: changes.length ? "ok" : "no_data",
     changes,
     not_compared: [],

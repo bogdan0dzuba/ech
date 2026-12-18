@@ -43,6 +43,7 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type SiteOff,
   type AiAnswerFlags,
   type AiRunRow,
   type AiQuestionAnswers,
@@ -293,6 +294,12 @@ export function normalizeProjectList(raw: unknown): ProjectList {
   return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
 }
 
+/** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 917). */
+export function normalizeSiteOff(raw: unknown): SiteOff {
+  const r = raw as { at?: unknown } | null | undefined;
+  return r && typeof r === "object" && typeof r.at === "string" && r.at !== "" ? { at: r.at } : null;
+}
+
 export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
@@ -309,7 +316,11 @@ export function normalizeMe(raw: unknown): Me {
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {
     user: user as Me["user"],
-    client: client as Me["client"],
+    // site_off только у отключенного сайта: работающий сайт дает прежнюю форму клиента без поля
+    client: (({ site_off: rawOff, ...rest }) => {
+      const off = normalizeSiteOff(rawOff);
+      return off ? { ...rest, site_off: off } : rest;
+    })(client) as Me["client"],
     // Нет списка (старый сервер) или режим «поддержка»: один проект, переключатель не показывается.
     projects: (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null),
     platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
@@ -925,6 +936,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
     publish: strOrNull(o.publish),
     problem: o.problem === true,
+    site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
       ? {
           at: str(asObj(o.publishing_paused).at),
@@ -1553,7 +1565,7 @@ const TRENDS = ["up", "down", "flat", "small_base"] as const;
 const CHANGE_CODES = ["volume", "leads", "position", "indexing"] as const;
 
 /** Выводы за период. Пункт без текста или без чисел отбрасывается: показывать нечего, «нет данных» не подменяем нулем. */
-export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights {
+export function normalizeInsights(raw: unknown, period: AnalyticsPeriod): Insights {
   const r = asObj(raw);
   if (!Array.isArray(r.changes) || !Array.isArray(r.actions)) throw new ApiRequestError("bad_response", 502);
   const changes: InsightChange[] = r.changes.filter(isRec).flatMap((c) => {
@@ -1572,7 +1584,8 @@ export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights 
       : []);
   const ctx = isRec(r.context) ? { articles_published: finite(r.context.articles_published) ?? 0, text: strOrNull(r.context.text) } : null;
   return {
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
+    ...(isRec(r.range) && isoDay(r.range.from) && isoDay(r.range.to) ? { range: { from: isoDay(r.range.from)!, to: isoDay(r.range.to)! } } : {}),
     caption: str(r.caption),
     status: r.status === "ok" ? "ok" : "no_data",
     changes,
@@ -2719,6 +2732,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
+    turnSiteOff: async () => normalizeSiteOff(asObj(await must<unknown>("POST", "/api/site/off")).site_off),
+    turnSiteOn: async () => normalizeSiteOff(asObj(await must<unknown>("POST", "/api/site/on")).site_off),
     startConnect: async (opts?: { webmasterAccess: "statistics" }) => {
       const body = opts?.webmasterAccess === "statistics" ? { webmaster_access: "statistics" } : undefined;
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start", body);
@@ -2749,8 +2764,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?${periodQuery({ source, period }, period, opts?.range, opts?.scope)}`), period),
     getChartMarkers: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
-    getInsights: async (period: MetricPeriod) =>
-      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
+    getInsights: async (period: AnalyticsPeriod, range?: DateRange) =>
+      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?${periodQuery({}, period, range)}`), period),
     getHomeResults: async (period: MetricPeriod) =>
       normalizeHomeResults(await must<unknown>("GET", `/api/home/results?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>

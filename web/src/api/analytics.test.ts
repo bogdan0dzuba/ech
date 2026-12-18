@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHttpApi, normalizeArticlesContribution, normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
+import { createHttpApi, normalizeArticlesContribution, normalizeInsights, normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GSC_SCOPE } from "../google";
 import type { Connection, Site } from "./types";
@@ -150,5 +150,27 @@ describe("запросы аналитики (решение 879)", () => {
     expect([a.get("from"), a.get("to"), a.get("source")]).toEqual(["2026-11-01", "2026-11-14", "google"]);
     const b = new URL(urls[1]).searchParams;
     expect([b.get("days"), b.has("from"), b.has("source")]).toEqual(["90", false, false]);
+  });
+  it("«Что изменилось»: свои даты как period=custom с from и to (без них сервер отвечает 422 bad_range), 28 дней без дат", async () => {
+    const { api, urls } = capture();
+    await api.getInsights("custom", { from: "2026-11-01", to: "2026-11-14" }).catch(() => undefined);
+    await api.getInsights("28").catch(() => undefined);
+    const a = new URL(urls[0]);
+    expect(a.pathname).toBe("/api/site/health/insights");
+    expect([a.searchParams.get("period"), a.searchParams.get("from"), a.searchParams.get("to")]).toEqual(["custom", "2026-11-01", "2026-11-14"]);
+    const b = new URL(urls[1]).searchParams;
+    expect([b.get("period"), b.has("from"), b.has("to")]).toEqual(["28", false, false]);
+  });
+});
+
+describe("normalizeInsights", () => {
+  it("свои даты: period custom и range разбираются, битый range отбрасывается", () => {
+    const base = { caption: "за выбранные даты", status: "ok", changes: [], actions: [], not_compared: [] };
+    const ok = normalizeInsights({ ...base, period: "custom", range: { from: "2026-11-01", to: "2026-11-14" } }, "custom");
+    expect(ok.period).toBe("custom");
+    expect(ok.range).toEqual({ from: "2026-11-01", to: "2026-11-14" });
+    const bad = normalizeInsights({ ...base, period: "custom", range: { from: "1 ноября", to: "2026-11-14" } }, "custom");
+    expect(bad.range).toBeUndefined();
+    expect(normalizeInsights({ ...base, period: "чужое" }, "90").period).toBe("90");
   });
 });

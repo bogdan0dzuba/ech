@@ -18,6 +18,7 @@ import { LoginMethodsCard } from "./LoginMethodsCard";
 import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
+import { SiteOffCard } from "./SiteOff";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
 const YANDEX_SCOPE: Record<string, string> = {
@@ -167,6 +168,7 @@ export default function Settings() {
           </div>
         </section>
       )}
+      <SiteOffCard />
       <DeletionCard />
     </>
   );

@@ -453,7 +453,7 @@ export type ArticleStatus =
   | "revision_requested"
   | "rejected"
   | "failed"
-  | "withdrawn"; // снята в main (решение 84): решить нельзя до нового импорта
+  | "withdrawn"; // снята: в main status: draft или файла нет (решение 84): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";
@@ -1371,6 +1371,35 @@ export interface AdminClientCard {
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;
+  /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
+  progress: ClientProgress | null;
+}
+/** done: сделан; blocked: не сделан, а все нужные ему шаги сделаны (он и мешает); wait: ждет другого шага. */
+export type ClientProgressState = "done" | "blocked" | "wait";
+/** client: ждем клиента; team: действие команды Echo AI; system: сделает сервер сам. */
+export type ClientProgressWho = "client" | "team" | "system";
+export interface ClientProgressStep {
+  key: string;
+  title: string;
+  done: boolean;
+  state: ClientProgressState;
+  who: ClientProgressWho | null;
+  /** Что сделано или что мешает и что сделать, словами сервера. */
+  text: string;
+  code: string;
+  at: string | null;
+  /** У шага wait: каких шагов он ждет (их названия). */
+  after: string[];
+}
+export interface ClientProgress {
+  steps: ClientProgressStep[];
+  /** Ключи шагов, которые мешают дальше (их state = blocked); их может быть несколько: пути идут параллельно. */
+  blockers: string[];
+  done: number;
+  total: number;
+  /** Статьи (без снятых) по статусам и публикации на сайте по статусам; пусто: статей нет. */
+  articles: Record<string, number>;
+  pubs: Record<string, number>;
 }
 export interface AdminClientSource {
   key: ClientSourceKey;
@@ -2639,6 +2668,105 @@ export interface SitePlanState {
   waiting: boolean;
 }
 
+/** «О компании» с автозаполнением с сайта (решение 935, docs/COMPANY-PROFILE.md, раздел 8.3). Пакет П0: контракт; экран и логика в П2 и П3.
+ * Все маршруты /api/company-profile за выключателем ECHO_COMPANY_PROFILE: для клиента вне значения 404 `feature_off`, кабинет оставляет прежнюю анкету. */
+export type CompanyItemStatus = "found" | "suggested" | "confirmed" | "needs_input";
+export type CompanyItemOrigin = "site" | "system" | "client" | "brief";
+/** Состояние извлечения: not_started (запуска нет), queued и running (идет изучение), done, partial, unavailable (сайт не отвечает), skipped, failed. */
+export type CompanyAnalysisStatus = "not_started" | "queued" | "running" | "done" | "partial" | "unavailable" | "skipped" | "failed";
+export interface CompanyConflictOption {
+  text: string;
+  page_title: string | null;
+  quote: string;
+}
+export interface CompanyItem {
+  id: string;
+  text: string;
+  status: CompanyItemStatus;
+  origin: CompanyItemOrigin;
+  /** Цены, гарантии, лицензии, достижения, числа о компании: показываются только в развернутом блоке «Цены, цифры и обещания» с цитатами. */
+  sensitive: boolean;
+  /** Откуда взято: заголовок страницы (у найденного и предложенного); сама цитата приходит запросом GET /api/company-profile/sources?item=. */
+  sources: { page_title: string | null }[];
+  /** Для «нужно уточнить»: противоречащие варианты с цитатами; иначе null. */
+  conflict: CompanyConflictOption[] | null;
+  /** Услуга или регион «в первую очередь» (пример: «В первую очередь: А, Б» в анкете). */
+  priority?: boolean;
+}
+export interface CompanyField {
+  /** Поле анкеты (BriefField): company, services, price_note, experience, audience, regions и другие поля раздела «О компании». */
+  id: string;
+  required: boolean;
+  /** Блок «Дополнительно»: свернут, пока клиент его не раскрыл; в `seen` подтверждения входит только раскрытый. */
+  collapsed: boolean;
+  items: CompanyItem[];
+  /** Что показать, когда пусто («Не нашли на сайте»). */
+  empty_text: string | null;
+}
+export interface CompanyQuestion {
+  id: string;
+  text: string;
+  options: { id: string; label: string; preselected: boolean }[];
+  multiple: boolean;
+}
+export interface CompanyProfileState {
+  enabled: boolean;
+  analysis: { status: CompanyAnalysisStatus; pages_read: number; facts: number; finished_at: string | null; reason_text: string | null };
+  fields: CompanyField[];
+  questions: CompanyQuestion[];
+  /** Сколько предложений повторного обхода ждет решения. */
+  changes_pending: number;
+  /** Версия черновика: растет на каждой записи; confirm и PATCH шлют ее назад (409 version_conflict). */
+  version: number;
+  saved_at: string | null;
+  confirmed_at: string | null;
+  /** Есть неподтвержденное: кнопка «Подтвердить» основная. */
+  needs_confirm: boolean;
+  /** Поля, пришедшие с сайта после показа клиенту: их надо проверить. */
+  unseen: string[];
+  /** Обязательные поля анкеты без значения. */
+  required_missing: string[];
+}
+export type CompanyDraftOp = {
+  op: "set_text" | "add" | "remove" | "move" | "mark_priority" | "choose" | "resolve" | "rebase";
+  field: string;
+  item_id?: string;
+  value?: string;
+  /** У rebase: чье значение оставить после `field_changed`. */
+  keep?: "draft" | "brief";
+};
+export interface CompanyConfirmBody {
+  version: number;
+  /** Версия черновика, показанная клиенту: элементы новее не подтверждаются. */
+  seen_version: number;
+  /** Несохраненные правки, применяются первыми. */
+  ops: CompanyDraftOp[];
+  /** Поля, показанные клиенту (свернутое «Дополнительно» входит, только если его раскрывали). */
+  seen: string[];
+}
+export interface CompanyConfirmResult {
+  confirmed_at: string;
+  fields: string[];
+  /** Поля «нужно уточнить», оставшиеся неподтвержденными. */
+  left: string[];
+  unseen: string[];
+}
+export interface CompanyChange {
+  id: string;
+  field: string;
+  action: "add" | "replace" | "remove";
+  item_id: string | null;
+  old_text: string | null;
+  new_text: string | null;
+  sources: { page_title: string | null; quote: string }[];
+}
+export interface CompanySource {
+  page_url: string;
+  page_title: string | null;
+  quotes: string[];
+  captured_at: string;
+}
+
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 export type SiteEditField = "title" | "excerpt";
@@ -3007,6 +3135,22 @@ export interface Api {
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
+  /** GET /api/company-profile (решение 935): состояние «О компании»; без побочных действий. 404 feature_off: выключатель не включен для клиента. */
+  getCompanyProfile(): Promise<CompanyProfileState>;
+  /** POST /api/company-profile/start (редактор): первый запуск изучения сайта. 202, 409 service_hold, 429 rate_limited (retry_after). */
+  startCompanyProfile(): Promise<{ status: string }>;
+  /** PATCH /api/company-profile/draft (редактор): автосохранение. 409 version_conflict, 422 too_long и bad_value (с полем). */
+  patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
+  /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
+  confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
+  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  refreshCompanyProfile(): Promise<{ status: string }>;
+  /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
+  getCompanyChanges(): Promise<CompanyChange[]>;
+  /** POST /api/company-profile/changes/decide (редактор): принять или отклонить предложения; принятые пишутся в анкету. */
+  decideCompanyChanges(version: number, ids: string[], accept: boolean): Promise<{ version: number }>;
+  /** GET /api/company-profile/sources?item=: источник элемента черновика (адрес, заголовок, цитаты). 404 item_not_found. */
+  getCompanySource(item: string): Promise<CompanySource>;
   /** GET /api/package (Issue #601): пакет услуги клиента по месяцам; только чтение, цен нет. package null: тариф не назначен. */
   getPackage(): Promise<PackageView>;
   /** GET /api/package/history: вышедшие статьи с месяцем пакета, от новых к старым. */
@@ -3413,6 +3557,8 @@ export interface AdminRepoFormatSuggestion {
     files: Record<string, number>;
     samples: number | null;
     unfilled_keys: string[];
+    /** Признаки кода продукта по путям дерева (docker, migrations, server_code, infra; слабый many_workflows), SITE-REPO-ISOLATION, раздел 5. */
+    product_signs: string[];
     /** null: адрес не проверялся (формат не предложен раньше) */
     url_confirmed: boolean | null;
     deploy_workflows: string[];

@@ -13,6 +13,7 @@ from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api.models import Client
+from echo_api.service_package import month_cap_view
 
 STEPS = ("tariff", "brief", "site", "topics", "review", "plan", "ymyl")
 TITLES = {
@@ -26,47 +27,52 @@ TITLES = {
 }
 
 
-def _step(key, done, who=None, text="", action=None, at=None) -> dict:
+def _step(key, done, who=None, text="", action=None, at=None, code=None) -> dict:
+    """code: короткий код состояния шага из закрытого набора (строка cycle в numbers, «Ход работы» карточки клиента);
+    слова для человека в text."""
     return {"key": key, "title": TITLES[key], "done": bool(done), "who": None if done else who, "text": text,
-            "action": action, "at": at}
+            "action": action, "at": at, "code": code or ("ok" if done else "todo")}
 
 
 def _tariff(view: dict) -> dict:
     source, value, tariff = view["month_articles_source"], view["month_articles"], view["month_tariff"]
     if source == "override":
-        return _step("tariff", True, text="Исключение из тарифа: %s статей в месяц." % value, action="month_override")
+        return _step("tariff", True, text="Исключение из тарифа: %s статей в месяц." % value, action="month_override",
+                     code="override")
     if source == "package":
         return _step("tariff", True, text="%s статей в месяц по тарифу «%s»." % (value, tariff["title"]),
-                     action="month_override")
+                     action="month_override", code="active")
     if tariff is not None:
         return _step("tariff", False, "admin", "Тариф «%s» начнется %s: до этого план не строится." % (
-            tariff["title"], tariff["started_on"]), "month_override")
+            tariff["title"], tariff["started_on"]), "month_override", code="future")
     return _step("tariff", False, "admin", "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».",
-                 "month_override")
+                 "month_override", code="none")
 
 
 def _brief(db: Session, cid) -> dict:
     state = brief_mod.public_state(db, cid)
     if state["deletion_pending"]:
-        return _step("brief", False, "admin", "По клиенту есть заявка на удаление данных: работа остановлена.")
+        return _step("brief", False, "admin", "По клиенту есть заявка на удаление данных: работа остановлена.",
+                     code="deletion")
     if len(state["missing"]) == len(brief_mod.REQUIRED):
-        return _step("brief", False, "client", "Клиент еще не заполнил анкету о компании.")
+        return _step("brief", False, "client", "Клиент еще не заполнил анкету о компании.", code="none")
     if state["missing"]:
-        return _step("brief", False, "client", "В анкете клиента не заполнены обязательные поля.")
+        return _step("brief", False, "client", "В анкете клиента не заполнены обязательные поля.", code="incomplete")
     if state["findings"]:
         return _step("brief", False, "admin", "В облачном брифе найдены персональные данные: исправьте бриф.",
-                     "open_brief")
+                     "open_brief", code="pii")
     if not state["approved"]:
-        return _step("brief", False, "admin", "Анкета заполнена: просмотрите и одобрите облачный бриф.", "open_brief")
-    return _step("brief", True, text="Облачный бриф одобрен.", at=state["approved_at"])
+        return _step("brief", False, "admin", "Анкета заполнена: просмотрите и одобрите облачный бриф.", "open_brief",
+                     code="not_approved")
+    return _step("brief", True, text="Облачный бриф одобрен.", at=state["approved_at"], code="approved")
 
 
 def _site(db: Session, cid) -> dict:
     if svc.site_of(db, cid) is None:
-        return _step("site", False, "client", "Клиент еще не сохранил адрес сайта.")
+        return _step("site", False, "client", "Клиент еще не сохранил адрес сайта.", code="no_site")
     if not gen.site_pages(db, cid):
         return _step("site", False, "system", "Список страниц сайта еще не собран (план оптимизации или чтение карты "
-                                              "сайта): без него темы получат «нужна проверка».")
+                                              "сайта): без него темы получат «нужна проверка».", code="no_pages")
     return _step("site", True, text="Список страниц сайта собран.")
 
 
@@ -74,22 +80,25 @@ def _topics(view: dict) -> dict:
     ts = view["topic_set"]
     if ts is None:
         return _step("topics", False, "admin", "Набора тем нет: его готовит исполнитель по брифу и страницам сайта.",
-                     "topics_input")
+                     "topics_input", code="none")
     if ts["brief_sha"] != view["brief_sha"]:
         return _step("topics", False, "admin", "Набор тем сделан по прежнему брифу: нужен новый набор.",
-                     "topics_input", ts["imported_at"])
+                     "topics_input", ts["imported_at"], code="stale")
     return _step("topics", True, text="Набор тем загружен.", at=ts["imported_at"])
 
 
 def _review(view: dict) -> dict:
     review = view["review"]
     if review["version"] is None:
-        return _step("review", False, "client", "Стратегия еще не собрана: клиент собирает ее в кабинете.")
+        return _step("review", False, "client", "Стратегия еще не собрана: клиент собирает ее в кабинете.",
+                     code="not_built")
     left = [t for t in review["topics"] if t["rule_decision"] == "check" and t["review"] is None]
     if left:
-        return _step("review", False, "admin", "Тем без решения: %d. Решите по каждой ниже." % len(left), "review")
+        return _step("review", False, "admin", "Тем без решения: %d. Решите по каждой ниже." % len(left), "review",
+                     code="review_left")
     if review["stale"]:
-        return _step("review", False, "client", "Версия стратегии устарела: клиенту нужно собрать ее заново.")
+        return _step("review", False, "client", "Версия стратегии устарела: клиенту нужно собрать ее заново.",
+                     code="stale")
     return _step("review", True, text="По всем темам «нужна проверка» есть решение.")
 
 
@@ -117,12 +126,12 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
                                     "отключен владельцем): план в генерацию не идет.",
                     "public_client": "Собственный клиент Echo AI: его план пока не выгружается в генерацию (папка в "
                                      "публичном репозитории, #440)."}.get(exc.code, exc.message)
-            return _step("ymyl", False, who, text), []
+            return _step("ymyl", False, who, text, code=exc.code), []
         skipped = exc.extra.get("skipped") or []
         if any(x.get("kind") == "topic_set" for x in skipped):
             return _step("ymyl", False, "admin", "Темы плана отсеяны при подготовке к генерации (похоже на ПДн, "
                                                  "короткий актив или пустой запрос): нужен исправленный набор тем.",
-                         "topics_input"), []
+                         "topics_input", code="topics_dropped"), []
         if all(x.get("kind") == "written" for x in skipped):
             return _step("ymyl", True, text="Статьи по темам плана уже есть: новых тем для генерации в этом плане "
                                             "нет."), []
@@ -143,9 +152,10 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
         text = "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого план не уходит в генерацию." % len(left)
         if prev:
             text += " Из них названо по прежнему брифу и ждет подтверждения: %d." % prev
-        return _step("ymyl", False, "admin", (text + " " + note).strip(), "ymyl"), topics
+        return _step("ymyl", False, "admin", (text + " " + note).strip(), "ymyl", code="ymyl_missing"), topics
     if dropped:
-        return _step("ymyl", False, "admin", "ymyl назван у всех остальных тем. " + note, "topics_input"), topics
+        return _step("ymyl", False, "admin", "ymyl назван у всех остальных тем. " + note, "topics_input",
+                     code="topics_dropped"), topics
     if any(t["ymyl"] != "нет" for t in topics):
         # роль специалиста в брифе проверяют генератор и CI (ymyl-specialist): шаг ее не видит и «готово» не обещает
         return _step("ymyl", True, text="ymyl назван у всех тем. У темы с ymyl не «нет» в брифе клиента нужна строка "
@@ -165,9 +175,24 @@ def build(db: Session, cid, view: dict) -> dict:
         steps.append(last)
     else:
         who, text = PLAN_REASONS.get(plan["reason"], ("client", "Плана нет."))
-        steps.append(_step("plan", False, who, text))
-        steps.append(_step("ymyl", False, "admin", "После согласования плана."))
+        steps.append(_step("plan", False, who, text, code=plan["reason"] if plan["reason"] in PLAN_REASONS else "none"))
+        steps.append(_step("ymyl", False, "admin", "После согласования плана.", code="after_plan"))
     current = next((s["key"] for s in steps if not s["done"]), None)
     for s in steps:
         s["state"] = "done" if s["done"] else "current" if s["key"] == current else "pending"
     return {"steps": steps, "current": current, "plan_topics": topics}
+
+
+def screen(db: Session, cid) -> dict:
+    """Ответ экрана «Стратегия» целиком (GET .../strategy-topics): набор тем, потолок и его источник, бриф, решения по
+    темам, шаги и темы плана. Только чтение. Тот же расчет берет «Ход работы» карточки клиента (client_progress), чтобы
+    шаги стратегии в двух местах не расходились."""
+    out = svc.topic_set_view(db, cid)
+    # потолок из тарифа, исключение отдельным полем с причиной (PR #825, З3): стабильный ответ для экрана
+    cap = month_cap_view(db, cid)
+    out["month_articles"], out["month_articles_source"] = cap["value"], cap["source"]
+    out["month_tariff"], out["month_override"] = cap["tariff"], cap["override"]
+    out["brief_sha"] = svc.cloud_brief_sha(db, cid)
+    out["review"] = svc.review_view(db, cid)
+    out.update(build(db, cid, out))  # шаги и темы плана для ymyl (PR #833)
+    return out

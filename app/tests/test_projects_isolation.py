@@ -326,6 +326,11 @@ ISOLATION = {
     # решения Echo AI по темам и индекс страниц сайта (Issue #624): кабинет читает через стратегию по current
     "strategy_topic_review": ROUTE + " (чтение через стратегию); решение: " + ADMIN,
     "strategy_topic_ymyl": ROUTE + " (чтение через стратегию); ymyl: " + ADMIN,
+    # «О компании» (решение 935): кабинет по client_id из current (company_profile_routes), запуск и факты пишет
+    # фоновая задача плана оптимизации (после П1-П2); админка читает по клиенту
+    "company_profile_run": ROUTE + " (состояние изучения); запись: " + WORKER,
+    "company_profile_fact": WORKER + " (источник элемента отдается только своему клиенту, выборка по client_id)",
+    "company_profile_draft": ROUTE, "company_profile_change": ROUTE, "company_profile_confirm": ROUTE + " (журнал)",
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)

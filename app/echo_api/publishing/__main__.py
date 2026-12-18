@@ -225,22 +225,33 @@ def import_cmd(argv) -> int:
     for r in reports:
         print("%s\t%s\t%s\t%s" % (r.status, r.path, r.slug, r.reason))
     counts = Counter(r.status for r in reports)
-    print("итого: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())) + (" (проба, база не менялась)" if args.dry_run else ""))
+    print("итого: " + _totals(counts, reports) + (" (проба, база не менялась)" if args.dry_run else ""))
     if counts["error"]:
         return 1
     return 3 if counts["refused"] or counts["capped"] else 0
+
+
+def _totals(counts, reports) -> str:
+    """Счетчики итогов и отдельно `file_removed N`: статьи, файла которых в снимке нет (снятые и отказы, Issue #619).
+    Формат «слово число» через запятую читает echo-ctl (content-import-ext), другие слова сюда не добавлять."""
+    from .importer import NO_FILE, REMOVED
+
+    removed = sum(1 for r in reports if r.path == NO_FILE and r.status in ("withdrawn", "refused"))
+    items = sorted(counts.items()) + ([(REMOVED, removed)] if removed else [])
+    return ", ".join("%s %d" % kv for kv in items) or "нет файлов"
 
 
 def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
     from collections import Counter
 
     counts = Counter()
+    every = []
     for client, reports in reports_by_client.items():
         for r in reports:
             counts[r.status] += 1
+            every.append(r)
             print("%s\t%s\t%s\t%s\t%s" % (r.status, client, r.path, r.slug, r.reason))
-    print("итого: " + (", ".join("%s %d" % kv for kv in sorted(counts.items())) or "нет файлов")
-          + (" (проба, база не менялась)" if dry_run else ""))
+    print("итого: " + _totals(counts, every) + (" (проба, база не менялась)" if dry_run else ""))
     if counts["error"] or counts["topics_error"]:
         return 1
     return 3 if counts["refused"] or counts["capped"] or counts["topics_refused"] else 0
@@ -257,13 +268,19 @@ def import_release_cmd(argv) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--topic-sets", action="store_true",
                     help="после статей загрузить наборы тем клиентов из content/<клиент>/topics/ (только ech-content)")
+    # источник снимка (Issue #619): echo-ctl передает его переменной окружения, а не ключом, чтобы новый echo-ctl
+    # (применяется при слиянии) не ломал импорт прежним релизом, который ключа не знает; пусто: клиенты без каталога
+    # не сверяются (прежнее поведение)
+    ap.add_argument("--source", choices=("release", "ext"), default=os.environ.get("ECHO_IMPORT_SOURCE") or None,
+                    help="откуда снимок: release (релиз кода) или ext (ech-content); по умолчанию ECHO_IMPORT_SOURCE")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
     try:
         reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run,
-                                 topic_sets=args.topic_sets)
+                                 topic_sets=args.topic_sets,
+                                 source=args.source)
     except (ContentError, ImportFileError) as e:
         print("import-release: %s" % e, file=sys.stderr)
         return 1

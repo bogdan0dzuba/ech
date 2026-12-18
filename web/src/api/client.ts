@@ -16,6 +16,9 @@ import {
   BRIEF_RECIPIENTS,
   type ApiErrorData,
   type FinAccountInput,
+  type FreshNumbers,
+  type FreshSource,
+  type FreshStatus,
   type FinAccountPatch,
   type FinCategoryInput,
   type FinCategoryPatch,
@@ -1688,6 +1691,45 @@ function metricDays(v: unknown): MetricDay[] {
   return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
+const FRESH_STATUSES: FreshStatus[] = [...HEALTH_STATUSES, "not_supported"];
+function freshDay(v: unknown): MetricDay | null {
+  const [d] = metricDays([v]);
+  return d ?? null;
+}
+
+/** Оперативные числа (решение 937). Неизвестный статус = no_data, битое число = null (не ноль), чисел у закрытого нет. */
+export function normalizeFreshNumbers(raw: unknown): FreshNumbers {
+  const r = asObj(raw);
+  if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const sources: FreshSource[] = r.sources.filter(isRec).filter((o) => typeof o.source === "string").map((o) => {
+    const known = FRESH_STATUSES.includes(o.status as FreshStatus);
+    const status: FreshStatus = known ? (o.status as FreshStatus) : "no_data";
+    // числа только у ok и no_data (дни без строк); незнакомый статус: чисел рядом с «нет данных» не показываем
+    const shows = known && (status === "ok" || status === "no_data");
+    const w = isRec(o.week) ? o.week : null;
+    const lag = typeof o.lag_days === "number" && Number.isInteger(o.lag_days) && o.lag_days >= 0 ? o.lag_days : 0;
+    return {
+      source: str(o.source),
+      title: str(o.title),
+      origin: str(o.origin),
+      status,
+      reason: strOrNull(o.reason),
+      preliminary: o.preliminary !== false,
+      fetched_at: shows ? strOrNull(o.fetched_at) : null,
+      lag_days: lag,
+      settled_through: isoDay(o.settled_through),
+      latest_settled_day: isoDay(o.latest_settled_day),
+      metrics: metricList(o.metrics),
+      today: shows ? freshDay(o.today) : null,
+      yesterday: shows ? freshDay(o.yesterday) : null,
+      week: shows && w ? { values: numMap(w.values), days: intOr0(w.days), days_with_data: intOr0(w.days_with_data), from_day: isoDay(w.from_day) } : null,
+      days: shows ? metricDays(o.days) : [],
+      last_error: strOrNull(o.last_error),
+    };
+  });
+  return { today: str(r.today), generated_at: str(r.generated_at), refreshing: r.refreshing === true, sources };
+}
+
 /** Ряд по дням. Точка без чисел или с битыми числами = пропуск (values null), а не ноль. */
 export function normalizeMetricSeries(raw: unknown): MetricSeries {
   const r = asObj(raw);
@@ -2774,6 +2816,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?${periodQuery({ source, period }, period, opts?.range, opts?.scope)}`), period),
+    getFreshNumbers: async () => normalizeFreshNumbers(await must<unknown>("GET", "/api/site/health/fresh")),
     getChartMarkers: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
     getInsights: async (period: AnalyticsPeriod, range?: DateRange) =>

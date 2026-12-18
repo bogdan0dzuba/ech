@@ -23,6 +23,8 @@
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
   статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
   адресов нет;
+- строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
+  есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
   (числа, без имен и адресов).
 """
@@ -309,6 +311,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
+    out["fresh"] = _fresh(db, client.id)
     return out
 
 
@@ -381,6 +384,38 @@ def _days(db: Session, client_id) -> list[dict]:
                     pts = got.get("days") or []
                     item["chart"] = "%d/%d" % (sum(1 for p in pts if p.get("state") == "ok"), len(pts)) if pts else "-"
         out.append(item)
+    return out
+
+
+FRESH_STATUSES = frozenset({"ok", "pending", "stale", "no_data", "error", "action_required", "not_connected",
+                            "not_supported"})
+FRESH_REASONS = frozenset({"fresh_loading", "fresh_not_loaded", "fresh_no_visits", "fresh_no_rows", "webmaster_delay",
+                           "counter_not_selected", "host_not_selected", "site_missing", "google_not_connected",
+                           "gsc_not_selected", "ga4_not_selected", "google_scope_not_granted", "support_hidden",
+                           "token_rejected", "rate_limited", "unavailable", "bad_response", "not_found", "forbidden",
+                           "scope_missing", "quota_exceeded", "app_unavailable", "timeout", "not_active", "error",
+                           "internal"})
+
+
+def _fresh(db: Session, client_id) -> list[dict]:
+    """Оперативные числа (решение 937): статус и причина, дней с числами из 7, есть ли числа сегодня (визиты, клики или
+    сеансы больше нуля), когда обновлено. Без значений; Google как в режиме поддержки (решение 110, п. 4)."""
+    from echo_api import fresh_numbers as fn
+
+    body = fn.hide_google(fn.view(db, client_id))
+    out = []
+    for s in body["sources"]:
+        if s["source"] not in fn.OPERATIVE:
+            continue
+        week = s.get("week") or {}
+        today = (s.get("today") or {}).get("values") or {}
+        main = {"goals": "visits", "google_search": "impressions", "google_traffic": "sessions"}[s["source"]]
+        out.append({"key": s["source"], "status": _code(s["status"], FRESH_STATUSES),
+                    "reason": _code(s["reason"], FRESH_REASONS),
+                    "last_error": _code(s.get("last_error"), FRESH_REASONS),
+                    "days": "%s/%s" % (week.get("days_with_data", "-"), week.get("days", "-")) if week else "-",
+                    "today": _yes(isinstance(today.get(main), int | float) and today[main] > 0) if s["today"] else "-",
+                    "fetched": _moment(datetime.fromisoformat(s["fetched_at"])) if s.get("fetched_at") else "-"})
     return out
 
 
@@ -493,6 +528,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                                                                                  d.get("chart", "-"))
             lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
                                                                     d.get("missing", "-"), extra))
+        for f in v.get("fresh", []):
+            lines.append("  fresh %s: status=%s reason=%s days=%s today=%s fetched=%s last_error=%s" % (
+                f["key"], f["status"], f["reason"], f["days"], f["today"], f["fetched"], f["last_error"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, FreshNumbers, FreshSource, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -549,4 +549,41 @@ export function demoSitePages(st: MockAnalyticsState, period: MetricPeriod): Sit
     blog_url: `https://${host}/blog`,
     blog_by: "site",
   };
+}
+
+/** Оперативные числа демо (решение 937): последние 7 дней, сегодня неполный; Вебмастер свежих чисел не отдает. */
+export function demoFresh(st: MockAnalyticsState): FreshNumbers {
+  const today = new Date(lastDay().getTime() + DAY_MS);
+  const lags: Record<string, number> = { goals: 3, search: 3, google_search: 3, google_traffic: 1 };
+  const sources: FreshSource[] = (["goals", "search", "google_search", "google_traffic"] as MetricDaySource[]).map((source) => {
+    const meta = TITLES[source];
+    const lag = lags[source];
+    const base: FreshSource = {
+      source, title: meta.title, origin: meta.origin, status: "no_data", reason: null, preliminary: true, fetched_at: null, lag_days: lag,
+      settled_through: iso(new Date(today.getTime() - lag * DAY_MS)), latest_settled_day: iso(new Date(today.getTime() - lag * DAY_MS)),
+      metrics: meta.metrics, today: null, yesterday: null, week: null, days: [], last_error: null,
+    };
+    const closed = gate(st, source);
+    if (closed) return { ...base, ...closed, latest_settled_day: null };
+    if (source === "search") return { ...base, status: "not_supported", reason: "webmaster_delay" };
+    if (st.support && source.startsWith("google_")) return { ...base, reason: "support_hidden", latest_settled_day: null };
+    const days: MetricDay[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const part = i === 0 ? 0.4 : 1; // сегодня день еще идет
+      const values: Record<string, number | null> = {};
+      for (const m of meta.metrics) {
+        values[m.key] = m.key === "avg_position" ? 14.2 : m.key === "ctr" ? 2.1 : m.key === "leads" ? Math.round(2 * part) : Math.round((source === "goals" ? 60 : 300) * part + i * 3);
+      }
+      days.push({ day: iso(new Date(today.getTime() - i * DAY_MS)), state: "ok", values });
+    }
+    const sum: Record<string, number | null> = {};
+    for (const m of meta.metrics) {
+      sum[m.key] = m.key === "avg_position" ? 14.2 : m.key === "ctr" ? 2.1 : m.key === "users" ? null : days.reduce((a, d) => a + (d.values?.[m.key] ?? 0), 0);
+    }
+    return {
+      ...base, status: "ok", fetched_at: new Date(Date.now() - 7 * 60_000).toISOString(),
+      today: days[6], yesterday: days[5], week: { values: sum, days: 7, days_with_data: 7, from_day: days[0].day }, days,
+    };
+  });
+  return { today: iso(today), generated_at: new Date().toISOString(), refreshing: false, sources };
 }

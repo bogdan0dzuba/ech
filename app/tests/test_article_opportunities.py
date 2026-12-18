@@ -102,10 +102,13 @@ def test_device_mix_only_is_not_a_title_problem():
     assert "no_segments" not in [x["code"] for x in card["limitations"]]
 
 
-def test_missing_segment_or_position_blocks_recommendation():
+def test_missing_position_blocks_recommendation_and_missing_segment_is_zero():
     s = seg_pair("yandex", (Segment("desktop", 1000, 100, 3.0), Segment("mobile", 1000, 100, 3.0)),
                  (Segment("desktop", 1000, 30, 3.0),))
-    assert decide(search=(s,))["status"] != "recommendation"
+    card = decide(search=(s,))  # телефоны пропали (ноль показов, не учтены), доля на компьютерах упала сама
+    assert key(card) == ("recommendation", "ctr_drop", None, "retitle")
+    assert card["basis"][0]["segments"] == ["desktop"]
+    assert "segments_merged" in [x["code"] for x in card["limitations"]]
     assert decide(search=(pair(after=(1000, 30, None)),))["status"] != "recommendation"
 
 
@@ -439,14 +442,65 @@ def test_negative_goals_or_seconds_are_a_measurement_task():
 
 
 def test_mismatched_segments_are_no_data_and_empty_segment_is_ignored():
-    gone = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("desktop", 1000, 100, 3.0)),
-                    (Segment("mobile", 1000, 80, 3.0),))
-    card = decide(search=(gone,))
+    mixed = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("desktop", 1000, 100, 3.0)),
+                     (Segment("all", 2000, 80, 3.0),))  # разбивка против суммы
+    card = decide(search=(mixed,))
     assert key(card) == ("no_data", None, "segments_mismatch", None)
     assert card["signals"]["search"][0]["state"] == "no_data"
+    empty = Search("yandex", win(0, 0, None, segments=(Segment("mobile", 1000, 100, 3.0),)),
+                   Window(START + timedelta(days=28), START + timedelta(days=55), True, ()))
+    assert key(decide(search=(empty,))) == ("no_data", None, "segments_mismatch", None)
     tablet = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("tablet", 0, 0, None)),
                       (Segment("mobile", 1000, 30, 3.0), Segment("tablet", 0, 0, None)))
     assert key(decide(search=(tablet,))) == ("recommendation", "ctr_drop", None, "retitle")
+
+
+def test_missing_segment_row_equals_zero_row():
+    """Наблюдение Н7: API не отдают строк с нулями, пропавшая строка сегмента в полном окне это ноль показов."""
+    zero = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("tablet", 5, 1, 3.0)),
+                    (Segment("mobile", 1000, 30, 3.0), Segment("tablet", 0, 0, None)))
+    gone = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("tablet", 5, 1, 3.0)),
+                    (Segment("mobile", 1000, 30, 3.0),))
+    assert key(decide(search=(zero,))) == key(decide(search=(gone,))) == (
+        "recommendation", "ctr_drop", None, "retitle")
+
+
+def test_device_mix_shift_with_tiny_segment_is_not_a_retitle():
+    """Замечание З5: доля кликов в каждом крупном сегменте прежняя, сместилась только доля устройств; мелкий
+    планшет не сводит крупные сегменты в один (иначе парадокс Симпсона дает ложную правку заголовка)."""
+    def mix(tablet):
+        extra = (Segment("tablet", 10, 1, 3.0),) if tablet else ()
+        return seg_pair("yandex", (Segment("desktop", 1000, 200, 3.0), Segment("mobile", 1000, 20, 3.0)) + extra,
+                        (Segment("desktop", 200, 40, 3.0), Segment("mobile", 1800, 36, 3.0)) + extra)
+    with_tablet, without = decide(search=(mix(True),)), decide(search=(mix(False),))
+    assert with_tablet["status"] != "recommendation"
+    assert key(with_tablet) == key(without) == ("observe", None, "drop_no_update", None)
+    assert "segments_merged" in [x["code"] for x in with_tablet["limitations"]]
+
+
+def test_small_segments_merge_into_other_and_large_stay_separate():
+    """Два мелких сегмента вместе набирают порог: считаются одним «other», крупный отдельно."""
+    s = seg_pair("yandex", (Segment("desktop", 1000, 100, 3.0), Segment("tablet", 40, 30, 3.0),
+                            Segment("tv", 40, 30, 3.0)),
+                 (Segment("desktop", 1000, 100, 3.0), Segment("tablet", 40, 0, 3.0), Segment("tv", 40, 0, 3.0)))
+    res = ao._ctr(s)
+    assert res["merged"] and res["hit"] and res["segments"] == ["desktop", "other"]
+    assert res["gap"] == 60.0
+
+
+@pytest.mark.parametrize("position", [float("nan"), float("inf"), "3"])
+def test_non_numeric_position_is_a_measurement_task(position):
+    """Наблюдение Н8: позиция NaN прошла бы сравнения и уронила бы JSON ответа (allow_nan=False)."""
+    card = decide(search=(pair(before=(1000, 100, position)),))
+    assert key(card) == ("technical", None, "search_counts_inconsistent", "fix_measurement")
+    json.dumps(card, allow_nan=False)
+
+
+@pytest.mark.parametrize("goals", [Goals(entries=3, goal_visits=50, goal_checked=True),
+                                   Goals(entries=300, goal_visits=12, goal_reaches=5, goal_checked=True)])
+def test_goal_visits_beyond_entries_or_reaches_are_a_measurement_task(goals):
+    """Наблюдение Н9: визиты с целью считаются среди входов из поиска, у каждого есть срабатывание цели."""
+    assert key(decide(goals=goals)) == ("technical", None, "goal_counts_inconsistent", "fix_measurement")
 
 
 def test_tiny_segment_is_merged_not_trusted():

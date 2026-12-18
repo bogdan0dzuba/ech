@@ -26,7 +26,7 @@ RULES_VERSION после двух полных периодов реальных
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from math import sqrt
+from math import isfinite, sqrt
 from statistics import NormalDist
 
 RULES_VERSION = 1
@@ -98,7 +98,7 @@ REASONS = {
     "not_collected": "источник еще не собирается",
     "window_missing": "нет одного из двух окон сравнения",
     "window_incomplete": "в окне есть неполный или неокончательный день",
-    "segments_mismatch": "сегменты (устройства, регионы) в двух окнах не совпадают или в одном пусто",
+    "segments_mismatch": "разбивка по сегментам (устройства, регионы) в двух окнах несравнима или окно пусто",
     "windows_not_adjacent": "окна сравнения разной длины, перекрываются или идут не подряд: сравнивать нельзя",
     "sampled": "данные получены по выборке",
     "markup_changed": "в окне сменилась версия разметки статьи",
@@ -107,9 +107,11 @@ REASONS = {
     # технические
     "read_counts_inconsistent": "числа чтения противоречат друг другу (должно быть дочтений <= доскроллов <= "
                                 "просмотров, время не меньше нуля): ошибка измерения, числа не исправляются",
-    "search_counts_inconsistent": "числа поиска невозможны (клики больше показов или меньше нуля, позиция меньше 1): "
+    "search_counts_inconsistent": "числа поиска невозможны (клики больше показов или меньше нуля, позиция меньше 1 "
+                                  "или не число): "
                                   "ошибка измерения, числа не исправляются",
-    "goal_counts_inconsistent": "числа целевых действий меньше нуля: ошибка измерения, числа не исправляются",
+    "goal_counts_inconsistent": "числа целевых действий невозможны (меньше нуля, визитов с целью больше входов из "
+                                "поиска или срабатываний целей): ошибка измерения, числа не исправляются",
     "form_broken": "форма или цель на странице не работает",
     # наблюдение
     "too_young": "статья младше 28 дней: рано судить",
@@ -136,7 +138,8 @@ LIMITATIONS = {
     "no_segments": "разбивки по устройствам нет: поправки на состав аудитории нет",
     "updates_unknown": "справочник обновлений поиска недоступен",
     "update_in_window": "в окнах сравнения было обновление поиска этой системы",
-    "segments_merged": "у части сегментов мало показов: сегменты сведены в один, поправки на состав аудитории нет",
+    "segments_merged": "у части сегментов мало показов: мелкие сведены в один или не учтены, крупные считаются "
+                       "раздельно",
     "other_system_no_data": "по другой системе поиска нет данных: решение только по одной",
 }
 UNCHANGED = {
@@ -193,8 +196,9 @@ class Search:
 
 @dataclass(frozen=True)
 class Goals:
-    """Целевые действия через статью за окно (после #717). entries: входы из поиска; goal_visits: визиты с целью;
-    goal_reaches: срабатывания целей; accepted: подтвержденные клиентом обращения (обычно нет данных)."""
+    """Целевые действия через статью за окно (после #717). entries: входы из поиска; goal_visits: визиты с целью
+    среди этих входов; goal_reaches: срабатывания целей; accepted: подтвержденные клиентом обращения (обычно нет
+    данных)."""
     entries: int | None
     goal_visits: int | None
     goal_reaches: int | None = None
@@ -286,7 +290,10 @@ def _r(code: str) -> dict:
 
 def _bad_segment(x: Segment) -> bool:
     ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (x.impressions, x.clicks))
-    return not ints or not 0 <= x.clicks <= x.impressions or (x.position is not None and x.position < 1)
+    position_bad = x.position is not None and (
+        isinstance(x.position, bool) or not isinstance(x.position, (int, float)) or not isfinite(x.position)
+        or x.position < 1)
+    return not ints or not 0 <= x.clicks <= x.impressions or position_bad
 
 
 def _search_state(s: Search) -> dict:
@@ -310,11 +317,10 @@ def _search_state(s: Search) -> dict:
     if not (b.complete and a.complete):
         out["reason"] = "window_incomplete"
         return out
-    before = {x.name: x for x in b.segments}
-    after = {x.name: x for x in a.segments}
-    names = {k for k in set(before) | set(after)
-             if (before[k].impressions if k in before else 0) + (after[k].impressions if k in after else 0) > 0}
-    if not names or any(k not in before or k not in after for k in names):
+    # сегмент без строки в полном окне это ноль показов (API систем нулевых строк не отдают); несравнимы только
+    # пустое окно и смесь «all» с разбивкой (разбивку в одном окне нельзя сравнить с суммой в другом)
+    names = {x.name for w in (b, a) for x in w.segments if x.impressions > 0}
+    if not b.segments or not a.segments or not names or ("all" in names and len(names) > 1):
         out["reason"] = "segments_mismatch"
         return out
     out["ok"] = True
@@ -338,7 +344,11 @@ def _reading_state(r: Reading | None) -> dict:
 def _goals_state(g: Goals | None) -> dict:
     if g is None:
         return {"ok": False, "reason": "not_collected"}
-    if any(v is not None and v < 0 for v in (g.entries, g.goal_visits, g.goal_reaches, g.accepted)):
+    # визиты с целью считаются среди входов из поиска (доля goal_visits_per_entry), и у каждого такого визита есть
+    # хотя бы одно срабатывание цели
+    if any(v is not None and v < 0 for v in (g.entries, g.goal_visits, g.goal_reaches, g.accepted)) or (
+            g.goal_visits is not None and (g.entries is not None and g.goal_visits > g.entries
+                                           or g.goal_reaches is not None and g.goal_visits > g.goal_reaches)):
         return {"ok": False, "reason": "goal_counts_inconsistent", "error": True}
     if not g.complete:
         return {"ok": False, "reason": "window_incomplete"}
@@ -395,16 +405,28 @@ def _ctr(s: Search) -> dict:
     """Ситуация 1 в одной системе: {"hit": bool, "reason": код, "gap", "conservative", "segments"}. Разрыв в кликах
     считается внутри каждого сегмента и суммируется (позиция и доля из сумм сегмента), фильтр консервативный: нижняя
     граница доли до минус верхняя после, взвешенная показами после (раздел 7 исследования)."""
-    # сегменты без показов в обоих окнах не участвуют; совпадение остальных проверил _search_state
+    # сегменты без показов в обоих окнах не участвуют; сегмент без строки в одном окне это ноль показов
     before = {x.name: x for x in s.before.segments}
     after = {x.name: x for x in s.after.segments}
-    names = [k for k in sorted(set(before) & set(after)) if before[k].impressions + after[k].impressions > 0]
-    before, after = {k: before[k] for k in names}, {k: after[k] for k in names}
+    names = sorted(k for k in set(before) | set(after)
+                   if (before[k].impressions if k in before else 0) + (after[k].impressions if k in after else 0) > 0)
+    before = {k: before.get(k, Segment(k, 0, 0, None)) for k in names}
+    after = {k: after.get(k, Segment(k, 0, 0, None)) for k in names}
     merged = False
-    if len(names) > 1 and any(min(before[k].impressions, after[k].impressions) < SEGMENT_MIN_IMPRESSIONS
-                              for k in names):
-        # мелкий сегмент дает много сравнений на малой базе: сегменты сводятся в один, поправки на состав нет
-        before, after, merged = {"all": _merge(before.values())}, {"all": _merge(after.values())}, True
+    small = [k for k in names if min(before[k].impressions, after[k].impressions) < SEGMENT_MIN_IMPRESSIONS]
+    if len(names) > 1 and small:
+        # Мелкий сегмент дает сравнение на малой базе. Крупные сегменты считаются раздельно (иначе смена доли
+        # устройств при той же доле кликов в каждом выглядела бы падением, парадокс Симпсона); мелкие сводятся в
+        # один «other», а если и он мелкий, не учитываются. Все сегменты мелкие: один сегмент «all».
+        merged = True
+        large = [k for k in names if k not in small]
+        if not large:
+            before, after = {"all": _merge(before.values())}, {"all": _merge(after.values())}
+        else:
+            rest_b, rest_a = _merge(before[k] for k in small), _merge(after[k] for k in small)
+            before, after = {k: before[k] for k in large}, {k: after[k] for k in large}
+            if min(rest_b.impressions, rest_a.impressions) >= SEGMENT_MIN_IMPRESSIONS:
+                before["other"], after["other"] = rest_b, rest_a
     if any(before[k].impressions <= 0 or after[k].impressions <= 0 for k in before):
         return {"hit": False, "reason": "small_sample", "merged": merged}
     total_before = sum(x.impressions for x in before.values())

@@ -285,4 +285,20 @@ def card(db: Session, client: Client) -> dict:
         "problems": problems,
         "next_action": stage_mod.next_action(stage, info["sources"]),
         "next_publish": stage_mod.next_publish(site is not None, publish),
+        # ход работы от сайта до вышедших статей и что мешает дальше (поручение 18.12, направление 6): тот же расчет,
+        # что у строки cycle в echo-ctl numbers и у экрана «Стратегия»
+        "progress": _progress(db, client, info, publish),
     }
+
+
+def _progress(db: Session, client: Client, info: dict, publish: dict | None) -> dict | None:
+    """Сбой хода работы не роняет карточку: «нет данных» (null), остальная карточка видна."""
+    from echo_api import client_progress
+
+    try:
+        out = client_progress.build(db, client, info=info, publish=publish)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return None
+    out.pop("codes", None)  # коды для сводки сервера; экрану хватает шагов
+    return out

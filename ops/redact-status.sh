@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Фильтр журнала (stdin -> stdout) для workflow, которые печатают ответ сервера. Репозиторий публичный (Issue 180):
 # убирает то, что идентифицирует людей и сервер, даже если на сервере стоит старая версия echo-ctl.
-#  - раздел «несекретные настройки»: строки NAME=значение -> «NAME: задан» (для ECHO_SIGNUP остается режим allowlist/closed, для ECHO_GOOGLE_SCOPES значение gsc или gsc,ga4, для ECHO_ADMIN_INVITE_MAIL on или off: они не секретные);
+#  - раздел «несекретные настройки»: строки NAME=значение -> «NAME: задан» (для ECHO_SIGNUP остается режим allowlist/closed, для ECHO_GOOGLE_SCOPES значение gsc или gsc,ga4, для ECHO_ADMIN_INVITE_MAIL on или off, для ECHO_COMPANY_PROFILE off, all или «clients» без id клиентов: они не секретные);
 #    остальные непустые строки раздела (комментарии, продолжения через «\», нестандартный вид) -> «(строка скрыта)»:
 #    раздел закрыт по умолчанию, проходят только известные строки новой версии echo-ctl (счетчики и режим);
 #  - раздел «окружение (только имена)»: строка «владелец:группа режим файл.env: ИМЯ ИМЯ» проходит, но из имен остаются
@@ -34,16 +34,20 @@ awk '
     if (n == "ECHO_SIGNUP" && (v == "allowlist" || v == "closed")) print n ": " v
     else if (n == "ECHO_GOOGLE_SCOPES" && (v == "gsc" || v == "gsc,ga4")) print n ": " v
     else if (n == "ECHO_ADMIN_INVITE_MAIL" && (v == "on" || v == "off")) print n ": " v
+    else if (n == "ECHO_COMPANY_PROFILE" && (v == "off" || v == "all")) print n ": " v
+    else if (n == "ECHO_COMPANY_PROFILE" && v ~ /^clients:/) print n ": clients"  # id клиентов в журнал не идут
     else print n ": задан"
     next
   }
   sec && !/^== / && /[^[:space:]]/ {
     if ($0 ~ /^ECHO_SIGNUP: (allowlist|closed|не задан)$/ || $0 ~ /^ECHO_SIGNUP_ALLOWLIST: (не задан|задан, записей: [0-9]+)$/ \
         || $0 ~ /^ECHO_GOOGLE_SCOPES: (gsc|gsc,ga4|не задан)$/ || $0 ~ /^ECHO_ADMIN_INVITE_MAIL: (on|off|не задан)$/ \
+        || $0 ~ /^ECHO_COMPANY_PROFILE: (off|all|не задан|clients, клиентов: [0-9]+)$/ \
         || $0 ~ /^прочих строк: [0-9]+$/ || $0 ~ /^нет$/) print
     else if ($0 ~ /^ECHO_SIGNUP: /) print "ECHO_SIGNUP: задан"
     else if ($0 ~ /^ECHO_GOOGLE_SCOPES: /) print "ECHO_GOOGLE_SCOPES: задан"
     else if ($0 ~ /^ECHO_ADMIN_INVITE_MAIL: /) print "ECHO_ADMIN_INVITE_MAIL: задан"
+    else if ($0 ~ /^ECHO_COMPANY_PROFILE: /) print "ECHO_COMPANY_PROFILE: задан"
     else print "(строка скрыта)"
     next
   }

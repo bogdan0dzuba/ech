@@ -993,6 +993,10 @@ export const scenarios = {
     await page.getByRole("link", { name: "ВентПром (демо)" }).click();
     await page.getByRole("heading", { name: "ВентПром (демо)", level: 1 }).waitFor();
     await page.getByText("Что дальше").first().waitFor();
+    // ход работы (client_progress): что мешает сейчас и кто действует, шаги по порядку
+    check(await page.getByRole("list", { name: "Что мешает сейчас" }).isVisible(), "ход работы: что мешает сейчас");
+    check(await page.getByText(/Сделано шагов: \d+ из \d+/).isVisible(), "ход работы: сколько шагов сделано");
+    check(await page.getByLabel("Шаги").getByText("Пакет назначен").isVisible(), "ход работы: шаги по порядку");
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
     // в демо у ВентПрома Google подключен (решение 946: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
-import type { AdminClientCard, AdminClientSource } from "../../api/types";
+import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
 import { hasSection } from "../../roles";
 import { Section } from "../../ui/Hint";
@@ -11,7 +11,7 @@ import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import ClientActions from "./ClientActions";
 import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { ASK_EMAIL_TEXT, domainOf, loginText, nextActionText, problemWhere, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE } from "./view";
+import { ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE } from "./view";
 
 import "../../styles/clients.css";
 
@@ -55,6 +55,10 @@ export default function ClientCard({ id }: { id: string }) {
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
+
+      <Section title="Ход работы" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
+        <Progress p={c.progress} />
+      </Section>
 
       {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
       <Section title="Что дальше">
@@ -103,6 +107,61 @@ export default function ClientCard({ id }: { id: string }) {
         <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />
       </Section>
     </div>
+  );
+}
+
+/**
+ * Ход работы от сайта до вышедших статей (поручение владельца 18.12, направление 6). Сверху то, что мешает сейчас, и кто
+ * действует; ниже все шаги по порядку. Слова и порядок дает сервер (client_progress), экран только показывает.
+ */
+function Progress({ p }: { p: ClientProgress | null | undefined }) {
+  if (!p) return <p className="small muted">Ход работы не прочитался: нет данных. Откройте карточку позже.</p>;
+  const blockers = p.steps.filter((s) => s.state === "blocked");
+  return (
+    <div className="stack cl-tight">
+      {blockers.length === 0 ? (
+        <p className="small">Все шаги пройдены: ничего не мешает.</p>
+      ) : (
+        <>
+        <p className="small muted">Что мешает сейчас:</p>
+        <ul className="cl-problems" aria-label="Что мешает сейчас">
+          {blockers.map((s) => (
+            <li key={s.key} data-blocker={s.key}>
+              <div className="row-between">
+                <b>{s.title}</b>
+                {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
+              </div>
+              <p className="small muted">{s.text}</p>
+            </li>
+          ))}
+        </ul>
+        </>
+      )}
+      <ol className="cl-progress" aria-label="Шаги">
+        {p.steps.map((s) => (
+          <StepRow key={s.key} s={s} />
+        ))}
+      </ol>
+      <p className="xs muted">
+        Статьи: {countsText(p.articles, ARTICLE_STATUS)}. Публикации на сайте: {countsText(p.pubs, PUB_STATUS)}.
+      </p>
+    </div>
+  );
+}
+
+const MARK = { done: "✓", blocked: "!", wait: "…" } as const;
+
+function StepRow({ s }: { s: ClientProgressStep }) {
+  const note = s.state === "wait" ? (s.after.length ? `После шага: ${s.after.join(", ")}` : "Ждет предыдущих шагов") : s.text;
+  return (
+    <li className={`cl-step cl-step-${s.state}`} data-step={s.key}>
+      <span aria-hidden="true" className="cl-step-mark">{MARK[s.state]}</span>
+      <span>
+        <span className={s.state === "wait" ? "muted" : undefined}>{s.title}</span>
+        {s.state === "done" && s.at ? <span className="xs muted"> ({fmtDate(s.at)})</span> : null}
+        {note ? <span className="xs muted block">{note}</span> : null}
+      </span>
+    </li>
   );
 }
 

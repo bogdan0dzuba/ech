@@ -220,6 +220,8 @@ mkdir -p "$T/etc"; printf 'мусор\n' > "$T/etc/database.env"; rm -f "$T/runu
 # shellcheck disable=SC2034  # ETC и VENVS читает run_py_as_echo, вынутая из echo-ctl
 ( ETC=$T/etc; VENVS=$T/venvs; runuser() { echo called >> "$T/runuser-called"; }; run_py_as_echo vid "$T" -m x ) >/dev/null 2>&1 || true
 [[ ! -e $T/runuser-called ]] || fail "run_py_as_echo запустил python после отказа db_url"
+# источник снимка релиза (Issue #619): импорт релиза передает ECHO_IMPORT_SOURCE=release, иначе публичный клиент без каталога не сверяется
+[[ "$(grep -c 'ECHO_IMPORT_SOURCE=release run_py_as_echo .* import-release ' "$here/echo-ctl")" == 1 ]] || fail "content-import без ECHO_IMPORT_SOURCE=release"
 # 2. Диапазоны /etc/subuid и /etc/subgid (имя:начало:длина; конец не входит).
 sub() { printf '%s' "$1" > "$T/subtest"; subid_taken "$T/subtest" "$CONTENT_ID"; }
 c=$CONTENT_ID

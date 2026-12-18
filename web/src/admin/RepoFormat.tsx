@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminRepoAccess, AdminRepoFormat, AdminRepoFormatSuggestion } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormat";
+import { PRODUCT_SIGN, repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormat";
 
 const TONE: Record<AdminRepoAccess["status"], "ok" | "warn" | "crit" | undefined> = {
   active: "ok",
@@ -124,6 +124,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
               : ""}
             {hint.evidence.unparsed_workflows.length > 0 ? `; запуск не разобран: ${hint.evidence.unparsed_workflows.join(", ")}` : ""}
             {hint.evidence.unfilled_keys.length > 0 ? `; ключи, которые мы не заполняем: ${hint.evidence.unfilled_keys.join(", ")}` : ""}
+            {hint.evidence.product_signs.length > 0 ? `; признаки кода продукта: ${hint.evidence.product_signs.map((x) => PRODUCT_SIGN[x] ?? x).join(", ")}` : ""}
           </p>
           {!hint.format && <p className="small">Сервер не смог предложить формат: впишите его вручную по образцу из docs/SITE-REPO.md, раздел 3.</p>}
         </div>

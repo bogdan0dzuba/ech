@@ -916,6 +916,20 @@ class InputChange(Base):
         tg.unlink()
         self.assertEqual(codes(self.run_changed(tg)), ["variant-missing"])
 
+    def test_deleted_or_renamed_article_is_listed_for_reviewer(self):
+        # Issue #619, аудит A12-01: тему снимают status: draft; удаление не блокирует (CI не знает о согласовании)
+        self.art.unlink()
+        moved = self.r.art("01-seo-price-novaya.md", meta=card(), body=self.PRICE_BODY)
+        f = self.run_changed(self.art, moved)
+        self.assertEqual(codes(f), [], ca.report(f))
+        self.assertEqual([x.file for x in f if x.code == "article-removed"], [str(self.art)])
+        self.assertIn("draft", ca.report(f))
+
+    def test_deleted_variant_or_draft_status_is_not_article_removed(self):
+        self.art.write_text(article(card(status="draft"), self.PRICE_BODY), encoding="utf-8")
+        tg = self.r.content / "acme/2026-12/channels/01-seo-price.tg.md"
+        self.assertNotIn("article-removed", codes(self.run_changed(self.art, tg), "review"))
+
     def test_deleted_non_article_file_is_not_an_input(self):
         gone = self.r.content / "acme/2026-12/notes.txt"
         self.assertEqual(codes(self.run_changed(gone)), [])

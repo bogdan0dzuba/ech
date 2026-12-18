@@ -97,6 +97,8 @@ run_py_as_echo() {  # подставной python: alembic на head; импор
   shift 2
   if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
   [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha && $7 == --topic-sets && $# == 7 ]] || { echo "неожиданный вызов: $*"; return 9; }
+  # источник снимка (Issue #619): без него клиенты ech-content без каталога (удалены все статьи) не сверялись бы
+  [[ "${ECHO_IMPORT_SOURCE:-}" == ext ]] || { echo "импорт без ECHO_IMPORT_SOURCE=ext"; return 9; }
   printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
   # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
   if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi

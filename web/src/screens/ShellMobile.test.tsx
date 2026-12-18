@@ -19,8 +19,8 @@ const me: Me = {
   site: null,
 };
 
-async function show(start: string) {
-  const api = { me: vi.fn().mockResolvedValue(me), logout: vi.fn() } as unknown as Api;
+async function show(start: string, who: Me = me) {
+  const api = { me: vi.fn().mockResolvedValue(who), logout: vi.fn() } as unknown as Api;
   render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -31,6 +31,7 @@ async function show(start: string) {
                 <Route index element={<span>главная</span>} />
                 <Route element={<ArticlesSection />}>
                   <Route path="articles" element={<span>на согласовании</span>} />
+                  <Route path="articles/x" element={<span>карточка статьи</span>} />
                   <Route path="strategy" element={<span>план</span>} />
                   <Route path="published" element={<span>вышли</span>} />
                 </Route>
@@ -99,11 +100,19 @@ describe("«Меню» в админке", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();
   });
-  it("разделы «Управления» и «Работы по сайту» лежат в листе: «Меню» подсвечено", async () => {
+  it("у админа разделы «Управления» и «Работы по сайту» лежат в листе: «Меню» подсвечено", async () => {
+    for (const path of ["/admin/clients", "/health"]) {
+      document.body.innerHTML = "";
+      await show(path, { ...me, platform_role: "admin", admin_sections: ["clients"] });
+      expect(bar().getByRole("button", { name: "Меню" }).className, path).toContain("active");
+    }
+  });
+
+  it("у клиента этих пунктов в листе нет: «Меню» не подсвечено", async () => {
     for (const path of ["/admin/clients", "/health"]) {
       document.body.innerHTML = "";
       await show(path);
-      expect(bar().getByRole("button", { name: "Меню" }).className, path).toContain("active");
+      expect(bar().getByRole("button", { name: "Меню" }).className, path).not.toContain("active");
     }
   });
 });
@@ -115,6 +124,9 @@ describe("вкладки раздела «Статьи»", () => {
   afterEach(() => {
     delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
     delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetLeft;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTo;
   });
 
   it("вкладки остаются ссылками раздела, выбранная отмечена", async () => {
@@ -123,6 +135,12 @@ describe("вкладки раздела «Статьи»", () => {
     expect(tabs.getAllByRole("link").map((a) => a.textContent)).toEqual(["На согласовании и в работе", "План месяца", "Вышли"]);
     expect(tabs.getByRole("link", { name: "План месяца" }).getAttribute("aria-current")).toBe("page");
     expect(document.querySelector(".stabs-arrow")).toBeNull(); // помещаются: стрелок нет
+  });
+
+  it("вкладка «На согласовании» не отмечена текущей на вложенном адресе (end)", async () => {
+    await show("/articles/x");
+    const tabs = within(screen.getByRole("navigation", { name: "Статьи" }));
+    expect(tabs.getByRole("link", { name: "На согласовании и в работе" }).getAttribute("aria-current")).toBeNull();
   });
 
   it("после перехода внутри раздела активная вкладка снова прокручивается в вид", async () => {
@@ -136,8 +154,25 @@ describe("вкладки раздела «Статьи»", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "Статьи" })).getByRole("link", { name: "План месяца" }));
     await screen.findByText("план");
     expect(scrollTo).toHaveBeenCalledWith({ left: 176 });
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetLeft;
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTo;
+  });
+
+  it("вкладка в фокусе, видимая частично (под стрелкой), прокручивается в вид; видимая целиком нет", async () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 100 });
+    await show("/articles");
+    const nav = screen.getByRole("navigation", { name: "Статьи" });
+    const link = within(nav).getByRole("link", { name: "План месяца" });
+    const scrollTo = vi.fn();
+    nav.scrollTo = scrollTo as unknown as typeof nav.scrollTo;
+    Object.defineProperty(link, "offsetLeft", { configurable: true, get: () => 280 }); // 280-380 при полосе 0-300: край под стрелкой
+    link.focus();
+    expect(scrollTo).toHaveBeenCalledWith({ left: 380 - 300 + 24 });
+    scrollTo.mockClear();
+    Object.defineProperty(link, "offsetLeft", { configurable: true, get: () => 100 }); // 100-200: целиком в виде
+    link.blur();
+    link.focus();
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it("не помещаются: справа стрелка, после прокрутки появляется и левая", async () => {
@@ -149,6 +184,7 @@ describe("вкладки раздела «Статьи»", () => {
     await waitFor(() => expect(arrow("r")).not.toBeNull());
     const right = arrow("r")!;
     expect(right.getAttribute("tabindex")).toBe("-1");
+    expect(right.getAttribute("aria-hidden")).toBe("true");
     expect(arrow("l")).toBeNull();
     const list = screen.getByRole("navigation", { name: "Статьи" });
     const scrollBy = vi.fn();

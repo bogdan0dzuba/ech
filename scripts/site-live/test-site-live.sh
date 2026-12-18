@@ -197,7 +197,7 @@ nb() {  # nb MATCH MANIFEST LIVE -> go
 
 # 10. проверка PR репозитория статей (check-pr.sh): ровно один blog/<slug>.md, разбор кодом сайта
 P=$T/pr; git init -q -b main "$P"; git -C "$P" config user.email t@t; git -C "$P" config user.name t
-mkdir -p "$P/blog"; article odin AAAAA > "$P/blog/odin.md"; echo '{}' > "$P/.echo-ai.json"
+mkdir -p "$P/blog"; article odin AAAAA > "$P/blog/odin.md"; echo '{}' > "$P/.echo-ai.json"; : > "$P/blog/.gitkeep"
 git -C "$P" add -A; git -C "$P" commit -qm base
 pr_case() {  # pr_case ОЖИДАЕМЫЙ_КОД ИМЯ ДЕЙСТВИЕ...: ветка от main с изменением, коммит слияния, проверка
   local want=$1 name=$2; shift 2

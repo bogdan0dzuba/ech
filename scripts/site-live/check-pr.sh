@@ -31,6 +31,7 @@ mkdir -p "$t/blog"
 # все обычные файлы blog/<slug>.md вершины из объектов git; файлы другого вида в blog/ разбор все равно отклонит
 git -C "$pr" ls-tree -r -z "$head" -- blog/ | while IFS= read -r -d '' rec; do
   meta=${rec%%$'\t'*}; p=${rec#*$'\t'}
+  [[ "$p" != blog/.gitkeep ]] || continue   # пустой каталог при создании репозитория
   read -r m typ sha <<< "$meta"
   [[ "$typ" == blob && ( "$m" == 100644 || "$m" == 100755 ) ]] || { echo "::error::$p: не обычный файл"; exit 1; }
   LC_ALL=C grep -qE "$NAME_RE" <<< "$p" || { echo "::error::$p: имя не blog/<slug>.md"; exit 1; }

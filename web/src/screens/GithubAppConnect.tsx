@@ -16,7 +16,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
     <div className="stack" data-github-app>
       <h3 style={{ fontSize: 16, margin: 0 }}>Подключить через GitHub (рекомендуем)</h3>
       <p className="small muted" style={{ margin: 0 }}>
-        Токен создавать не нужно. На GitHub выберите аккаунт, затем «Only select repositories» и один репозиторий сайта, нажмите «Install» и «Authorize», после чего вернетесь сюда.
+        Пароли и ключи не нужны. На GitHub выберите «Only select repositories», репозиторий сайта и нажмите «Install»: вы вернетесь сюда сами.
       </p>
       {stale ? (
         <Banner kind="warn">
@@ -27,14 +27,15 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
         </Banner>
       ) : (
         <>
-          <div className="stack" data-app-consent-risks>
-            <b className="small">Что важно знать до согласия</b>
-            <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+          {/* риски свернуты (docs/CONNECT-BLOG.md, раздел 2): суть согласия в подписи галочки, подробности по раскрытию до нажатия */}
+          <details className="stack" data-app-consent-risks>
+            <summary className="small">Что получит приложение и что важно знать</summary>
+            <ul className="stack small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
               {APP_CONSENT_RISKS.map((r) => (
                 <li key={r}>{r}</li>
               ))}
             </ul>
-          </div>
+          </details>
           <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             <span>{APP_CONSENT_LABEL}</span>

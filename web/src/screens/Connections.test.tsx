@@ -41,6 +41,7 @@ function Ready() {
 async function show(initial: Me, path = "/connect", over: Record<string, unknown> = {}) {
   let current = initial;
   const api = {
+    getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
     saveSite: vi.fn(async (input: SiteInput) => {
       current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: input.webmaster_host_id } };
@@ -295,8 +296,8 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Яндекс Метрика" });
     expect(where()).toBe("/connect?step=metrika&guided=1");
     const bar = screen.getByRole("list", { name: "Шаги подключения" });
-    await userEvent.click(within(bar).getByRole("button", { name: /Доступ/ }));
-    await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
+    await userEvent.click(within(bar).getByRole("button", { name: /Блог/ }));
+    await screen.findByRole("heading", { name: "Подключение блога" });
     expect(where()).toBe("/connect?step=access&guided=1");
     await userEvent.click(within(screen.getByRole("list", { name: "Шаги подключения" })).getByRole("button", { name: /Вебмастер/ }));
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });

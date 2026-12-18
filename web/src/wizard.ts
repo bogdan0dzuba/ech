@@ -17,7 +17,7 @@ export const hostOf = (u: string) => {
 /** Движок, который проба определила уверенно. unknown и «нет данных»: null, тогда вопрос про движок остается. */
 export function engineFromProbe(p: SiteProbe | null): Engine | null {
   if (!p || p.status !== "ok") return null;
-  return p.engine === "wordpress" || p.engine === "tilda" || p.engine === "bitrix" ? p.engine : null;
+  return p.engine === "wordpress" || p.engine === "tilda" || p.engine === "bitrix" || p.engine === "static" ? p.engine : null;
 }
 
 /** Проба относится к этому сайту (по домену), а не к ранее введенному другому адресу. */

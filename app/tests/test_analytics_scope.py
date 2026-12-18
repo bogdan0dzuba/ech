@@ -83,6 +83,7 @@ def test_custom_range_sums_days_and_compares_with_previous_period_of_same_length
     assert body["changes"]["visits"]["delta"] == sum(nums) - sum(prev_nums)
     assert [p["day"] for p in body["days"]] == [(first + timedelta(days=i)).isoformat() for i in range(7)]
     assert body["days"][0]["values"]["visits"] == nums[0]
+    assert [p["day"] for p in body["previous_days"]] == [(first - timedelta(days=7 - i)).isoformat() for i in range(7)]
 
 
 def test_custom_range_of_one_day_and_of_whole_history(web, db, cid):

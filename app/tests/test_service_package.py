@@ -499,7 +499,7 @@ def test_strategy_month_cap_comes_from_package(web, db, gw, monkeypatch):
 
 
 def test_package_tables_money_only_price(db):
-    """Решение 945 (слова владельца 18.12.2026: «45 000 рублей в месяц») добавило цену в месяц; других денежных
+    """Решение 945 добавило цену тарифа в месяц (сумму владелец задает в кабинете, не в репозитории); других денежных
     колонок у тарифа и пакета нет: оплаты остаются в finance.client_payment."""
     cols = db.execute(text("SELECT column_name FROM information_schema.columns "
                            "WHERE table_name IN ('service_package', 'service_plan')"))

@@ -107,7 +107,7 @@ describe("Тариф клиента: решение 945", () => {
       getClientPackage: vi.fn().mockResolvedValue(suspended),
       extendClientPackage: vi.fn().mockResolvedValueOnce(suspended).mockResolvedValue(resumed),
       setClientService: vi.fn().mockResolvedValue(resumed),
-      getClientPackageChanges: vi.fn().mockResolvedValue([{ id: "e1", action: "suspend", at: "2026-12-18T10:00:00Z", detail: { title: "Старт", kind: "paid", price_minor: 1_230_000 }, reason: "пауза", actor: "Дарья" }]),
+      getClientPackageChanges: vi.fn().mockResolvedValue([{ id: "e1", action: "suspend", at: "2026-12-18T10:00:00Z", detail: { title: "Старт", kind: "paid", price_minor: 1_230_000 }, reason: "пауза", actor: "Анна" }]),
     });
     expect(await screen.findByText(/Стоимость в месяц: 12\s300 ₽/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Продлить" }));
@@ -119,7 +119,7 @@ describe("Тариф клиента: решение 945", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Продлить на 5 дн." }));
     expect(api.extendClientPackage).toHaveBeenLastCalledWith("c1", expect.objectContaining({ days: 5 }));
     await userEvent.click(screen.getByRole("button", { name: "Показать историю" }));
-    expect(await screen.findByText(/Обслуживание приостановлено, Старт.*12\s300 ₽ в месяц\. Причина: пауза \(Дарья\)/)).toBeTruthy();
+    expect(await screen.findByText(/Обслуживание приостановлено, Старт.*12\s300 ₽ в месяц\. Причина: пауза \(Анна\)/)).toBeTruthy();
   });
 });
 

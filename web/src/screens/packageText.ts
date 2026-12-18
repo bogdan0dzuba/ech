@@ -77,6 +77,7 @@ export const PACKAGE_ERROR_TEXT: Record<string, string> = {
   internal_unchanged: "Отметка уже стоит.",
   bad_extend: "Продление: целое число месяцев от 1 до 36.",
   extend_not_longer: "Новый срок должен быть позже нынешнего. Сократить срок можно заменой тарифа.",
+  extend_too_long: "За один раз можно продлить не больше чем на год.",
   bad_reason: "Укажите причину (до 500 знаков).",
   not_suspended: "Обслуживание не приостановлено.",
   status_suspended: "Обслуживание уже приостановлено.",

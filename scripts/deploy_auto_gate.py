@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Автовыкат без человека или нет (Issue 728, решение 739, docs/research/pr-to-deploy-2026-12.md).
+"""Автовыкат без человека или нет (Issue 728, решение 739; событийный запуск: решение 932, Issue 931).
 
-Вызывается в deploy.yml только при запуске от push в main, дважды:
+Вызывается в deploy.yml только при автовыкате (событие workflow_run после «Проверки приложения» на main), трижды:
+  --stage pick:   в задании verify первым: какой коммит выкатывать. От вершины main (SHA) по первым родителям назад
+                  до текущего релиза (version.txt) первый коммит, у которого запуск «Проверки приложения» от push в
+                  main этого репозитория прошел все обязательные задания. Пишет sha=... в GITHUB_OUTPUT; если нового
+                  проверенного коммита нет, sha пустой и запуск зеленый; если узнать нельзя, красный (решение 932 (3));
   --stage verify: в задании verify после scripts/wait-checks.sh; текущий релиз из публичного version.txt;
   --stage deploy: в задании «Выкат на сервер» уже в очереди deploy-production; текущий релиз (--prev) из deploy-switch
-                  status, то есть по факту сервера. Повтор закрывает гонки: откат, ручной выкат или стоп-кран между
+                  status, то есть по факту сервера; еще пропуск, если в main есть более новый проверенный коммит с
+                  путями релиза (его ожидающий запуск выкатит вершину, решение 932 (4)). Повтор закрывает гонки: откат, ручной выкат или стоп-кран между
                   заданиями, перезапуск упавших заданий со старым go=true.
-Запуск: python3 scripts/deploy_auto_gate.py --stage verify|deploy [--prev SHA] SHA. Нужны gh и GH_TOKEN (contents,
-actions и issues: read), GITHUB_REPOSITORY; GITHUB_RUN_ID исключает свой запуск из поиска отката.
+Запуск: python3 scripts/deploy_auto_gate.py --stage pick|verify|deploy [--prev SHA] SHA. Нужны gh и GH_TOKEN
+(contents, checks, actions и issues: read), GITHUB_REPOSITORY; GITHUB_RUN_ID исключает свой запуск из поиска отката.
 
-Итог (go=... в GITHUB_OUTPUT, причина в GITHUB_STEP_SUMMARY и в аннотации):
+Итог verify и deploy (go=... в GITHUB_OUTPUT, причина в GITHUB_STEP_SUMMARY и в аннотации):
   go=true, код 0:  выкатывать;
-  go=false, код 0: выкатывать нечего или выкатит другой запуск (этот или более новый релиз уже на сервере; в main есть
-                   более новый коммит с путями релиза, его запуск идет следом);
+  go=false, код 0: выкатывать нечего (этот или более новый релиз уже на сервере; с текущего релиза не менялся ни один
+                   путь релиза; перед переключением: есть более новый проверенный коммит, его выкатит следующий запуск);
   go=false, код 1: нужен человек, запуск красный: стоп-кран (открытая Issue с меткой deploy-freeze), последним на
                    сервере был ручной откат, с текущего релиза менялись миграции, зависимости, alembic.ini или ops/,
                    либо решить нельзя (нет версии, сбой API, история расходится, список файлов неполный).
@@ -31,7 +36,8 @@ FREEZE_LABEL = "deploy-freeze"
 # Пути, изменение которых с текущего релиза требует человека: миграции базы, окружение python, настройка alembic
 # (script_location), root-части сервера (их доставляет sysupdate.yml отдельно, выкат его не ждет).
 MANUAL_RE = re.compile(r"^(app/migrations/|app/requirements\.lock$|app/alembic\.ini$|ops/)")
-# Те же пути, что on.push.paths в deploy.yml (сверяет scripts/test_deploy_auto_gate.py); ! исключает.
+# Пути релиза (до решения 932 это был фильтр on.push.paths в deploy.yml; теперь фильтра события нет, и если с текущего
+# релиза не менялся ни один из этих путей, выкатывать нечего); ! исключает.
 RELEASE_PATHS = [
     "site/**",
     "content/echo-ai/**",
@@ -46,8 +52,15 @@ RELEASE_PATHS = [
 ]
 # compare отдает не больше 300 файлов: при 300 и больше список может быть неполным
 MAX_FILES = 300
-# Сколько последних запусков «Выкат» смотреть, чтобы найти последнее действие на сервере (выкат или откат)
-RUNS_LOOKBACK = 100
+# Сколько коммитов main от вершины смотреть при выборе последнего проверенного (решение 932 (2))
+PICK_LIMIT = 30
+# Обязательные задания CI (те же, что REQUIRED в scripts/wait-checks.sh; сверяет scripts/test_deploy_auto_gate.py)
+REQUIRED = ("backend", "frontend", "Кабинет в браузере (демо-API)", "Нет содержимого внешних клиентов")
+CI_WORKFLOW = "ci.yml"
+# Сколько последних запусков «Выкат» смотреть, чтобы найти последнее действие на сервере (выкат или откат): с решения
+# 932 запуск создается на каждое завершение CI main (и CI из форка с веткой main), поэтому 3 страницы по 100
+RUNS_LOOKBACK = 300
+RUNS_PAGE = 100
 DEPLOY_JOB = "Выкат на сервер"
 SWITCH_STEP = "Переключить релиз"
 ROLLBACK_JOB = "Ручной откат"
@@ -118,8 +131,16 @@ def check_freeze(api, repo):
 
 def last_server_action(api, repo, own_run):
     """Последнее действие на сервере по запускам «Выкат»: ('deploy'|'rollback', номер запуска) или (None, None)."""
-    runs = api("repos/%s/actions/workflows/deploy.yml/runs?per_page=%d" % (repo, RUNS_LOOKBACK)).get("workflow_runs") or []
+    runs = []
+    for page in range(1, RUNS_LOOKBACK // RUNS_PAGE + 1):
+        got = api("repos/%s/actions/workflows/deploy.yml/runs?per_page=%d&page=%d" % (repo, RUNS_PAGE, page)).get(
+            "workflow_runs") or []
+        runs.extend(got)
+        if len(got) < RUNS_PAGE:
+            break
     for run in runs:  # от новых к старым
+        if run.get("conclusion") == "skipped":
+            continue  # все задания пропущены (CI из форка, отмененный CI): на сервере ничего не делалось
         rid = run.get("id")
         if str(rid) == str(own_run):
             continue
@@ -184,27 +205,131 @@ def decide(sha, prev, api, repo, own_run, stage):
         raise Stop("false", 1, "текущий релиз %s и %s: сравнение '%s'" % (prev, sha, status))
     if len(files) >= MAX_FILES:
         raise Stop("false", 1, "с релиза %s изменено %d файлов и больше, список неполный" % (prev, len(files)))
-    manual = sorted({n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n and MANUAL_RE.match(n)})
+    names = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
+    # Ни одного пути релиза с текущего релиза (только документы, тесты, ops/ и т.п.): выкатывать нечего. Раньше это делал
+    # фильтр путей события push; ops/ без путей релиза доставляет sysupdate.yml, выкат его не ждет (решение 932 (3)).
+    if not any(is_release_path(n) for n in names):
+        raise Stop("false", 0, "с релиза %s не менялся ни один путь релиза: выкатывать нечего" % prev)
+    manual = sorted(n for n in names if MANUAL_RE.match(n))
     if manual:
         raise Stop("false", 1, "с релиза %s изменены миграции, зависимости, alembic.ini или ops/, нужен ручной выкат: %s"
                    % (prev, ", ".join(manual[:20])))
-    # Более новый коммит main с путями релиза: его запуск идет следом и выкатит и этот код (очередь FIFO, queue: max)
-    try:
-        st2, newer = compare(api, repo, sha, "main")
-    except Exception as e:  # noqa: BLE001
-        raise Stop("false", 1, "не удалось сравнить %s с вершиной main: %s" % (sha, e))
-    if st2 == "ahead" and len(newer) < MAX_FILES:
-        rel = [f.get("filename") for f in newer if is_release_path(f.get("filename") or "")]
-        if rel:
-            raise Stop("false", 0, "в main после %s есть коммиты с путями релиза (%s): выкатит запуск вершины main"
-                       % (sha[:12], ", ".join(rel[:5])))
+    # На выборе коммита правила «в main есть более новый коммит» нет (решение 932 (4)): более новый может быть не проверен.
+    # Перед переключением (stage deploy) пропуск, если в main уже есть более новый ПРОВЕРЕННЫЙ коммит с путями релиза:
+    # его событие поставило ожидающий запуск в группе deploy-auto, он выкатит вершину; без этого запуск, ждавший в
+    # очереди deploy-production, переключил бы устаревший коммит перед новым.
+    if stage == "deploy":
+        try:
+            tip = (api("repos/%s/commits/main" % repo) or {}).get("sha") or ""
+        except Exception as e:  # noqa: BLE001
+            raise Stop("false", 1, "не удалось прочитать вершину main: %s" % e)
+        if tip != sha:
+            try:
+                newer, _ = pick(tip, sha, api, repo)
+            except Stop as s:
+                if s.code:
+                    raise
+                newer = None  # более новых проверенных нет
+            if newer:
+                try:
+                    st2, files2 = compare(api, repo, sha, newer)
+                except Exception as e:  # noqa: BLE001
+                    raise Stop("false", 1, "не удалось сравнить %s с более новым проверенным %s: %s" % (sha, newer, e))
+                rel = [f.get("filename") for f in files2 if is_release_path(f.get("filename") or "")]
+                if st2 != "ahead" or len(files2) >= MAX_FILES or rel:
+                    raise Stop("false", 0, "в main есть более новый проверенный коммит %s%s: его ожидающий запуск "
+                               "выкатит вершину" % (newer[:12], " с путями релиза (%s)" % ", ".join(rel[:5]) if rel else ""))
     return "%s после %s, миграций, зависимостей и ops/ нет (этап %s)" % (sha, prev, stage)
+
+
+class Unknown(Exception):
+    """Проверенность коммита узнать нельзя (сбой API, неожиданный ответ): запуск красный, а не пропуск (решение 932 (3))."""
+
+
+def ci_main_state(api, repo, sha):
+    """Состояние CI main коммита по запуску «Проверки приложения» от push в main этого репозитория (решение 932 (3)).
+
+    'green': в последней попытке последнего такого запуска все обязательные задания success; 'not': упали, идут,
+    отменены, пропущены, нет задания или нет запуска. Отметки проверок от pull_request не смотрятся. Сбой API: Unknown.
+    """
+    try:
+        data = api("repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=main&per_page=20"
+                   % (repo, CI_WORKFLOW, sha))
+    except Exception as e:  # noqa: BLE001
+        raise Unknown("запуски CI коммита %s: %s" % (sha[:12], e))
+    runs = (data or {}).get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list):
+        raise Unknown("запуски CI коммита %s: неожиданный ответ" % sha[:12])
+    own = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == sha and r.get("event") == "push"
+           and r.get("head_branch") == "main" and ((r.get("head_repository") or {}).get("full_name") == repo)]
+    if not own:
+        return "not"
+    run = max(own, key=lambda r: (r.get("run_number") or 0, r.get("created_at") or ""))
+    if run.get("status") != "completed":
+        return "not"
+    try:
+        jobs = api("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run.get("id"))).get("jobs")
+    except Exception as e:  # noqa: BLE001
+        raise Unknown("задания запуска CI %s: %s" % (run.get("id"), e))
+    if not isinstance(jobs, list):
+        raise Unknown("задания запуска CI %s: неожиданный ответ" % run.get("id"))
+    for name in REQUIRED:
+        found = [j for j in jobs if isinstance(j, dict) and j.get("name") == name]
+        if len(found) != 1 or found[0].get("conclusion") != "success":
+            return "not"
+    return "green"
+
+
+def first_parents(api, repo, tip, limit=PICK_LIMIT):
+    """Коммиты main от tip по первым родителям (не по всем предкам: коммиты веток PR при merge-слиянии не кандидаты).
+
+    Генератор: родителя коммита читает только после того, как вызывающий взял коммит (на текущем релизе поиск
+    останавливается без лишнего запроса)."""
+    sha, n = tip, 0
+    while sha and n < limit:
+        if not SHA_RE.match(sha):
+            raise Unknown("в истории main не sha: '%s'" % str(sha)[:60])
+        yield sha
+        n += 1
+        if n >= limit:
+            return
+        try:
+            c = api("repos/%s/commits/%s" % (repo, sha))
+        except Exception as e:  # noqa: BLE001
+            raise Unknown("коммит %s: %s" % (sha[:12], e))
+        parents = (c or {}).get("parents") if isinstance(c, dict) else None
+        if not isinstance(parents, list):
+            raise Unknown("коммит %s: неожиданный ответ" % sha[:12])
+        sha = (parents[0] or {}).get("sha") if parents else None
+
+
+def pick(tip, prev, api, repo, limit=PICK_LIMIT):
+    """Последний проверенный коммит main: от вершины tip по первым родителям назад до prev (решение 932 (3)).
+
+    Возвращает (sha, пропущенные); Stop(go=false, 0), если до prev нет проверенного коммита; Stop(go=false, 1), если
+    проверенность узнать нельзя или среди limit коммитов нет ни prev, ни проверенного.
+    """
+    if not SHA_RE.match(tip or ""):
+        raise Stop("false", 1, "нужен полный sha вершины main, получено '%s'" % tip)
+    skipped = []
+    try:
+        for sha in first_parents(api, repo, tip, limit):
+            if prev and sha == prev:
+                raise Stop("false", 0, "новых проверенных коммитов после текущего релиза %s нет%s" % (
+                    prev, " (CI main не прошел или еще идет: %s)" % ", ".join(x[:12] for x in skipped) if skipped else ""))
+            if ci_main_state(api, repo, sha) == "green":
+                return sha, skipped
+            skipped.append(sha)
+    except Unknown as e:
+        raise Stop("false", 1, "не удалось узнать, проверен ли коммит main (%s): выбор коммита не сделан" % e)
+    raise Stop("false", 1, "среди %d коммитов main по первым родителям нет ни текущего релиза %s, ни коммита с "
+               "прошедшим CI main" % (limit, prev or "(не прочитан)"))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sha")
-    ap.add_argument("--stage", choices=("verify", "deploy"), required=True)
+    ap.add_argument("--stage", choices=("pick", "verify", "deploy"), required=True)
     ap.add_argument("--prev", default=None, help="текущий релиз; без него читается BASE_URL/version.txt")
     a = ap.parse_args(argv)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
@@ -226,6 +351,19 @@ def main(argv=None):
         if prev is None:
             prev = read_version(os.environ.get("BASE_URL", "https://echo-ai.tech"),
                                 delay=float(os.environ.get("GATE_DELAY", "5")))
+        if a.stage == "pick":
+            # prev здесь только граница поиска: пустой или не sha не мешает выбору, его отклонит --stage verify
+            sha, skipped = pick(a.sha, prev if SHA_RE.match(prev or "") else "", gh_api, repo)
+            if out_file:
+                with open(out_file, "a", encoding="utf-8") as f:
+                    f.write("sha=%s\n" % sha)
+            text = "выбран %s (вершина main %s%s)" % (sha, a.sha[:12], "; без зеленых проверок пропущены: %s" % ", ".join(
+                x[:12] for x in skipped) if skipped else "")
+            if summary:
+                with open(summary, "a", encoding="utf-8") as f:
+                    f.write("Автовыкат (pick): %s\n" % text)
+            print("sha=%s" % sha)
+            return 0
         text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
     except Stop as s:
         if s.code:

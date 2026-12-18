@@ -134,7 +134,12 @@ def test_markdown_body_written_as_in_content_file():
                                       ("a\u2028b", "bad_text"), ("<div>скрытое</div>", "raw_html"),
                                       ("Текст <span hidden>x</span>", "raw_html"), ("<!-- note -->", "raw_html"),
                                       ("Текст {{ site.secret }}", "template_syntax"),
-                                      ("```\n{% include x %}\n```", "template_syntax"), ("a {# b", "template_syntax")])
+                                      ("```\n{% include x %}\n```", "template_syntax"), ("a {# b", "template_syntax"),
+                                      # обходы через экранирование markdown и сущности (приемка «сломай» 919, С2)
+                                      ("Текст \\{\\{ site.secret \\}\\}", "template_syntax"),
+                                      ("Текст {&#123; site.secret }}", "template_syntax"),
+                                      ("Текст &#123;&#123; x }}", "template_syntax"),
+                                      ("Текст &lbrace;% x %}", "template_syntax")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
@@ -145,6 +150,9 @@ def test_markdown_body_rejected(bad, code):
 def test_markdown_format_rejects_template_syntax_in_header(field):
     """Решение 809 (5): заголовок тоже проходит через шаблонизатор сборщика."""
     kw = {"title": "t", "description": "", field: "Цена {{ price }}"}
+    with pytest.raises(FormatError) as e:
+        fmt(**CUSTOM).render(slug="s", when=NOW, html="", markdown="Текст", **{**kw, field: "Цена {&#123; price }}"})
+    assert e.value.code == "template_syntax"
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", when=NOW, html="", markdown="Текст", **kw)
     assert e.value.code == "template_syntax"
@@ -161,6 +169,17 @@ def test_markdown_raw_html_stays_text_on_read_back():
     """Сырой HTML в markdown не исполняется ни в сверке, ни на echo-ai.tech (site/lib/blog.mjs экранирует так же)."""
     html = fmt(**CUSTOM).body_html("<script>alert(1)</script>\n\nАбзац")
     assert "<script>" not in html and "&lt;script&gt;" in html
+
+
+def test_publish_markdown_mismatch_is_rejected_before_any_write():
+    """Публикатор пометил markdown несверенным (изменен мимо импорта): формат markdown отказывает, astro с html идет."""
+    gh = FakeGitHub()
+    bad = Outgoing(key="echo-k1", channel="site", slug="kak-vybrat", title="Заголовок статьи", body="<p>x</p>",
+                   published_on="2026-12-10", markdown="", markdown_mismatch=True)
+    with pytest.raises(Rejected, match="markdown_hash_mismatch"):
+        channel(gh, **CUSTOM).publish(bad)
+    assert gh.writes() == []
+    assert channel(gh).publish(bad).remote_status == "awaiting"  # формат с телом html markdown не берет
 
 
 def test_publish_markdown_format_writes_markdown_and_empty_is_rejected():

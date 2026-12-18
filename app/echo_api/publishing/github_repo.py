@@ -411,6 +411,8 @@ class RepoChannel:
             raise Rejected("repo: канал не site")
         if not _slug_ok(item.slug):  # из slug строятся путь и ветка: только латиница, цифры и дефисы
             raise Rejected("repo: slug")
+        if self._fmt.body == "markdown" and item.markdown_mismatch:  # текст в базе изменен мимо импорта
+            raise Rejected("repo: markdown_hash_mismatch")
         try:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
                                     when=_day(item.published_on), html=item.body, markdown=item.markdown)

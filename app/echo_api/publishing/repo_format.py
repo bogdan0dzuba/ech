@@ -6,6 +6,7 @@
 экранированием (заголовок с двоеточием, кавычкой или переводом строки не ломает файл), затем тело.
 Авторов, теги и картинки модуль не выдумывает: в файл идут только поля из таблицы и постоянные поля настройки.
 """
+import html as html_lib
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -231,15 +232,27 @@ def markdown_body(markdown: str) -> str:
         raise FormatError("bad_text")
     if _has_raw_html(text):
         raise FormatError("raw_html")
-    if _template_syntax(text):
+    if _template_syntax(text, markdown=True):
         raise FormatError("template_syntax")
     return text
 
 
-def _template_syntax(text: str) -> bool:
-    """Литералы шаблонизаторов (Liquid, Jinja, Nunjucks, Hugo) где угодно, включая блоки кода: сборщик клиента может
-    прогонять исходный текст шаблоном до разбора markdown (решение 809 (5), docs/PUBLISHING.md раздел 4)."""
-    return any(tag in text for tag in ("{{", "{%", "{#"))
+_TEMPLATE_TAGS = ("{{", "{%", "{#")
+
+
+def _template_syntax(text: str, *, markdown: bool = False) -> bool:
+    """Литералы шаблонизаторов (Liquid, Jinja, Nunjucks, Hugo, Vue) где угодно, включая блоки кода: сборщик клиента
+    может прогонять шаблоном исходный текст до разбора markdown или готовый HTML после (решение 809 (5),
+    docs/PUBLISHING.md раздел 4). Проверяются исходник, исходник со снятыми сущностями HTML, и для markdown еще HTML
+    после разбора (`\\{\\{` и `{&#123;` дают `{{` только там) и он же со снятыми сущностями."""
+    forms = [text, html_lib.unescape(text)]
+    if markdown:
+        try:
+            out = mdrender.render_markdown(text)
+        except Exception:  # noqa: BLE001 - не разобралось: не пропускаем
+            return True
+        forms += [out, html_lib.unescape(out)]
+    return any(tag in form for form in forms for tag in _TEMPLATE_TAGS)
 
 
 def _has_raw_html(text: str) -> bool:

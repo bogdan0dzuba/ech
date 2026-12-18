@@ -193,7 +193,7 @@ def check_engine(r):
     title = "Движок сайта"
     block = r.get("engine")
     value = block.get("value") if isinstance(block, dict) else None
-    names = {"wordpress": "WordPress", "tilda": "Тильда", "bitrix": "1С-Битрикс"}
+    names = {"wordpress": "WordPress", "tilda": "Тильда", "bitrix": "1С-Битрикс", "static": "сайт из файлов (статический генератор)"}
     if value in names:
         return _check("engine", title, OK, "Движок: %s" % names[value], "По признакам в коде страницы это %s." % names[value])
     if value == "unknown":

@@ -190,8 +190,16 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("По желанию", { exact: true }).first().isVisible(), "шаг Google помечен «по желанию»");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
-    check(await page.getByText(/отдельный пароль приложения, он хранится у нас в зашифрованном виде/).isVisible(), "про пароль приложения сказано");
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
+    // экран «Подключение блога» (docs/CONNECT-BLOG.md): статус, четыре действия, без технических слов до выбора
+    await page.locator('[data-blog-connect="action_required"]').waitFor();
+    check(await page.getByText("Требуется ваше действие").first().isVisible(), "статус: требуется действие, а не «подключено»");
+    for (const name of ["Подключить автоматически", "Передать задачу ИИ-агенту", "Инструкция для разработчика", "Подключить позже", "Проверить подключение"])
+      check(await page.getByRole("button", { name, exact: true }).isVisible(), `кнопка «${name}»`);
+    await noOverflow("экран подключения блога");
+    await noYo("экран подключения блога");
+    await shot("8a-blog-connect");
+    await page.getByRole("button", { name: "Подключить автоматически" }).click();
     await page.getByRole("button", { name: "Разрешить доступ на сайте" }).waitFor(); // блок грузит состояние доступа
     check(await page.getByRole("button", { name: "Разрешить доступ на сайте" }).isVisible(), "главная кнопка «Разрешить доступ на сайте» на шаге");
     check((await page.getByRole("button", { name: "Проверить и сохранить" }).count()) === 0, "ручная форма сначала скрыта");
@@ -199,8 +207,7 @@ export const scenarios = {
     await page.getByRole("button", { name: /Подключить вручную/ }).click();
     await page.getByRole("button", { name: "Проверить и сохранить" }).waitFor();
     check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "ручная форма доступа WordPress открывается запасной ссылкой");
-    check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
-    await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
+    await go("/guides/wordpress");
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
     await page.getByText(/подставлено: ventprom\.example/).waitFor();
     check(true, "в инструкцию подставлен домен клиента");
@@ -210,8 +217,9 @@ export const scenarios = {
     await noOverflow("инструкция");
     await noYo("инструкция");
     await shot("8-guide");
-    await page.goBack();
-    await page.getByRole("button", { name: "Понятно, дальше" }).click();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Подключение сохранено" }).waitFor();
     await shot("9-connect-done");
     await go("/");
@@ -245,16 +253,18 @@ export const scenarios = {
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
-    check(await page.getByText(/Вы не знаете, на чем сделан сайт: это не мешает/).isVisible(), "для «не знаю» сказано, что это не мешает");
-    // решение 768: сначала вопрос «где выходят статьи», поддомен и записи домена по умолчанию не предлагаются
-    check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "сначала вопрос, где выходят статьи");
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
+    // сайт не распознан, блог не найден: сами не подключаем, первым идет помощник; поддомен и записи домена не навязываются (решение 768)
+    check(await page.getByRole("button", { name: "Передать задачу ИИ-агенту" }).isVisible(), "первым предложен помощник");
+    check((await page.getByRole("button", { name: "Подключить автоматически" }).count()) === 0, "без способа кнопки «Подключить автоматически» нет");
+    await page.getByText("Другие способы и настройки").click();
+    check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "вопрос, где выходят статьи, в «Других способах»");
     check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается до ответа");
     check((await page.getByRole("button", { name: "Скопировать для ИИ" }).count()) === 0, "задания про записи домена до ответа нет");
     await page.getByRole("radio", { name: /На поддомене/ }).check();
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
-    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "после ответа «поддомен» для «не знаю» есть инструкция про блог на поддомене");
+    check(await page.getByRole("button", { name: "Подключить автоматически" }).isVisible(), "после ответа «поддомен» есть «Подключить автоматически»");
     check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
   },
 
@@ -267,26 +277,38 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
-    await page.getByRole("group", { name: "Где будут выходить статьи?" }).waitFor();
+    // экран «Подключение блога»: найденный раздел сразу виден, сами в Тильду не ставим, первым идет помощник, записей домена нет
+    await page.locator("[data-blog-address]").waitFor();
+    check((await page.locator("[data-blog-address]").innerText()) === "https://cloudflare.example/blog/", "найденный раздел /blog/ показан адресом");
+    check(await page.getByText(/Мы нашли блог на вашем сайте/).isVisible(), "сказано, что блог найден");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается");
+    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
+    await noOverflow(page, "блог найден");
+    await noYo(page, "блог найден");
+    await shot("blog-section-found");
+    await page.getByText("Другие способы и настройки").click();
     const path = page.getByRole("radio", { name: /В разделе моего сайта/ });
     await page.waitForFunction(() => document.querySelector("#blog-place-url") !== null);
     check(await path.isChecked(), "проверка сайта нашла /blog/: раздел отмечен");
     check((await page.getByLabel("Адрес раздела, где выходят статьи").inputValue()) === "https://cloudflare.example/blog/", "адрес раздела подставлен");
-    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается");
-    await noOverflow(page, "вопрос о блоге");
-    await noYo(page, "вопрос о блоге");
-    await shot("blog-section-ask");
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
-    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    // сохранен только адрес: это ручная публикация, а не «Подключено»
+    await page.locator('[data-blog-connect="manual"]').waitFor();
+    check(await page.getByText("Ручная публикация").first().isVisible(), "статус «Ручная публикация»");
+    check((await page.locator("[data-blog-connect]").getByText(/^Подключено/).count()) === 0, "сохраненный адрес не показан успехом");
     check((await page.getByText(/blog\.cloudflare\.example/).count()) === 0, "после ответа «раздел» поддомена нет");
-    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
-    await page.getByText("Показать текст задания").click();
-    const task = await page.locator(".ai-task-text").first().innerText();
-    check(task.includes("Задание: помочь Echo AI публиковать статьи в разделе https://cloudflare.example/blog/"), "задание для ИИ про раздел /blog/");
-    check(!/CNAME|TXT|A-запис/.test(task), "в задании нет записей домена");
-    await noOverflow(page, "раздел сайта");
-    await noYo(page, "раздел сайта");
-    await shot("blog-section-manual");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+    await page.getByRole("button", { name: "Передать задачу ИИ-агенту" }).click();
+    await page.locator('[data-blog-connect="developer_pending"]').waitFor();
+    check(await page.getByText("Ожидается подключение ИИ-агентом").first().isVisible(), "статус после передачи агенту");
+    await page.getByText("Показать задание").click();
+    const task = await page.locator('[data-handoff-panel="agent"] .ai-task-text').innerText();
+    check(task.includes("один раз подключить сайт https://cloudflare.example"), "задание на одно подключение сайта, а не на каждую статью");
+    check(task.includes("https://cloudflare.example/blog/"), "в задании раздел статей");
+    check(!/каждую утвержденную статью/.test(task), "задание не про ручную публикацию каждой статьи");
+    await noOverflow(page, "задание агенту");
+    await noYo(page, "задание агенту");
+    await shot("blog-section-agent");
     // решения 804 и 809: строки «Адрес указан» и «Настроено» (раздел сайта) видны и на телефоне (не прячутся как «Подключено»), у раздела нет зеленой галочки, сводка не «Все подключено»
     await go("/connect");
     const blogRow = page.locator('[data-service="blog"]');
@@ -298,13 +320,36 @@ export const scenarios = {
     }
     check((await blogRow.locator(".cx-ico.ok").count()) === 0, "у раздела, где статьи ставит клиент, нет зеленой галочки");
     check(!/Все подключено/.test(await page.getByRole("heading", { level: 2 }).first().innerText()), "сводка не «Все подключено»");
-    await go("/connect?step=access&guided=1");
-    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
-    await page.getByRole("button", { name: "Да, сайт из репозитория GitHub" }).click();
-    await page.getByText(/статья приходит в ваш репозиторий запросом на слияние/).waitFor();
-    check(await page.getByText(/в раздел https:\/\/cloudflare\.example\/blog\//).first().isVisible(), "у сайта из GitHub назван раздел");
-    await noOverflow(page, "раздел через репозиторий");
-    await shot("blog-section-repo");
+  },
+
+  // Сайт как у Лиды (Astro, раздел /blog/): проба узнает генератор, «Подключить автоматически» сам сохраняет движок и раздел
+  // и открывает установку приложения GitHub; после подключения статус «Подключено», четырех действий больше нет.
+  async blogLida({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("connected", "/connect?step=access&mock_site=astro.example");
+    await page.locator('[data-blog-connect="action_required"]').waitFor();
+    check((await page.locator("[data-blog-address]").innerText()) === "https://astro.example/blog/", "адрес блога найден");
+    const card = page.locator("[data-blog-connect]");
+    const visible = await card.evaluate((el) => { const c = el.cloneNode(true); c.querySelectorAll("details").forEach((d) => d.remove()); return c.textContent; });
+    check(!/GitHub|токен|Astro|запрос на слияние|pull request/.test(visible), "до выбора способа нет технических слов");
+    await noOverflow(page, "Лида до подключения");
+    await shot("blog-lida-start");
+    await page.getByRole("button", { name: "Подключить автоматически" }).click();
+    await page.getByRole("button", { name: "Установить приложение Echo AI в GitHub" }).waitFor();
+    check(!(await page.locator("[data-app-consent-risks]").getAttribute("open")), "риски согласия свернуты, суть в подписи галочки");
+    check(await page.getByRole("button", { name: "Выбрать другой способ" }).isVisible(), "можно вернуться к выбору");
+    await noOverflow(page, "Лида: установка приложения");
+    await noYo(page, "Лида: установка приложения");
+    await shot("blog-lida-auto");
+    await go("/connect?step=access&mock_repo=app");
+    await page.locator('[data-blog-connect="connected"]').waitFor();
+    check(await page.getByText("Подключено, автоматическая публикация доступна").first().isVisible(), "статус «Подключено»");
+    check((await page.getByRole("button", { name: "Подключить автоматически" }).count()) === 0, "после подключения четырех действий нет");
+    await page.getByRole("button", { name: "Проверить подключение" }).click();
+    await page.getByText("Проверили только что: все работает.").waitFor();
+    await shot("blog-lida-connected");
+    await go("/articles?mock_repo=app");
+    await page.getByRole("tab", { name: /Ждут решения/ }).waitFor();
+    check((await page.locator("[data-blog-status-line]").count()) === 0, "на «Статьях» при подключенном блоге строки статуса нет");
   },
 
   // Решение 768, остаток блога на поддомене (случай Лиды): был начат поддомен, потом клиент ответил «в разделе сайта».
@@ -318,6 +363,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
+    await page.getByText("Другие способы и настройки").click();
     await page.getByRole("radio", { name: /На поддомене/ }).check();
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
@@ -331,7 +377,7 @@ export const scenarios = {
     await page.getByRole("radio", { name: /В разделе моего сайта/ }).check();
     await page.getByLabel("Адрес раздела, где выходят статьи").fill("nocounter.example/blog/");
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
-    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    await page.locator('[data-blog-connect="manual"]').waitFor();
     check((await page.getByText("Ждет подтверждения домена").count()) === 0, "после ответа «раздел» статуса ожидания домена нет");
     check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "блока поддомена нет");
     check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
@@ -357,6 +403,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
+    await page.getByText("Другие способы и настройки").click();
     // решение 768: блог на поддомене только по ответу клиента
     await page.getByRole("radio", { name: /На поддомене/ }).check();
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
@@ -377,7 +424,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить блог" }).click();
     await page.getByText("Откройте настройки домена").waitFor();
     check((await page.getByText("Подробнее для специалиста").count()) === 0, "блока «для специалиста» нет");
-    check(!(await page.locator("details", { hasText: "Настройки блога" }).getAttribute("open")), "настройки подключенного блога свернуты");
+    check(!(await page.locator("details", { has: page.locator("summary", { hasText: "Настройки блога" }) }).last().getAttribute("open")), "настройки подключенного блога свернуты");
     check(await page.getByText("Добавьте запись", { exact: true }).isVisible(), "шаг 2 называет, что добавить");
     check(await page.getByText("Проверьте", { exact: true }).isVisible(), "есть шаг проверки");
     const rec = page.locator('[data-record="cname"]').first();
@@ -610,7 +657,7 @@ export const scenarios = {
     check(await bar.getByRole("button", { name: "Вебмастер, пропущено" }).isVisible(), "пропущенный Вебмастер помечен в полосе");
     await page.getByRole("link", { name: "Все подключения" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
     check(page.url().includes("guided=1"), "в помощнике «Пропустить» ведет к следующему шагу");
     check(await bar.getByRole("button", { name: "Google, пропущено" }).isVisible(), "пропущенный Google помечен в полосе");
     check(await bar.getByRole("button", { name: "Вебмастер, пропущено" }).isVisible(), "пропущенный шаг помечен в полосе");
@@ -1524,7 +1571,7 @@ export const scenarios = {
     await noYo("шаг Google");
     await shot("g3-step-google");
     await page.getByRole("button", { name: "Все верно" }).click();
-    await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
     // Повторный вход в шаг внутри мастера не повторяет поиск (сервер пускает один в 15 секунд): список на месте, ошибки нет
     await page.getByRole("button", { name: "Назад" }).first().click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();

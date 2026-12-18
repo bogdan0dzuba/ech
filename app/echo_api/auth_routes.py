@@ -63,7 +63,8 @@ def start(body: StartBody, settings: Settings = Depends(get_settings)):
     flow_id = secrets.token_urlsafe(24)
     try:
         url, nonce = y.start(
-            y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(), scopes=y.SCOPES
+            y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(),
+            scopes=(*y.SCOPES, y.EMAIL_SCOPE) if settings.yandex_email else y.SCOPES
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)  # ключи приложения не заданы

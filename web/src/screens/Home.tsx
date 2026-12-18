@@ -15,6 +15,7 @@ import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
 import FirstDiagnostics from "./FirstDiagnostics";
+import { EmailNudge } from "./EmailNudge";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { SiteNow } from "./home/SiteNow";
@@ -271,6 +272,7 @@ export default function Home() {
         }
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      <EmailNudge compact />
       <div className="stack-lg home">
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>

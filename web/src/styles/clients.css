@@ -14,7 +14,8 @@
 .cl-table td { vertical-align: top; }
 .cl-tight { gap: 4px; justify-items: start; min-width: 0; }
 .cl-name { font-weight: 600; overflow-wrap: anywhere; }
-.cl-email { overflow-wrap: anywhere; }
+/* адрес в одну строку: длинный обрезается многоточием, целиком в подсказке и при копировании (поручение 18.12, п. 6) */
+.cl-email { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 
 /* источники: четыре чипа в ряд, состояние значком и цветом */
 .cl-chips { display: flex; flex-wrap: wrap; gap: 6px; }

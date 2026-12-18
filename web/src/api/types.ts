@@ -90,7 +90,15 @@ export interface Me {
    * email: null у пользователя, который вошел через Яндекс и не привязал почту.
    * yandex_linked: к аккаунту привязан Яндекс ID для входа.
    */
-  user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
+  user: {
+    id: string;
+    display_name: string;
+    yandex_login: string | null;
+    email: string | null;
+    yandex_linked: boolean;
+    /** Адрес из Яндекс ID (решение 945): только подсказка для «Привязать почту», не способ входа. null или нет поля: нет. */
+    yandex_email?: string | null;
+  };
   /**
    * site_off: сайт отключен владельцем проекта (решение 917): вся работа по сайту на паузе, данные и подключения
    * сохраняются. null или нет поля: сайт работает.
@@ -1311,7 +1319,16 @@ export interface AdminClient {
   ready: boolean;
   /** Нужно внимание: источник в сбое или публикация сломана. */
   problem: boolean;
+  /** Состояние владельца и его почты (решение 945): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
+  owner_state?: OwnerState;
+  /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 945). Нет поля: дублей нет. */
+  duplicates?: string[];
 }
+/**
+ * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
+ * yandex_only: подтвержденной кодом почты нет, есть адрес из Яндекс ID; verified: почта подтверждена кодом.
+ */
+export type OwnerState = "absent" | "no_email" | "pending" | "yandex_only" | "verified";
 /** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
@@ -1319,7 +1336,13 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {
+  /** Имя владельца от Яндекс ID; null: не известно (при входе по почте имени нет). */
+  name?: string | null;
   email: string | null;
+  /** Состояние почты владельца (решение 945), без «absent»: владелец есть. Нет поля: по `email`. */
+  email_state?: Exclude<OwnerState, "absent">;
+  /** Адрес из Яндекс ID: для связи, не способ входа и не подтвержден кодом. */
+  yandex_email?: string | null;
   login_methods: ClientLoginMethod[];
   /** Владелец клиента это сотрудник Echo AI (свой клиент админа). */
   is_staff: boolean;
@@ -1332,6 +1355,8 @@ export interface AdminClientsQuery {
   stage?: ClientStage | null;
   problem?: boolean;
   noEmail?: boolean;
+  /** Только возможные дубли: тот же сайт у другого клиента. */
+  dup?: boolean;
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email";
   dir?: "asc" | "desc";
 }
@@ -1357,6 +1382,34 @@ export interface AdminClientCard {
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;
+  owner_state?: OwnerState;
+  /** Контакт для связи по клиенту (решение 945): задает админ или приглашение. null или нет поля: не задан. */
+  contacts?: ClientContacts | null;
+  /** Возможные дубли по сайту: этот клиент первым, затем остальные. Пусто или нет поля: дублей нет. */
+  duplicates?: AdminClientDup[];
+}
+export interface ClientContacts {
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  updated_at: string | null;
+}
+/** Строка сравнения возможных дублей: факты для выбора основного клиента, без адресов и чисел. */
+export interface AdminClientDup {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+  owner: { login_methods: ClientLoginMethod[]; is_staff: boolean; email_state: Exclude<OwnerState, "absent">; members: number; last_activity_at: string | null } | null;
+  stage: ClientStage;
+  sources: Record<ClientSourceKey, ClientSourceState>;
+  publish: string | null;
+  plan: { title: string } | null;
+  history_days: number;
+  articles: number;
+  published: number;
+  brief: boolean;
+  site_off: boolean;
 }
 export interface AdminClientSource {
   key: ClientSourceKey;
@@ -1552,7 +1605,7 @@ export interface AdminClientList {
   /** Сколько клиентов подошло под поиск и фильтры (страница показывает часть). */
   matched: number;
   /** По поиску, до фильтров: клиентов на каждом этапе, с проблемой, без почты. */
-  counts: Record<ClientStage, number> & { problem: number; no_email: number };
+  counts: Record<ClientStage, number> & { problem: number; no_email: number; dup: number };
   /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
   can_rename_slug: boolean;
   items: AdminClient[];
@@ -3114,6 +3167,8 @@ export interface Api {
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Контакт для связи по клиенту (решение 945): переданные поля меняются, null стирает. Раздел clients. */
+  setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */

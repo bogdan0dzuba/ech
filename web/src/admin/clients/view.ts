@@ -1,6 +1,6 @@
 // Подписи и правила показа раздела «Клиенты» (админка, 18.12.2026). Без React и сети.
 // Решает всегда сервер: здесь слова для админа. Нет данных = «нет данных», а не ноль и не «все хорошо».
-import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
+import type { AdminClient, AdminClientCard, ClientLoginMethod, OwnerState, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
 import type { Tone } from "../../ui/kit";
 
 /** Этапы подключения. «Приглашен» этапом клиента не является: приглашение живет до регистрации (блок приглашений). */
@@ -186,3 +186,19 @@ export function needsAttention(c: AdminClient): boolean {
 /** Просьба клиенту привязать почту: текст для копирования (админ связывается с ним сам, любым известным способом). */
 export const ASK_EMAIL_TEXT =
   "Здравствуйте! Чтобы мы могли написать вам по работе сайта и вы могли входить без Яндекс ID, привяжите почту: откройте кабинет Echo AI, раздел «Настройки», в строке «Почта» нажмите «Привязать почту» и введите код из письма.";
+
+/** Владелец и почта (решение 945): различаем «нет людей», «почты нет», «ждет кода», «адрес из Яндекс ID», «подтверждена». */
+export const OWNER_STATE: Record<OwnerState, { label: string; hint: string; tone?: Tone }> = {
+  absent: { label: "Владельца нет", hint: "В кабинете нет ни одного человека: связаться не с кем.", tone: "crit" },
+  no_email: { label: "Почта не указана", hint: "Владелец есть, но почту не указал. Он может привязать ее в «Настройках» кабинета кодом из письма.", tone: "warn" },
+  pending: { label: "Почта ждет подтверждения", hint: "Владелец ввел адрес в «Настройках», код из письма еще не введен. Адрес покажем после подтверждения.", tone: "warn" },
+  yandex_only: { label: "Почта из Яндекс ID", hint: "Адрес отдал Яндекс ID: для связи подходит, но кодом не подтвержден и для входа не используется." },
+  verified: { label: "Почта подтверждена", hint: "Адрес подтвержден кодом из письма, по нему владелец входит в кабинет." },
+};
+
+/** Состояние владельца строки или карточки; старый ответ без поля: по самой почте, «ждет кода» не выдумываем. */
+export function ownerStateOf(c: { owner_state?: OwnerState; owner: { email: string | null; email_state?: Exclude<OwnerState, "absent"> } | null }): OwnerState {
+  if (c.owner_state) return c.owner_state;
+  if (!c.owner) return "absent";
+  return c.owner.email_state ?? (c.owner.email ? "verified" : "no_email");
+}

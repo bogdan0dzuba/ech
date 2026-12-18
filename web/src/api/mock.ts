@@ -42,6 +42,7 @@ import {
   type FinClient,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
   type PaymentInput,
   type PaymentState,
   type Reconciliation,
@@ -1600,6 +1601,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       next_from: null,
       next_to: null,
       last: { amount_minor: last.amount_minor, currency: last.currency, paid_on: last.paid_on },
+    };
+  };
+  /** Финансовый статус для демо (решение 945): выдуманная цена, без оплат «ожидается оплата». */
+  const demoCommerce = (clientId: string): FinCommerce => {
+    const p = demoState(clientId);
+    // «Echo AI (демо)» внутренний проект: бесплатно и вне выручки, как на сервере (решение 945)
+    if (clientId === "c1") return { finance_status: "free", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: p.last ? p.last.paid_on : null };
+    const paid = p.state === "paid" || p.state === "expiring" || p.state === "expired";
+    const next = paid && p.period_to ? new Date(Date.parse(p.period_to) + 86_400_000).toISOString().slice(0, 10) : null;
+    return {
+      finance_status: p.state === "paid" ? "paid" : p.state === "expiring" ? "expiring" : p.state === "expired" ? "overdue" : "awaiting_payment",
+      price_minor: 1_230_000,
+      paid_until: paid ? p.period_to : null,
+      days_paid_left: p.days_left,
+      next_payment_on: next ?? (paid ? null : DEMO_TODAY),
+      last_paid_on: p.last ? p.last.paid_on : null,
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
@@ -3776,8 +3793,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listPaymentClients(): Promise<FinClientList> {
       needSuper();
       await delay(150);
-      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id) }));
+      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
+      const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
       return {
         total: items.length,
         active: items.filter((c) => c.status === "active").length,
@@ -3788,6 +3806,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         upcoming: count("upcoming"),
         no_data: count("no_data"),
         today: DEMO_TODAY,
+        // демо: выдуманные цены, не тариф владельца
+        commerce: {
+          paying: priced.length,
+          mrr_minor: priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
+          expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          price_missing: 0,
+          internal: items.filter((c) => c.commerce.finance_status === "free").length,
+        },
         items,
       };
     },

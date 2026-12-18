@@ -1,6 +1,6 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
-import { ApiRequestError, type ClientPayment, type ClientStatus, type PaymentState } from "../api/types";
+import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinCommerceSummary, type PaymentState } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
 
 export const STATUS_LABEL: Record<ClientStatus, string> = {
@@ -140,4 +140,41 @@ export function paymentErrorText(e: unknown): string {
     }
   }
   return aiKeyErrorText(e);
+}
+
+/** Финансовый статус клиента (решение 945, п. 4): назначенный тариф без оплаты на сегодня это «Ожидается оплата». */
+export function financeText(c: FinCommerce | null | undefined): { label: string; tone?: "ok" | "warn" | "crit"; next?: string } {
+  if (!c) return { label: "Нет данных" };
+  const next = c.next_payment_on ? `Следующий платеж: ${fmtDay(c.next_payment_on)}` : undefined;
+  switch (c.finance_status) {
+    case "no_tariff":
+      return { label: "Тариф не назначен" };
+    case "awaiting_payment":
+      return { label: "Ожидается оплата", tone: "warn", next };
+    case "paid":
+      return { label: `Оплачено до ${fmtDay(c.paid_until)}`, tone: "ok", next };
+    case "expiring":
+      return { label: `Заканчивается ${fmtDay(c.paid_until)}`, tone: "warn", next };
+    case "overdue":
+      return { label: "Просрочено", tone: "crit", next };
+    case "free":
+      return { label: "Бесплатно" };
+    case "ended":
+      return { label: "Договор завершен" };
+  }
+}
+
+/** Строка показателей по договорам: обещанные деньги, не поступившие. Пустое значение «нет данных», не ноль. */
+export function commerceSummaryText(s: FinCommerceSummary | null): string | null {
+  if (!s) return null;
+  const rub = (m: number) => fmtMoney(m, "RUB");
+  const parts = [
+    `Платящих клиентов: ${s.paying}`,
+    `выручка по договорам в месяц: ${rub(s.mrr_minor)}`,
+    `средний платеж: ${s.avg_minor === null ? "нет данных" : rub(s.avg_minor)}`,
+    `ожидается за 30 дней: ${rub(s.expected_30d_minor)}`,
+  ];
+  if (s.price_missing) parts.push(`цена не задана: ${s.price_missing}`);
+  if (s.internal) parts.push(`внутренних проектов вне выручки: ${s.internal}`);
+  return `${parts.join(", ")}. Это договорные суммы, а не поступления: поступления считает ДДС по выпискам.`;
 }

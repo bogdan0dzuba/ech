@@ -38,19 +38,24 @@ class World:
         self.gate = None  # (event входа, event выхода): остановить запрос на время теста гонки
 
     def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
-            table_page=None, table_totals=None, table_sampled=False, drop_undefined=False):
+            table_page=None, table_totals=None, table_sampled=False, drop_undefined=False, pages=None,
+            pages_page=None, pages_totals=None, pages_sampled=False):
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
         table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: True как у Метрики без
         параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
-        их содержит; "always" не отдает их и с параметром."""
+        их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 857):
+        (день, источник, адрес страницы входа или None, визиты, {цель: достижения}); pages_page, pages_totals,
+        pages_sampled как у table. Отказ отчета страниц задается видом «pages» в fail."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
                                   "table": list(table or []), "table_page": table_page,
                                   "table_totals": table_totals, "table_sampled": table_sampled,
-                                  "drop_undefined": drop_undefined}
+                                  "drop_undefined": drop_undefined, "pages": list(pages or []),
+                                  "pages_page": pages_page, "pages_totals": pages_totals,
+                                  "pages_sampled": pages_sampled}
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -61,7 +66,9 @@ class World:
         if self.gate:
             self.gate[0].set()
             self.gate[1].wait(10)
-        if parts.path.startswith("/stat/v1/data") and "dimensions" in params:
+        if parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:s:startURL"):
+            kind, cid = "pages", int(params["ids"])
+        elif parts.path.startswith("/stat/v1/data") and "dimensions" in params:
             kind, cid = "table", int(params["ids"])
         elif parts.path.startswith("/stat/v1/data"):
             kind, cid = ("statf" if "filters" in params else "stat"), int(params["ids"])
@@ -85,6 +92,8 @@ class World:
             return 200, {"goals": [{"id": g, "name": "g%d" % g, "type": "action"} for g in c["goals"]]}
         if kind == "table":
             return 200, self.table(c, params)
+        if kind == "pages":
+            return 200, self.pages(c, params)
         values = []
         for m in params["metrics"].split(","):
             if m == "ym:s:visits":
@@ -130,6 +139,30 @@ class World:
         page = c["table_page"] or limit
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
                 "totals": (c["table_totals"] if not by_referer else None) or totals, "sampled": c["table_sampled"]}
+
+    def pages(self, c, params):
+        """Отчет по странице входа и источнику визита (решение 857): строки pages за период сложены по (адрес,
+        источник), без роботов, сортировка по группировкам; адрес None это строка без значения первой группировки."""
+        assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
+        assert params["dimensions"] == "ym:s:startURL,ym:s:lastTrafficSource"
+        d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
+        names = params["metrics"].split(",")
+        merged = {}
+        for day, source, url, visits, reaches in c["pages"]:
+            if not d1 <= day <= d2:
+                continue
+            values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
+                                        for m in names[1:]]
+            key = (url, source)
+            merged[key] = [a + b for a, b in zip(merged[key], values, strict=True)] if key in merged else values
+        ordered = sorted(merged.items(), key=lambda kv: (kv[0][0] or "", kv[0][1]))
+        rows = [{"dimensions": [{"name": url, "id": None}, {"id": source, "name": "Источник %s" % source}],
+                 "metrics": v} for (url, source), v in ordered]
+        totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
+        offset, limit = int(params["offset"]), int(params["limit"])
+        page = c["pages_page"] or limit
+        return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
+                "totals": c["pages_totals"] or totals, "sampled": c["pages_sampled"]}
 
     def api(self):
         return YandexApi(request=self.request)

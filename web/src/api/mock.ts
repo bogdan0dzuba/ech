@@ -17,7 +17,7 @@
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
-import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
+import { demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -2089,6 +2089,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
+    },
+    async getSitePages(period) {
+      need();
+      await delay(120);
+      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
     },
     async getAiResults(): Promise<AiResults> {
       need();

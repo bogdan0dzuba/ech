@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { Connection, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, Site, TrafficLine, TrafficSources } from "./types";
+import type { Connection, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -283,5 +283,58 @@ export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): Traff
     rows,
     ai: AI_ROWS.map(([key, label, v]) => line(key, label, v, key === "chatgpt" ? 1 : 0)),
     total: line("total", "Все источники", totalV, totalL),
+  };
+}
+
+/** Страницы сайта в демо (решение 857): главная, услуги, статьи блога клиента и одна статья Echo AI. Визиты за 28 дней. */
+const PAGE_ROWS: [string, string | null, PageGroup, number, number, number][] = [
+  ["/", "Главная", "pages", 412, 236, 9],
+  ["/blog/kak-vybrat-crm", "Как выбрать CRM для отдела продаж", "blog", 188, 171, 3],
+  ["/ceny", "Цены", "pages", 96, 31, 4],
+  ["/blog/skripty-prodazh", "Скрипты продаж: 12 примеров", "blog", 74, 69, 1],
+  ["/blog/kpi-menedzhera", null, "blog", 41, 38, 0],
+  ["/blog/integraciya-s-telefoniej", "Интеграция CRM с телефонией: пошагово", "echo", 23, 21, 1],
+  ["/kontakty", "Контакты", "pages", 18, 2, 2],
+  ["/blog/otchety-v-crm", "Отчеты в CRM: что смотреть каждую неделю", "echo", 0, 0, 0],
+];
+
+export function demoSitePages(st: MockAnalyticsState, period: MetricPeriod): SitePages {
+  const body: SitePages = {
+    status: "no_data", reason: null, period, origin: "Яндекс Метрика", range: null, previous_range: null, previous_reason: null, fetched_at: null,
+    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, blog_url: null, blog_by: null,
+    notes: ["Визит учтен один раз, на странице, с которой он начался (страница входа Метрики). Визиты без роботов."],
+  };
+  const closed = gate(st, "goals");
+  if (closed) return { ...body, ...closed };
+  if (period === "start") return { ...body, reason: "start_unknown" };
+  const k = period === "90" ? 3.1 : 1;
+  const host = (st.site?.url ?? "").replace(/^https?:\/\//, "").replace(/\/$/, "") || "example.ru";
+  const last = lastDay();
+  const days = period === "90" ? 90 : 28;
+  const first = new Date(last.getTime() - (days - 1) * DAY_MS);
+  const prevLast = new Date(first.getTime() - DAY_MS);
+  const rows: SitePageRow[] = PAGE_ROWS.map(([path, title, group, v, s, l]) => {
+    const visits = Math.round(v * k);
+    const search = Math.round(s * k);
+    const leads = Math.round(l * k);
+    const prev = group === "echo" && v === 0 ? { visits: 0, search: 0, leads: 0 } : { visits: Math.round(visits * 0.82), search: Math.round(search * 0.78), leads: Math.max(0, leads - 1) };
+    return { key: host + path, path, url: `https://${host}${path}`, title, group, visits, search, leads, previous: prev, published_on: group === "echo" ? iso(new Date(last.getTime() - 40 * DAY_MS)) : null };
+  });
+  const sum = (g: PageGroup | null, f: "visits" | "search" | "leads") => rows.filter((r) => g === null || r.group === g).reduce((a, r) => a + (r[f] ?? 0), 0);
+  const prevSum = (f: "visits" | "search" | "leads") => rows.reduce((a, r) => a + (r.previous?.[f] ?? 0), 0);
+  const labels: Record<PageGroup, string> = { echo: "Статьи Echo AI", blog: "Статьи блога", pages: "Страницы" };
+  return {
+    ...body,
+    status: "ok",
+    range: { from: iso(first), to: iso(last) },
+    previous_range: { from: iso(new Date(prevLast.getTime() - (days - 1) * DAY_MS)), to: iso(prevLast) },
+    fetched_at: `${iso(new Date(last.getTime() + DAY_MS))}T03:00:00Z`,
+    leads: "ok",
+    rows,
+    groups: (["echo", "blog", "pages"] as PageGroup[]).map((g) => ({ key: g, label: labels[g], pages: rows.filter((r) => r.group === g).length, visits: sum(g, "visits"), search: sum(g, "search"), leads: sum(g, "leads") })),
+    total: { visits: sum(null, "visits") + 7, search: sum(null, "search") + 2, leads: sum(null, "leads"), previous: { visits: prevSum("visits") + 6, search: prevSum("search") + 2, leads: prevSum("leads") } },
+    other: { visits: 7, search: 2, leads: 0 },
+    blog_url: `https://${host}/blog`,
+    blog_by: "site",
   };
 }

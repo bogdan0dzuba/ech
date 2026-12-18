@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
@@ -16,6 +16,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
+    getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
     listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
@@ -179,9 +180,42 @@ describe("Аналитика", () => {
     expect(screen.getByText(/состояние на этот день/)).toBeTruthy();
   });
 
-  it("страницы и статьи: пустой список", async () => {
+  it("страницы и статьи: существующие страницы сайта и статьи Echo AI отдельно, результаты статей ниже", async () => {
+    const api = show({ path: "/analytics?tab=pages" });
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    expect(api.getSitePages).toHaveBeenCalledWith("28");
+    const groups = [...document.querySelectorAll("[data-group]")].map((e) => e.getAttribute("data-group"));
+    expect(groups).toContain("blog");
+    expect(document.querySelector('tr[data-row="/blog/kak-vybrat-crm"]')!.getAttribute("data-group")).toBe("blog");
+    expect(document.querySelector('tr[data-row="/blog/integraciya-s-telefoniej"]')!.getAttribute("data-group")).toBe("echo");
+    expect(screen.getByText("Как выбрать CRM для отдела продаж")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Статьи Echo AI/ }));
+    expect(document.querySelectorAll("tbody tr[data-row]").length).toBe(2);
+    expect(document.querySelector('tr[data-row="/ceny"]')).toBeNull();
+    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy(); // результаты статей после выхода
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("90"));
+  });
+
+  it("страницы и статьи: «с начала работы» без даты начала сказано словами", async () => {
     show({ path: "/analytics?tab=pages" });
-    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    expect(await screen.findByText(/Дата начала работы неизвестна/)).toBeTruthy();
+  });
+
+  it("страницы и статьи: сбой загрузки не роняет вкладку, повтор работает", async () => {
+    const state = st();
+    const fn = vi.fn().mockRejectedValueOnce(new ApiRequestError("boom", 500)).mockImplementation(async (p) => demoSitePages(state, p));
+    show({ state, path: "/analytics?tab=pages", api: { getSitePages: fn } });
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+  });
+
+  it("страницы и статьи: без счетчика нет таблицы и есть путь в «Подключения»", async () => {
+    show({ state: st({ connection: "revoked" }), path: "/analytics?tab=pages" });
+    expect(await screen.findByText("Нет данных о страницах сайта")).toBeTruthy();
+    expect(document.querySelector("tbody tr[data-row]")).toBeNull();
   });
 });
 
@@ -191,7 +225,7 @@ function WhenReady() {
 }
 
 describe("Аналитика в режиме поддержки", () => {
-  it("источники визитов и результаты статей не запрашиваются (вне ALLOWED_GET), сказано словами", async () => {
+  it("источники визитов и результаты статей не запрашиваются (вне ALLOWED_GET), страницы сайта видны", async () => {
     const who = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
       client: { id: "c", name: "ВентПром", slug: "v" },
@@ -199,7 +233,8 @@ describe("Аналитика в режиме поддержки", () => {
       connections: [],
       support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
     } as unknown as Me;
-    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn() };
+    const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
@@ -216,6 +251,7 @@ describe("Аналитика в режиме поддержки", () => {
     expect(api.getTrafficSources).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
     expect(api.listPublished).not.toHaveBeenCalled();
+    expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 857)
   });
 
   it("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден", async () => {

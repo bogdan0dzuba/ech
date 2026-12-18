@@ -48,7 +48,8 @@ def every_day(days, rows_of_day):
 
 
 def table_calls(world):
-    return [c for c in world.calls if "dimensions" in c[2]]
+    """Отчеты разреза по источнику; отчеты страниц сайта (решение 857) идут своим видом и сюда не входят."""
+    return [c for c in world.calls if "dimensions" in c[2] and not c[2]["dimensions"].startswith("ym:s:startURL")]
 
 
 def report(db, cid, days=28):
@@ -161,7 +162,7 @@ def test_table_garbage_is_bad_response(answer):
 
 
 @pytest.mark.parametrize("kwargs,code", [
-    ({"dimensions": ["ym:s:startURL"]}, "bad_dimension"),
+    ({"dimensions": ["ym:s:startURLPath"]}, "bad_dimension"),
     ({"dimensions": ["ym:s:date", "ym:s:date"]}, "bad_dimension"),
     ({"dimensions": []}, "bad_dimension"),
     ({"metrics": ["ym:s:users"]}, "bad_metric"),

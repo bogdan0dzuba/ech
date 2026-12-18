@@ -10,6 +10,7 @@ import {
   handoffLink,
   parseHandoffHash,
   probeFile,
+  probeFileMarkdown,
   selfSteps,
   TEMPLATE_PROBE,
   type ConnectContext,
@@ -96,7 +97,13 @@ describe("задание ИИ-агенту на подключение", () => {
   it("договор канала совпадает с repo_format: кавычки, тело HTML, без .mdx, H1 из заголовка", () => {
     const t = agentConnectPrompt(LIDA);
     expect(t).toContain("каждое значение строкой в двойных кавычках");
-    expect(t).toContain("Тело статьи: HTML без пустых строк");
+    expect(t).toContain("html: HTML без пустых строк");
+    // формат PR 919: свой сборщик с телом markdown (repo_format.GENERATORS, BODIES)
+    expect(t).toContain('"custom" (свой сборщик из .md с шапкой YAML');
+    expect(t).toContain('только с body "markdown"');
+    expect(t).toContain(probeFileMarkdown());
+    expect(t).not.toContain("generator всегда");
+    expect(developerSpec(LIDA)).toContain('body: "html" или "markdown"');
     expect(t).toContain("Файлы .mdx не поддерживаются");
     expect(t).toContain("Заголовка H1 в теле нет");
     expect(t).toContain("Пуш в ветки echo/* сайт выкладывать не должен");
@@ -119,6 +126,15 @@ describe("пробный файл и образец договора", () => {
     // проверка шаблонизатора (решение 847 (2)): литералы в абзаце и в блоке кода
     expect(body.split(TEMPLATE_PROBE).length).toBe(3);
     expect(TEMPLATE_PROBE).toBe("{{ echo }} {% echo %} {# echo #} {{< echo >}}");
+  });
+
+  it("пробный файл markdown: шапка как у HTML, тело без HTML и без {{ {% {# (их отклоняет repo_format)", () => {
+    const f = probeFileMarkdown();
+    const [, head, body] = f.split("---");
+    expect(head).toContain('title: "Проверка Echo AI: заголовок с \\"кавычками\\" и двоеточием"');
+    expect(body).toContain("| Показатель | Значение |");
+    expect(body).not.toMatch(/<[a-z]/i);
+    expect(body).not.toMatch(/\{\{|\{%|\{#/);
   });
 
   it("образец договора разбирается как JSON и проходит правила формата", () => {

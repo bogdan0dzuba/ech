@@ -97,7 +97,7 @@ describe("Страница «Помощь»", () => {
     expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
     const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
     expect(msg.value).toContain("Где я: Блог на адресе вашего сайта");
-    expect(screen.getByRole("link", { name: /Открыть шаг «Как будут выходить статьи»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+    expect(screen.getByRole("link", { name: /Открыть «Подключение блога»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
   });
 
   it("готовое сообщение обновляется от пояснения клиента и копируется по кнопке", async () => {
@@ -151,7 +151,7 @@ describe("Поле пояснения", () => {
   it("тема блога ведет на шаг «Как будут выходить статьи», где карточка блога (Issue #567)", async () => {
     show(base, "/help?topic=blog");
     await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
-    expect(screen.getByRole("link", { name: /Открыть шаг «Как будут выходить статьи»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+    expect(screen.getByRole("link", { name: /Открыть «Подключение блога»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
     expect(screen.queryByText(/Открыть настройки блога/)).toBeNull();
   });
 });

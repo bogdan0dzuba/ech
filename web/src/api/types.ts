@@ -282,7 +282,7 @@ export interface SiteInput {
 }
 
 /** Движок по пробе сайта. unknown: признаков нет или они спорят. null: проверить не удалось (нет данных). */
-export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "unknown" | null;
+export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "static" | "unknown" | null;
 /**
  * Что проба нашла в коде главной страницы (POST и GET /api/site/probe, docs/CABINET.md, раздел 4).
  * found: номера найдены. not_in_html: в коде главной нет, но скрипты и теги-менеджеры проба не читает: это не «счетчика нет».
@@ -299,6 +299,8 @@ export interface SiteProbe {
   status: "ok" | "no_data";
   reason: string | null;
   engine: ProbeEngine;
+  /** Генератор сайта из файлов (astro, hugo, next и др.), только при engine static. Нет поля: проба старой версии. */
+  generator?: string | null;
   counters: ProbeCounters;
   /** Потоки GA4 (G-...) в коде главной (Issue #338), статусы как у counters. Нет поля: проба старой версии. */
   ga4?: { status: ProbeCounters["status"]; ids: string[] };
@@ -2168,7 +2170,35 @@ export interface RepoAccessInput {
 /** Итог проверки: problem: временный сбой GitHub (network, unexpected), статус тогда не менялся. */
 export type RepoAccessCheck = RepoAccess & { problem: string | null };
 
+/**
+ * Единый статус подключения автоматической публикации (GET /api/publish-connection, docs/CONNECT-BLOG.md, раздел 3).
+ * Сохраненный адрес блога подключением не считается: connected только при рабочем канале (то же правило, что у публикатора).
+ */
+export type PublishConnectionState = "connected" | "action_required" | "developer_pending" | "team_pending" | "manual" | "error";
+export type PublishHandoff = "agent" | "developer" | "later";
+export interface PublishConnection {
+  state: PublishConnectionState;
+  kind: "wordpress" | "repo" | "tilda" | "blog" | null;
+  reason: string | null;
+  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, place_conflict, причины доступа и др.). */
+  fix: string | null;
+  handoff: PublishHandoff | null;
+  handoff_at: string | null;
+  blog_place: BlogPlace | null;
+  blog_url: string | null;
+}
+/** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
+export type PublishConnectionCheck = PublishConnection & {
+  check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
+};
+
 export interface Api {
+  /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
+  getPublishConnection(): Promise<PublishConnection>;
+  /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
+  checkPublishConnection(): Promise<PublishConnectionCheck>;
+  /** PUT /api/publish-connection/handoff (только владелец): кому передано подключение; null сбрасывает отметку. */
+  setPublishHandoff(mode: PublishHandoff | null): Promise<PublishConnection>;
   /** GET /api/repo-access: доступ к репозиторию сайта (читают все участники клиента). */
   getRepoAccess(): Promise<RepoAccess>;
   /** PUT /api/repo-access (только владелец): проверить доступ чтением и сохранить токен зашифрованным; нужно согласие. */

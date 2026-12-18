@@ -65,6 +65,11 @@ describe("кнопка приложения GitHub", () => {
     await show();
     expect(await screen.findByText("Подключить через GitHub (рекомендуем)")).toBeTruthy();
     for (const r of APP_CONSENT_RISKS) expect(screen.getByText(r)).toBeTruthy();
+    // решение 849: риски свернуты, но выход статьи до слияния виден над галочкой; подсказка называет организацию и Authorize
+    const build = APP_CONSENT_RISKS.find((r) => r.includes("в любую ветку"))!;
+    expect(screen.getByText(build).closest("details")).toBeNull();
+    expect(screen.getByText(APP_CONSENT_RISKS[0]).closest("details")).toBeTruthy();
+    expect(screen.getByText(/выберите аккаунт или организацию.*«Install» и «Authorize».*ставит ее владелец/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Установить приложение Echo AI в GitHub" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Приложение уже установлено" })).toBeTruthy();
     expect(screen.queryByLabelText("Токен")).toBeNull();

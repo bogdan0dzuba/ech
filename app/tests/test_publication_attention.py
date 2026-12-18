@@ -5,6 +5,7 @@
 выгрузка правок без ПДн и команды `python -m echo_api.publishing attention|decide|retry`.
 """
 import io
+import re
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
@@ -211,7 +212,10 @@ def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
     assert 'filename="revisions-kuhni.md"' in r.headers["content-disposition"]
     md = r.text
     assert "## pravki" in md and "> добавьте таблицу размеров" in md and "## otkaz" in md and "> Тема не наша" in md
-    assert "916" not in md and "Комментарий не выгружен" in md
+    # телефон не остается ни текстом, ни цифрами; «916» ищем вне sha256, времени и заголовка (в них цифры случайны)
+    stable = "\n".join(x for x in md.splitlines() if not x.startswith(("- Версия текста", "- Когда:", "Выгружено из")))
+    assert "916" not in stable
+    assert "Позвоните" not in md and "9161234567" not in re.sub(r"\D", "", md) and "Комментарий не выгружен" in md
     db.expire_all()
     det = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "publication.revisions_export"))
     assert det == {"articles": 3, "withheld": 1}

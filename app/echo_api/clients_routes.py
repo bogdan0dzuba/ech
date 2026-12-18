@@ -1,8 +1,9 @@
 """Список клиентов для админов, только чтение (docs/ADMIN.md, раздел 4а; Issue #192). Раздел «clients».
 
-Оплат, статусов аккаунта и режима поддержки здесь нет: их таблиц нет (Issues #93, #90), такие поля не выдумываем.
-Токены, почты и логины людей не отдаются: название клиента, адрес сайта, даты и состояние подключения Яндекса,
-состояние исходного среза (Issue #625, без чисел).
+Оплат и статусов аккаунта здесь нет: они в схеме finance (Issue #93), экран берет их из раздела «ДДС и финансы», если он
+открыт. Токены, пароли и логины Яндекса в список не попадают. Почта владельца (подтвержденный адрес) и способы входа
+отдаются, чтобы админ знал, кто клиент и как с ним связаться; нет почты: null. Состояние четырех источников и этап
+подключения: `client_stage`, подробности в карточке: `client_overview`. Числа Google никогда (решение 110).
 """
 import re
 import uuid
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, index_gate
+from echo_api import access, client_overview, client_slug, index_gate
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
@@ -31,28 +32,38 @@ YANDEX = {"active": "connected", "needs_action": "action_required", "revoked": "
 def clients_list(
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0, le=100000),
+    q: str = Query("", max_length=100),  # поиск по названию, адресу сайта и почте владельца
+    stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected|ready)$"),
+    problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
+    no_email: bool = False,  # только без подтвержденной почты владельца
+    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
+    dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
     db: Session = Depends(get_db),
 ):
+    """Список клиентов для админки (раздел «Клиенты»): основное сразу, подробности в карточке `/clients/{id}/overview`.
+    Поиск, фильтры и сортировка на сервере по всем клиентам; страница режется после них. Нет значения (нет почты,
+    сайта, входов) в конце сортировки и в ответе null."""
     total = db.scalar(select(func.count()).select_from(Client))
-    rows = db.execute(
-        select(
-            Client.id, Client.name, Client.created_at, Site.url, Connection.status, Client.slug,
-            Client.publishing_paused_at, Client.publishing_paused_reason, Client.publishing_paused_role,
-            select(func.max(AppUser.last_login_at))
-            .join(Membership, Membership.user_id == AppUser.id)
-            .where(Membership.client_id == Client.id)
-            .scalar_subquery(),
-        )
-        .outerjoin(Site, Site.client_id == Client.id)
-        .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
-        .order_by(Client.created_at.desc(), Client.id)
-        .limit(limit)
-        .offset(offset)
-    ).all()
-    blocked = client_slug.blocked_ids(db, [r[0] for r in rows])
-    baselines = sb.list_states(db, [r[0] for r in rows])  # исходный срез: кто ждет его перед первой статьей (#625)
-    gate_closed = index_gate.closed_ids(db, [r[0] for r in rows])  # калитка индексации закрыта (Issue #609)
+    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc")
+    page = rows[offset:offset + limit]
+    ids = [r["id"] for r in page]
+    extra = {
+        r[0]: r for r in db.execute(
+            select(Client.id, Client.publishing_paused_at, Client.publishing_paused_reason,
+                   Client.publishing_paused_role,
+                   select(func.max(AppUser.last_login_at))
+                   .join(Membership, Membership.user_id == AppUser.id)
+                   .where(Membership.client_id == Client.id)
+                   .scalar_subquery(),
+                   Connection.status)
+            .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
+            .where(Client.id.in_(ids))
+        ).all()
+    } if ids else {}
+    blocked = client_slug.blocked_ids(db, ids)
+    baselines = sb.list_states(db, ids)  # исходный срез: кто ждет его перед первой статьей (#625)
+    gate_closed = index_gate.closed_ids(db, ids)  # калитка индексации закрыта (Issue #609)
     summary = db.execute(
         select(
             func.count(Site.id),
@@ -62,31 +73,53 @@ def clients_list(
         .outerjoin(Site, Site.client_id == Client.id)
         .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
     ).one()
+    items = []
+    for r in page:
+        _id, paused_at, paused_reason, paused_role, login, status = extra[r["id"]]
+        owner = r["owner"]
+        items.append({
+            "id": str(r["id"]),
+            "name": r["name"],
+            "slug": r["slug"],  # имя папки статей content/<slug>/ (Issue #457)
+            # null: переименовать можно; иначе код причины (статьи, блог, выгрузка брифа, наш сайт)
+            "slug_locked": "slug_public_repo" if r["slug"] in client_slug.PUBLIC_REPO_CLIENTS else blocked.get(r["id"]),
+            "site_url": r["site_url"],
+            "created_at": r["created_at"].isoformat(),
+            "last_login_at": login.isoformat() if login else None,  # нет входов: null, не «давно»
+            "yandex": YANDEX.get(status) if status else None,  # null: подключения нет
+            "publishing_paused": None if paused_at is None else {
+                "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
+            "baseline": baselines[r["id"]],
+            # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
+            "index_gate_closed": r["id"] in gate_closed,
+            # владелец для связи (Issue Клиенты 18.12): почта подтвержденная или null, способы входа, число людей
+            "owner": None if owner is None else {
+                "email": owner["email"], "login_methods": owner["login_methods"], "is_staff": owner["is_staff"],
+                "members": owner["members"]},
+            "last_activity_at": r["last_activity_at"],
+            "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
+            "stage": r["stage"],
+            "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
+            "publish": r["publish"],  # connected, manual, ...; null: проверка не нужна или не вышла
+            "problem": r["problem"],
+        })
     return {
         "total": total,
         "with_site": summary[0],
         "yandex_connected": summary[1],
+        "matched": len(rows),
+        "counts": counts,  # по поиску: клиентов на каждом этапе, с проблемой, без почты
         "can_rename_slug": admin.user.platform_role == "super_admin",  # кнопка; решение всегда у сервера
-        "items": [
-            {
-                "id": str(cid),
-                "name": name,
-                "slug": slug,  # имя папки статей content/<slug>/ (Issue #457)
-                # null: переименовать можно; иначе код причины (статьи, блог, выгрузка брифа, наш сайт)
-                "slug_locked": "slug_public_repo" if slug in client_slug.PUBLIC_REPO_CLIENTS else blocked.get(cid),
-                "site_url": url,
-                "created_at": created.isoformat(),
-                "last_login_at": login.isoformat() if login else None,  # нет входов: null, не «давно»
-                "yandex": YANDEX.get(status) if status else None,  # null: подключения нет
-                "publishing_paused": None if paused_at is None else {
-                    "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
-                "baseline": baselines[cid],
-                # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
-                "index_gate_closed": cid in gate_closed,
-            }
-            for cid, name, created, url, status, slug, paused_at, paused_reason, paused_role, login in rows
-        ],
+        "items": items,
     }
+
+
+@router.get("/clients/{client_id}/overview")
+def client_overview_card(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Карточка клиента: кто, как связаться, что подключено, какие данные идут, где проблема, что делать дальше.
+    Числа Google не отдаются (решение 110); оплаты в разделе «ДДС и финансы»."""
+    client = _client(db, client_id)
+    return client_overview.card(db, client)
 
 
 class PauseIn(BaseModel):

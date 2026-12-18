@@ -1,0 +1,252 @@
+"""Список и карточка клиентов для админов: кто клиент, как связаться, что подключено, где проблема, что делать дальше
+(раздел «Клиенты», docs/ADMIN.md, раздел 4а). Только чтение, раздел «clients».
+
+Что отдается человеку: почта владельца клиента (подтвержденный кодом адрес, `app_user.email`), способы входа, даты,
+тариф из пакета услуги. Нет почты: `email` равен null, это «нет данных», а не пустая строка. Токенов, паролей и секретов
+здесь нет. Деньги и оплаты не отдаются: они в схеме finance и в разделе «ДДС и финансы» (экран соединяет их сам, если
+раздел открыт админу). Числа Google не отдаются никогда, как и режиму «поддержка» (решение 110): состояние и выбор.
+"""
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import Session
+
+from echo_api import client_stage as stage_mod
+from echo_api import site_health as sh
+from echo_api.models import AppUser, Client, Connection, Membership, ServicePackage, Site, UserSession
+
+SORTS = ("created", "activity", "name", "domain", "stage", "email")
+_SEARCH_MAX = 100
+
+
+def login_methods(user: AppUser) -> list[str]:
+    """Способы входа человека: yandex (Яндекс ID), email (почта и одноразовый код). Новые способы (постоянный пароль и
+    другие) добавляются здесь: экран показывает то, что вернула эта функция."""
+    out = []
+    if user.yandex_uid:
+        out.append("yandex")
+    if user.email:
+        out.append("email")
+    return out
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
+    """Владелец клиента для связи: человек с ролью owner (самый ранний), иначе самый ранний участник. Последняя
+    активность: самое позднее из входа и последнего касания сессии. Клиента без участников в ответе нет."""
+    ids = list(client_ids)
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(Membership.client_id, Membership.role, AppUser)
+        .join(AppUser, AppUser.id == Membership.user_id)
+        .where(Membership.client_id.in_(ids))
+        .order_by(Membership.client_id, case((Membership.role == "owner", 0), else_=1), AppUser.created_at, AppUser.id)
+    ).all()
+    users = {u.id for _c, _r, u in rows}
+    seen = dict(db.execute(
+        select(UserSession.user_id, func.max(UserSession.last_seen_at)).where(UserSession.user_id.in_(users))
+        .group_by(UserSession.user_id)).all()) if users else {}
+    out: dict[uuid.UUID, dict] = {}
+    for cid, _role, user in rows:
+        if cid in out:
+            out[cid]["members"] += 1
+            continue
+        moments = [m for m in (_aware(user.last_login_at), _aware(seen.get(user.id))) if m is not None]
+        out[cid] = {
+            "user_id": str(user.id),
+            "email": user.email,  # подтвержденный адрес или null
+            "yandex_login": user.yandex_login,
+            "display_name": user.display_name,
+            "login_methods": login_methods(user),
+            "is_staff": user.platform_role != "client",
+            "disabled": user.disabled_at is not None,
+            "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+            "last_activity_at": max(moments).isoformat() if moments else None,
+            "members": 1,
+        }
+    return out
+
+
+def plans(db: Session, client_ids) -> dict[uuid.UUID, dict]:
+    """Действующий (не закрытый) пакет услуги: название тарифа и условия. Нет пакета: клиента нет в ответе."""
+    ids = list(client_ids)
+    if not ids:
+        return {}
+    rows = db.scalars(select(ServicePackage).where(
+        ServicePackage.client_id.in_(ids), ServicePackage.closed_at.is_(None)))
+    return {p.client_id: {"title": p.plan_title, "articles_per_month": p.articles_per_month,
+                          "term_months": p.term_months, "started_on": p.started_on.isoformat()} for p in rows}
+
+
+def publish_state(db: Session, client_id) -> str | None:
+    """Состояние публикации статей клиента (`publish_connection.status`); сбой проверки не роняет список."""
+    from echo_api import publish_connection as pc  # тяжелый импорт: только когда нужен
+
+    try:
+        return pc.status(db, client_id)["state"]
+    except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
+        db.rollback()
+        return None
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _matching(db: Session, q: str) -> list[tuple]:
+    """Клиенты, у которых название, адрес сайта или почта владельца содержит q (без учета регистра). Без q все."""
+    query = (
+        select(Client.id, Client.name, Client.slug, Client.created_at, Client.status, Site.url)
+        .outerjoin(Site, Site.client_id == Client.id)
+    )
+    if q:
+        pattern = _like(q.strip().lower())
+        emails = (select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                  .where(func.lower(AppUser.email).like(pattern, escape="\\")))
+        query = query.where(or_(func.lower(Client.name).like(pattern, escape="\\"),
+                                func.lower(Site.url).like(pattern, escape="\\"), Client.id.in_(emails)))
+    return db.execute(query).all()
+
+
+def _domain(url: str | None) -> str | None:
+    if not url:
+        return None
+    return url.split("://", 1)[-1].split("/", 1)[0].lower().removeprefix("www.")
+
+
+def problem_of(info: dict) -> bool:
+    """Нужно внимание: любой из четырех источников в сбое или публикация сломана."""
+    return any(v["state"] == "problem" for v in info["sources"].values()) or info.get("publish") == "error"
+
+
+def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
+               sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
+    """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
+    Размер ограничен числом клиентов, запросов фиксированное число; тяжелая проверка публикации только у клиентов с
+    подключенной аналитикой."""
+    base = _matching(db, q)
+    ids = [r[0] for r in base]
+    who = owners(db, ids)
+    infos = stage_mod.stages(db, ids, publish_state)
+    pack = plans(db, ids)
+    rows = []
+    for cid, name, slug, created, status, url in base:
+        info = infos[cid]
+        owner = who.get(cid)
+        rows.append({
+            "id": cid, "name": name, "slug": slug, "created_at": created, "client_status": status, "site_url": url,
+            "owner": owner, "plan": pack.get(cid), "stage": info["stage"], "sources": info["sources"],
+            "publish": info["publish"], "problem": problem_of(info),
+            "last_activity_at": owner["last_activity_at"] if owner else None,
+        })
+    counts = {k: 0 for k in stage_mod.STAGES}
+    for r in rows:
+        counts[r["stage"]] += 1
+    counts_extra = {"problem": sum(1 for r in rows if r["problem"]),
+                    "no_email": sum(1 for r in rows if r["owner"] is None or r["owner"]["email"] is None)}
+    if stage:
+        rows = [r for r in rows if r["stage"] == stage]
+    if problem:
+        rows = [r for r in rows if r["problem"]]
+    if no_email:
+        rows = [r for r in rows if r["owner"] is None or r["owner"]["email"] is None]
+    rows = _sorted(rows, sort, desc)
+    return rows, {**counts, **counts_extra}
+
+
+def _key(row: dict, sort: str):
+    if sort == "name":
+        return (row["name"] or "").lower()
+    if sort == "domain":
+        return _domain(row["site_url"])
+    if sort == "email":
+        return (row["owner"] or {}).get("email")
+    if sort == "stage":
+        return stage_mod.STAGES.index(row["stage"])
+    if sort == "activity":
+        return row["last_activity_at"]
+    return row["created_at"].isoformat()
+
+
+def _sorted(rows: list[dict], sort: str, desc: bool) -> list[dict]:
+    """Нет значения (нет почты, сайта, активности) всегда в конце, при любом направлении: пропуск не наименьшее."""
+    have = [r for r in rows if _key(r, sort) is not None]
+    none = [r for r in rows if _key(r, sort) is None]
+    have.sort(key=lambda r: (_key(r, sort), str(r["id"])), reverse=desc)
+    return have + none
+
+
+def source_titles(db: Session, client_id) -> dict[str, list[dict]]:
+    """Подробности карточки: что именно собирается в каждом из четырех источников, без чисел. Статусы берутся из
+    `site_health.build` (то же, что видит клиент), у Google числа, период и дата скрыты (решение 110): остается
+    состояние и причина."""
+    built = {s["key"]: sh.hide_google_numbers(s) for s in sh.build(db, client_id)["sources"]}
+    groups = {
+        "metrika": ("goals",),
+        "webmaster": ("webmaster", "indexing", "search", "diagnostics", "sitemap"),
+        "gsc": ("google_search", "google_genai"),
+        "ga4": ("google_traffic",),
+    }
+    out = {}
+    for group, keys in groups.items():
+        parts = []
+        for key in keys:
+            s = built.get(key)
+            if s is None:
+                continue
+            numbers = [i for i in s["items"] if i.get("value") is not None]
+            parts.append({"key": key, "title": s["title"], "status": s["status"], "reason": s["reason"],
+                          "observed_at": s["observed_at"], "have": len(numbers), "total": len(s["items"])})
+        out[group] = parts
+    return out
+
+
+def card(db: Session, client: Client) -> dict:
+    """Карточка клиента (GET /api/admin/clients/{id}/overview). Группы источников берут состояние из `client_stage`,
+    как список, поэтому заголовок карточки и строка списка не расходятся; части групп (`parts`) из `site_health.build`
+    несут дату и причину. Публикация: единый статус кабинета клиента (`publish_connection`)."""
+    from echo_api import publish_connection as pc
+
+    cid = client.id
+    info = stage_mod.stages(db, [cid])[cid]
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    try:
+        publish = pc.status(db, cid)
+    except Exception:  # noqa: BLE001 - карточка живет и без статуса публикации: «нет данных»
+        db.rollback()
+        publish = None
+    stage = stage_mod.stage_of(site is not None, bool(db.scalar(
+        select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"],
+        publish["state"] if publish else None)
+    parts = source_titles(db, cid)
+    sources = [{"key": k, "state": v["state"], "reason": v["reason"], "parts": parts.get(k, [])}
+               for k, v in info["sources"].items()]
+    problems = [{"where": k, "reason": v["reason"]} for k, v in info["sources"].items() if v["state"] == "problem"]
+    if publish and publish["state"] in ("error", "action_required"):
+        problems.append({"where": "publish", "reason": publish.get("fix") or publish.get("reason")})
+    if client.publishing_paused_at is not None:
+        problems.append({"where": "paused", "reason": client.publishing_paused_role})
+    owner = owners(db, [cid]).get(cid)
+    pack = plans(db, [cid]).get(cid)
+    return {
+        "id": str(cid),
+        "name": client.name,
+        "slug": client.slug,
+        "created_at": client.created_at.isoformat(),
+        "site": None if site is None else {"url": site.url, "engine": site.engine, "blog_place": site.blog_place},
+        "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
+        "plan": pack,
+        "stage": stage,
+        "sources": sources,
+        "publish": None if publish is None else {
+            k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},
+        "problems": problems,
+        "next_action": stage_mod.next_action(stage, info["sources"], publish),
+    }

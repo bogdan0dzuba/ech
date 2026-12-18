@@ -1,0 +1,170 @@
+"""Этап подключения и состояние четырех источников для админки «Клиенты» (client_stage): сценарии и согласие со
+страницей «Здоровье сайта» клиента (site_health.build)."""
+import uuid
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from echo_api import client_overview
+from echo_api import client_stage as cs
+from echo_api import google_oauth as go
+from echo_api import site_health as sh
+from echo_api.models import AppUser, Client, Connection, Membership, Site, now
+
+
+def make(db, name="Клиент", site=True, yandex=None, google=None, **site_over):
+    """Клиент с владельцем. yandex/google: статус подключения (active, needs_action, revoked) или None."""
+    cid = uuid.uuid4()
+    db.add(Client(id=cid, name=name, slug="c-" + cid.hex[:8]))
+    user = AppUser(email=cid.hex[:8] + "@example.test", display_name="Владелец")
+    db.add(user)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=cid, role="owner"))
+    if site:
+        values = {"client_id": cid, "url": "https://%s.example.test" % cid.hex[:6], "engine": "other"}
+        values.update(site_over)
+        db.add(Site(**values))
+    for provider, status in (("yandex", yandex), ("google", google)):
+        if status:
+            scopes = " ".join(go.SCOPES) if provider == "google" else ""
+            db.add(Connection(client_id=cid, provider=provider, provider_uid="u", status=status, scopes=scopes,
+                              reason="refresh_rejected" if status == "needs_action" else None, checked_at=now(),
+                              check_result="ok"))
+    db.commit()
+    return cid
+
+
+def rec(db, cid, source, data, **kw):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    if sh.SOURCES[source].get("period") and "period_to" not in kw:
+        got = kw.get("fetched_at") or now()
+        kw["period_from"], kw["period_to"] = got - timedelta(days=31), got - timedelta(days=1)
+    assert sh.record(db, cid, source, sh.subject_of(source, site), data, **kw)
+
+
+def states(db, cid):
+    return {k: v["state"] for k, v in cs.source_states(db, [cid])[cid].items()}
+
+
+CHOSEN = {"url": "https://example.test", "metrika_counter_id": 114964106,
+          "webmaster_host_id": "https:example.test:443", "wm_state": "VERIFIED", "wm_checked_at": now()}
+
+
+def test_stages_in_order(db):
+    a = make(db, site=False)
+    b = make(db)
+    c = make(db, yandex="active")
+    d = make(db, yandex="active", **CHOSEN)
+    e = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
+             **CHOSEN)
+    out = cs.stages(db, [a, b, c, d, e], client_overview.publish_state)
+    assert [out[x]["stage"] for x in (a, b, c, d, e)] == ["registered", "site_added", "connecting",
+                                                          "analytics_connected", "ready"]
+    assert out[e]["publish"] == "manual" and out[d]["publish"] == "action_required"
+    assert out[a]["publish"] is None and out[c]["publish"] is None  # проверка публикации только при аналитике
+
+
+def test_sources_not_connected_and_todo(db):
+    no_site = make(db, site=False)
+    assert set(states(db, no_site).values()) == {"off"}
+    plain = make(db)  # сайт есть, ничего не подключено
+    assert states(db, plain) == {"metrika": "off", "webmaster": "off", "gsc": "off", "ga4": "off"}
+    started = make(db, yandex="active")  # подключено, но счетчик и сайт не выбраны
+    assert states(db, started)["metrika"] == "todo" and states(db, started)["webmaster"] == "todo"
+    google = make(db, google="active", gsc_site_url="sc-domain:example.test")
+    assert states(db, google)["gsc"] == "waiting" and states(db, google)["ga4"] == "todo"
+
+
+def test_numbers_fresh_stale_and_failed(db):
+    cid = make(db, yandex="active", **CHOSEN)
+    assert states(db, cid)["metrika"] == "waiting"  # выбрано, чисел еще нет: не ноль и не «нет подключения»
+    rec(db, cid, "goals", {"visits": 5})
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    assert states(db, cid)["metrika"] == "ok" and states(db, cid)["webmaster"] == "ok"
+    sh.record_error(db, cid, "goals", "114964106", "yandex_unavailable")
+    assert states(db, cid)["metrika"] == "problem"
+    old = make(db, yandex="active", **CHOSEN)
+    rec(db, old, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=20))
+    assert states(db, old)["metrika"] == "stale"
+
+
+def test_needs_action_and_rights(db):
+    cid = make(db, yandex="needs_action", **CHOSEN)
+    assert states(db, cid)["metrika"] == "problem" and states(db, cid)["webmaster"] == "problem"
+    other = make(db, yandex="active", **{**CHOSEN, "wm_state": "VERIFICATION_FAILED"})
+    assert states(db, other)["webmaster"] == "problem"
+
+
+def test_google_needs_action_and_no_rows(db):
+    cid = make(db, google="needs_action", gsc_site_url="sc-domain:example.test")
+    assert states(db, cid)["gsc"] == "problem"
+    ok = make(db, google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="12345")
+    rec(db, ok, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
+    rec(db, ok, "google_traffic", {"sessions": 3, "users": 2})
+    assert states(db, ok)["gsc"] == "ok" and states(db, ok)["ga4"] == "ok"
+
+
+SCENARIOS = {
+    "nothing": dict(),
+    "no_site": dict(site=False),
+    "yandex_only": dict(yandex="active"),
+    "chosen": dict(yandex="active", **CHOSEN),
+    "chosen_numbers": dict(yandex="active", numbers=True, **CHOSEN),
+    "revoked": dict(yandex="revoked", **CHOSEN),
+    "needs_action": dict(yandex="needs_action", **CHOSEN),
+    "wm_failed": dict(yandex="active", **{**CHOSEN, "wm_state": "VERIFICATION_FAILED"}),
+    "wm_checking": dict(yandex="active", **{**CHOSEN, "wm_state": "IN_PROGRESS"}),
+    "google_chosen": dict(google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="1"),
+    "google_needs": dict(google="needs_action", gsc_site_url="sc-domain:example.test"),
+}
+
+
+def _built(status: str, reason: str | None) -> str:
+    """Состояние из ответа «Здоровья сайта» клиента в словах списка админки."""
+    if status in ("ok", "stale"):
+        return status
+    if status == "pending":
+        return "waiting"
+    if status in ("action_required", "error"):
+        return "problem"
+    if status == "not_connected":
+        return "off"
+    if reason in ("counter_not_selected", "host_not_selected", "gsc_not_selected", "ga4_not_selected"):
+        return "todo"
+    if reason in ("site_missing", "google_not_connected", "google_scope_not_granted"):
+        return "off"
+    return "waiting"
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_list_states_match_client_health_page(db, name):
+    over = dict(SCENARIOS[name])
+    numbers = over.pop("numbers", False)
+    cid = make(db, **over)
+    if numbers:
+        rec(db, cid, "goals", {"visits": 5})
+        rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    mine = states(db, cid)
+    built = {s["key"]: s for s in sh.build(db, cid)["sources"]}
+    pick = lambda key: _built(built[key]["status"], built[key]["reason"])  # noqa: E731
+    expect = {"metrika": pick("goals"), "gsc": pick("google_search"), "ga4": pick("google_traffic")}
+    rights, search = pick("webmaster"), pick("search")
+    expect["webmaster"] = rights if rights != "ok" else search
+    if built["connection"]["status"] == "action_required":  # клиенту «нужно действие» видно по подключению Яндекса
+        expect["metrika"] = expect["webmaster"] = "problem"
+    assert mine == expect, (name, mine, expect)
+
+
+def test_next_action_order():
+    src = lambda **k: {key: {"state": k.get(key, "ok"), "reason": None} for key in cs.SOURCE_KEYS}  # noqa: E731
+    assert cs.next_action("registered", src(), None)["code"] == "add_site"
+    assert cs.next_action("site_added", src(metrika="off", webmaster="off"), None)["code"] == "connect_yandex"
+    assert cs.next_action("connecting", src(metrika="problem"), None)["code"] == "fix_metrika"
+    assert cs.next_action("connecting", src(metrika="todo"), None)["code"] == "pick_counter"
+    assert cs.next_action("connecting", src(webmaster="todo"), None)["code"] == "pick_host"
+    team = cs.next_action("analytics_connected", src(), {"state": "team_pending"})
+    assert team == {"code": "publish_team_pending", "who": "team", "reason": None}
+    assert cs.next_action("analytics_connected", src(metrika="waiting"), None)["code"] == "wait_first_data"
+    assert cs.next_action("ready", src(), {"state": "connected"})["who"] == "none"
+    assert cs.next_action("ready", src(gsc="problem"), {"state": "connected"})["code"] == "fix_google"

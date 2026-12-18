@@ -309,14 +309,17 @@ def start_date(db: Session, client_id) -> date | None:
 
 
 def periods(db: Session, client_id, key: str, period: str, start: date | None = None,
-            upto: date | None = None) -> dict:
+            upto: date | None = None, custom: tuple | None = None) -> dict:
     """Ответ GET /api/site/health/periods: числа источника за период из точек дня и сравнение. Только чтение.
     upto: последний день, который читается (недельный отчет, Issue #719: «с начала» на воскресенье недели, а не на
-    день сборки); по умолчанию сегодня по Москве."""
+    день сборки); по умолчанию сегодня по Москве. custom: (первый, последний день) периода «custom»: произвольный
+    диапазон дат (Issue #865), прежний период той же длины сравнивается как у 28 и 90 дней."""
     if key not in DAY_SOURCES:
         raise DaysError("not_daily_source")
-    if period not in (*PERIODS, "start"):
+    if period not in (*PERIODS, "start", "custom"):
         raise DaysError("bad_period")
+    if (period == "custom") != (custom is not None):
+        raise DaysError("bad_range")
     spec = sh.SOURCES[key]
     body = {"source": key, "title": spec["title"], "origin": spec["origin"], "period": period, "status": "no_data",
             "reason": None, "metrics": [{"key": m[0], "label": m[1], "unit": m[2]} for m in sh.public_metrics(key)],
@@ -380,8 +383,12 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             body["previous"] = base
             body["changes"] = _changes(key, cur, base)
     else:
-        n = PERIODS[period]
-        first = last - timedelta(days=n - 1)
+        if custom is not None:
+            first, last = custom
+            n = (last - first).days + 1
+        else:
+            n = PERIODS[period]
+            first = last - timedelta(days=n - 1)
         rows = _day_rows(db, client_id, key, subject, first - timedelta(days=n), last)
         cur = aggregate(key, rows, first, last, site)
         prev = aggregate(key, rows, first - timedelta(days=n), first - timedelta(days=1), site)
@@ -424,10 +431,10 @@ def hide_google(body: dict) -> dict:
     return out
 
 
-def safe_periods(db: Session, client_id, key: str, period: str) -> dict:
+def safe_periods(db: Session, client_id, key: str, period: str, custom: tuple | None = None) -> dict:
     """periods с изоляцией сбоя: внутренняя ошибка дает status error без значений, класс ошибки в журнал."""
     try:
-        return periods(db, client_id, key, period)
+        return periods(db, client_id, key, period, custom=custom)
     except DaysError:
         raise
     except Exception:  # noqa: BLE001 - сбой чтения не должен отдавать 500 с текстом; значения не пишем

@@ -46,7 +46,7 @@ AUTO_MERGE_VERSION = "2026-12-16.2"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
 APP_CONSENT_VERSION = "2026-12-17.1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
-APP_AUTO_MERGE_VERSION = "2026-12-17.1"
+APP_AUTO_MERGE_VERSION = "2026-12-18.1"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)

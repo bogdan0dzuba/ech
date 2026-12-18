@@ -220,7 +220,8 @@ class LiveSource:
             return None
         try:
             return RepoChannel(client, loaded.fmt, marker_secret=self._secret, live_check=self._live_check,
-                               on_access_problem=on_access_problem, auto_merge=loaded.auto_merge)
+                               on_access_problem=on_access_problem, auto_merge=loaded.auto_merge,
+                               app_rules=loaded.installation_id is not None)
         except ValueError:
             client.close()
             return None

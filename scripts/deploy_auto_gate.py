@@ -370,8 +370,10 @@ def main(argv=None):
         text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
     except Stop as s:
         if s.code:
-            print("::error title=Нужен ручной выкат::%s. Выкатите вручную (Actions > Выкат, ref = main) "
-                  "или устраните причину (docs/COORDINATION.md §5)" % s.msg)
+            # после шага 3 #931 у промежуточных коммитов main нет своего CI: называем полный SHA проверенного коммита
+            ref = a.sha if a.stage != "pick" and SHA_RE.match(a.sha) else "полный SHA коммита main с прошедшим CI main"
+            print("::error title=Нужен ручной выкат::%s. Выкатите вручную (Actions > Выкат, ref = %s) "
+                  "или устраните причину (docs/COORDINATION.md §5)" % (s.msg, ref))
         else:
             print("::notice title=Автовыкат пропущен::%s" % s.msg)
         emit(s.go, s.msg)

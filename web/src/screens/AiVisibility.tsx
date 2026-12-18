@@ -19,7 +19,7 @@ export default function AiVisibility() {
   const me = useMe();
   return (
     <>
-      <PageHead title="Нейросети" sub="Каждый замер отдельно, со своей датой." />
+      <PageHead title="Нейросети" sub="Каждый замер отдельно, со своей датой. Чего еще нет, подписано «Готовим»: это не ноль и не результат." />
       <div className="stack-lg">
         <GoogleGenai />
         <Probes support={!!me.support} />
@@ -43,8 +43,11 @@ function GoogleGenai() {
         <div className="health-grid">
           {genai && <SourceCard s={genai} />}
           <article className="card stack" data-source="yandex_alice" style={{ alignContent: "start" }}>
-            <h3>Алиса AI в поиске Яндекса</h3>
-            <p className="small muted">Нет данных: доступа к этим данным у нас пока нет.</p>
+            <h3>
+              Алиса AI в поиске Яндекса <Badge plain>Готовим</Badge>
+            </h3>
+            <p className="small muted">Нет данных: доступа к этим данным у нас пока нет, поэтому числа не показываем.</p>
+            <p className="small muted">Дальше: подключим, когда доступ появится. От вас ничего не нужно.</p>
           </article>
         </div>
       )}
@@ -67,15 +70,27 @@ function ProbeResults() {
   if (res.status === "loading") return <LoadingBlock rows={3} />;
   if (res.status === "error") return <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />;
   const data: AiResults = res.data;
-  if (data.panel_version === null) return <p className="small muted">Вопросы еще не составлены. Их готовит команда, от вас ничего не нужно.</p>;
+  if (data.panel_version === null) {
+    return (
+      <div className="stack" data-probe="preparing">
+        <p className="small">
+          <Badge plain>Готовим</Badge> Вопросы еще не составлены. Их готовит команда Echo AI.
+        </p>
+        <p className="small muted">Дальше: утвердим список вопросов, затем сделаем первый замер. От вас ничего не нужно.</p>
+      </div>
+    );
+  }
   const general = data.questions.filter((q) => q.kind === "general");
   const branded = data.questions.filter((q) => q.kind === "branded");
   return (
     <>
       {data.systems.length === 0 ? (
-        <p className="small muted">
-          Замеров еще не было. Результаты появятся здесь после первого замера.
-        </p>
+        <div className="stack" data-probe="preparing">
+          <p className="small">
+            <Badge plain>Готовим</Badge> Замеров еще не было: вопросы утверждены, замеры пока не запущены.
+          </p>
+          <p className="small muted">Дальше: результаты появятся здесь после первого замера, дату мы не обещаем. От вас ничего не нужно.</p>
+        </div>
       ) : (
         <>
           <p className="small muted">Вопросы задаем нейросетям через их сервис для разработчиков. В приложении у человека ответ может быть другим.</p>
@@ -129,7 +144,8 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
       {rest.length > 0 && (
         <details className="small">
           <summary>Прошлые замеры</summary>
-          <table className="t">
+          <div className="table-wrap">
+        <table className="t">
             <thead>
               <tr>
                 <th>Дата</th>
@@ -151,6 +167,7 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
               ))}
             </tbody>
           </table>
+      </div>
         </details>
       )}
     </article>
@@ -309,6 +326,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
       )}
       {!leadsOk && d.leads_text && <p className="small muted">{d.leads_text}.</p>}
       {d.systems.length > 0 && (total.visits > 0 || (total.previous?.visits ?? 0) > 0) && (
+        <div className="table-wrap">
         <table className="t">
           <thead>
             <tr>
@@ -329,6 +347,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
             ))}
           </tbody>
         </table>
+      </div>
       )}
       {total.previous && d.previous_period && <p className="small muted">Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</p>}
       {d.notes.length > 0 && (
@@ -388,7 +407,8 @@ function RobotsNumbers({ b }: { b: AiBots }) {
         <>
           {ai === 0 && b.fresh !== false && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
           {b.fresh === false && <p className="small">Заходы после последней записи не учтены: числа ниже могут быть неполными.</p>}
-          <table className="t">
+          <div className="table-wrap">
+        <table className="t">
             <thead>
               <tr>
                 <th>Кто заходил</th>
@@ -408,6 +428,7 @@ function RobotsNumbers({ b }: { b: AiBots }) {
                 ))}
             </tbody>
           </table>
+      </div>
           <p className="small muted">
             Проверено значит, что адрес принадлежит владельцу робота: по опубликованному им списку адресов или по записи DNS. Остальные заходы проверить не удалось: у части роботов списка нет, список мог устареть или DNS не ответил. Числа показывают минимум: пока подсчет не работал, заходы не записывались.
           </p>

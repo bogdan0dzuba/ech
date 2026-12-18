@@ -17,6 +17,7 @@ import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "..
 import FirstDiagnostics from "./FirstDiagnostics";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
+import { PackageNow } from "./home/PackageNow";
 import { SiteNow } from "./home/SiteNow";
 import { FreshNow } from "./FreshNow";
 import { TopOfPeriod, WorkAndResults } from "./home/Summary";
@@ -272,6 +273,15 @@ export default function Home() {
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <div className="stack-lg home">
+        {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
+        <PackageNow
+          results={res}
+          resultsFailed={results.status === "error"}
+          resultsLoading={results.status === "loading" && !res}
+          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+          edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
+          periodLabel={PERIOD_LABEL[period]}
+        />
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">

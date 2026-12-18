@@ -81,7 +81,7 @@ export function AiBlock({ support }: { support: boolean }) {
         </p>
       ) : (
         <p className="small muted" data-ai="none">
-          Результаты появятся после первого замера.
+          Готовим: замеры нейросетей пока не запущены, результаты появятся после первого замера. От вас ничего не нужно.
         </p>
       )}
     </section>

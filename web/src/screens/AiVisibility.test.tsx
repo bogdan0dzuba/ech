@@ -70,17 +70,22 @@ describe("Нейросети: экран", () => {
     await screen.findByRole("heading", { name: "Ответы ИИ в поиске" });
     expect(await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" })).toBeTruthy();
     expect(screen.getByText("Алиса AI в поиске Яндекса")).toBeTruthy();
+    // источника нет: подписано «Готовим», с причиной и следующим шагом, не как работающее
+    const alice = document.querySelector('[data-source="yandex_alice"]') as HTMLElement;
+    expect(alice.textContent).toContain("Готовим");
+    expect(alice.textContent).toContain("доступа к этим данным у нас пока нет");
+    expect(alice.textContent).toContain("От вас ничего не нужно");
   });
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
     setup("fresh");
-    expect(await screen.findByText("Вопросы еще не составлены. Их готовит команда, от вас ничего не нужно.")).toBeTruthy();
+    expect(await screen.findByText(/Вопросы еще не составлены\. Их готовит команда Echo AI\./)).toBeTruthy();
     expect(screen.queryByText("0%")).toBeNull();
   });
 
   it("замеров еще не было: даты не обещаем, список вопросов без значков", async () => {
     setup("empty");
-    expect(await screen.findByText("Замеров еще не было. Результаты появятся здесь после первого замера.")).toBeTruthy();
+    expect(await screen.findByText(/Замеров еще не было: вопросы утверждены, замеры пока не запущены\./)).toBeTruthy();
     expect(screen.getByText("Вопросы о вашей нише")).toBeTruthy();
     expect(screen.queryByText(/упоминает/)).toBeNull();
   });

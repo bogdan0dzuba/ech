@@ -1534,6 +1534,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ends_on: new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10),
       months,
       totals: { paid: open.term_months * open.articles_per_month, opening_balance: open.opening_balance, obligation, published: started ? cum : null, published_in_term: started ? cum : null, remaining: started ? Math.max(0, obligation - cum) : null },
+      pipeline: started ? { waiting_client: 0, revision: 0, awaiting_site_merge: 0, publish_problem: 0, queued: 1 } : null,
     };
   };
   const needSuper = () => {
@@ -2452,7 +2453,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getPackage(): Promise<PackageView> {
       need();
       await delay(100);
-      return demoPackageView("c2", false);
+      // демо: у клиента с числами есть начатый пакет (для сверки блока «Ваш пакет и ход работы» на Главной); у нового клиента тарифа нет
+      const id = state.currentProject ?? "c1";
+      if (!demoPackages[id] && ["connected", "expired", "failing"].includes(state.scenario)) {
+        const started = new Date(Date.now() - 18 * 86_400_000).toISOString().slice(0, 10);
+        demoPackages[id] = [{ id: "k0", title: "Рост", articles_per_month: 4, term_months: 6, started_on: started, opening_balance: 0, closed: false, closed_reason: null, plan_id: "p2" }];
+      }
+      return demoPackageView(id, false);
     },
     async getPackageHistory(): Promise<{ items: PackageHistoryItem[]; total: number }> {
       need();

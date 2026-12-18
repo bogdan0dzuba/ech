@@ -1,8 +1,11 @@
 """Запуск публикатора: `python -m echo_api.publishing status|run|import` (таймер echo-publisher, ARCHITECTURE.md).
 
+`import-release <content> --merge-sha SHA [--dry-run] [--topic-sets]`: все клиенты каталога; `--topic-sets` (только ech-content,
+echo-ctl content-import-ext) после статей клиента загружает его набор тем из `topics/` (topic_sets.py, З5).
+
 `import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--dry-run [--no-git-check]]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
-2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
+2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен, или набор тем не принят): нужен человек.
 
 Боевые адаптеры отдает LiveSource (live.py): канал `site`, у клиента одна площадка: WordPress (доступ клиента из кабинета,
 решение 76), иначе блог на поддомене (решение 120; при обоих побеждает WordPress), иначе `no_adapter`.
@@ -238,9 +241,9 @@ def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
             print("%s\t%s\t%s\t%s\t%s" % (r.status, client, r.path, r.slug, r.reason))
     print("итого: " + (", ".join("%s %d" % kv for kv in sorted(counts.items())) or "нет файлов")
           + (" (проба, база не менялась)" if dry_run else ""))
-    if counts["error"]:
+    if counts["error"] or counts["topics_error"]:
         return 1
-    return 3 if counts["refused"] or counts["capped"] else 0
+    return 3 if counts["refused"] or counts["capped"] or counts["topics_refused"] else 0
 
 
 def import_release_cmd(argv) -> int:
@@ -252,12 +255,15 @@ def import_release_cmd(argv) -> int:
     ap.add_argument("content", type=Path, help="каталог content/ релиза")
     ap.add_argument("--merge-sha", required=True, help="коммит main, из которого собран релиз (40 hex)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--topic-sets", action="store_true",
+                    help="после статей загрузить наборы тем клиентов из content/<клиент>/topics/ (только ech-content)")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
     try:
-        reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run)
+        reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run,
+                                 topic_sets=args.topic_sets)
     except (ContentError, ImportFileError) as e:
         print("import-release: %s" % e, file=sys.stderr)
         return 1

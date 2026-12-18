@@ -466,10 +466,11 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
 
 
 def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False,
-                   now: datetime | None = None) -> dict[str, list[FileReport]]:
+                   now: datetime | None = None, topic_sets: bool = False) -> dict[str, list[FileReport]]:
     """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный
     из коммита main, и вызов только для текущего релиза сервера, см. echo-ctl content-import). Каталог клиента, которого
-    нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо."""
+    нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо.
+    topic_sets: после статей клиента загрузить его набор тем из `topics/` (только ech-content, topic_sets.py)."""
     content_dir = Path(os.path.abspath(content_dir))
     if content_dir.name != "content" or content_dir.is_symlink() or not content_dir.is_dir():
         raise ContentError("нужен каталог content/ релиза")
@@ -484,4 +485,8 @@ def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool
             result[d.name] = import_tree(sessions, d.name, d, merge_sha=merge_sha, dry_run=dry_run, now=now)
         except (ContentError, ImportFileError) as e:
             result[d.name] = [FileReport(d.name, "error", str(e))]
+        if topic_sets:
+            from .topic_sets import import_client_topics
+
+            result[d.name] += import_client_topics(sessions, d.name, d, merge_sha=merge_sha, dry_run=dry_run)
     return result

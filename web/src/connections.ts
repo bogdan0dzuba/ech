@@ -149,7 +149,7 @@ export function badgeOf(v: Pick<ServiceView, "state" | "partial" | "badge">): { 
 }
 
 /** Сервис через Яндекс (Метрика, Вебмастер): выбран ли счетчик или сайт и работает ли доступ к Яндексу. */
-function viaYandex(me: Me, picked: boolean): { state: ConnState; note: string } {
+function viaYandex(me: Me, picked: boolean, what: string): { state: ConnState; note: string } {
   const ya = yandex(me);
   const st = ya?.status;
   if (st === "action_required") return { state: "action_required", note: "Доступ к Яндексу перестал работать: подключите Яндекс заново" };
@@ -157,7 +157,7 @@ function viaYandex(me: Me, picked: boolean): { state: ConnState; note: string } 
   if (st === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
   if (st === "connected") {
     if (picked) return { state: "connected", note: "" };
-    return { state: "in_progress", note: me.site ? "Яндекс подключен, осталось выбрать" : "Яндекс подключен, осталось указать сайт и выбрать" };
+    return { state: "in_progress", note: me.site ? `Яндекс подключен, осталось выбрать ${what}` : `Яндекс подключен, осталось указать сайт и выбрать ${what}` };
   }
   return { state: "not_connected", note: me.site ? "Нужен доступ к Яндексу: подключите Яндекс ID" : "Нужны доступ к Яндексу и адрес сайта" };
 }
@@ -191,7 +191,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и движок. От него зависят остальные подключения. Сам адрес не дает нам публиковать: способ публикации ниже.",
+    about: "Адрес сайта и на чем он сделан. От этого зависят остальные подключения. Одного адреса для публикации мало: доступ к сайту подключается ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
     badge: SITE_LABEL,
@@ -200,7 +200,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     canDisconnect: false,
   });
 
-  const metrika = viaYandex(me, Boolean(site?.metrika_counter_id));
+  const metrika = viaYandex(me, Boolean(site?.metrika_counter_id), "счетчик Метрики");
   const mk = withSkip("metrika", { state: metrika.state, note: metrika.note || `Счетчик ${site?.metrika_counter_id}` }, skipped);
   out.push({
     id: "metrika",
@@ -212,7 +212,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     canDisconnect: Boolean(site?.metrika_counter_id),
   });
 
-  const webmaster = webmasterState(me, viaYandex(me, Boolean(site?.webmaster_host_id)));
+  const webmaster = webmasterState(me, viaYandex(me, Boolean(site?.webmaster_host_id), "сайт в Вебмастере"));
   const wk = withSkip("webmaster", { state: webmaster.state, note: webmaster.note || webmasterHostName(site?.webmaster_host_id) || "Сайт выбран" }, skipped);
   out.push({
     id: "webmaster",

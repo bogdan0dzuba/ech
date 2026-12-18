@@ -77,6 +77,11 @@ MSK = sh.MSK
 
 # --- пороги важности аудитов Lighthouse (OpenSEO, раздел 4.7) ---
 SKIP_MODES = frozenset({"numeric", "notApplicable", "informative", "manual", "error"})  # режимы без оценки провала
+# служебные аудиты-диагностики без оценки провала (как у OpenSEO): в список не идут при любой оценке
+DIAGNOSTIC_AUDITS = frozenset({
+    "largest-contentful-paint-element", "layout-shifts", "diagnostics", "metrics", "network-requests", "network-rtt",
+    "network-server-latency", "main-thread-tasks", "screenshot-thumbnails", "final-screenshot", "script-treemap-data",
+    "resource-summary"})
 SELECT_BELOW = 90  # в список идут аудиты с оценкой (в процентах) меньше этого числа
 CRITICAL_MS, CRITICAL_BYTES, CRITICAL_SCORE = 300, 150_000, 50
 WARNING_MS, WARNING_BYTES, WARNING_SCORE = 100, 50_000, 90
@@ -129,15 +134,23 @@ def _title(value) -> str:
     return value[:200]
 
 
-def lighthouse_audits(audits) -> list[dict]:
-    """Провалившиеся аудиты Lighthouse: режим оценки не из SKIP_MODES, оценка есть и меньше SELECT_BELOW процентов.
-    Потери берутся из details.overallSavingsMs и overallSavingsBytes (у аудитов режима metricSavings без них
-    numericValue это миллисекунды). По убыванию важности, затем потерь; не больше MAX_AUDITS."""
+def lighthouse_audits(audits, refs=None) -> list[dict]:
+    """Провалившиеся аудиты Lighthouse, как у OpenSEO: только аудиты категории performance (refs, ее auditRefs; без
+    refs все аудиты ответа), не из DIAGNOSTIC_AUDITS, режим оценки не из SKIP_MODES, оценка есть и меньше SELECT_BELOW
+    процентов. Потери только из details.overallSavingsMs и overallSavingsBytes: numericValue не берется, у части
+    аудитов это не потеря, а число элементов, байт или общее время. По убыванию важности, затем потерь; не больше
+    MAX_AUDITS."""
     out = []
     if not isinstance(audits, dict):
         return out
-    for aid, audit in audits.items():
-        if not isinstance(aid, str) or not _AUDIT_ID.fullmatch(aid) or not isinstance(audit, dict):
+    if isinstance(refs, list):
+        ids = list(dict.fromkeys(r.get("id") for r in refs if isinstance(r, dict)))
+    else:
+        ids = list(audits)
+    for aid in ids:
+        audit = audits.get(aid) if isinstance(aid, str) else None
+        if not isinstance(aid, str) or not _AUDIT_ID.fullmatch(aid) or aid in DIAGNOSTIC_AUDITS \
+                or not isinstance(audit, dict):
             continue
         mode = audit.get("scoreDisplayMode")
         if not isinstance(mode, str) or mode in SKIP_MODES:
@@ -147,8 +160,6 @@ def lighthouse_audits(audits) -> list[dict]:
             continue
         details = audit.get("details") if isinstance(audit.get("details"), dict) else {}
         ms, size = _num(details.get("overallSavingsMs")), _num(details.get("overallSavingsBytes"))
-        if ms is None and mode == "metricSavings":
-            ms = _num(audit.get("numericValue"))
         out.append({"id": aid, "title": _title(audit.get("title")), "score": pct,
                     "savings_ms": None if ms is None else round(ms),
                     "savings_bytes": None if size is None else round(size),
@@ -198,7 +209,8 @@ def parse(body) -> dict:
     return {"score": score, "lcp_ms": None if lcp is None else round(lcp),
             "cls": None if cls is None else round(cls, 3),
             "tbt_ms": None if tbt is None else round(tbt), "inp_ms": None if inp is None else round(inp),
-            "field": _field(body.get("loadingExperience")), "audits": lighthouse_audits(audits)}
+            "field": _field(body.get("loadingExperience")), "audits": lighthouse_audits(
+                audits, perf.get("auditRefs") if isinstance(perf, dict) else None)}
 
 
 # ---------------------------------------------------------------- вызов PSI

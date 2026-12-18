@@ -135,9 +135,23 @@ def test_audits_selection_boundaries_and_modes():
     assert [a["severity"] for a in got] == sorted((a["severity"] for a in got), key=pc.SEVERITY_ORDER.get)
 
 
-def test_metric_savings_uses_numeric_value_as_ms():
-    got = pc.lighthouse_audits({"render-blocking": audit(mode="metricSavings", score=0.7, numeric=450)})
-    assert got[0]["savings_ms"] == 450 and got[0]["severity"] == "critical"
+def test_numeric_value_is_not_savings():
+    # у dom-size numericValue это число элементов, у bootup-time общее время: потерей не считается
+    got = pc.lighthouse_audits({"dom-size": audit(mode="metricSavings", score=0.7, numeric=1500)})
+    assert got[0]["savings_ms"] is None and got[0]["severity"] == "warning"
+
+
+def test_diagnostic_audits_skipped():
+    audits = {k: audit(mode="metricSavings", score=0.1) for k in pc.DIAGNOSTIC_AUDITS}
+    assert pc.lighthouse_audits(audits) == []
+
+
+def test_only_performance_audit_refs():
+    audits = {"unused-css-rules": audit(score=0.3), "is-on-https": audit(score=0.0)}
+    got = pc.lighthouse_audits(audits, [{"id": "unused-css-rules"}, {"id": "unused-css-rules"}, {"id": "missing"},
+                                        "bad", {"id": 5}])
+    assert [a["id"] for a in got] == ["unused-css-rules"]
+    assert [a["id"] for a in pc.lighthouse_audits(audits)] == ["is-on-https", "unused-css-rules"]
 
 
 def test_audits_title_cleaned_and_limited():

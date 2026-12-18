@@ -12,7 +12,9 @@
    либо само проверяет событие (`workflow_run.event == 'push'`, `head_branch == 'main'`,
    `head_repository.full_name == github.repository`), либо запускается только ручным событием
    (`github.event_name == 'workflow_dispatch'` без `||`), либо зависит (`needs`, цепочкой) от такого задания и не
-   снимает зависимость функциями `always()`, `failure()`, `cancelled()`.
+   снимает зависимость функциями `always()`, `failure()`, `cancelled()`. С такой функцией зависимость засчитывается, только
+   если условие без `||` и отрицаний скобок само требует успеха такого задания: `needs.<задание>.result == 'success'`
+   (решение 1001: выкат не ждет успеха всей цепочки, например сбоя чтения блога).
 Запуск: python3 -I scripts/check_workflow_secrets.py [каталог workflow]. Код 0: нарушений нет, 1: есть.
 """
 from __future__ import annotations
@@ -37,6 +39,7 @@ WR_CONDS = (
 )
 DISPATCH_ONLY = re.compile(r"(?<![!\w.])github\.event_name\s*==\s*'workflow_dispatch'")
 STATUS_FN = re.compile(r"\b(always|failure|cancelled)\s*\(", re.IGNORECASE)
+NEED_OK = re.compile(r"(?<![!\w.])needs\s*\.\s*([A-Za-z_][\w-]*)\s*\.\s*result\s*==\s*'success'", re.IGNORECASE)
 
 
 def _triggers(doc: dict) -> set[str]:
@@ -95,10 +98,14 @@ def _wr_guarded(job_id, jobs, seen=None) -> bool:
         return True
     if DISPATCH_ONLY.search(cond) and "||" not in cond and not re.search(r"!\s*\(", cond):
         return True
-    if STATUS_FN.search(cond):
-        return False  # always()/failure()/cancelled() запускают задание и без успеха зависимостей
     needs = job.get("needs")
     needs = [needs] if isinstance(needs, str) else (needs if isinstance(needs, list) else [])
+    if STATUS_FN.search(cond):
+        # always()/failure()/cancelled() запускают задание и без успеха зависимостей: засчитывается только зависимость,
+        # успех которой условие требует явно (одной цепочкой &&, без отрицания скобок)
+        if "||" in cond or re.search(r"!\s*\(", cond):
+            return False
+        needs = [n for n in NEED_OK.findall(cond) if n in needs]
     return any(_wr_guarded(n, jobs, seen) for n in needs)
 
 

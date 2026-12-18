@@ -17,15 +17,16 @@ cat > "$O/bin/echo-ctl" <<EOF
 #!/usr/bin/env bash
 set -Eeuo pipefail
 S=$T/state; O=$O
-live_hash() { local n; n=\$(basename "\$(readlink "\$O/site-live" 2>/dev/null)" 2>/dev/null || true); [[ "\$n" =~ ^[0-9a-f]{40}-[0-9a-f]{40}\$ ]] && echo "\${n#*-}" || echo none; }
+# выложенный перечень как у сервера: запись site-live-set (не ссылка: после отката ссылка смотрит на сайт релиза)
+live_hash() { cat "\$S/deployed" 2>/dev/null || echo none; }
 [[ ! -f \$S/old ]] || { echo "echo-ctl: команды: status | api-install SHA" >&2; exit 1; }
 case "\$1" in
   site-live-status)
     n=\$(basename "\$(readlink "\$O/site-live" 2>/dev/null)" 2>/dev/null || true)
     echo "site-live=\${n:-none}"; echo "blog=\$(live_hash)"; echo "current=\$(cat \$S/current)"
-    [[ "\${n%-*}" == "\$(cat \$S/current)" ]] && echo match=yes || echo match=no ;;
+    [[ "\$n" == "\$(cat \$S/current)-\$(live_hash)" ]] && echo match=yes || echo match=no ;;
   site-blog-decide)
-    h=\$(live_hash); echo "live=\$h"
+    h=\$(live_hash); if [[ -f \$S/decide-live ]]; then echo "live=\$(cat \$S/decide-live)"; else echo "live=\$h"; fi
     dl=/dev/null; [[ "\$h" == none ]] || dl=\$S/lists/\$h.list
     cat > "\$S/head.in"
     python3 -I - "\$dl" "\$S/ours" "\$S/approved" "\$S/head.in" <<'PY'
@@ -58,7 +59,7 @@ PY
     [[ -f \$S/set-rc ]] && exit "\$(cat \$S/set-rc)"
     [[ "\$(live_hash)" == "\$3" ]] || exit 5
     [[ "\${2%-*}" == "\$(cat \$S/current)" ]] || exit 6
-    mkdir -p \$S/lists; cp "\$O/site-builds/\$2/blog.list" "\$S/lists/\${2#*-}.list"
+    mkdir -p \$S/lists; cp "\$O/site-builds/\$2/blog.list" "\$S/lists/\${2#*-}.list"; echo "\${2#*-}" > \$S/deployed
     ln -sfn "\$O/site-builds/\$2" "\$O/site-live"; echo "site-live=\$2" ;;
   *) exit 1 ;;
 esac
@@ -106,7 +107,9 @@ meta() { sed -n "s/^$1=//p" "$T/in/meta"; }
 run_all
 [[ $rf == 0 && $rb == 0 && $rd == 0 ]] || { cat "$T/fetch.out" "$T/build.out" "$T/deliver.out"; fail "1: коды $rf $rb $rd"; }
 [[ -f "$O/site-live/blog/pervaya/index.html" && ! -e "$O/site-live/blog/chuzhaya" ]] || fail "1: на сайте не то: $(ls "$O/site-live/blog")"
-grep -q 'держится до решения человека (new): blog/chuzhaya.md' "$T/fetch.out" || fail "1: удержанное не названо"
+grep -q 'держится до решения человека в «Ждет решения»: новых 1, правок 0, удалений 0' "$T/fetch.out" || fail "1: удержанное не посчитано"
+grep -q 'chuzhaya' "$T/fetch.out" && fail "1: путь удержанного файла в публичном журнале"
+grep -rq chuzhaya "$T/in" && fail "1: путь удержанного файла в артефакте"
 [[ "$(meta mode)" == head && "$(meta commit)" == "$(git -C "$R" rev-parse HEAD)" && "$(meta live)" == none ]] || fail "1: meta $(cat "$T/in/meta")"
 grep -qx "blog_commit=$(git -C "$R" rev-parse HEAD)" "$O/site-live/site-version.txt" || fail "1: site-version без коммита"
 [[ ! -e "$O/site-live/version.txt" && -f "$O/site-live/blog.list" ]] || fail "1: version.txt или blog.list"
@@ -119,7 +122,7 @@ run_all
 [[ $rf == 0 && $rb == 0 && $rd == 0 ]] || { cat "$T/fetch.out" "$T/build.out" "$T/deliver.out"; fail "2: коды $rf $rb $rd"; }
 grep -q 'AAAAA' "$O/site-live/blog/pervaya/index.html" && ! grep -q 'CCCCC' "$O/site-live/blog/pervaya/index.html" || fail "2: чужая правка вышла"
 [[ -f "$O/site-live/blog/chuzhaya/index.html" ]] || fail "2: одобренный файл не вышел"
-grep -q 'держится до решения человека (edit): blog/pervaya.md' "$T/fetch.out" || fail "2: правка не названа"
+grep -q 'правок 1' "$T/fetch.out" || fail "2: правка не посчитана"
 H2=$(meta manifest); [[ "$H2" != "$H1" ]] || fail "2: перечень не сменился"
 
 # 3. ничего не изменилось: тот же перечень, выкладка без изменений (повтор безопасен)
@@ -141,6 +144,22 @@ grep -q 'blog-freeze' "$T/fetch.out" && [[ ! -e "$O/site-live/blog/novaya" ]] ||
 rc=0; (cd "$T" && bash "$here/build.sh" "$site" in "$CODE" brel) > "$T/o" 2>&1 || rc=$?
 [[ $rc == 0 && -f "$T/brel/site/index.html" && "$(cat "$T/brel/name")" == "$CODE-$H2" ]] || { cat "$T/o"; fail "4а: относительные пути rc=$rc"; }
 
+# 4б. Д1 приемки PR 1001: одобренная (наша) статья не проходит разбор: страницы из выложенного перечня, не пропадают
+article plohaya GGGGG | sed 's/^slug: "plohaya"/slug: "drugaya"/' > "$R/blog/plohaya.md"; git -C "$R" add -A; git -C "$R" commit -qm bad
+blob blog/plohaya.md >> "$T/state/ours"
+run_all
+[[ $rf == 0 && $rb == 0 && $rd == 0 && -f "$T/b/fallback" ]] || { cat "$T/build.out"; fail "4б: коды $rf $rb $rd"; }
+[[ "$(basename "$(readlink "$O/site-live")")" == "$CODE-$H2" && ! -e "$O/site-live/blog/novaya" ]] || fail "4б: страницы не из выложенного"
+grep -q 'slug в шапке не равен имени файла' "$T/build.out" && grep -q 'собран выложенный перечень' "$T/build.out" || fail "4б: нет причины"
+# проверка истории идет от последней годной вершины: прочитанным коммитом осталась прежняя
+grep -qx "blog_commit=$(meta last)" "$O/site-live/site-version.txt" || fail "4б: коммит сдвинулся"
+git -C "$R" rm -q blog/plohaya.md blog/novaya.md; git -C "$R" commit -qm fix
+# Ж1 приемки PR 1001: после отката ссылка на сайт релиза без site-version.txt, а прочитанный коммит берется из сборки
+mkdir -p "$O/relsite"; ln -sfn "$O/relsite" "$O/site-live"
+bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1 || { cat "$T/o"; fail "Ж1: fetch"; }
+[[ -n "$(meta last)" && "$(meta match)" == no && "$(meta manifest)" == "$H2" ]] || { cat "$T/in/meta"; fail "Ж1: прочитанный коммит потерян"; }
+ln -sfn "$O/site-builds/$CODE-$H2" "$O/site-live"
+
 # 5. история переписана (вершина не потомок прочитанного коммита): вся вершина держится, ошибка в журнале
 git -C "$R" checkout -q --orphan new; git -C "$R" rm -rqf .; mkdir -p "$R/blog"
 article vzlom DDDDD > "$R/blog/vzlom.md"; blob_v=$(git -C "$R" hash-object blog/vzlom.md); echo "$blob_v" >> "$T/state/approved"
@@ -153,10 +172,17 @@ grep -q 'история main репозитория статей перепис�
 # 6. сборка отвергает файл, чей slug не равен имени, и дерево, не совпавшее с решением сервера
 mkdir -p "$T/bad/tree/blog"; article drugoj EEEEE > "$T/bad/tree/blog/imya.md"
 h=$(python3 -I "$here/blogtree.py" manifest "$T/bad/tree" "$T/bad.list")
-printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\n' "$H1" "$h" > "$T/bad/meta"
+EMPTY=$(printf '' | sha1sum | cut -c1-40)
+# запасной перечень (выложенный) не совпал с деревом deployed: сборки нет, код 1
+printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\nfallback=%s\nlast=\n' "$H1" "$h" "$H1" > "$T/bad/meta"
 rc=0; bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bb" > "$T/o" 2>&1 || rc=$?
 [[ $rc == 1 ]] && grep -q 'slug в шапке не равен имени файла' "$T/o" || { cat "$T/o"; fail "6: slug не по имени принят"; }
-printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\n' "$H1" "$H1" > "$T/bad/meta"
+# Д1 приемки PR 1001: вершина негодна, выложенный (здесь пустой) перечень собирается под тот же код
+printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\nfallback=%s\nlast=\n' "$H1" "$h" "$EMPTY" > "$T/bad/meta"
+rc=0; bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bb" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 && -f "$T/bb/fallback" && "$(cat "$T/bb/name")" == "$CODE-$EMPTY" && ! -s "$T/bb/blog.list" ]] \
+  && grep -q 'собран выложенный перечень' "$T/o" || { cat "$T/o"; fail "6: нет запасной сборки"; }
+printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\nfallback=%s\nlast=\n' "$H1" "$H1" "$H1" > "$T/bad/meta"
 rc=0; bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bb" > "$T/o" 2>&1 || rc=$?
 [[ $rc == 1 ]] && grep -q 'не совпало с решением сервера' "$T/o" || fail "6: чужое дерево принято"
 ln -s /etc/passwd "$T/bad/tree/blog/ssylka.md"
@@ -169,10 +195,35 @@ rc=0; bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1 || rc=$?
 echo 1 > "$T/state/set-rc"; rc=0; bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1 || rc=$?; [[ $rc == 1 ]] || fail "7: сбой принят: rc=$rc"
 rm -f "$T/state/set-rc"
 
+# 7а. две выкладки одной сборки одновременно (выкат и синхронизация, приемка «сломай» PR 1001, С2): у каждой свой
+# временный каталог, итог полный, временных не остается, чужой временный (старое имя) не мешает
+echo 5 > "$T/state/set-rc"
+nfiles=$(find "$T/b/site" -type f | wc -l)
+for i in 1 2 3 4 5; do
+  rm -rf "$T/b2"; cp -R "$T/b" "$T/b2"; n2="$CODE-$(printf '%040d' "$i")"; echo "$n2" > "$T/b2/name"
+  mkdir -p "$O/site-builds/$n2.tmp"
+  r1=0; r2=0
+  bash "$here/deliver.sh" "$T/b2" > "$T/o1" 2>&1 & p1=$!
+  bash "$here/deliver.sh" "$T/b2" > "$T/o2" 2>&1 & p2=$!
+  wait "$p1" || r1=$?; wait "$p2" || r2=$?
+  [[ $r1 == 3 && $r2 == 3 ]] || { cat "$T/o1" "$T/o2"; fail "7а: коды $r1 $r2"; }
+  [[ "$(find "$O/site-builds/$n2" -type f | wc -l)" == "$nfiles" ]] || fail "7а: сборка $n2 неполная"
+  ls -d "$O/site-builds/$n2".tmp.* >/dev/null 2>&1 && fail "7а: остался временный каталог"
+  ls "$O/site-builds/blog/"*.tar.tmp.* >/dev/null 2>&1 && fail "7а: остался временный исходник"
+  rmdir "$O/site-builds/$n2.tmp"; rm -rf "${O:?}/site-builds/$n2"
+done
+rm -f "$T/state/set-rc"
+
 # 8. очистка: выложенная сборка и ее исходник остаются
 live=$(basename "$(readlink "$O/site-live")")
 [[ -d "$O/site-builds/$live" && -f "$O/site-builds/blog/${live#*-}.tar" ]] || fail "8: выложенное удалено очисткой"
 
+# 8а. выложенный перечень сменился между status и decide (другая синхронизация выложила): сбой, а не сборка по чужому
+# решению (приемка «сломай» PR 1001, Н3)
+printf '%040d\n' 7 > "$T/state/decide-live"
+rc=0; bash "$here/fetch.sh" "$T/in9" > "$T/o" 2>&1 || rc=$?
+rm -f "$T/state/decide-live"
+[[ $rc == 1 ]] && grep -q 'выложенный блог сменился во время чтения' "$T/o" || { cat "$T/o"; fail "8а: rc=$rc"; }
 # 9. исходник выложенного блога не совпал с перечнем: сбой, а не сборка из чужого
 printf 'x' >> "$O/site-builds/blog/${live#*-}.tar"
 tar_bad=$O/site-builds/blog/${live#*-}.tar; python3 - "$tar_bad" <<'PY'
@@ -195,6 +246,19 @@ nb() {  # nb MATCH MANIFEST LIVE -> go
 [[ "$(nb yes "$H1" "$H1")" == false && "$(nb no "$H1" "$H1")" == true && "$(nb yes "$H2" "$H1")" == true \
    && "$(nb no "$H1" none)" == true ]] || fail "9а: need-build"
 
+# 9б. assemble: выложенная копия файла не совпала с blob решения (перечень решения при этом согласован с подменой): отказ
+A=$T/asm; rm -rf "$A"; mkdir -p "$A/dep/blog"; article pervaya ZZZZZ > "$A/dep/blog/pervaya.md"
+python3 -I - "$A" <<'PY'
+import hashlib, json, sys
+a = sys.argv[1]
+sha = "0" * 40   # не blob выложенной копии
+m = "%s %s\n" % (sha, "blog/pervaya.md")
+json.dump({"schema": 1, "tree": [["blog/pervaya.md", sha, "deployed"]], "held": [],
+           "manifest": hashlib.sha1(m.encode()).hexdigest()}, open(a + "/dec.json", "w"))
+PY
+rc=0; python3 -I "$here/blogtree.py" assemble "$A/dec.json" - "$A/dep" "$A/out" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 1 ]] && grep -q 'blob_mismatch' "$T/o" || { cat "$T/o"; fail "9б: подмена выложенной копии принята, rc=$rc"; }
+
 # 10. проверка PR репозитория статей (check-pr.sh): ровно один blog/<slug>.md, разбор кодом сайта
 P=$T/pr; git init -q -b main "$P"; git -C "$P" config user.email t@t; git -C "$P" config user.name t
 mkdir -p "$P/blog"; article odin AAAAA > "$P/blog/odin.md"; echo '{}' > "$P/.echo-ai.json"; : > "$P/blog/.gitkeep"
@@ -212,9 +276,14 @@ pr_case 0 edit 'article odin CCCCC > blog/odin.md'
 pr_case 1 two 'article dva BBBBB > blog/dva.md; article tri BBBBB > blog/tri.md'
 pr_case 1 cfg 'article dva BBBBB > blog/dva.md; echo "{\"x\":1}" > .echo-ai.json'
 pr_case 1 del 'git rm -q blog/odin.md'
+grep -q 'изменение вида D' "$T/o" || { cat "$T/o"; fail "10 del: причина"; }
 pr_case 1 slug 'article drugoj BBBBB > blog/dva.md'
 pr_case 1 name 'article Dva BBBBB > blog/Dva.md'
 pr_case 1 link 'ln -s /etc/passwd blog/dva.md'
+grep -q 'не обычный файл (ссылка или подмодуль)' "$T/o" || { cat "$T/o"; fail "10 link: причина"; }
+# путь с переводом строки: одна из строк похожа на blog/<slug>.md (приемка «сломай» PR 1001, Н4)
+pr_case 1 newline 'd=$(printf "blog/x\nblog"); mkdir -p "$d"; article dva BBBBB > "$d/dva.md"'
+grep -q 'путь не blog/<slug>.md' "$T/o" || { cat "$T/o"; fail "10 newline: причина"; }
 pr_case 1 nested 'mkdir -p blog/x && article dva BBBBB > blog/x/dva.md'
 grep -q 'не blog/<slug>.md' "$T/o" || { cat "$T/o"; fail "10 nested: причина"; }
 

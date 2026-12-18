@@ -6,7 +6,8 @@
 # Использование: fetch.sh OUT
 # Окружение: SSH_OPTS (хост echo в ~/.ssh/config), BLOG_REPO (владелец/имя), BLOG_GIT_SSH (команда ssh с ключом чтения;
 # пусто: ключа нет), BLOG_FREEZE=1 (стоп-кран: только выложенное), BLOG_KEY_DIR (каталог key-write.sh: разбор отказа ключа), тестовые подмены SSH_BIN, BLOG_URL (адрес клона вместо git@github.com:BLOG_REPO.git).
-# В OUT: tree/blog/*.md (дерево сборки), meta (строки key=value), held.txt (удержанное: «вид путь»).
+# В OUT: tree/blog/*.md (дерево сборки), deployed/blog/*.md (выложенный блог, запасное дерево), meta (строки key=value),
+# в meta удержанное только числами по видам (пути не попадают в публичный журнал и артефакт).
 # Репозиторий не читается (ключа нет, отозван, GitHub недоступен) или история переписана (вершина не потомок последнего
 # прочитанного коммита): дерево строится из выложенного блога, решение сервера то же (mode=deployed), выкат не стоит.
 # Коды: 0 дерево готово; 2 на сервере нет части 5а (прежний echo-ctl): блог не собирается; 1 сбой (нет связи с сервером, неверный ответ): сборка блога пропускается, страницы остаются прежними.
@@ -46,7 +47,10 @@ if [[ "$live" != none ]]; then
   remote "cat /opt/echo/site-builds/blog/$live.tar" > "$w/deployed.tar" || fail "нет исходника выложенного блога $live"
   "${BT[@]}" extract "$w/deployed.tar" "$out/deployed" > "$w/deployed.list" || fail "исходник выложенного блога не нашего вида"
   [[ "$(sha1sum < "$w/deployed.list" | cut -c1-40)" == "$live" ]] || fail "исходник выложенного блога не совпал с перечнем $live"
-  last=$(remote "cat /opt/echo/site-live/site-version.txt" | sed -n 's/^blog_commit=//p' | head -n1) || last=""
+  # последний прочитанный коммит: из самой новой сборки с этим перечнем, а не из страниц site-live (после отката
+  # без сборки под код релиза site-live смотрит на сайт релиза без site-version.txt, и проверка истории пропала бы)
+  last=$(remote "d=\$(ls -1dt /opt/echo/site-builds/*-$live 2>/dev/null | head -n1); [ -n \"\$d\" ] && cat \"\$d/site-version.txt\"" \
+    | sed -n 's/^blog_commit=//p' | head -n1) || last=""
   [[ -z "$last" || "$last" =~ ^[0-9a-f]{40}$ ]] || last=""
 else
   : > "$w/deployed.list"
@@ -93,20 +97,25 @@ manifest=$("${BT[@]}" assemble "$w/decision.json" "$gitdir" "$out/deployed" "$ou
 python3 -I - "$w/decision.json" "$out" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-with open(sys.argv[2] + "/held.txt", "w") as f:
-    for item in d["held"]:   # [путь, вид, выложенный blob, blob вершины]
-        f.write("%s %s\n" % (item[1], item[0]))
+# удержанное только числами по видам ([путь, вид, выложенный blob, blob вершины]): журнал и артефакт публичного ech
+# видны вошедшим в GitHub, пути неодобренных файлов туда не пишутся (приемка «сломай» PR 1001, Н2)
+kinds = [item[1] for item in d["held"]]
 with open(sys.argv[2] + "/meta", "a") as f:
-    f.write("decisions=%s\nnew_pending=%d\nheld=%d\ncapped=%d\n" % (
-        d["decisions"], int(d["new_pending"]), len(d["held"]), int(d.get("pending_capped", 0))))
+    f.write("decisions=%s\nnew_pending=%d\nheld=%d\nheld_new=%d\nheld_edit=%d\nheld_delete=%d\ncapped=%d\n" % (
+        d["decisions"], int(d["new_pending"]), len(d["held"]), kinds.count("new"), kinds.count("edit"),
+        kinds.count("delete"), int(d.get("pending_capped", 0))))
 PY
-{ echo "live=$live"; echo "code=$code"; echo "match=$match"; echo "commit=$commit"; echo "mode=$mode"; echo "manifest=$manifest"; } >> "$out/meta"
-rm -rf "$w" "$out/deployed"
+# запасное дерево сборки: выложенный перечень как есть (если вершина не пройдет разбор в задании сборки, страницы
+# собираются из него под тот же код, а не пропадают)
+fallback=$(sha1sum < "$w/deployed.list" | cut -c1-40)
+{ echo "live=$live"; echo "code=$code"; echo "match=$match"; echo "commit=$commit"; echo "mode=$mode"; echo "manifest=$manifest"
+  echo "fallback=$fallback"; echo "last=$last"; } >> "$out/meta"
+rm -rf "$w"
 held=$(sed -n 's/^held=//p' "$out/meta")
 capped=$(sed -n 's/^capped=//p' "$out/meta")
 (( capped == 0 )) || warn "очередь «Ждет решения»: $capped удержанных файлов не записаны (предел новых строк за круг), запишутся следующими кругами"
 if (( held > 0 )); then
-  # пути статей блога echo-ai.tech публичны после выхода; текста и blob здесь нет
-  while read -r kind path; do warn "держится до решения человека ($kind): $path"; done < "$out/held.txt"
+  m() { sed -n "s/^$1=//p" "$out/meta"; }
+  warn "держится до решения человека в «Ждет решения»: новых $(m held_new), правок $(m held_edit), удалений $(m held_delete) (пути только в админке)"
 fi
 echo "блог echo-ai.tech: режим $mode, перечень $manifest (выложен $live), удержано $held"

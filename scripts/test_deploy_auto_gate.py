@@ -758,8 +758,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(st[deliver].get("continue-on-error"))
         self.assertIn("env.GO == '1'", st[deliver]["if"])
         self.assertIn("env.GO == '1'", st[follow]["if"])
+        # приемка «сломай» PR 1001, С1: зависание ssh в шагах блога не валит выкат и не запускает откат
+        self.assertTrue(st[follow].get("continue-on-error"))
+        for k in (deliver, follow, "livedl"):
+            self.assertIsInstance(st[k].get("timeout-minutes"), int, k)
+        # шаги блога в blog-fetch и build с пределом, сумма пределов меньше предела задания
+        bf_limits = [s.get("timeout-minutes") for s in bf["steps"]]
+        self.assertTrue(all(isinstance(x, int) for x in bf_limits), bf_limits)
+        self.assertLess(sum(bf_limits), bf["timeout-minutes"])
+        blog_limits = [s.get("timeout-minutes") for s in blog_steps]
+        self.assertTrue(all(isinstance(x, int) for x in blog_limits), blog_limits)
+        self.assertLessEqual(sum(blog_limits) + 15, b["timeout-minutes"])
         # follow сам не падает: любой код дает предупреждение (иначе откат после успешного выката)
         self.assertNotIn("exit", st[follow]["run"])
+
+    def test_deploy_explicit_status_condition(self):
+        """Приемка «сломай» PR 1001, С1: без функции статуса неявный success() смотрит всю цепочку needs, и сбой
+        задания blog-fetch пропускал выкат при успешной сборке (проверено запуском). Нужны !cancelled() и явный успех
+        verify и build; ручной откат выкат по-прежнему пропускает (build skipped)."""
+        cond = self.jobs["deploy"]["if"]
+        self.assertIn("!cancelled()", cond)
+        self.assertIn("needs.verify.result == 'success'", cond)
+        self.assertIn("needs.build.result == 'success'", cond)
+        self.assertIn("github.ref == 'refs/heads/main'", cond)
+        self.assertNotIn("||", cond)
+        self.assertNotIn("blog-fetch", self.jobs["deploy"]["needs"])
+        self.assertIn("!inputs.rollback", self.jobs["build"]["if"])
 
     def test_site_blog_sync_own_queue(self):
         """site-blog-sync.yml: своя очередь (не deploy-production), разбор статей только в задании без секретов."""

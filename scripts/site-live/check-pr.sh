@@ -17,12 +17,14 @@ NAME_RE='^blog/[a-z0-9]+(-[a-z0-9]+)*\.md$'
 
 head=$(git -C "$pr" rev-parse --verify -q 'HEAD^{commit}') || fail "нет коммита PR"
 base=$(git -C "$pr" rev-parse --verify -q 'HEAD^1^{commit}') || fail "нет базы PR (нужен коммит слияния и fetch-depth: 2)"
-changes=$(git -C "$pr" diff --name-status --no-renames -z "$base" "$head" | tr '\0' '\n')
-n=$(( $(printf '%s' "$changes" | grep -c '' || true) / 2 ))
-(( n == 1 )) || fail "PR меняет $n файлов, а должен ровно один blog/<slug>.md (README.md, .echo-ai.json и workflow меняются не через PR статьи)"
-status=$(sed -n 1p <<< "$changes"); path=$(sed -n 2p <<< "$changes")
+# вывод -z разбирается по NUL: путь с переводом строки не распадается на «вид» и «путь» (приемка «сломай» PR 1001, Н4)
+mapfile -d '' -t changes < <(git -C "$pr" diff --name-status --no-renames -z "$base" "$head")
+n=$(( ${#changes[@]} / 2 ))
+(( ${#changes[@]} == 2 )) || fail "PR меняет $n файлов, а должен ровно один blog/<slug>.md (README.md, .echo-ai.json и workflow меняются не через PR статьи)"
+status=${changes[0]} path=${changes[1]}
 [[ "$status" == A || "$status" == M ]] || fail "изменение вида $status: PR статьи только добавляет или правит файл"
-LC_ALL=C grep -qE "$NAME_RE" <<< "$path" || fail "путь не blog/<slug>.md (slug: строчные латинские буквы, цифры, дефисы)"
+[[ "$path" != *[[:cntrl:]]* ]] && LC_ALL=C grep -qxE "$NAME_RE" <<< "$path" \
+  || fail "путь не blog/<slug>.md (slug: строчные латинские буквы, цифры, дефисы)"
 mode=$(git -C "$pr" ls-tree "$head" -- "$path" | cut -d' ' -f1)
 [[ "$mode" == 100644 || "$mode" == 100755 ]] || fail "$path: не обычный файл (ссылка или подмодуль)"
 
@@ -34,7 +36,7 @@ git -C "$pr" ls-tree -r -z "$head" -- blog/ | while IFS= read -r -d '' rec; do
   [[ "$p" != blog/.gitkeep ]] || continue   # пустой каталог при создании репозитория
   read -r m typ sha <<< "$meta"
   [[ "$typ" == blob && ( "$m" == 100644 || "$m" == 100755 ) ]] || { echo "::error::$p: не обычный файл"; exit 1; }
-  LC_ALL=C grep -qE "$NAME_RE" <<< "$p" || { echo "::error::$p: имя не blog/<slug>.md"; exit 1; }
+  [[ "$p" != *[[:cntrl:]]* ]] && LC_ALL=C grep -qxE "$NAME_RE" <<< "$p" || { echo "::error::в blog/ имя не blog/<slug>.md"; exit 1; }
   git -C "$pr" cat-file blob "$sha" > "$t/$p"
 done || fail "в каталоге blog/ есть файлы не нашего вида"
 node "$here/check-blog.mjs" "$site" "$t/blog" || fail "статья не прошла разбор (список выше)"

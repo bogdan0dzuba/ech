@@ -1,6 +1,6 @@
 name: Выкат
 
-# Релиз (сайт site/, блог content/echo-ai/, кабинет web/, API app/) выкатывается в /opt/echo/releases/<sha>,
+# Релиз (сайт site/, статьи content/echo-ai/ для импорта, кабинет web/, API app/) выкатывается в /opt/echo/releases/<sha>,
 # current переключается симлинком, затем проверка по HTTPS; при сбое откат. После слияния в main выкат идет сам
 # (решение 739), кроме миграций, зависимостей, alembic.ini, ops/, стоп-крана и состояния после ручного отката.
 # API (app/) едет в релизе как api/: код + wheelhouse с проверкой хэшей из requirements.lock. Пока API не включен
@@ -145,7 +145,8 @@ jobs:
     if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 10
+    # сумма пределов шагов 12 минут: предел задания их не обрезает
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: read
@@ -153,6 +154,8 @@ jobs:
       ok: ${{ steps.upload.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 2
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -162,12 +165,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
         continue-on-error: true
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/site-live/freeze.sh
       - name: SSH и ключ чтения echo-ai-blog (секреты не печатаются)
         id: ssh
         continue-on-error: true
+        timeout-minutes: 2
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -179,11 +184,13 @@ jobs:
         id: fetch
         if: ${{ steps.ssh.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 5
         run: scripts/site-live/fetch.sh "$RUNNER_TEMP/blog"
       - name: Дерево статей заданию сборки (артефакт на 1 сутки)
         id: upload
         if: ${{ steps.fetch.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: blog-tree
@@ -199,7 +206,8 @@ jobs:
     needs: [verify, blog-fetch]
     if: ${{ !cancelled() && !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 минут на сборку продукта и до 12 минут на шаги блога (их пределы): зависание блога не обрезает задание
+    timeout-minutes: 30
     outputs:
       sha: ${{ steps.rev.outputs.sha }}
       mtime: ${{ steps.rev.outputs.mtime }}
@@ -297,6 +305,7 @@ jobs:
         id: blogdl
         if: ${{ needs.blog-fetch.outputs.ok == 'true' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
           name: blog-tree
@@ -305,6 +314,7 @@ jobs:
         id: bloguse
         if: ${{ steps.blogdl.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -316,6 +326,7 @@ jobs:
         id: blogbuild
         if: ${{ steps.bloguse.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 6
         env:
           SITE_INDEX: ${{ vars.SITE_INDEX }}
           CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
@@ -328,6 +339,7 @@ jobs:
         id: liveup
         if: ${{ steps.blogbuild.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: site-live
@@ -337,8 +349,11 @@ jobs:
 
   deploy:
     name: Выкат на сервер
+    # Явная функция статуса (решение 1001): без нее действует неявный success() по всей цепочке needs, и сбой задания
+    # blog-fetch (предел времени, потеря раннера, отказ допуска) пропускал бы выкат при успешной сборке. Нужен успех verify
+    # и build; ручной откат пропускает выкат (build skipped). check_workflow_secrets.py, п. 5: явный успех verify.
     needs: [verify, build]
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     environment: production
     # queue: max: ждут все выкаты по порядку постановки (FIFO, до 100). По умолчанию ожидает один, и новый ожидающий
@@ -372,6 +387,7 @@ jobs:
         id: livedl
         if: ${{ needs.build.outputs.blog == 'true' }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
           name: site-live
@@ -520,6 +536,7 @@ jobs:
       - name: 'Блог echo-ai.tech: выкладка сборки под новый код'
         if: ${{ success() && env.GO == '1' && steps.livedl.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 5
         run: |
           rc=0
           scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
@@ -527,6 +544,9 @@ jobs:
           [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
       - name: 'Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)'
         if: ${{ success() && env.GO == '1' }}
+        # зависание ssh не валит выкат и не запускает откат после успешного переключения
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
           rc=0
           out=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl site-live-follow' 2>&1) || rc=$?

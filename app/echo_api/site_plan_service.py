@@ -141,7 +141,7 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
         db.rollback()
         return Claim("limited", retry_after=HOST_RETRY)
     values = {"host": host, "site_url": url, "started_at": func.now(), "running": True}
-    if own is not None and own.running and own.site_url == url and _first_result(own.result):
+    if own is not None and own.running and own.site_url == url and _first_result(own_result(own.result, url)):
         # снова берем оборванную первую диагностику: считаем обрывы подряд, чтобы обход, роняющий службу, не повторялся
         # без конца (решение 958, хвост приемки). Метка лежит в result до конца запуска, store ее заменит.
         tries = interrupted(own.result) + 1
@@ -230,6 +230,15 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
     return c
 
 
+def own_result(result, url: str | None):
+    """Итог запуска именно этого адреса или None (Issue #983). После смены адреса в строке до конца нового запуска лежит
+    итог прежнего адреса (его видно как устаревший); своим для нового адреса он не считается, иначе обрыв нового запуска
+    выдал бы прежний итог за новый. План без site_url (старый формат) считается своим."""
+    if not isinstance(result, dict):
+        return None
+    return result if result.get("site_url") in (None, url) else None
+
+
 def interrupted(result) -> int:
     """Сколько раз подряд обрывалась первая диагностика (метка в result, решение 958); 0, если метки нет."""
     if isinstance(result, dict) and isinstance(result.get("interrupted"), int) and not isinstance(result.get("interrupted"), bool):
@@ -262,10 +271,12 @@ def interrupted_plan(url: str, tries: int) -> dict:
 def _orphan():
     """SQL-условие «запуск оборван без результата»: служба перезапускалась во время проверки (решение 958), строка
     осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный, но не больше
-    INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца."""
+    INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца.
+    Итог прежнего адреса (после смены адреса) результатом этого запуска не считается (Issue #983)."""
     marks = SitePlan.result["interrupted"].as_integer()
+    foreign = func.coalesce(SitePlan.result["site_url"].as_string(), SitePlan.site_url) != SitePlan.site_url  # #983
     return ((SitePlan.running.is_(True)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
-            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null")
+            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null") | foreign
                | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
 
 
@@ -397,12 +408,14 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
-    if auto and site is not None and row.running and not fresh and retry_left(row.result):
+    own = own_result(row.result, row.site_url)
+    if auto and site is not None and row.running and not fresh and retry_left(own):
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
     out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
-    out["outdated"] = bool(row.result is not None and site is not None and row.site_url != site.url)
+    # итог прежнего адреса устарел и тогда, когда строка уже относится к новому адресу, а его запуск оборвался (#983)
+    out["outdated"] = bool(row.result is not None and site is not None and (row.site_url != site.url or own is None))
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)
                                              - func.now())).where(SitePlan.client_id == client_id))

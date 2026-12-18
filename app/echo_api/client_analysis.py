@@ -74,7 +74,7 @@ def _site_stage(site: Site | None, row: SitePlan | None, auto: bool, now: dateti
     same = row is not None and row.site_url == site.url
     if same and row.running and fresh:
         return _s("running", "plan_running", row.started_at)
-    plan = row.result if same and isinstance(row.result, dict) else None
+    plan = site_plan_service.own_result(row.result, row.site_url) if same else None  # прежний адрес не свой, #983
     if plan is not None and site_plan_service.interrupted(plan) > 0 and row.running:
         if site_plan_service.retry_left(plan):  # метка обрыва: повтор поставит досылка (решение 958)
             plan = None

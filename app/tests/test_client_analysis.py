@@ -431,6 +431,60 @@ def test_json_null_result_counts_as_empty(web, db, gw, monkeypatch):
     assert svc.waiting_ids(db) == [cid] and web.get("/api/site/plan").json()["waiting"] is True
 
 
+def test_previous_address_result_is_not_taken_for_new_after_crash(web, db, gw, monkeypatch):
+    """Issue #983: адрес A проверен, адрес сменили на B, проверка B оборвалась. Итог A не выдается за итог B: этап
+    «в очереди», стратегия видит план другого адреса, экран называет итог устаревшим, досылка проверяет B."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web)  # адрес A проверен сразу
+    cid = client_id(db)
+    assert one(db, cid)["site"]["state"] == "done"
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    db.execute(text("UPDATE site_plan SET finished_at = now() - interval '1 hour'"))  # интервал клиента прошел
+    db.commit()
+    save_site(web, url="other.ru")  # запуск B взят и не закончится: служба упала
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    db.expire_all()
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    assert row.site_url == "https://other.ru" and row.result["site_url"] == "https://shop.ru"  # итог A еще лежит
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert one(db, cid)["site"]["state"] == "queued" and one(db, cid)["pages"]["state"] != "done"
+    assert strategy_service._plan_row(db, cid, site)["reason"] == "plan_other_site"
+    view = web.get("/api/site/plan").json()
+    assert view["outdated"] is True and view["waiting"] is True and view["running"] is False
+    assert svc.waiting_ids(db) == [cid]
+    t = FakeTools()
+    assert svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())["run"] == 1
+    assert t.probe_calls == ["https://other.ru"] and one(db, cid)["site"]["state"] == "done"
+    assert strategy_service._plan_row(db, cid, site)["reason"] is None
+    assert svc.own_result({"site_url": None}, "x") and svc.own_result({"site_url": "a"}, "b") is None
+
+
+def test_new_address_crashes_are_counted_over_previous_result(web, db, gw, monkeypatch):
+    """Issue #983 вместе с решением 969: обрывы проверки нового адреса считаются и тогда, когда в строке лежит итог
+    прежнего адреса; после предела досылка не повторяет."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    db.execute(text("UPDATE site_plan SET finished_at = now() - interval '1 hour'"))
+    db.commit()
+    save_site(web, url="other.ru")
+    for _ in range(svc.INTERRUPT_RETRIES):
+        db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+        db.commit()
+        assert svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())["run"] == 1
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert svc.waiting_ids(db) == [] and one(db, cid)["site"]["reason"] == "plan_interrupted"
+
+
 def test_stopped_client_is_off_not_queued(db):
     """У2: остановленного клиента досылка не берет, поэтому и этап не обещает «запустится сама»."""
     c = new_client(db)

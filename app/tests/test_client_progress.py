@@ -279,3 +279,20 @@ def test_progress_failure_does_not_break_card_or_numbers(web, db, gw, monkeypatc
     assert c["progress"] is None and c["stage"] == "registered"
     lines = numbers(db)
     assert "  cycle: failed (runtimeerror)" in lines and "секретный" not in "\n".join(lines)
+
+
+def test_data_step_knows_no_visits_and_tech_error():
+    """Решение 946: визитов нет это не сбой (шаг ждет клиента или идет сам), техническая ошибка за командой."""
+    from echo_api import client_progress as cp
+
+    def src(**states):
+        return {k: {"state": states.get(k, "ok"), "reason": None, **({"fresh_visits": states.get("fresh")}
+                                                                     if k == "metrika" else {})}
+                for k in ("metrika", "webmaster", "gsc", "ga4")}
+
+    step = cp._data("analytics_connected", src(metrika="no_visits", fresh=False))  # noqa: SLF001
+    assert step["code"] == "check_counter" and step["who"] == "client" and not step["done"]
+    step = cp._data("analytics_connected", src(metrika="no_visits", fresh=True))  # noqa: SLF001
+    assert step["code"] == "visits_delayed" and step["done"]
+    step = cp._data("analytics_connected", src(webmaster="error"))  # noqa: SLF001
+    assert step["code"] == "tech_error_webmaster" and step["who"] == "team"

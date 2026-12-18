@@ -149,9 +149,11 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert card["owner"]["email"] == "card@example.test" and "user_id" not in card["owner"]
     assert "display_name" not in card["owner"]
     assert card["stage"] == "connecting"
-    assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "problem"
-    assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"
-    assert {"where": "metrika", "reason": "refresh_rejected"} in card["problems"]
+    assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "reauth"  # решение 946
+    metrika = next(s for s in card["sources"] if s["key"] == "metrika")
+    assert metrika["checked"] == "access" and metrika["checked_at"]  # дата последней проверки подключения
+    assert card["next_action"]["code"] == "reconnect_metrika" and card["next_action"]["who"] == "client"
+    assert {"where": "metrika", "reason": "refresh_rejected", "state": "reauth"} in card["problems"]
     # решение 926: неподключенный блог это следующий шаг публикации, а не проблема, и аналитику не заслоняет
     assert card["next_publish"]["code"] == "publish_action_required" and card["next_publish"]["who"] == "client"
     assert all(p["where"] != "publish" for p in card["problems"])

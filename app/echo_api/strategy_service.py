@@ -116,7 +116,8 @@ def _plan_row(db: Session, client_id, site: Site) -> dict:
     if row is None or row.result is None or site_plan_service.interrupted(row.result) > 0:
         # метка обрывов первой диагностики (решение 969) не план: настоящего итога проверки еще нет
         return {"plan": None, "reason": "plan_missing", "finished_at": None}
-    if row.site_url != site.url:
+    if row.site_url != site.url or site_plan_service.own_result(row.result, site.url) is None:
+        # итог прежнего адреса, пока новый не проверен (в том числе когда его проверка оборвалась), не план нового (#983)
         return {"plan": None, "reason": "plan_other_site", "finished_at": _iso(row.finished_at)}
     return {"plan": row.result, "reason": None, "finished_at": _iso(row.finished_at)}
 

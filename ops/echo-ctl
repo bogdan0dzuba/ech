@@ -16,6 +16,9 @@
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
+#   publisher-run            один проход службы публикатора вручную (Result, ExecMainStatus и счетчики прохода «имя число»); таймер не включает; коды 0, 1, 3, «еще идет» выход 0
+#   publisher-enable         включить echo-publisher.timer (решения 74, 98): нужен успешный publisher-run, restore_hold no, нет просроченных оповещений и публикаций «неясно, вышла ли»; коды 0, 1, 3
+#   publisher-disable        выключить echo-publisher.timer (идущий проход дорабатывает); коды 0, 1, 3
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
@@ -422,6 +425,89 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   # link вместо mv: если файл появился между проверкой и записью, он не затирается
   if ln -T "$PUB_TMP" "$f" 2>/dev/null; then rm -f -- "$PUB_TMP"; PUB_TMP=""; log "publisher-init: publisher.env создан (секрет не печатается; он входит в зашифрованную копию age при следующей копии)"
   else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
+}
+
+PB_UNIT=echo-publisher.service
+PB_TIMER=echo-publisher.timer
+PB_WAIT=300   # один проход публикатора: TimeoutStartSec службы 10 минут, ждем меньше ожидания чужих команд на блокировке echo-ctl (900 с)
+publisher_preflight() {  # publisher_preflight ИМЯ: общие условия запуска службы публикатора; код 0 или 3 (запуск невозможен, причина в журнал)
+  local n=$1 f=$ETC/publisher.env
+  # Условия службы (ConditionPathExists) systemd проверяет молча: без них запуск «успешен» и ничего не делает, поэтому свои проверки с понятным отказом.
+  [[ -f $FLAG && ! -L $FLAG ]] || { log "$n: службе API не разрешен запуск (нет $FLAG)"; return 3; }
+  [[ -d $ROOT/current/api ]] || { log "$n: нет текущего релиза ($ROOT/current/api)"; return 3; }
+  [[ -f /etc/systemd/system/$PB_UNIT && ! -L /etc/systemd/system/$PB_UNIT && -f /etc/systemd/system/$PB_TIMER && ! -L /etc/systemd/system/$PB_TIMER ]] \
+    || { log "$n: нет unit-файлов $PB_UNIT и $PB_TIMER (их ставит root-apply.sh)"; return 3; }
+  [[ -f $f && ! -L $f ]] || { log "$n: нет $f (сначала publisher-init)"; return 3; }
+  grep -qE '^ECHO_MARKER_SECRET=.{32,}$' "$f" 2>/dev/null || { log "$n: в $f нет ключа повтора ECHO_MARKER_SECRET (значение не печатается)"; return 3; }
+  return 0
+}
+
+publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
+  # Проход делает то же, что таймер: берет только согласованные статьи (approved, хеш согласования равен хешу текста, не снята, срок publish_after наступил),
+  # у клиента с выбранным каналом и действующим доступом; без таких статей проход ничего не публикует. Таймер при этом не включается.
+  local rc=0 cond res st inv inv_before jr l
+  publisher_preflight publisher-run || return 3
+  inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  timeout --kill-after=10 "$PB_WAIT" systemctl start "$PB_UNIT" >/dev/null 2>&1 || rc=$?
+  if (( rc == 124 || rc == 137 )); then log "publisher-run: проход еще идет (ждали ${PB_WAIT} с); это не ошибка: итог смотрите позже в «server-verify» или повторите команду"; return 2; fi
+  if (( rc != 0 )) && [[ "$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)" == "$inv_before" ]]; then
+    log "publisher-run: запуск не удался (код $rc), новой записи запуска нет: итог прошлого прогона не показываю"; return 1
+  fi
+  cond=$(systemctl show -p ConditionResult --value "$PB_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$cond" =~ ^(yes|no)$ ]] || cond=неизвестно
+  [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
+  [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
+  if [[ "$cond" == no ]]; then log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; return 3; fi
+  log "publisher-run: Result=$res ExecMainStatus=$st"
+  # В публичный журнал Actions идут только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
+  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
+    jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
+    while IFS= read -r l; do
+      [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && log "publisher-run: счетчик $l"
+    done <<< "$jr"
+  fi
+  [[ "$res" == success && "$st" == 0 ]] || return 1
+  return 0
+}
+
+publisher_enable() {  # publisher_enable: включить таймер публикатора (решения 74, 98); код 0 включен, 3 отказ по условиям, 1 сбой systemctl
+  # Условия: общие условия службы; последний проход службы закончился успешно (вручную publisher-run, первый прогон с журналом); публикатор не под запретом
+  # после восстановления базы; нет недоставленных оповещений старше часа и публикаций, ждущих решения человека. Проверок по клиентам нет: публикатор сам
+  # берет только согласованное и только у клиентов с выбранным каналом.
+  local q inv res st act code n
+  publisher_preflight publisher-enable || return 3
+  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  # Пока проход идет, systemd уже показывает новый InvocationID, Result=success и ExecMainStatus=0 (итога еще нет): нужна остановленная служба и завершенный главный процесс.
+  act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
+  code=$(systemctl show -p ExecMainCode --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$act" == inactive && "$code" == 1 ]] \
+    || { log "publisher-enable: проход еще идет или не завершен (ActiveState=${act:0:20}): дождитесь итога и повторите; таймер не включен"; return 3; }
+  [[ "$inv" =~ ^[0-9a-f]{32}$ && "$res" == success && "$st" == 0 ]] \
+    || { log "publisher-enable: нет успешного прохода службы (сначала publisher-run, его итог Result=success ExecMainStatus=0): таймер не включен"; return 3; }
+  q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
+  grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
+  grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }
+  n=$(sed -n 's/^attention_unknown_needs_human \([0-9][0-9]*\)$/\1/p' <<< "$q" | head -1)
+  [[ "${n:-}" =~ ^[0-9]+$ && "$n" == 0 ]] || { log "publisher-enable: есть публикации, где неясно, вышла ли статья (решает человек): таймер не включен"; return 3; }
+  systemctl enable --now "$PB_TIMER" >/dev/null 2>&1 || { log "publisher-enable: systemctl enable --now $PB_TIMER не удался"; return 1; }
+  [[ "$(systemctl is-enabled "$PB_TIMER" 2>/dev/null || true)" == enabled && "$(systemctl is-active "$PB_TIMER" 2>/dev/null || true)" == active ]] \
+    || { log "publisher-enable: таймер после включения не enabled и active"; return 1; }
+  log "publisher-enable: $PB_TIMER включен (каждые 5 минут); выключить: publisher-disable"
+  return 0
+}
+
+publisher_disable() {  # publisher_disable: выключить таймер публикатора; проход, который уже идет, дорабатывает сам (служба не останавливается)
+  [[ -f /etc/systemd/system/$PB_TIMER && ! -L /etc/systemd/system/$PB_TIMER ]] || { log "publisher-disable: нет unit-файла $PB_TIMER"; return 3; }
+  systemctl disable --now "$PB_TIMER" >/dev/null 2>&1 || { log "publisher-disable: systemctl disable --now $PB_TIMER не удался"; return 1; }
+  [[ "$(systemctl is-enabled "$PB_TIMER" 2>/dev/null || true)" != enabled && "$(systemctl is-active "$PB_TIMER" 2>/dev/null || true)" != active ]] \
+    || { log "publisher-disable: таймер после выключения все еще включен или активен"; return 1; }
+  log "publisher-disable: $PB_TIMER выключен"
+  return 0
 }
 
 TH_UNIT=echo-token-health.service
@@ -839,6 +925,25 @@ case "$cmd" in
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
+  publisher-run)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE   # обрыв SSH не должен убить команду до итога
+    rc=0; publisher_run || rc=$?
+    log "publisher-run: код выхода $rc (0 успех, 1 служба завершилась с ошибкой, 2 еще идет: выход 0, это не ошибка, 3 запуск невозможен)"
+    (( rc != 2 )) || rc=0
+    exit "$rc" ;;
+  publisher-enable)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE
+    rc=0; publisher_enable || rc=$?
+    log "publisher-enable: код выхода $rc (0 таймер включен, 1 сбой systemctl, 3 условия не выполнены)"
+    exit "$rc" ;;
+  publisher-disable)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE
+    rc=0; publisher_disable || rc=$?
+    log "publisher-disable: код выхода $rc (0 таймер выключен, 1 сбой systemctl, 3 нет unit-файла)"
+    exit "$rc" ;;
   token-health-run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     trap '' PIPE   # обрыв SSH не должен убить команду до итога
@@ -967,5 +1072,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

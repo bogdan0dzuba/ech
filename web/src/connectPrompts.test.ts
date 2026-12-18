@@ -251,12 +251,15 @@ describe("ссылка на задание", () => {
 });
 
 describe("задание по выбору владельца (поручение 18.12.2026, пункты 1 и 6)", () => {
-  it("движок указал владелец: так и сказано, способ не выбирается заново, ссылка его сохраняет", () => {
+  it("движок подтвердил владелец: так и сказано, способ не выбирается заново, ссылка его сохраняет", () => {
     const c = { ...LIDA, engineBy: "client" as const };
     const t = agentConnectPrompt(c);
-    expect(t).toContain("движок указал владелец сайта");
+    expect(t).toContain("движок подтвердил владелец сайта");
     expect(t).toContain("Способ уже выбран по ответу владельца");
-    expect(developerSpec(c)).toContain("(движок указал владелец сайта)");
+    // вступление не противоречит части 1: при известном способе выбирать его заново не просим
+    expect(t).toContain("Твоя задача: убедиться, что выбранный способ подходит сайту");
+    expect(t).not.toContain("выбрать способ подключения");
+    expect(developerSpec(c)).toContain("(движок подтвердил владелец сайта)");
     const back = parseHandoffHash(handoffHash(c, "agent"), CAB)!;
     expect(back.ctx.engineBy).toBe("client");
     expect(agentConnectPrompt(back.ctx)).toBe(t);

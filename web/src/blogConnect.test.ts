@@ -42,6 +42,9 @@ describe("способ и адрес блога", () => {
   it("одно главное действие по движку (пункт 3): GitHub, WordPress, Тильда, поддомен; неизвестный = выбрать движок", () => {
     expect(primaryAction(bestMethod(site({ engine: "static" }), null), "static")).toBe("auto");
     expect(primaryAction(bestMethod(site({ engine: "tilda", blog_place: "path", blog_url: "https://lida.example/blog/" }), null), "tilda")).toBe("auto");
+    // Тильда: своя кнопка только при включенной у нас учетной записи, без нее главный способ блог на поддомене (не тупик)
+    expect(bestMethod(site({ engine: "tilda", blog_place: "path", blog_url: "https://lida.example/blog/" }), null)).toBe("subdomain");
+    expect(bestMethod(site({ engine: "tilda", blog_place: "path", blog_url: "https://lida.example/blog/" }), null, true)).toBe("tilda");
     // как echo-ai.tech 18.12: движок «не знаю», проба движок не узнала, а раздел блога нашла
     const echo = site({ url: "https://echo.example", engine: "unknown" });
     const p = probe({ url: "https://echo.example", engine: "unknown", generator: undefined, blog: { status: "found", url: "https://echo.example/blog/", via: "link" } });

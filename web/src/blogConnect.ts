@@ -37,17 +37,18 @@ export function generatorOf(site: Site | null, probe: SiteProbe | null): string 
 /**
  * Лучший способ подключения (первым на экране). Ответ клиента «где выходят статьи» решает между разделом сайта и блогом на
  * поддомене; без ответа решает проба (найденный раздел = раздел сайта). Раздел сайта: WordPress = разрешение WordPress,
- * сайт из файлов или сохраненный доступ к репозиторию = приложение GitHub, Тильда, подключенная у нас = Тильда, иначе
- * «section» (сами в раздел мы пока не ставим: подключает помощник, до тех пор ручная публикация).
+ * сайт из файлов или сохраненный доступ к репозиторию = приложение GitHub, Тильда при включенной у нас учетной записи
+ * (tildaReady, поле tilda_ready статуса) = Тильда, Тильда без нее = блог на поддомене (сами в Тильду мы тогда не ставим,
+ * а главная кнопка не должна вести в тупик, решение 911), иначе «section» (подключает помощник).
  */
-export function bestMethod(site: Site | null, probe: SiteProbe | null): ConnectMethod | null {
+export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false): ConnectMethod | null {
   if (!site) return null;
   const engine = effectiveEngine(site, probe);
   const place = site.blog_place ?? null;
   if (place === "subdomain" || place === "none") return "subdomain";
   if (engine === "wordpress") return "wordpress";
   if (engine === "static" || site.repo_kept) return "github_app";
-  if (engine === "tilda") return "tilda";
+  if (engine === "tilda") return tildaReady ? "tilda" : "subdomain";
   if (place === "path") return "section";
   const hint = placeHint(probe, site.url);
   if (hint?.place === "path") return "section";
@@ -65,7 +66,7 @@ export function blogAddress(site: Site | null, probe: SiteProbe | null): { url: 
 }
 
 /** Контекст для задания ИИ-агенту и ТЗ разработчику (connectPrompts.ts): только несекретные значения. */
-export function connectContext(site: Site, probe: SiteProbe | null, origin: string): ConnectContext {
+export function connectContext(site: Site, probe: SiteProbe | null, origin: string, tildaReady = false): ConnectContext {
   const addr = blogAddress(site, probe);
   return {
     siteUrl: site.url,
@@ -73,7 +74,7 @@ export function connectContext(site: Site, probe: SiteProbe | null, origin: stri
     engine: effectiveEngine(site, probe),
     engineBy: engineSource(site, probe),
     generator: generatorOf(site, probe),
-    method: bestMethod(site, probe),
+    method: bestMethod(site, probe, tildaReady),
     cabinetUrl: `${origin}/connect?step=access`,
   };
 }
@@ -168,7 +169,7 @@ export function manualReason(engine: Engine | null, tildaReady: boolean): string
     case "tilda":
       return tildaReady
         ? "Блог Тильды подключает команда Echo AI после вашего приглашения соавтора. Нажмите «Подключить блог Тильды», там два шага."
-        : "Публиковать в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Можно подключить блог на поддомене, он выходит сам.";
+        : "Публиковать в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Нажмите «Подключить блог на поддомене»: такой блог выходит сам. Когда включим Тильду, перенести блог можно здесь же.";
     case "bitrix":
       return "Для сайтов на 1С-Битрикс своего канала публикации у нас пока нет. Передайте задачу ИИ-агенту или разработчику: он один раз подготовит сайт, или подключите блог на поддомене.";
     case "other":
@@ -237,6 +238,8 @@ export function checkNote(r: PublishConnectionCheck): string | null {
 
 /** Ведущая фраза под адресом: что мы нашли и что сделать. */
 export function leadText(method: ConnectMethod | null, found: boolean, engine: Engine | null = null): string {
+  if (method === "subdomain" && engine === "tilda")
+    return `${found ? "Мы нашли блог на вашем сайте, но публиковать" : "Публиковать"} в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Подключите блог на поддомене вашего домена, его ведем мы: статьи будут выходить сами после согласования.`;
   if (method === "subdomain") return "Блог будет на поддомене вашего домена, его ведем мы. Подключите его, чтобы статьи публиковались автоматически после согласования.";
   if (method === "section" || method === null) {
     if (engineUnknown(engine)) return found ? "Мы нашли блог на вашем сайте. Чтобы подключить его, скажите, на чем сделан сайт." : "Чтобы подключить блог, скажите, на чем сделан сайт.";

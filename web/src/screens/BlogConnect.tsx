@@ -109,7 +109,8 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   // статус перечитываем при каждой смене данных сайта (сохранили ответ, доступ, движок)
   useEffect(load, [load, me.site]);
 
-  const method = bestMethod(site ?? null, probe);
+  const tildaReady = pc?.tilda_ready === true;
+  const method = bestMethod(site ?? null, probe, tildaReady);
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
@@ -118,7 +119,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   if (!site) return null;
 
   const addr = blogAddress(site, probe);
-  const ctx = connectContext(site, probe, window.location.origin);
+  const ctx = connectContext(site, probe, window.location.origin, tildaReady);
   const engine = effectiveEngine(site, probe);
   const view = pc ? statusView(pc, Date.now(), engine) : null;
   const connected = pc?.state === "connected" || pc?.state === "team_pending";
@@ -157,6 +158,11 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       }
       if (method === "subdomain" && !cur.blog_place) {
         await api.saveBlogPlace("none", null);
+        changed = true;
+      }
+      // Тильда без нашей учетной записи: раздел сайта сменяем на поддомен (нажатие и есть ответ), иначе карточка блога не открылась бы
+      if (method === "subdomain" && cur.blog_place === "path") {
+        await api.saveBlogPlace("subdomain", null);
         changed = true;
       }
       if (changed) await refresh();
@@ -252,7 +258,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
           </button>
         </div>
       )}
-      {panel === "auto" && <AutoPanel method={method} tildaReady={pc?.tilda_ready === true} />}
+      {panel === "auto" && <AutoPanel method={method} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
@@ -296,7 +302,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       <details data-blog-more>
         <summary className="small">Другие способы и настройки</summary>
         <div className="stack" style={{ marginTop: 12 }}>
-          {owner && primary !== "engine" && (
+          {owner && !connected && primary !== "engine" && (
             <div className="stack" style={{ gap: 4 }} data-engine-current>
               <span className="small">
                 Сайт сделан на: <b>{ENGINE_LABEL[engine ?? "unknown"]}</b>
@@ -335,29 +341,19 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
 }
 
 /** Блок главного действия: только выбранный способ. */
-function AutoPanel({ method, tildaReady }: { method: ReturnType<typeof bestMethod>; tildaReady: boolean }) {
+function AutoPanel({ method }: { method: ReturnType<typeof bestMethod> }) {
   if (method === "github_app") return <RepoAccess />;
   if (method === "wordpress") return <WordPressAccess />;
   if (method === "subdomain") return <BlogCard />;
-  if (method === "tilda") return <TildaPanel ready={tildaReady} />;
+  if (method === "tilda") return <TildaPanel />;
   return null;
 }
 
 /**
- * Тильда: поток блога подключает команда Echo AI после приглашения соавтора (docs/TILDA-PUBLISHER.md). Пока учетка Echo AI
- * для Тильды не включена на сервере, честно говорим, что сами статьи в Тильду не выйдут, и что можно сделать (пункт 4).
+ * Тильда: поток блога подключает команда Echo AI после приглашения соавтора (docs/TILDA-PUBLISHER.md). Показывается только при
+ * включенной у нас учетной записи (tilda_ready): без нее главный способ Тильды = блог на поддомене (bestMethod, решение 911).
  */
-function TildaPanel({ ready }: { ready: boolean }) {
-  if (!ready)
-    return (
-      <div className="ai-task" data-tilda-panel="not_ready">
-        <b>Публикация в Тильду пока не включена</b>
-        <span className="small">
-          Статьи в Тильду ставит учетная запись Echo AI, приглашенная соавтором. Она у нас еще не включена, поэтому сами статьи в Тильду сейчас не выйдут. Что можно сделать: подключить блог на поддомене (ответ «Где выходят
-          статьи» в разделе «Другие способы и настройки»), он выходит сам. Или подождать: когда включим, кнопка подключения заработает здесь же.
-        </span>
-      </div>
-    );
+function TildaPanel() {
   return (
     <div className="ai-task" data-tilda-panel="ready">
       <b>Подключить блог Тильды</b>

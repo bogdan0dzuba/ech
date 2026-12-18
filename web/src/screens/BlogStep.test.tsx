@@ -211,15 +211,18 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(text).not.toContain("Автопубликация доступна");
   });
 
-  it("Тильда без нашей учетки: причина и «Подключить блог Тильды», а не молчаливая «Ручная публикация»", async () => {
-    await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+  it("Тильда без нашей учетки: причина и главная кнопка «Подключить блог на поддомене», а не тупик и не молчаливая «Ручная публикация»", async () => {
+    const api = await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null, blog_place: "path", blog_url: "https://ventprom.example/blog/", tilda_ready: false })),
     });
     expect(await screen.findByText("Автопубликация не подключена")).toBeTruthy();
     expect(visibleText()).toMatch(/учетная запись Echo AI для Тильды еще не включена/);
     expect(visibleText()).not.toContain("Ручная публикация");
-    await userEvent.click(screen.getByRole("button", { name: "Подключить блог Тильды" }));
-    expect(await screen.findByText("Публикация в Тильду пока не включена")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подключить блог Тильды" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
+    // нажатие и есть ответ: раздел сменяется на поддомен, иначе карточка блога не открылась бы
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
+    expect(document.querySelector("[data-tilda-panel]")).toBeNull();
     // ручная публикация осталась в дополнительных способах
     expect(document.querySelector("[data-blog-more] [data-manual-publishing]")).toBeTruthy();
   });
@@ -251,7 +254,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
     const copied = String(write.mock.calls[0][0]);
     expect(copied).toContain("- движок: статический сайт, собирается из файлов");
     expect(copied).toContain("- способ: репозиторий сайта на GitHub через приложение Echo AI");
-    expect(copied).toContain("движок указал владелец сайта");
+    expect(copied).toContain("движок подтвердил владелец сайта");
     expect(copied).not.toMatch(/не определен|не выбран/);
   });
 

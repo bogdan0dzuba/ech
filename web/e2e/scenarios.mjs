@@ -297,7 +297,9 @@ export const scenarios = {
     // сохранен только адрес: автопубликации нет, с причиной (решение 911), а не «Подключено» и не молчаливая «Ручная публикация»
     await page.locator('[data-blog-connect="manual"]').waitFor();
     check(await page.getByText("Автопубликация не подключена").first().isVisible(), "статус «Автопубликация не подключена»");
-    check(await page.getByRole("button", { name: "Подключить блог Тильды" }).isVisible(), "главное действие Тильды");
+    // учетная запись Echo AI для Тильды не включена: главное действие блог на поддомене, а не кнопка-тупик (решение 911)
+    check(await page.getByRole("button", { name: "Подключить блог на поддомене" }).isVisible(), "главное действие Тильды без нашей учетной записи");
+    check((await page.getByRole("button", { name: "Подключить блог Тильды" }).count()) === 0, "кнопки-тупика Тильды нет");
     check((await page.locator("[data-blog-connect]").getByText(/^Автопубликация доступна/).count()) === 0, "сохраненный адрес не показан успехом");
     check((await page.getByText(/blog\.cloudflare\.example/).count()) === 0, "после ответа «раздел» поддомена нет");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);

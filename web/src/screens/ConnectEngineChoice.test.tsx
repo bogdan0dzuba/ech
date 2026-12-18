@@ -73,4 +73,19 @@ describe("шаг «Сайт»: выбор движка клиентом", () => 
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ engine: "tilda" })));
   });
+
+  it("смена адреса: движок прежнего сайта не переносится и не сохраняется как выбор клиента", async () => {
+    const api = await open(me("wordpress"), probe("wordpress"));
+    api.probeSite.mockResolvedValue({ ...probe("unknown"), url: "https://b.example" });
+    const input = (await screen.findByLabelText(/Адрес сайта/)) as HTMLInputElement;
+    await userEvent.clear(input);
+    await userEvent.type(input, "b.example");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
+    await waitFor(() => expect(api.probeSite).toHaveBeenCalled());
+    await screen.findByText("На чем сделан сайт", { selector: "legend" });
+    expect((screen.getByRole("radio", { name: /WordPress/ }) as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(await screen.findByText(/Выберите, на чем сделан сайт/)).toBeTruthy();
+    expect(api.saveSite).not.toHaveBeenCalled();
+  });
 });

@@ -117,7 +117,7 @@ export function LoginMethodsCard() {
   const email = methods ? methods.email.address : me.user.email;
 
   return (
-    <section className="card stack login-methods" aria-labelledby="login-h">
+    <section className="card stack login-methods" id="login-methods" aria-labelledby="login-h">
       <div className="panel-title">
         <h2 id="login-h">Способы входа</h2>
       </div>

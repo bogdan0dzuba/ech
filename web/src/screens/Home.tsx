@@ -16,6 +16,7 @@ import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
+import { EmailNudge } from "./EmailNudge";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PackageNow } from "./home/PackageNow";
@@ -273,6 +274,7 @@ export default function Home() {
         }
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      <EmailNudge compact />
       <div className="stack-lg home">
         {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
         <PackageNow

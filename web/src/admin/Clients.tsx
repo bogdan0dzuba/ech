@@ -94,8 +94,8 @@ export default function Clients() {
       {items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (
-        <div className="table-wrap">
-          <table className="t">
+        <div className="table-wrap cards">
+          <table className="t t-cards">
             <thead>
               <tr>
                 <th>Клиент</th>
@@ -118,9 +118,9 @@ export default function Clients() {
                 const bl = baselineBadge(baselineOf(c));
                 return (
                   <tr key={c.id}>
-                    <td>{c.name}</td>
-                    <td><SlugCell client={c} canRename={can_rename_slug} onRenamed={q.retry} /></td>
-                    <td>
+                    <td className="card-title" data-label="Клиент">{c.name}</td>
+                    <td data-label="Slug (папка статей)"><SlugCell client={c} canRename={can_rename_slug} onRenamed={q.retry} /></td>
+                    <td data-label="Сайт">
                       <span className="stack">
                         {c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "не указан"}
                         {c.site_url && (
@@ -130,10 +130,10 @@ export default function Clients() {
                         )}
                       </span>
                     </td>
-                    <td className="nowrap">{fmtDate(c.created_at)}</td>
-                    <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
-                    <td>{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
-                    <td>
+                    <td className="nowrap" data-label="Создан">{fmtDate(c.created_at)}</td>
+                    <td className="nowrap" data-label="Последний вход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
+                    <td data-label="Яндекс">{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
+                    <td data-label="Исходный срез">
                       <span className="stack">
                         <Badge tone={bl.tone} plain={!bl.tone}>{bl.label}</Badge>
                         {baselineOf(c).state !== "no_site" && baselineOf(c).state !== "unknown" && (
@@ -143,7 +143,7 @@ export default function Clients() {
                         )}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Публикации">
                       {c.publishing_paused ? (
                         <span className="stack">
                           <Badge tone="warn">На паузе{c.publishing_paused.by === "admin" ? " (админ)" : c.publishing_paused.by === "client" ? " (клиент)" : ""}</Badge>
@@ -169,7 +169,7 @@ export default function Clients() {
                         </button>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Кабинет">
                       {asking === c.id ? (
                         <span className="stack">
                           <label className="xs" htmlFor={`why-${c.id}`}>Причина входа (обязательно)</label>
@@ -187,17 +187,17 @@ export default function Clients() {
                         </button>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Облачный бриф">
                       <button className="btn sm" onClick={() => setBriefFor({ id: c.id, name: c.name })}>
                         Открыть
                       </button>
                     </td>
-                    <td>
+                    <td data-label="Стратегия">
                       <button className="btn sm" onClick={() => setStrategyFor({ id: c.id, name: c.name })}>
                         Стратегия
                       </button>
                     </td>
-                    <td>
+                    <td data-label="Тариф">
                       <button className="btn sm" onClick={() => setPackageFor({ id: c.id, name: c.name })}>
                         Тариф
                       </button>

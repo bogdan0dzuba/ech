@@ -4,7 +4,9 @@
 Клиент берется из сессии (api_routes.current), менять доступ может только владелец клиента; режим «поддержка» только
 читает. Токен приходит в теле запроса, проверяется чтением на api.github.com и сохраняется зашифрованным; в ответы,
 журналы и сообщения об ошибках он не попадает (ответы GitHub в причины не копируются). Ответы не кэшируются.
-Формат статьи (каталог, адрес, поля) подтверждает админ Echo AI: клиент видит итог.
+Формат статьи (каталог, адрес, поля): сервер сам предлагает его по репозиторию (`POST /format/detect`, договор
+`.echo-ai.json` или распознавание генератора), владелец клиента подтверждает предложение высокой уверенности
+(`POST /format/confirm`), остальное подтверждает админ Echo AI (решение 895 (4), docs/SITE-REPO-ISOLATION.md, раздел 6).
 """
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -13,11 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
-from echo_api import service_hold
+from echo_api import repo_suggest, service_hold
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Site
 from echo_api.publishing.live import place_conflict
+from echo_api.publishing.repo_format import FormatError
 
 router = APIRouter(prefix="/api/repo-access")
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -118,6 +121,47 @@ def put_auto_merge(body: AutoMergeBody, cur: Current = Depends(owner), db: Sessi
         ra.set_auto_merge(db, cur.client.id, cur.user.id, body.enabled, body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    return _reply(_view(db, cur.client.id))
+
+
+@router.post("/format/detect")
+def detect_format(cur: Current = Depends(owner), db: Session = Depends(get_db),
+                  detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
+    """Изучить репозиторий и предложить формат (только чтение, пределы проверки доступа). Вызывает кабинет сам после
+    подключения и по «Проверить подключение», пока формата нет. Подтвержденный формат не меняется:
+    409 format_confirmed."""
+    row = ra.get(db, cur.client.id)
+    if row is not None and row.status != "revoked" and row.format_confirmed_at is not None and row.format:
+        db.rollback()
+        return _error("format_confirmed", 409)
+    try:
+        body = repo_suggest.suggest_format(db, detector, cur.client.id)
+    except ra.ConnectError as e:
+        db.rollback()
+        return _error(e.code, e.status)
+    if ra.store_proposal(db, cur.client.id, cur.user.id, body, "client") is None:
+        return _error("repo_changed", 409)  # репозиторий сменили, пока читали: предложение отброшено
+    return _reply(_view(db, cur.client.id))
+
+
+class ConfirmFormatBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proposal: StrictStr = Field(min_length=1, max_length=64)  # отпечаток предложения, которое видел клиент
+
+
+@router.post("/format/confirm")
+def confirm_format(body: ConfirmFormatBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Подтвердить предложенный формат (только высокая уверенность; иначе 409 team_review: проверяет команда)."""
+    if service_hold.is_held(db, cur.client.id, service_hold.FULL):
+        db.rollback()
+        return _error("service_hold", 409)
+    try:
+        ra.confirm_proposal(db, cur.client.id, cur.user.id, body.proposal)
+    except ra.ConnectError as e:
+        return _error(e.code, e.status)
+    except FormatError as e:
+        db.rollback()
+        return _reply({"error": "format", "code": e.code}, 422)
     return _reply(_view(db, cur.client.id))
 
 

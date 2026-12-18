@@ -3,7 +3,9 @@
 Формат (каталог, имя файла, адрес статьи, поля frontmatter) подтверждает админ Echo AI: Astro `.md` или свой сборщик
 (`custom`, тело markdown; docs/SITE-REPO.md, раздел 3).
 Без подтвержденного формата публикатор адаптер не создает (строки ждут). Предложение формата (этап 4а, Issue #754)
-читает репозиторий ключом клиента и ничего не сохраняет: сохраняет админ тем же `PUT`.
+читает репозиторий ключом клиента и сохраняет только само предложение (`repo_access.format_proposal`, решение 895 (4));
+формат сохраняет админ тем же `PUT` (источник `admin`) или владелец клиента подтверждает предложение
+высокой уверенности.
 Токен и маска в ответах админки не показываются: только состояние, репозиторий и формат.
 Журнал платформы: repo.format и repo.format_suggest (id клиента), журнал клиента: repo.format (каталог и имя файла).
 Ответы не кэшируются.
@@ -98,4 +100,6 @@ def repo_access_format_suggest(client_id: str, admin: Admin = Depends(require_cl
     access.audit(db, admin.user, "repo.format_suggest", object_id=cid, ok=body["format"] is not None,
                  warnings=body["warnings"][:20])
     db.commit()
+    # предложение сохраняется и для админки (решение 895 (4)): клиент видит его на экране, формат не меняется
+    repo_access.store_proposal(db, cid, admin.user.id, body, "admin")
     return reply(body)

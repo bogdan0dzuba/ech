@@ -7,6 +7,7 @@ import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import Attention from "./Attention";
 import AiKeys from "./AiKeys";
+import ArticleRules from "./ArticleRules";
 import Audit from "./Audit";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
@@ -158,6 +159,14 @@ export default function AdminApp() {
         element={
           <Gate section="clients">
             <Attention />
+          </Gate>
+        }
+      />
+      <Route
+        path="article-rules"
+        element={
+          <Gate section="clients">
+            <ArticleRules />
           </Gate>
         }
       />

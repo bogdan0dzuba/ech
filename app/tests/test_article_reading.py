@@ -456,8 +456,9 @@ def test_changed_article_set_triggers_a_reread_and_new_counter_drops_old_weeks(d
     collect(cid, gw, fr)
     n = len(fr.calls)
     age(db, cid)
-    published(db, cid, "c", date(2026, 12, 1), url="https://example.ru/blog/c/")  # вышла еще статья
-    collect(cid, gw, fr)
+    published(db, cid, "c", date(2026, 12, 9), url="https://example.ru/blog/c/")  # вышла еще статья (недели те же)
+    counts = collect(cid, gw, fr)
+    assert counts["ok"] == 3 and not counts["fresh"]  # набор статей другой: все три недели читаются заново
     assert len(fr.calls) > n
     site_of(db, cid).metrika_counter_id = 777
     db.commit()
@@ -690,3 +691,158 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
     assert token_health.main() == 1 and len(sent) == 1 and "чтение статей" in sent[0]
     monkeypatch.setattr(ar, "run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1 and len(sent) == 2
+
+
+# ---- приемка PR 886: блокеры и выжившие мутации -------------------------------------------------------------------
+
+def test_site_and_its_subdomain_in_one_client_are_read_once(db, gw, fr):
+    cid = make_client(db, n=1, counter=COUNTER, url="https://example.ru")
+    a = published(db, cid, "a", date(2026, 12, 8), url="https://example.ru/blog/a/")
+    c = published(db, cid, "c", date(2026, 12, 8), url="https://blog.example.ru/c/")
+    row = {"views": 100, "scroll": 40, "read": 20, "seconds": 30, "users": 9, "moved": 1}
+    fr.data[W1] = {"https://example.ru/blog/a/": row, "https://blog.example.ru/c/": dict(row, views=70, scroll=30,
+                                                                                          read=10)}
+    counts = collect(cid, gw, fr)
+    assert counts["ok"] == 3 and not counts["failed_bad_response"] and not counts["error"]
+    assert {c_[3] for c_ in fr.calls if c_[0] == "core"} == {"example.ru"}  # имя поддомена покрыто именем сайта
+    assert {p.publication_id: p.views for p in pages_of(db, cid, W1).values()} == {a: 100, c: 70}
+
+
+def test_empty_metrika_value_is_not_zero(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    orig = fr.metrika_reading
+
+    def with_null(token, counter_id, metrics, *rest, **kw):
+        got = orig(token, counter_id, metrics, *rest, **kw)
+        if "ym:s:sumPublisherArticleInvolvedTimeSeconds" in metrics:
+            got["rows"] = [(u, [v[0], None]) for u, v in got["rows"]]
+        return got
+
+    fr.metrika_reading = with_null
+    collect(cid, gw, fr)
+    row = pages_of(db, cid, W1)[a]
+    assert row.seconds is None and (row.views, row.full_read) == (100, 20)  # группа времени отклонена, не ноль
+    assert weeks_of(db, cid)[W1].time_state == "bad_response"
+    last = card(db, cid, a)["weeks"][-1]
+    assert last["shares"]["seconds_per_view"]["value"] is None and last["seconds"] is None
+    # пустое значение в основном отчете: неделя ошибка, чисел нет
+    cid2, a2, _ = setup(db, n=2)
+
+    def core_null(token, counter_id, metrics, *rest, **kw):
+        got = orig(token, counter_id, metrics, *rest, **kw)
+        if "ym:s:publisherViewsFullRead" in metrics:
+            got["rows"] = [(u, [v[0], v[1], None]) for u, v in got["rows"]]
+        return got
+
+    fr.metrika_reading = core_null
+    counts = collect(cid2, gw, fr)
+    assert counts["failed_bad_response"] >= 1 and not pages_of(db, cid2, W1)
+
+
+def test_zero_row_shown_by_metrika_is_kept_as_zero_views(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 0, "scroll": 0, "read": 0, "seconds": 0, "users": 0,
+                                                   "moved": 0}}
+    collect(cid, gw, fr)
+    last = card(db, cid, a)["weeks"][-1]
+    assert last["state"] == "ok" and last["views"] == 0  # Метрика строку показала: это не «не показала»
+    assert last["shares"]["read_of_views"]["reason"] == "zero"
+
+
+def test_rounded_total_rows_reads_until_a_short_page(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 3,
+                                                   "moved": 1},
+                   "https://example.ru/blog/b/": {"views": 60, "scroll": 30, "read": 15, "seconds": 2, "users": 2,
+                                                   "moved": 0}}
+    orig = fr.metrika_reading
+
+    def rounded(*args, **kw):
+        got = orig(*args, **kw)
+        got["total_rows"], got["rounded"] = 1, True  # округленный итог меньше настоящего
+        return got
+
+    fr.metrika_reading = rounded
+    ya.METRIKA_LANDING_LIMIT, old = 1, ya.METRIKA_LANDING_LIMIT
+    try:
+        collect(cid, gw, fr)
+    finally:
+        ya.METRIKA_LANDING_LIMIT = old
+    assert {p.publication_id for p in pages_of(db, cid, W1).values()} == {a, b}
+
+
+def test_repeated_address_across_pages_rejects_the_report(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20}}
+    orig = fr.metrika_reading
+
+    def again(token, counter_id, metrics, first, last, host, offset=1):
+        got = orig(token, counter_id, metrics, first, last, host, 1)  # вторая страница снова отдает первую строку
+        got["total_rows"] = 2
+        return got
+
+    fr.metrika_reading = again
+    ya.METRIKA_LANDING_LIMIT, old = 1, ya.METRIKA_LANDING_LIMIT
+    try:
+        counts = collect(cid, gw, fr)
+    finally:
+        ya.METRIKA_LANDING_LIMIT = old
+    assert counts["failed_bad_response"] and not pages_of(db, cid, W1)
+
+
+def test_group_with_rejected_name_is_retried_within_the_window(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    fr.errors["time"] = [ya.ApiError("bad_response")] * 3
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "bad_response" and pages_of(db, cid, W1)[a].seconds is None
+    age(db, cid)  # имя показателя исправили: прежние недели в пределах срока перечитываются
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "ok" and pages_of(db, cid, W1)[a].seconds == 3000
+
+
+def test_error_week_is_not_hidden_behind_no_rows(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.errors["core"] = [ya.ApiError("bad_response")]
+    collect(cid, gw, fr)  # W1 ошибка, остальные недели без строк
+    body = card(db, cid, a)
+    assert body["reason"] == "error"
+
+
+def test_metric_names_in_answer_are_compared_without_case():
+    answer = dict(ANSWER, query={"metrics": [m.lower() for m in METRICS]})
+    api, _ = api_with(answer)
+    assert api.metrika_reading("t", 1, METRICS, date(2026, 12, 14), date(2026, 12, 20), "e.ru")["rows"]
+
+
+def test_share_base_boundary_29_and_30():
+    assert ar.shares(100, 29, 10, None)["read_of_scrolled"]["reason"] == "small_base"
+    assert ar.shares(100, 30, 15, None)["read_of_scrolled"]["percent"] == 50.0
+    assert ar.shares(29, 10, 5, 100)["read_of_views"]["reason"] == "small_base"
+    assert ar.shares(30, 10, 5, 100)["read_of_views"]["percent"] == 16.7
+
+
+def test_save_of_new_counter_drops_weeks_of_the_old_one(db, gw, fr):
+    cid, a, b = setup(db)
+    collect(cid, gw, fr)
+    assert len(weeks_of(db, cid)) == 3
+    with session_factory()() as s:
+        pages = [(a, "https://example.ru/blog/a/", date(2026, 12, 8))]
+        ar.save(s, cid, W1, "999", pages, frozenset(), {"rows": 0, "pages": {}, "time_state": "ok",
+                                                         "recirc_state": "ok"}, {}, ar.now())
+        s.commit()
+    assert {w.week_start: w.subject for w in weeks_of(db, cid).values()} == {W1: "999"}
+
+
+def test_two_clients_with_one_counter_see_only_their_own_weeks(db, gw, fr):
+    cid, a, b = setup(db)
+    cid2, a2, _ = setup(db, n=2)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 3,
+                                                   "moved": 1}}
+    collect(cid, gw, fr)
+    assert card(db, cid2, a2)["weeks"][-1]["state"] == "not_collected"  # чужие недели одного счетчика не видны
+    rows, pages = ar._load(db, cid2, [W1])
+    assert not rows and not pages

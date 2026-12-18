@@ -730,7 +730,8 @@ class YandexApi:
     def metrika_reading(self, token, counter_id, metrics, date_from, date_to, host, offset=1):
         """Чтение материалов из контентной аналитики Метрики за date_from..date_to (Issue #858): GET /stat/v1/data с
         единственной группировкой METRIKA_READING_DIMENSION (адрес материала), показателями из METRIKA_READING_METRICS
-        (до METRIKA_MAX_METRICS), accuracy=full и фильтром «адрес содержит имя сайта host». Фильтр только сужает
+        (до METRIKA_MAX_METRICS; состав и порядок в ответе сверяются без учета регистра),
+        accuracy=full и фильтром «адрес содержит имя сайта host». Фильтр только сужает
         выдачу: чужие строки отсекает вызывающий по ключу адреса (итоги отфильтрованного отчета за одну статью не
         принимаются). Сортировка по адресу, offset с 1. Возвращает {"rows": [(адрес или None, [числа или None])],
         "total_rows", "rounded": число строк округлено, "sampled"}. Строка с другим числом показателей, число вне
@@ -765,7 +766,7 @@ class YandexApi:
                 raise TypeError("total_rows")
             query = data.get("query")
             got = query.get("metrics") if isinstance(query, dict) else None
-            if got is not None and got != list(metrics):
+            if got is not None and ([str(m).lower() for m in got] != [m.lower() for m in metrics]):
                 raise ValueError("metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
             rows, seen = [], set()
             for r in raw:

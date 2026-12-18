@@ -21,7 +21,8 @@
   читаются и не выдаются за полные;
 - нет строки статьи в полном отчете недели это НЕ ноль: «Метрика этой статьи за неделю не показала» (not_in_report);
   если отчет недели вообще без строк, это «нет данных чтения» (no_rows: контентная аналитика не включена, нет разметки
-  или просмотров не было), а не «чтение нулевое»; нулевые строки не хранятся;
+  или просмотров не было), а не «чтение нулевое»; хранятся все строки, которые Метрика показала
+  (в том числе с нулями), недостающих строк мы не выдумываем;
 - отчет принимается полным (accuracy=full, без выборки, адреса не повторяются, не больше MAX_REPORT_PAGES страниц),
   иначе ошибка без частичных чисел; строка с R > S или S > V хранится как есть и показывается «числа не сходятся» без
   долей (числа не исправляем);
@@ -86,6 +87,8 @@ ORIGIN = "Яндекс Метрика"
 ECHO_MARKUP_DEPLOYED = date(2026, 12, 18)
 BOUNDARY_CONFIRMED = False  # привязка Метрики к блоку echo_article по url/@id еще не подтверждена в отладчике (#857)
 TRANSIENT = frozenset({"rate_limited", "quota_exceeded", "unavailable", "timeout"})
+# группа с отказом перечитывается RETRY_DAYS: имя показателя могли исправить
+RETRY_STATES = TRANSIENT | {"bad_response"}
 GLOBAL = frozenset({"rate_limited", "quota_exceeded", "token_rejected"})  # общий для клиента отказ: стоп
 CORE = ("ym:s:publisherviews", "ym:s:publisherViewsFullScroll", "ym:s:publisherViewsFullRead")
 TIME = ("ym:s:publisherviews", "ym:s:sumPublisherArticleInvolvedTimeSeconds")
@@ -217,18 +220,24 @@ def _read_host(api, token, counter: int, metrics: tuple, first: date, last: date
                 raise ac.ReportError("bad_response")  # повтор адреса на другой странице: выдача сдвинулась
             out[url] = values
         offset += len(got["rows"])
-        if not got["rows"] or len(got["rows"]) < ya.METRIKA_LANDING_LIMIT or offset > got["total_rows"]:
+        # при округленном total_rows идем до неполной страницы: по округленному числу конец не определить
+        if (not got["rows"] or len(got["rows"]) < ya.METRIKA_LANDING_LIMIT
+                or (not got["rounded"] and offset > got["total_rows"])):
             return out
 
 
 def _ints(values) -> list:
+    """Целые числа строки отчета. Пустое значение (null) не ноль: отчет с ним не принимается (у группы это отказ
+    группы, у основного отчета ошибка недели)."""
     out = []
     for v in values:
+        if v is None:
+            raise ac.ReportError("bad_response")
         if isinstance(v, float):
             if v != int(v):
                 raise ac.ReportError("bad_response")
             v = int(v)
-        out.append(0 if v is None else v)
+        out.append(v)
     return out
 
 
@@ -280,7 +289,9 @@ def fetch_week(api, token: str, counter: int, pages: list, first: date, last: da
         key = ac.url_key(url)
         if key is not None:
             keys.setdefault(key, pid)
-    hosts = sorted({h for h in (ya.host_of(u) for _, u, _ in pages) if h and ya.METRIKA_READING_HOST_RE.fullmatch(h)})
+    found = {h for h in (ya.host_of(u) for _, u, _ in pages) if h and ya.METRIKA_READING_HOST_RE.fullmatch(h)}
+    # фильтр «адрес содержит имя» у example.ru уже отдает и blog.example.ru: имя, покрытое другим, отдельно не читаем
+    hosts = sorted(h for h in found if not any(h.endswith("." + o) for o in found))
     if not hosts:
         raise ac.ReportError("bad_response")
 
@@ -359,8 +370,6 @@ def save(db: Session, client_id, week: date, subject: str, pages: list, hosted: 
     for pid, item in got["pages"].items():
         if pid not in known:
             continue
-        if not item["views"] and not item["scroll"] and not item["read"] and not item["seconds"]:
-            continue  # нулевая строка не нужна: статья без строки это «Метрика не показала», а не ноль
         db.add(ArticleReadingPage(client_id=client_id, week_start=week, publication_id=pid,
                                   markup=markup_of(ya.host_of(known[pid]) in hosted, week),
                                   views=item["views"], full_scroll=item["scroll"], full_read=item["read"],
@@ -394,7 +403,7 @@ def due(row, subject: str, pages: list, at: datetime) -> bool:
     if row.pages_fp != ac.fingerprint(pages):
         return True
     if (at - row.fetched_at).days < RETRY_DAYS:
-        return row.time_state in TRANSIENT or row.recirc_state in TRANSIENT
+        return row.time_state in RETRY_STATES or row.recirc_state in RETRY_STATES
     return False
 
 
@@ -658,10 +667,10 @@ def _body(items: list, rows: dict, weeks: list, gate: str | None) -> dict:
         body["status"] = "ok"
     elif any(r.publisher is False for r in rows.values() if r.fetched_at is not None):
         body["reason"] = "content_off"
-    elif any(i["state"] == "no_rows" for i in items):
-        body["reason"] = "no_rows"
     elif any(i["state"] == "error" for i in items):
         body["reason"] = "error"
+    elif any(i["state"] == "no_rows" for i in items):
+        body["reason"] = "no_rows"
     elif any(i["state"] in ("inconsistent", "markup_changed") for i in items):
         body["reason"] = items[-1]["state"]
     else:

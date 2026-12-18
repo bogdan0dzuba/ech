@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
-import Analytics from "./Analytics";
+import Analytics, { rangeError } from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
 
@@ -281,6 +281,115 @@ describe("Аналитика", () => {
     await waitFor(() => expect(base()?.querySelector('[data-baseline="scope"]')?.textContent).toMatch(/по группам\s+страниц его нет/));
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     await waitFor(() => expect(base()).toBeNull());
+  });
+
+  it("смена своих дат перезапрашивает плитки, график и отметки по новому диапазону", async () => {
+    const api = show();
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    const last = demoPeriods(st(), "search", "28").current!.to;
+    const back = (n: number) => new Date(Date.parse(`${last}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const apply = (from: string) => {
+      const form = screen.getByRole("form", { name: "Свои даты" });
+      const [a, b] = within(form).getAllByDisplayValue(/^(\d{4}-\d{2}-\d{2})?$/) as HTMLInputElement[];
+      fireEvent.change(a, { target: { value: from } });
+      fireEvent.change(b, { target: { value: last } });
+      fireEvent.submit(form);
+    };
+    apply(back(13));
+    await waitFor(() => expect(chartRows()).toHaveLength(14));
+    apply(back(6));
+    const r2 = { from: back(6), to: last };
+    await waitFor(() => expect(chartRows()).toHaveLength(7));
+    expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: r2 });
+    expect(api.getChartMarkers).toHaveBeenLastCalledWith("custom", r2);
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: r2, source: "all" }));
+  });
+
+  it("«Свои даты» без выбранных дат: показан прежний период (90 дней) и это сказано", async () => {
+    const api = show();
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "90", undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    expect(screen.getByText(/Пока даты не выбраны, показан период «90 дней»/)).toBeTruthy();
+    expect(api.getMetricPeriods.mock.calls.at(-1)![1]).toBe("90");
+  });
+
+  it("смена системы перезапрашивает источники визитов с source= и на «Обзоре», и на вкладке источников", async () => {
+    const api = show();
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: undefined, source: "all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "yandex" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Источники и заявки" }));
+    fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "yandex" }));
+  });
+
+  it("при «Google» под «Материалами Echo AI» плиток Яндекса нет, даже если его числа по статьям есть", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    const base = demoPeriods(state, "search", "28");
+    const echo: MetricPeriods = { ...base, scope: { key: "echo", supported: true, reason: null, text: null, basis: "yandex_webmaster_queries_by_page", unsupported_metrics: [], articles: 3, not_covered: 0, data_from: null } };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p, o) => (s === "search" && o?.scope === "echo" ? echo : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(document.querySelector('[data-source="search"][data-scope="echo"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Google" }));
+    await waitFor(() => expect(document.querySelector('[data-source="search"][data-scope="echo"]')).toBeNull());
+    expect(notes()).not.toMatch(/Яндекс Вебмастер/);
+  });
+
+  it("Яндекс не прислал строк ни по одной статье: «нет данных», а не 0", async () => {
+    const state = st();
+    const base = demoPeriods(state, "search", "28");
+    const zero = { ...base.current!, values: { impressions: 0, clicks: 0, ctr: null, avg_position: null } };
+    const echo: MetricPeriods = { ...base, current: zero, scope: { key: "echo", supported: true, reason: null, text: null, basis: "yandex_webmaster_queries_by_page", unsupported_metrics: [], articles: 5, not_covered: 5, data_from: null } };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p, o) => (s === "search" && o?.scope === "echo" ? echo : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    const t = () => document.querySelector('[data-source="search"][data-metric="impressions"][data-scope="echo"] .kpi-val')?.textContent;
+    await waitFor(() => expect(t()).toBe("нет данных"));
+    expect(notes()).toMatch(/ни по одной из 5 статей/);
+  });
+
+  it("блока «С момента подключения» нет при «С начала работы», даже если сервер прислал срез", async () => {
+    const state = st();
+    const api = show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => ({ ...demoPeriods(state, s, p === "start" ? "28" : p), period: p })) } });
+    const base = () => screen.queryByRole("region", { name: "Сравнение с исходным срезом" });
+    await waitFor(() => expect(base()).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "start", undefined));
+    await waitFor(() => expect(base()).toBeNull());
+  });
+
+  it("позиция в сравнении со срезом сравнивается с порогом показов: при достаточных показах это не «мало показов»", async () => {
+    show();
+    const row = () => document.querySelector('[data-baseline="search"] [data-metric="avg_position"]');
+    await waitFor(() => expect(row()).toBeTruthy());
+    expect(row()!.textContent).not.toMatch(/мало показов/);
+  });
+
+  it("проверка своих дат как у сервера: не в будущем, не длиннее 366 дней", () => {
+    expect(rangeError("2026-01-01", "2026-12-19", "2026-12-18")).toMatch(/будущем/);
+    expect(rangeError("2026-12-18", "2026-12-18", "2026-12-18")).toBeNull();
+    expect(rangeError("2025-12-18", "2026-12-18", "2026-12-18")).toBeNull(); // 366 дней
+    expect(rangeError("2025-12-17", "2026-12-18", "2026-12-18")).toMatch(/366/); // 367
+    expect(rangeError("2026-12-10", "2026-12-01", "2026-12-18")).toMatch(/Первая дата позже/);
+  });
+
+  it("форма своих дат без встроенной проверки браузера: свои тексты ошибок и aria-invalid", async () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const form = screen.getByRole("form", { name: "Свои даты" }) as HTMLFormElement;
+    expect(form.noValidate).toBe(true);
+    fireEvent.submit(form);
+    const [a] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
+    expect(a.getAttribute("aria-invalid")).toBe("true");
+    expect(a.getAttribute("aria-describedby")).toBe("an-range-err");
+    expect(document.getElementById("an-range-err")!.textContent).toMatch(/Укажите обе даты/);
   });
 
   it("отметок больше, чем отдал сервер (truncated): под графиком сказано, что показаны не все", async () => {

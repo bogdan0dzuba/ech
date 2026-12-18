@@ -129,7 +129,9 @@ export function yandexScopeNotes(y: MetricPeriods, fmtDate: (iso: string) => str
   if (y.status === "ok") {
     const out: SourceNote[] = [];
     const nc = sc?.not_covered ?? null;
-    if (nc && nc > 0) {
+    if (nc && sc?.articles && nc >= sc.articles) {
+      out.push({ source, text: `Яндекс не прислал строк ни по одной из ${sc.articles} статей за последний окончательный день (вне охвата чтения): чисел нет, это не ноль.`, connect: false });
+    } else if (nc && nc > 0) {
       const of = sc?.articles ? ` из ${sc.articles}` : "";
       out.push({ source, text: `не вошло статей: ${nc}${of}. Яндекс не прислал по ним строк за последний окончательный день (вне охвата чтения), поэтому числа ниже без них. Это не ноль у этих статей.`, connect: false });
     }

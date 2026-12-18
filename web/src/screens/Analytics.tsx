@@ -53,10 +53,14 @@ function RangePicker({ value, onApply }: { value: DateRange | null; onApply: (r:
   const [tried, setTried] = useState(false);
   const err = rangeError(from, to);
   const today = todayMsk();
+  const bad = tried && Boolean(err);
   return (
     <form
       className="an-range"
       aria-label="Свои даты"
+      // своя проверка как у сервера: встроенная проверка браузера (min, max) показывала бы подсказку на языке браузера
+      // вместо наших текстов и не давала дойти до onSubmit
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         setTried(true);
@@ -65,14 +69,14 @@ function RangePicker({ value, onApply }: { value: DateRange | null; onApply: (r:
     >
       <label>
         <span className="small muted">С</span>
-        <input type="date" value={from} max={to || today} onChange={(e) => setFrom(e.target.value)} />
+        <input type="date" value={from} max={to || today} aria-invalid={bad || undefined} aria-describedby={bad ? "an-range-err" : undefined} onChange={(e) => setFrom(e.target.value)} />
       </label>
       <label>
         <span className="small muted">По</span>
-        <input type="date" value={to} min={from || undefined} max={today} onChange={(e) => setTo(e.target.value)} />
+        <input type="date" value={to} min={from || undefined} max={today} aria-invalid={bad || undefined} aria-describedby={bad ? "an-range-err" : undefined} onChange={(e) => setTo(e.target.value)} />
       </label>
       <button type="submit" className="btn sm">Показать</button>
-      {tried && err && <p className="small an-range-err" role="alert">{err}</p>}
+      {bad && <p className="small an-range-err" id="an-range-err" role="alert">{err}</p>}
     </form>
   );
 }
@@ -241,6 +245,7 @@ export default function Analytics() {
           </div>
         )}
         {filters && period === "custom" && <RangePicker value={range} onApply={setRange} />}
+        {filters && period === "custom" && !range && <p className="small muted" data-role="range-shown">Пока даты не выбраны, показан период «{periodLabel(lastFixed)}».</p>}
         {filters && period === "custom" && range && <p className="small muted" data-role="range-shown">Показан период: {periodLabel("custom", range)}. Прошлый период той же длины идет сразу перед ним.</p>}
         <ScrollTabs items={TABS} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">

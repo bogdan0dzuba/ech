@@ -220,11 +220,11 @@ export function DayChart(p: DayChartProps) {
               />
             ),
           )}
-          {markers.map((m) =>
+          {markers.map((m, k) =>
             m.kind === "optimization" ? (
-              <rect key={`m${m.day}${m.label}`} x={x(m.i) - 4} y={H - PAD.b - 4} width={8} height={8} className="dchart-mark dchart-mark-opt" data-kind="optimization" />
+              <rect key={`m${k}`} x={x(m.i) - 4} y={H - PAD.b - 4} width={8} height={8} className="dchart-mark dchart-mark-opt" data-kind="optimization" />
             ) : (
-              <circle key={`m${m.day}${m.label}`} cx={x(m.i)} cy={H - PAD.b} r={4} className="dchart-mark" data-kind="publication" />
+              <circle key={`m${k}`} cx={x(m.i)} cy={H - PAD.b} r={4} className="dchart-mark" data-kind="publication" />
             ),
           )}
           {h !== null && (
@@ -291,8 +291,8 @@ export function DayChart(p: DayChartProps) {
         <details className="dchart-marks">
           <summary>Публикации и правки за период: {markers.length}</summary>
           <ul>
-            {markers.map((m) => (
-              <li key={`l${m.day}${m.label}`}>
+            {markers.map((m, k) => (
+              <li key={`l${k}`}>
                 <span className="muted">{dayShort(m.day)}</span> {m.href ? (p.renderMarkerLink ? p.renderMarkerLink(m) : <a href={m.href}>{m.label}</a>) : m.label}
               </li>
             ))}

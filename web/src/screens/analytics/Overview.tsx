@@ -236,7 +236,7 @@ function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Reco
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
             <p className="small muted">
-              {SOURCE_TITLE[s]}: в среднем за месяц, срез {b!.from && b!.to ? periodRange({ from: b!.from, to: b!.to }, fmtDate) : ""}
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}
             </p>
             <ul className="an-base">
               {rows.map((r) => {
@@ -290,11 +290,17 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   if (period === "custom") notes.unshift({ source: "Метрика и Google", text: CUSTOM_SCOPE_TEXT, connect: false });
   // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
   const y = yandex.status === "ready" ? yandex.data : null;
-  const yTiles = system !== "google" && y && y.status === "ok" ? yandexScopeTiles(scope).map((d) => ({ d, m: siteTile(d, y) })) : [];
-  if (system !== "google") {
-    if (yandex.status === "error") notes.push({ source: "Яндекс Вебмастер", text: "числа по статьям не загрузились.", connect: false });
-    else if (y) notes.push(...yandexScopeNotes(y, fmtDate));
-  }
+  // ни одна статья не вошла в чтение Яндекса (not_covered == articles): сумма 0 была бы ложным нулем, это «нет данных»
+  const noneCovered = Boolean(y?.scope?.articles && (y.scope.not_covered ?? 0) >= y.scope.articles);
+  const yTiles = system !== "google" && y && y.status === "ok"
+    ? yandexScopeTiles(scope).map((d) => {
+        const m = siteTile(d, y);
+        return { d, m: noneCovered ? { ...m, value: NO_DATA, delta: null, spark: undefined, chartable: false, warn: "статьи не вошли в чтение Яндекса" } : m };
+      })
+    : [];
+  if (system !== "google" && y) notes.push(...yandexScopeNotes(y, fmtDate));
+  const yLoading = system !== "google" && yandex.status === "loading";
+  const yFailed = system !== "google" && yandex.status === "error" ? yandex : null;
   const chartable = yTiles.filter((t) => t.m.chartable);
   const sel = chartable.find((t) => t.d.id === picked) ?? chartable.find((t) => t.d.key === "clicks") ?? chartable[0] ?? null;
   const ser = sel && y ? seriesOf(y, sel.d.key) : null;
@@ -312,6 +318,8 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
           ))}
         </KpiRow>
       )}
+      {yLoading && <LoadingBlock rows={1} label="Загружаем числа Яндекса по статьям" />}
+      {yFailed && <ErrorState title="Числа Яндекса по статьям не загрузились" hint={errorText(yFailed.error)} onRetry={yFailed.retry} />}
       <Notes notes={notes} />
       <Section title={sel ? `${sel.d.label} по дням` : "График по дням"} label="График">
         {sel && ser ? (

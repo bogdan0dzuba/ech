@@ -272,7 +272,7 @@ def _brief_item(field, value, version) -> dict:
     return {"id": _hid("brief", field), "text": value, "status": CONFIRMED, "origin": BRIEF, "sources": [],
             "sensitive": field in SENSITIVE_FIELDS, "edited": False, "touched": False, "priority": False,
             "conflict": None, "hidden": False, "added_version": version, "key": key_of(value), "group": None,
-            "kind": None, "rule": None}
+            "kind": None, "rule": None, "ctext": value}
 
 
 def start(brief_data: dict, host: str, origin: str, version: int) -> dict:
@@ -465,6 +465,11 @@ def change_text(field: str, current: str, action: str, old_text, new_text, origi
         return _comma_edit(current, action, old_text, new)
     lines = current.split("\n")
     bullet = field == "services"
+    if action != "add" and "\n" in (old_text or ""):  # значение в несколько строк (обе цены противоречия)
+        block = norm(old_text)
+        if block not in current:
+            raise StaleChange(field)
+        return norm(current.replace(block, new if action == "replace" else "", 1))
 
     def bare(line):
         return line[2:] if bullet and line.startswith("- ") else line
@@ -490,6 +495,62 @@ def change_text(field: str, current: str, action: str, old_text, new_text, origi
                 continue
             lines[n] = (PRIORITY_PREFIX + ", ".join(parts)) if parts else ""
     return "\n".join(ln for ln in lines if ln.strip()).strip()
+
+
+def confirmed_text(item: dict | None):
+    """Значение элемента, как оно сейчас записано в анкете (`ctext`, ставят подтверждение, принятие и анкета), или
+    None: элемента в анкете нет. Правка клиента без подтверждения `ctext` не меняет."""
+    if item is None:
+        return None
+    if "ctext" in item:
+        return item["ctext"]
+    return item.get("text") if item.get("status") == CONFIRMED or item.get("origin") == BRIEF else None
+
+
+def accept(data: dict, current: dict, changes, *, version: int, origin: str = "") -> tuple:
+    """Принятые предложения (раздел 6.4): новый текст полей анкеты и черновик. Анкета меняется относительно своего
+    текущего текста (подтвержденного), черновик получает принятое значение в элементе-цели. Одна таблица для любой
+    цели замены и удаления:
+    - цель в анкете (`confirmed_text` есть, в том числе клиент правил ее без подтверждения): в анкете меняется
+      подтвержденное значение, элемент черновика получает принятое (неподтвержденная правка клиента заменяется тем, что
+      он принял);
+    - цели в анкете нет (стиль из свернутого блока, цена с противоречием, свой неподтвержденный ввод): замена
+      дописывает новое значение, удаление анкету не меняет;
+    - цели нет и в черновике: ищется прежний текст предложения, принятое значение входит в черновик новым элементом.
+    Подтвержденного значения в анкете уже нет: StaleChange(id предложения). Возвращает (data, {поле: текст})."""
+    data = copy.deepcopy(data)
+    used = _all_ids(data)
+    texts = {}
+    for c in changes:
+        field = c["field"]
+        items = data.setdefault("fields", {}).setdefault(field, [])
+        text_ = texts.get(field, norm(current.get(field) or ""))
+        target = next((i for i in items if i.get("id") == c.get("item_id")), None) if c.get("item_id") else None
+        old = confirmed_text(target) if target is not None else c.get("old_text")
+        new = c.get("new_text") or ""
+        try:
+            if c["action"] == "add":
+                texts[field] = change_text(field, text_, "add", None, new, origin)
+            elif old is None:
+                texts[field] = change_text(field, text_, "add", None, new, origin) if c["action"] == "replace" \
+                    else text_
+            else:
+                texts[field] = change_text(field, text_, c["action"], old, new, origin)
+        except StaleChange:
+            raise StaleChange(c.get("id")) from None
+        if c["action"] == "add" or (c["action"] == "replace" and target is None):  # цели нет: принятое новым элементом
+            item = _new_item(field, {"value": new, "status": FOUND, "sensitive": field in SENSITIVE_FIELDS,
+                                     "page_path": "/", "kind": None, "rule": None, "group_key": None}, version)
+            item.update(id=_unique(_hid(field, item["key"], "change", c.get("id")), used),
+                        sources=list(c.get("sources") or []), status=CONFIRMED, ctext=new)
+            items.append(item)
+        elif target is not None and c["action"] == "replace":
+            target.update(text=new, key=key_of(new), sources=list(c.get("sources") or []), status=CONFIRMED,
+                          origin=SITE, edited=False, conflict=None, hidden=False, ctext=new,
+                          sensitive=bool(target.get("sensitive")) or field in SENSITIVE_FIELDS)
+        elif target is not None:
+            target.update(hidden=True, touched=True, ctext=None)
+    return data, texts
 
 
 def _segment(value: str):
@@ -786,6 +847,8 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
                 raise DraftError("bad_value", field)
             current = norm((brief_data or {}).get(field) or "")
             base[field] = current
+            for item in fields.get(field, []):
+                item["ctext"] = None  # анкета теперь другая: прежние подтвержденные значения в ней не ищутся
             if keep == "brief":
                 fields[field] = [_brief_item(field, current, 0)] if current else []
                 for qid, f in QUESTION_FIELD.items():

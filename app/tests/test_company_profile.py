@@ -629,3 +629,28 @@ def test_decide_refuses_when_brief_field_changed_elsewhere(owner, db, tools):
                                                                 "accept": True}, headers=H)
     assert (r.status_code, r.json()["error"], r.json()["field"]) == (409, "field_changed", "regions")
     assert brief_data(db)["regions"] == "Тула"
+
+
+def test_accept_over_unconfirmed_client_edit_of_confirmed_values(owner, db, tools):
+    """Круг 4 приемки: клиент поправил подтвержденные описание и цену без подтверждения, сайт изменил их, клиент
+    принял замены. В анкете принятые значения без прежних, черновик держит их же, подтверждение ничего не откатывает."""
+    confirm_all(owner)
+    s = get(owner)
+    comp, price = items(s, "company")[0]["id"], items(s, "price_note")[0]["id"]
+    assert patch(owner, s["version"], [
+        {"op": "set_text", "field": "company", "item_id": comp, "value": "Моя правка описания"},
+        {"op": "set_text", "field": "price_note", "item_id": price, "value": "Монтаж: от 7 000 руб за точку"},
+    ]).status_code == 200
+    tools.facts = [f for f in tools.facts if f["field"] not in ("company", "price_note")] + [
+        fact("company", "Проектируем и монтируем вентиляцию под ключ", path="/o-kompanii"),
+        fact("price_note", "Монтаж: от 9 500 руб за точку", path="/ceny", sensitive=True, group="монтаж")]
+    refresh(owner, db)
+    ch = [c for c in changes(owner) if c["field"] in ("company", "price_note")]
+    assert sorted(c["action"] for c in ch) == ["replace", "replace"]
+    decide(owner, [c["id"] for c in ch])
+    data = brief_data(db)
+    assert data["company"] == "Проектируем и монтируем вентиляцию под ключ"
+    assert data["price_note"] == "Монтаж: от 9 500 руб за точку"
+    s = get(owner)
+    assert confirm(owner, s["version"], s["version"]).status_code == 200
+    assert brief_data(db) == data

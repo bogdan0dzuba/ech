@@ -1,5 +1,7 @@
 """Черновик «О компании», чистые функции (пакет П2, решение 935, docs/COMPANY-PROFILE.md, разделы 5.3, 5.4, 6.3, 8.2).
 Факты поддельные по контракту 8.1 (извлечение пакета П1 здесь не нужно)."""
+import copy
+
 import pytest
 
 from echo_api import company_draft as cd
@@ -379,3 +381,121 @@ def test_set_text_with_new_ids_keeps_the_limit():
     with pytest.raises(cd.DraftError) as e:
         cd.apply_ops(data, {}, {}, ops)
     assert (e.value.code, e.value.limit) == ("too_long", cd.MAX_ITEMS)
+
+
+# Таблица состояний цели предложения (круг 4 приемки «сломай»): правка клиента не подтверждена, подтверждена,
+# элемента в анкете нет, его нет в черновике. Инвариант после принятия: анкета = подтвержденные значения черновика
+# (`ctext`), у цели текст = подтвержденный = принятый, старого значения и правки клиента в анкете нет, дублей нет.
+
+def _it(iid, text, status="confirmed", origin="site", ctext="same", **kw):
+    item = {"id": iid, "text": text, "status": status, "origin": origin, "sources": [], "sensitive": False,
+            "edited": origin == "client", "touched": False, "priority": False, "conflict": None, "hidden": False,
+            "added_version": 1, "key": cd.key_of(text), "group": kw.pop("group", None), "kind": None, "rule": None}
+    if ctext is not None:
+        item["ctext"] = text if ctext == "same" else ctext
+    item.update(kw)
+    return item
+
+
+def _brief_of(data, field):
+    """Текст поля из подтвержденных значений черновика (как его записало бы подтверждение)."""
+    snap = copy.deepcopy(data)
+    for i in snap["fields"][field]:
+        i["text"] = i.get("ctext") or ""
+    return cd.render(snap, {}, include=lambda i: cd.visible(i) and i.get("ctext") is not None, fields=[field])[field]
+
+
+def _parts(field, text):
+    sep = "," if field in cd.COMMA_FIELDS else "\n"
+    return sorted(p.strip() for p in text.split(sep) if p.strip())
+
+
+PRICE_OLD, PRICE_NEW = "Монтаж: от 7 500 руб", "Монтаж: от 9 500 руб"
+STATES = [
+    # (название, поле, элементы, анкета, предложение, ожидаемая анкета)
+    ("подтверждено", "price_note", [_it("p", PRICE_OLD, group="g"), _it("q", "Чистка: от 900 руб")],
+     PRICE_OLD + "\n" + "Чистка: от 900 руб", ("replace", "p", PRICE_OLD), PRICE_NEW + "\nЧистка: от 900 руб"),
+    ("подтверждено, правка клиента без подтверждения", "price_note",
+     [_it("p", "Монтаж: от 7 000 руб", "suggested", "client", ctext=PRICE_OLD, group="g")],
+     PRICE_OLD, ("replace", "p", "Монтаж: от 7 000 руб"), PRICE_NEW),
+    ("противоречие, не подтверждалось", "price_note",
+     [_it("p", PRICE_OLD, "needs_input", ctext=None, conflict=[{"text": PRICE_OLD}, {"text": "x"}]),
+      _it("q", "Чистка: от 900 руб")],
+     "Чистка: от 900 руб", ("replace", "p", PRICE_OLD), "Чистка: от 900 руб\n" + PRICE_NEW),
+    ("свой ввод без подтверждения", "price_note", [_it("p", "Монтаж: от 7 000 руб", "suggested", "client", ctext=None)],
+     "", ("replace", "p", "Монтаж: от 7 000 руб"), PRICE_NEW),
+    ("подтверждено, цели в черновике нет", "price_note", [], PRICE_OLD, ("replace", "gone", PRICE_OLD), PRICE_NEW),
+    ("подтверждено, убрано клиентом без подтверждения", "regions",
+     [_it("r", "Челябинск", hidden=True), _it("s", "Тула")], "Челябинск, Тула", ("replace", "r", "Челябинск"),
+     "Пермь, Тула"),
+    ("одиночное из анкеты", "company", [_it("c", "Продаем вентиляторы оптом", origin="brief")],
+     "Продаем вентиляторы оптом", ("replace", "c", "Продаем вентиляторы оптом"), "Монтаж вентиляции"),
+    ("одиночное, правка клиента без подтверждения", "company",
+     [_it("c", "Моя правка", "suggested", "client", ctext="Старое описание")], "Старое описание",
+     ("replace", "c", "Моя правка"), "Монтаж вентиляции"),
+    ("одиночное, не подтверждалось", "tone", [_it("t", "Спокойно", "suggested", "system", ctext=None)], "",
+     ("replace", "t", "Спокойно"), "Дружелюбно"),
+    ("удаление подтвержденного", "regions", [_it("r", "Челябинск"), _it("s", "Тула")], "Челябинск, Тула",
+     ("remove", "r", "Челябинск"), "Тула"),
+    ("удаление, правка клиента без подтверждения", "regions",
+     [_it("r", "Челябинская обл.", "suggested", "client", ctext="Челябинск"), _it("s", "Тула")], "Челябинск, Тула",
+     ("remove", "r", "Челябинская обл."), "Тула"),
+    ("удаление неподтвержденного", "regions", [_it("r", "Пермь", "found", ctext=None), _it("s", "Тула")], "Тула",
+     ("remove", "r", "Пермь"), "Тула"),
+    ("добавление при правке клиента рядом", "services",
+     [_it("a", "Монтаж"), _it("b", "Сервис и ремонт", "suggested", "client", ctext="Обслуживание")],
+     "- Монтаж\n- Обслуживание", ("add", None, None), "- Монтаж\n- Обслуживание\n- Чистка"),
+]
+NEW = {"price_note": PRICE_NEW, "regions": "Пермь", "company": "Монтаж вентиляции", "tone": "Дружелюбно",
+       "services": "Чистка"}
+
+
+@pytest.mark.parametrize("name,field,its,brief_text,change,expect", STATES, ids=[s[0] for s in STATES])
+def test_accept_state_table(name, field, its, brief_text, change, expect):
+    action, item_id, old = change
+    data = {"fields": {f: [] for f in cd.PROFILE_FIELDS}, "origin": "https://h"}
+    data["fields"][field] = copy.deepcopy(its)
+    ch = {"id": "ch1", "field": field, "action": action, "item_id": item_id, "old_text": old,
+          "new_text": None if action == "remove" else NEW[field], "sources": []}
+    out, texts = cd.accept(data, {field: brief_text}, [ch], version=2)
+    assert texts[field] == expect
+    assert _parts(field, _brief_of(out, field)) == _parts(field, texts[field])  # анкета = подтвержденное черновика
+    target = next((i for i in out["fields"][field] if i["id"] == item_id), None)
+    if action == "replace" and target is not None:
+        assert (target["text"], target["status"], target["ctext"], target["hidden"]) == (
+            NEW[field], "confirmed", NEW[field], False)  # подтверждение не откатит принятое
+    if action == "remove" and target is not None:
+        assert target["hidden"] and target["ctext"] is None
+    if action == "add":
+        assert [i["text"] for i in out["fields"][field] if i["text"] == NEW[field]] == [NEW[field]]
+    assert data["fields"][field] == its  # вход не меняется
+
+
+def test_accept_of_vanished_confirmed_value_is_stale():
+    data = {"fields": {"regions": [_it("r", "Челябинск")]}}
+    with pytest.raises(cd.StaleChange) as e:
+        cd.accept(data, {"regions": "Тула"}, [{"id": "ch9", "field": "regions", "action": "replace", "item_id": "r",
+                                              "old_text": "Челябинск", "new_text": "Пермь"}], version=2)
+    assert e.value.args == ("ch9",)
+
+
+def test_confirmed_text_survives_client_edit_and_rebase_to_draft_drops_it():
+    data = cd.build([], {"company": "Описание из анкеты", "regions": "Тула"}, None, {}, version=1, host="h")
+    comp = items(data, "company")[0]["id"]
+    data, _a, base = cd.apply_ops(data, {}, {}, [{"op": "set_text", "field": "company", "item_id": comp,
+                                                  "value": "Правка"}])
+    assert cd.confirmed_text(items(data, "company")[0]) == "Описание из анкеты"  # правка анкету не меняла
+    reg = items(data, "regions")[0]["id"]
+    data, _a, _b = cd.apply_ops(data, {}, base, [{"op": "rebase", "field": "regions", "keep": "draft"}],
+                                brief_data={"regions": "Пермь"})
+    assert cd.confirmed_text(items(data, "regions")[0]) is None  # анкета другая: значение черновика в ней не ищется
+    _out, texts = cd.accept(data, {"regions": "Пермь"}, [{"id": "x", "field": "regions", "action": "replace",
+                                                         "item_id": reg, "old_text": "Тула", "new_text": "Омск"}],
+                            version=2)
+    assert texts["regions"] == "Пермь, Омск"
+
+
+def test_change_text_replaces_value_of_several_lines():
+    both = "Монтаж: от 7 500 руб\nМонтаж: от 9 000 руб"
+    assert cd.change_text("price_note", both + "\nЧистка: от 900 руб", "replace", both, "Монтаж: от 9 500 руб") == (
+        "Монтаж: от 9 500 руб\nЧистка: от 900 руб")

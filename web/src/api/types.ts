@@ -762,6 +762,83 @@ export interface ArticleCard {
   reading: { status: "not_collected" };
 }
 
+/** Доля чтения с основанием (Issue 858): percent null = числа нет, reason говорит почему (no_data, zero, small_base). */
+export interface ReadingShare {
+  key: string;
+  percent: number | null;
+  label: string | null;
+  basis: string;
+  base: number | null;
+  reason: "no_data" | "zero" | "small_base" | null;
+}
+export interface ReadingShares {
+  scrolled_of_views: ReadingShare;
+  read_of_scrolled: ReadingShare;
+  read_of_views: ReadingShare;
+  seconds_per_view: { key: string; value: number | null; base: number | null; reason: ReadingShare["reason"]; label: string | null; basis: string };
+}
+export type ReadingWeekState = "ok" | "not_in_report" | "no_rows" | "not_collected" | "error" | "inconsistent" | "markup_changed";
+export type ReadingMarkup = "echo_v1" | "echo_v2" | "mixed" | "external";
+export interface ReadingWeek {
+  week_start: string;
+  week_end: string;
+  state: ReadingWeekState;
+  first_week: boolean;
+  markup: ReadingMarkup;
+  tz: string | null;
+  error: string | null;
+  views: number | null;
+  full_scroll: number | null;
+  full_read: number | null;
+  seconds: number | null;
+  users: number | null;
+  recirculated: number | null;
+  /** Состояние отдельных групп показателей: не ok = «нет данных» по времени или по переходам, не ноль. */
+  time_state: string | null;
+  recirc_state: string | null;
+  shares: ReadingShares | null;
+  recirculation: ReadingShare | null;
+}
+export interface ReadingWindow {
+  series: { markup: ReadingMarkup; tz: string | null; from: string; to: string } | null;
+  weeks_total: number;
+  weeks_with_data: number;
+  weeks_without_rows: number;
+  complete: boolean;
+  views: number | null;
+  full_scroll: number | null;
+  full_read: number | null;
+  seconds: number | null;
+  shares: ReadingShares | null;
+  other_series: { markup: ReadingMarkup; tz: string | null; weeks: number }[];
+}
+export interface ReadingGoalsPeriod {
+  status: "ok" | "no_data";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  visits: number | null;
+  leads: number | null;
+  leads_reason: "not_chosen" | "no_data" | null;
+}
+/** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
+export interface ArticleReading {
+  /** null: у статьи нет вышедшей записи на сайте (reason not_published). */
+  publication_id: string | null;
+  title: string | null;
+  url: string | null;
+  published_on: string | null;
+  source: string;
+  boundary_confirmed: boolean;
+  status: "ok" | "no_data";
+  reason: string | null;
+  weeks: ReadingWeek[];
+  window: ReadingWindow;
+  goals: { source: string; kind: string; definition: string; periods: Partial<Record<"28" | "90" | "start", ReadingGoalsPeriod>> } | null;
+  min_base: number;
+}
+
 export interface ApiError {
   error: string;
 }
@@ -2881,6 +2958,8 @@ export interface Api {
   listPublishedResults(): Promise<PublishedResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;
+  /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям (Issue 858). Режим поддержки получает 403. */
+  getArticleReading(id: string): Promise<ArticleReading>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */

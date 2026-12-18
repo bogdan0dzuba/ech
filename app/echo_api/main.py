@@ -176,6 +176,7 @@ app.include_router(blog_routes.router)  # /api/blog: блог клиента н�
 app.include_router(site_health_routes.router)
 app.include_router(article_contribution_routes.router)  # /api/site/articles-contribution: вклад статей (Issue #604)
 app.include_router(article_reading_routes.router)  # /api/site/articles-reading: чтение статей читателями (Issue #858)
+app.include_router(article_reading_routes.by_article)  # /api/articles/{id}/reading: чтение для карточки статьи
 app.include_router(echo_results_routes.router)  # /api/home/results: результаты Echo AI для Главной (Issue #865)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)

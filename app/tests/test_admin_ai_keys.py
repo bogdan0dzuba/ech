@@ -138,6 +138,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/repo-access", "GET"),
               ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
               ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
+              # подключение Тильды у клиента (Issue #807): раздел «clients»
+              ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
+              ("/api/admin/clients/{client_id}/tilda", "DELETE"),
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),
               ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
               ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
@@ -148,6 +151,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
+              ("/api/admin/clients/{client_id}/strategy-ymyl", "PUT"),  # ymyl тем плана (PR #833)
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
               ("/api/admin/clients/{client_id}/generation-input", "GET"),
               # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY
@@ -167,7 +171,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
               ("/api/admin/publications/attention", "GET"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
-              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST")}
+              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+              # правила улучшения статей на вымышленных примерах (Issue #859), раздел «clients»
+              ("/api/admin/article-opportunities/examples", "GET")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

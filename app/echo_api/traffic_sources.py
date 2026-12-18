@@ -512,14 +512,26 @@ def window_sums(rows: dict, first: date, last: date, fp: int | None) -> dict | N
     return _window(rows, first, last, fp)
 
 
-def report(db: Session, client_id, days: int = 28) -> dict:
+ENGINES = {"yandex": "search_yandex", "google": "search_google"}  # фильтр «Яндекс» и «Google» (Issue #865)
+
+
+def report(db: Session, client_id, days: int = 28, window: tuple | None = None, engine: str = "all") -> dict:
     """Ответ GET /api/site/traffic-sources: визиты и заявки по группам источника за окно days (28 или 90) и прежнее
-    окно той же длины целиком. Только чтение."""
-    if isinstance(days, bool) or days not in WINDOWS:
+    окно той же длины целиком. Только чтение. window: (первый, последний день) произвольного диапазона вместо days
+    (Issue #865): окно целиком в собранных днях, иначе incomplete_window; прежнее окно той же длины сразу перед ним.
+    engine: all (все группы), yandex или google: остается только строка поиска этой системы (визиты из ее поиска по
+    последнему переходу Метрики, числа Google Search Console здесь не участвуют), итог тоже ее; другая система в
+    ответ не попадает."""
+    if window is not None:
+        days = (window[1] - window[0]).days + 1
+    elif isinstance(days, bool) or days not in WINDOWS:
         raise ReportError("bad_days")
+    if engine != "all" and engine not in ENGINES:
+        raise ReportError("bad_source")
     body = {"status": "no_data", "reason": None, "days": days, "period": None, "previous_period": None,
             "previous_reason": None, "data_from": None, "fetched_at": None, "leads": None, "leads_text": None,
-            "rows": [], "ai": [], "total": None, "notes": list(NOTES), "domains_version": AI_DOMAINS_VERSION}
+            "rows": [], "ai": [], "total": None, "notes": list(NOTES), "domains_version": AI_DOMAINS_VERSION,
+            "engine": engine}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn = conns.get(db, client_id)
     closed = sh.gate("goals", site, conn)
@@ -537,7 +549,10 @@ def report(db: Session, client_id, days: int = 28) -> dict:
         if state is not None and state.status == "error" and state.subject == subject:
             body["status"] = "error"
         return body
-    first = last - timedelta(days=days - 1)
+    if window is not None:
+        first, last = window  # окно, которого нет в собранных днях, дает incomplete_window (дней не хватает)
+    else:
+        first = last - timedelta(days=days - 1)
     prev_last = first - timedelta(days=1)
     prev_first = prev_last - timedelta(days=days - 1)
     by_day = rows_by_day(db, client_id, subject, prev_first, last)  # строки только двух окон, остальные дни не нужны
@@ -581,6 +596,10 @@ def report(db: Session, client_id, days: int = 28) -> dict:
     for item in body["ai"]:
         item["key"] = item["key"].removeprefix("ai:")
     body["total"] = _line("total", "Все источники", cur, prev)
+    if engine != "all":
+        # фильтр системы: группа поиска этой системы и больше ничего (итог сайта, нейросети и прочее не показываются)
+        mine = [r for r in body["rows"] if r["key"] == ENGINES[engine]]
+        body.update(rows=mine, ai=[], total=mine[0], engine=engine)
     if status == "ok" and not cur["cells"].get("total", (0, 0))[0]:
         # визиты были раньше, а за окно ни одного: ноль измерен, но похож на снятый счетчик, экран просит проверить
         reason = "no_visits_in_window"
@@ -600,10 +619,10 @@ def _status(conn, state, subject) -> tuple[str, str | None]:
     return "ok", None
 
 
-def safe_report(db: Session, client_id, days: int) -> dict:
+def safe_report(db: Session, client_id, days: int, window: tuple | None = None, engine: str = "all") -> dict:
     """report с изоляцией сбоя: внутренняя ошибка дает status error без значений, класс ошибки в журнал."""
     try:
-        return report(db, client_id, days)
+        return report(db, client_id, days, window=window, engine=engine)
     except ReportError:
         raise
     except Exception:  # noqa: BLE001 - сбой чтения не должен отдавать 500 с текстом; значения не пишем
@@ -611,4 +630,5 @@ def safe_report(db: Session, client_id, days: int) -> dict:
         db.rollback()
         return {"status": "error", "reason": "internal", "days": days, "period": None, "previous_period": None,
                 "previous_reason": None, "data_from": None, "fetched_at": None, "leads": None, "leads_text": None,
-                "rows": [], "ai": [], "total": None, "notes": list(NOTES), "domains_version": AI_DOMAINS_VERSION}
+                "rows": [], "ai": [], "total": None, "notes": list(NOTES), "domains_version": AI_DOMAINS_VERSION,
+                "engine": engine}

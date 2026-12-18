@@ -426,13 +426,14 @@ def _apply_review(card: dict, review: dict | None) -> None:
 def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | None, topic_set: dict | None,
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
-          reviews: dict | None = None, yandex: dict | None = None) -> dict:
+          reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
     month_articles: потолок статей в месяц из карточки клиента (не цель); page_index: индекс страниц сайта
     (site_index.summary, Issue #624) или None; reviews: ключ темы -> решение человека {"decision", "reason", "at"};
-    yandex: популярные запросы Вебмастера (webmaster_queries.by_key, Issue #679) или None («нет данных»).
+    yandex: популярные запросы Вебмастера (webmaster_queries.by_key, Issue #679) или None («нет данных»);
+    month_note: причина «потолка нет», если она не «нет тарифа» (тариф назначен, но еще не начался).
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
@@ -511,7 +512,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         plan = {"status": "no_data", "reason": "набор тем сделан по прежней версии анкеты: нужен новый набор",
                 "month_articles": month_articles, "topics": []}
     elif month_articles is None:
-        plan = {"status": "no_data", "reason": "потолок статей в месяц еще не задан (задает Echo AI по договору)", "month_articles": None,
+        plan = {"status": "no_data", "reason": month_note or "нет тарифа: потолок статей в месяц берется из тарифа клиента",
+                "month_articles": None,
                 "topics": []}
     elif not admitted:
         plan = {"status": "no_data", "reason": "нет допущенных тем", "month_articles": month_articles, "topics": []}

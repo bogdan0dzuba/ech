@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
+import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
@@ -136,7 +137,8 @@ export function Connections() {
 
   const ya = yandex(me);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
-  const yaConnect = () => void beginConnect(api).catch((e) => setError(errorText(e)));
+  // После согласия Яндекса возвращаемся сюда же, а не на «Обзор» (Issue #695).
+  const yaConnect = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(errorText(e)));
   const yaInfo = yandexRow(me, views);
   const yaRow: RowModel = yaInfo.skippedWithServices
     ? { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: "skipped", note: yaInfo.note, badge: STATE_LABEL.skipped }
@@ -396,7 +398,7 @@ function ServiceRow({
           {row.note}
         </p>
       )}
-      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state}`}>{row.badge.label}</span>
+      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state === "connected" && v?.badge ? "own" : state}`}>{row.badge.label}</span>
       <span className="cx-act">
         {action}
         {onRetry && (

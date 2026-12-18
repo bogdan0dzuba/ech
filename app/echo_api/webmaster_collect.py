@@ -10,7 +10,7 @@
 - queries: популярные запросы сайта (Issue #679, решение 153 предв.) в wm_query, только при ECHO_WM_QUERIES=1 (по
   умолчанию выключено), не чаще раза в 20 часов (webmaster_queries, docs/STRATEGY.md, раздел 12);
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify;
+  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только при отдельном согласии и праве webmaster:verify;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -79,6 +79,13 @@ RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unav
                   "bad_response": "bad_response"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
+
+
+def sitemap_write_consent(client_id) -> bool:
+    """Разрешение Яндекса на статистику не означает согласие на запись.
+    До появления отдельного согласия на отправку карты всегда отказываем (Refs #837).
+    """
+    return False
 
 
 class Stop(Exception):
@@ -585,7 +592,7 @@ class ClientRun:
                 if action != "submit":
                     return
                 self.token()  # статус и права подключения известны только после его чтения
-                if not PERMIT <= self._scopes:
+                if not PERMIT <= self._scopes or not sitemap_write_consent(self.client_id):
                     sm.mark_permission_missing(db, row)  # запись в аккаунт клиента только с отдельным согласием
                     self.counts["sitemap_permission_missing"] += 1
                     return

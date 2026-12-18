@@ -15,8 +15,9 @@
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { ALL_FIELDS, textLength } from "../brief-fields";
-import { AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
+import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
+import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
@@ -54,7 +55,10 @@ import {
   type ManualRow,
   type ManualState,
   type ManualText,
+  type ArticleCard,
+  type ArticleCardBlock,
   type PublishedList,
+  type YandexWindow,
   type PublishedResultItem,
   type PublishedResults,
   type ResultSpan,
@@ -99,6 +103,7 @@ import {
   type SiteEditProposal,
   type SiteEditState,
   type SitePlanState,
+  type AdminStrategyStep,
   type AdminStrategyTopics,
   type AdminRepoAccess,
   type AdminRepoFormat,
@@ -139,6 +144,9 @@ import {
   type TotpSetup,
   type TotpState,
   type TotpVerifyResult,
+  type PublishConnection,
+  type PublishConnectionCheck,
+  type PublishHandoff,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -178,8 +186,15 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
-const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION };
-/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action задает готовое состояние. */
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
+/** Приложение GitHub в демо (?mock_github=...): on, 0 (не настроено), choose (несколько репозиториев при возврате), denied (клиент не разрешил). */
+let githubMode: "on" | "off" | "choose" | "denied" = "on";
+const GITHUB_CHOICES = [
+  { installation_id: 101, repository_id: 1001, repo: "echo-demo/site", account: "echo-demo" },
+  { installation_id: 101, repository_id: 1002, repo: "echo-demo/docs", account: "echo-demo" },
+];
+const withApp = (r: RepoAccess): RepoAccess => ({ ...r, app_available: githubMode !== "off" });
+/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action|app задает готовое состояние (app: через приложение GitHub); ?mock_github=0|choose|denied задает ответ приложения GitHub. */
 let repoAccess: RepoAccess = REPO_EMPTY;
 const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/blog/{slug}/" };
 
@@ -455,6 +470,47 @@ function mockAuditReport(unlocked: boolean): AuditReportDetail {
     full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
   };
 }
+/** Карточка статьи для демо (GET /api/articles/{id}/card). Числа демонстрационные: в боевой сборке mock не подключается. */
+function buildArticleCard(a: ArticleDetail, item: PublishedResultItem | null, scenario: string): ArticleCard {
+  const published = a.status === "published" && item !== null;
+  const block = (source: string, values: Record<string, number | null>, site: Record<string, number | null>, from: string, to: string): ArticleCardBlock => ({
+    source, status: "ok", reason: null, from, to, fetched_at: `${to}T06:00:00Z`, stale: false, values, site,
+    share: Object.fromEntries(Object.keys(values).map((k) => [k, values[k] !== null && site[k] ? Math.round(((values[k] as number) * 1000) / (site[k] as number)) / 10 : null])), last_error: null,
+  });
+  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+  const noData = (reason: string) => ({ status: "no_data" as const, reason });
+  const periods: ArticleCard["periods"] = {};
+  if (published && item) {
+    const days: Record<"28" | "90", number> = { "28": 28, "90": 90 };
+    for (const p of ["28", "90"] as const) {
+      const from = day(days[p] + 4), to = day(5);
+      const late = item.published_on > to;
+      periods[p] = {
+        period: p, from, to, reason: null,
+        google: late ? noData("published_after_period") : block("Google Search Console", { impressions: p === "28" ? 640 : 1810, clicks: p === "28" ? 31 : 96 }, { impressions: 9800, clicks: 410 }, from, to),
+        metrika: late ? noData("published_after_period") : { ...block("Яндекс Метрика", { visits: p === "28" ? 22 : 70, leads: scenario === "connected" ? null : 2 }, { visits: 380, leads: null }, from, to), ...(scenario === "connected" ? { leads_reason: "not_chosen" as const } : {}) },
+      };
+    }
+    periods.start = { period: "start", from: day(60), to: day(5), reason: null, google: noData("start_unknown"), metrika: noData("start_unknown") };
+  }
+  const history: ArticleCard["history"] = [{ at: `${a.updated_at.slice(0, 10)}T09:00:00Z`, kind: "article_imported", by: "echo", text: "Статья подготовлена и передана вам на согласование" }];
+  if (a.status === "approved" || published) history.unshift({ at: `${a.updated_at.slice(0, 10)}T12:00:00Z`, kind: "article_approved", by: "client", text: "Статья утверждена" });
+  if (published && item) history.unshift({ at: `${item.published_on}T09:00:00Z`, kind: "published", by: "echo", text: "Вышла: Сайт" });
+  const age = item?.age_days ?? null;
+  const status = a.status === "withdrawn" ? "out_of_scope" : age === null || age < 28 ? "observe" : "no_data";
+  const reason = a.status === "withdrawn" ? { code: "withdrawn", text: "статья снята с публикации" } : age === null ? { code: "age_unknown", text: "дата выхода статьи неизвестна или неверна" } : age < 28 ? { code: "too_young", text: "статья младше 28 дней: рано судить" } : { code: "not_collected", text: "источник еще не собирается" };
+  return {
+    article_id: a.id, title: a.title, status: a.status, withdrawn: a.status === "withdrawn",
+    published: published && item ? [{ channel: "site", title: "Сайт", url: item.url, published_at: `${item.published_on}T09:00:00Z`, status: "published" }] : [],
+    published_on: item?.published_on ?? null, age_days: age, url: published && item ? item.url : null,
+    results: { google: "ok", yandex: "ok", min_age_days: 14, reason: published ? (item ? null : "not_in_collection") : "not_published", item: published ? item : null },
+    periods, history,
+    recommendation: { inputs: "age_only", rules_version: 1, status, status_text: { out_of_scope: "Вне охвата", observe: "Наблюдение продолжается", no_data: "Нет данных" }[status], reason, action: null, competing: null, limitations: [] },
+    optimizations: { status: "none_recorded", items: [] },
+    reading: { status: "not_collected" },
+  };
+}
+
 const auditSummary = ({ error: _e, full, preview, summary, pages: _pg, progress: _pr, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null, scores: summary?.scores ?? null });
 
 function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
@@ -707,7 +763,8 @@ let demoAdminStrategy: AdminStrategyTopics = {
   topic_set: null,
   month_articles: null,
   month_articles_source: "none",
-  month_articles_manual: null,
+  month_tariff: null,
+  month_override: null,
   brief_sha: "d".repeat(64),
   review: {
     version: 1,
@@ -726,7 +783,35 @@ let demoAdminStrategy: AdminStrategyTopics = {
       },
     ],
   },
+  steps: [],
+  current: null,
+  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
 };
+
+/** Шаги экрана «Стратегия» в демо (PR #833): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
+function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
+  const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
+  const noYmyl = v.plan_topics.filter((t) => !t.ymyl).length;
+  const raw: Omit<AdminStrategyStep, "state">[] = [
+    v.month_articles_source === "none"
+      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».", action: "month_override", at: null }
+      : { key: "tariff", title: "Тариф и объем", done: true, who: null, text: `${v.month_articles} статей в месяц.`, action: "month_override", at: null },
+    { key: "brief", title: "Облачный бриф", done: true, who: null, text: "Облачный бриф одобрен.", action: null, at: null },
+    { key: "site", title: "Анализ сайта", done: true, who: null, text: "Список страниц сайта собран.", action: null, at: null },
+    v.topic_set
+      ? { key: "topics", title: "Набор тем", done: true, who: null, text: "Набор тем загружен.", action: null, at: v.topic_set.imported_at }
+      : { key: "topics", title: "Набор тем", done: false, who: "admin", text: "Набора тем нет: его готовит исполнитель по брифу и страницам сайта.", action: "topics_input", at: null },
+    left
+      ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
+      : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
+    { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
+    noYmyl
+      ? { key: "ymyl", title: "Тематика ymyl тем плана", done: false, who: "admin", text: `Тем без ymyl: ${noYmyl}. Назовите по брифу клиента ниже.`, action: "ymyl", at: null }
+      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем.", action: null, at: null },
+  ];
+  const current = raw.find((x) => !x.done)?.key ?? null;
+  return { ...v, current, steps: raw.map((x) => ({ ...x, state: x.done ? "done" : x.key === current ? "current" : "pending" })) };
+}
 
 function demoTopics(): StrategyTopic[] {
   const base = (over: Partial<StrategyTopic>): StrategyTopic => ({
@@ -937,6 +1022,8 @@ function probeFor(url: string): SiteProbe {
   if (host === "foreign.example") return ok("wordpress", { status: "found", ids: ["77777777"] }); // счетчик чужого аккаунта
   if (host === "nocounter.example") return ok("tilda", { status: "not_in_html", ids: [] }); // на сайте счетчика нет
   if (host === "unknown.example") return ok("unknown", { status: "not_in_html", ids: [] }); // движок не определился
+  // сайт на Astro с блогом в разделе (как lida-ai.ru): проба узнает генератор и раздел /blog/
+  if (host === "astro.example") return { ...ok("static", { status: "found", ids: ["10000001"] }), generator: "astro", blog: { status: "found", url: "https://astro.example/blog/", via: "link" } };
   if (host === "tagmanager.example") return ok("bitrix", { status: "not_determined", ids: [] }); // счетчик может быть в тег-менеджере
   // «Что мы нашли» (#496, #498): домен и блог в пробе. Хосты ниже показывают случаи экрана; у остальных демо-хостов этих полей нет (старая проба).
   const dns = foundDemo(host);
@@ -1161,8 +1248,11 @@ function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
 }
 
 /** ?mock_repo=...: сайт из репозитория (движок static) и готовое состояние доступа; статья a4 тогда ждет слияния запроса. */
-function applyMockRepo(state: State, mode: string | null) {
-  if (!mode || !["none", "no_format", "active", "needs_action"].includes(mode)) return;
+function applyMockRepo(state: State, mode: string | null, github: string | null = null) {
+  githubMode = github === "0" ? "off" : github === "choose" || github === "denied" ? github : "on";
+  if (!mode || !["none", "no_format", "active", "needs_action", "app"].includes(mode)) return;
+  const viaApp = mode === "app";
+  if (viaApp) mode = "active";
   if (state.site) state.site = { ...state.site, engine: "static" };
   const status = mode as RepoAccess["status"];
   repoAccess =
@@ -1171,11 +1261,14 @@ function applyMockRepo(state: State, mode: string | null) {
       : {
           ...REPO_EMPTY,
           status,
-          reason: status === "needs_action" ? "token_invalid" : null,
+          reason: status === "needs_action" ? (viaApp ? "app_removed" : "token_invalid") : null,
           repo: "echo-demo/site",
-          token_mask: "…a1b2",
+          token_mask: viaApp ? null : "…a1b2",
           checked_at: "2026-12-16T09:00:00Z",
-          expires_at: "2027-06-01T00:00:00Z",
+          expires_at: viaApp ? null : "2027-06-01T00:00:00Z",
+          method: viaApp ? "app" : "token",
+          consent_version: viaApp ? APP_CONSENT_VERSION : REPO_VERSION,
+          auto_merge_version: viaApp ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION,
           format: status === "active" ? REPO_DEMO_FORMAT : null,
         };
   state.articles = state.articles.map((a) =>
@@ -1215,7 +1308,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.google ??= null;
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
-  applyMockRepo(state, params.get("mock_repo"));
+  applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
+  // ?mock_site=astro.example: сайт клиента с этим адресом, движок не указан, проба уже есть (как Лида до подключения блога)
+  const mockSite = params.get("mock_site");
+  if (mockSite && /^[a-z0-9.-]+$/.test(mockSite) && state.site && !state.site.url.includes(mockSite)) {
+    state.site = { ...state.site, url: `https://${mockSite}`, engine: "unknown", blog_place: null, blog_url: null };
+    state.probe = probeFor(mockSite);
+  }
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -1405,7 +1504,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const last = live[live.length - 1];
     if (!last) return { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null };
     const days = Math.round((Date.parse(last.period_to) - Date.parse(DEMO_TODAY)) / 86_400_000);
-    return {
+  
+  return {
       state: days < 0 ? "expired" : days <= 14 ? "expiring" : "paid",
       period_from: last.period_from,
       period_to: last.period_to,
@@ -1468,6 +1568,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
   let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  /** Кому передано подключение (PUT /api/publish-connection/handoff), в памяти страницы. */
+  let handoff: { mode: PublishHandoff; at: string } | null = null;
+  /**
+   * Единый статус подключения, как site_target на сервере (docs/CONNECT-BLOG.md, раздел 3), упрощенно: WordPress, затем
+   * репозиторий, затем блог на поддомене; раздел сайта без доступа = ручная публикация, сохраненный адрес успехом не считается.
+   */
+  const publishConnection = (): PublishConnection => {
+    const site = state.site;
+    const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };
+    if (!site) return { state: "action_required", kind: null, reason: "no_site", fix: "no_site", ...base, handoff: null, handoff_at: null };
+    const waiting = (kind: PublishConnection["kind"], reason: string, fix = reason): PublishConnection => ({
+      state: handoff?.mode === "agent" || handoff?.mode === "developer" ? "developer_pending" : "action_required", kind, reason, fix, ...base,
+    });
+    if (wpAccess.status !== "not_connected" && wpAccess.status !== "revoked") {
+      if (site.engine !== "wordpress") return { state: "error", kind: "blog", reason: "engine_changed", fix: "engine_changed", ...base };
+      return wpAccess.status === "connected" ? { state: "connected", kind: "wordpress", reason: null, fix: null, ...base } : { state: "error", kind: "wordpress", reason: "needs_attention", fix: wpAccess.reason ?? "wp_needs_attention", ...base };
+    }
+    if (repoAccess.status !== "none") {
+      if (site.blog_place === "subdomain" || site.blog_place === "none") return { state: "error", kind: "repo", reason: "place_conflict", fix: "place_conflict", ...base };
+      if (repoAccess.status === "active") return { state: "connected", kind: "repo", reason: null, fix: null, ...base };
+      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, ...base };
+      return { state: "error", kind: "repo", reason: "needs_attention", fix: repoAccess.reason ?? "repo_needs_action", ...base };
+    }
+    if (blog?.enabled && site.blog_place !== "path") {
+      return blog.verified ? { state: "connected", kind: "blog", reason: null, fix: null, ...base } : waiting("blog", "no_access", "dns_pending");
+    }
+    const kind = site.engine === "wordpress" ? "wordpress" : site.engine === "static" && site.blog_place !== "subdomain" && site.blog_place !== "none" ? "repo" : "blog";
+    if (kind === "blog" && !site.blog_place) return waiting("blog", "place_unknown");
+    if (kind === "blog" && site.blog_place === "path") return { state: handoff?.mode === "agent" || handoff?.mode === "developer" ? "developer_pending" : "manual", kind: "blog", reason: "manual_section", fix: null, ...base };
+    return waiting(kind, "no_access");
+  };
   const blogView = (): BlogView => {
     const url = state.site?.url ?? null;
     const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
@@ -1540,6 +1671,54 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     save();
     return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0, waiting: false };
   }
+
+  /** Результаты по вышедшим статьям (общие для списка «Вышли» и карточки статьи). Числа демонстрационные. */
+  const buildPublishedResults = (): PublishedResults => {
+    const DAY = 86_400_000;
+    const yandexWindows = (day: number, today: number, early: boolean): NonNullable<PublishedResultItem["yandex_windows"]> => {
+      const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+      const make = (len: number): YandexWindow => {
+        const base = { from: iso(day), to: iso(day + (len - 1) * DAY), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Яндекс Вебмастер" };
+        if (early) return { ...base, status: "too_early" };
+        if (day + (len + 3) * DAY > today) return { ...base, status: "pending", ready_on: iso(day + (len + 3) * DAY) };
+        return { ...base, status: "ok", impressions: len === 7 ? 96 : 310, clicks: len === 7 ? 4 : 12, ctr: 3.9, position: 9.6, fetched_at: new Date(today).toISOString() };
+      };
+      return { after7: make(7), after28: make(28) };
+    };
+    const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+    const today = Date.parse(iso(Date.now()));
+    const items: PublishedResultItem[] = [];
+    for (const a of state.articles) {
+      if (a.status !== "published") continue;
+      const m = state.manual[a.id];
+      const at = m?.at ?? a.publish_at;
+      if (!at) continue;
+      const day = Date.parse(at.slice(0, 10));
+      const age = Math.round((today - day) / DAY);
+      const early = age < 14;
+      const range: Record<ResultSpan, [number, number]> = {
+        after7: [day, day + 6 * DAY], after28: [day, day + 27 * DAY],
+        before7: [day - 7 * DAY, day - DAY], before28: [day - 28 * DAY, day - DAY],
+      };
+      const windows = {} as Record<ResultSpan, ResultWindow>;
+      for (const span of ["before7", "after7", "before28", "after28"] as ResultSpan[]) {
+        const [from, to] = range[span];
+        const base = { from: iso(from), to: iso(to), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console" };
+        const readyOn = to + 4 * DAY;
+        if (early) windows[span] = { ...base, status: "too_early" };
+        else if (readyOn > today) windows[span] = { ...base, status: "pending", ready_on: iso(readyOn) };
+        else if (span.startsWith("before")) windows[span] = { ...base, status: "no_rows", fetched_at: new Date(readyOn).toISOString() }; // страницы до выхода не было
+        else windows[span] = { ...base, status: "ok", impressions: 420, clicks: 18, ctr: 4.29, position: 12.4, fetched_at: new Date(readyOn).toISOString() };
+      }
+      items.push({
+        publication_id: `p-${a.id}`, article_id: a.id, url: m?.url ?? `https://ventprom.example/${a.slug}/`, published_on: iso(day), age_days: age, too_early: early,
+        indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: new Date(today).toISOString() },
+        windows,
+        yandex_windows: yandexWindows(day, today, early),
+      });
+    }
+    return { google: "ok", yandex: "ok", min_age_days: 14, items };
+  };
 
   return {
     ...ledger,
@@ -2242,7 +2421,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getRepoAccess(): Promise<RepoAccess> {
       need();
       await delay(100);
-      return repoAccess;
+      return withApp(repoAccess);
+    },
+    async startGithubApp(_mode: "install" | "authorize", consentVersion: string) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (githubMode === "off") throw new ApiRequestError("not_configured", 503);
+      if (!state.site) throw new ApiRequestError("no_site", 422);
+      if (state.site.blog_place === "subdomain" || state.site.blog_place === "none") throw new ApiRequestError("place_blog", 409);
+      if (consentVersion !== APP_CONSENT_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      await delay(100);
+      // Демо: GitHub «отвечает» сразу, возврат на кабинет (mode не меняет итог)
+      if (githubMode === "denied") return { url: `${location.origin}/?connect_error=denied&provider=github` };
+      if (githubMode === "choose") return { url: `${location.origin}/?connected=github&choose=1` };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      return { url: `${location.origin}/?connected=github` };
+    },
+    async getGithubAppChoices() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(100);
+      if (githubMode !== "choose") throw new ApiRequestError("no_choice", 404);
+      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false };
+    },
+    async chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const c = GITHUB_CHOICES.find((x) => x.installation_id === installationId && x.repository_id === repositoryId);
+      if (githubMode !== "choose" || !c) throw new ApiRequestError("no_choice", 404);
+      await delay(150);
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      return withApp(repoAccess);
     },
     async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
       need();
@@ -2257,8 +2466,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
       if (!m) throw new ApiRequestError("repo", 422);
       // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString() };
-      return repoAccess;
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token" };
+      return withApp(repoAccess);
+    },
+    async getPublishConnection(): Promise<PublishConnection> {
+      need();
+      await delay(100);
+      return publishConnection();
+    },
+    async checkPublishConnection(): Promise<PublishConnectionCheck> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(400);
+      const pc = publishConnection();
+      const kind = pc.kind === "repo" && repoAccess.status !== "none" ? "repo" : pc.kind === "wordpress" && wpAccess.status !== "not_connected" && wpAccess.status !== "revoked" ? "wordpress" : pc.kind === "blog" && blog?.enabled ? "blog" : null;
+      if (kind === "repo") repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
+      return { ...publishConnection(), check: { ran: kind !== null, kind, error: null, problem: null } };
+    },
+    async setPublishHandoff(mode: PublishHandoff | null): Promise<PublishConnection> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(150);
+      handoff = mode ? { mode, at: new Date().toISOString() } : null;
+      return publishConnection();
     },
     async checkRepoAccess(): Promise<RepoAccessCheck> {
       need();
@@ -2266,32 +2497,33 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       await delay(250);
       repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
-      return { ...repoAccess, problem: null };
+      return { ...withApp(repoAccess), problem: null };
     },
     async disconnectRepoAccess() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       await delay(200);
+      const wasApp = repoAccess.method === "app";
       repoAccess = { ...REPO_EMPTY, reason: "client" };
-      return { remote_revoked: true };
+      return wasApp ? { remote_revoked: false, method: "app" as const, app_page: REPO_EMPTY.app_page } : { remote_revoked: true };
     },
     async reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
-      if (consentVersion !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      if (consentVersion !== (repoAccess.method === "app" ? APP_CONSENT_VERSION : REPO_VERSION)) throw new ApiRequestError("consent_outdated", 409);
       repoAccess = { ...repoAccess, consent_current: true };
-      return repoAccess;
+      return withApp(repoAccess);
     },
     async setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
-      if (enabled && consentVersion !== AUTO_MERGE_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      if (enabled && consentVersion !== (repoAccess.method === "app" ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION)) throw new ApiRequestError("consent_outdated", 409);
       await delay(150);
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
-      return repoAccess;
+      return withApp(repoAccess);
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
@@ -2500,39 +2732,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listPublishedResults(): Promise<PublishedResults> {
       need();
       await delay(150);
-      const DAY = 86_400_000;
-      const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
-      const today = Date.parse(iso(Date.now()));
-      const items: PublishedResultItem[] = [];
-      for (const a of state.articles) {
-        if (a.status !== "published") continue;
-        const m = state.manual[a.id];
-        const at = m?.at ?? a.publish_at;
-        if (!at) continue;
-        const day = Date.parse(at.slice(0, 10));
-        const age = Math.round((today - day) / DAY);
-        const early = age < 14;
-        const range: Record<ResultSpan, [number, number]> = {
-          after7: [day, day + 6 * DAY], after28: [day, day + 27 * DAY],
-          before7: [day - 7 * DAY, day - DAY], before28: [day - 28 * DAY, day - DAY],
-        };
-        const windows = {} as Record<ResultSpan, ResultWindow>;
-        for (const span of ["before7", "after7", "before28", "after28"] as ResultSpan[]) {
-          const [from, to] = range[span];
-          const base = { from: iso(from), to: iso(to), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console" };
-          const readyOn = to + 4 * DAY;
-          if (early) windows[span] = { ...base, status: "too_early" };
-          else if (readyOn > today) windows[span] = { ...base, status: "pending", ready_on: iso(readyOn) };
-          else if (span.startsWith("before")) windows[span] = { ...base, status: "no_rows", fetched_at: new Date(readyOn).toISOString() }; // страницы до выхода не было
-          else windows[span] = { ...base, status: "ok", impressions: 420, clicks: 18, ctr: 4.29, position: 12.4, fetched_at: new Date(readyOn).toISOString() };
-        }
-        items.push({
-          publication_id: `p-${a.id}`, article_id: a.id, url: m?.url ?? `https://ventprom.example/${a.slug}/`, published_on: iso(day), age_days: age, too_early: early,
-          indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: new Date(today).toISOString() },
-          windows,
-        });
-      }
-      return { google: "ok", min_age_days: 14, items };
+      return buildPublishedResults();
+    },
+    async getArticleCard(id: string): Promise<ArticleCard> {
+      need();
+      await delay(200);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      return buildArticleCard(a, buildPublishedResults().items.find((i) => i.article_id === id) ?? null, state.scenario);
     },
     async listAuditReports() {
       need();
@@ -2862,6 +3069,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       return demoWebmasterQueries;
     },
+    async getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples> {
+      needAdmin();
+      await delay(80);
+      return JSON.parse(JSON.stringify(DEMO_ARTICLE_EXAMPLES)) as ArticleOpportunityExamples;
+    },
     async getClientBaseline(clientId: string): Promise<AdminBaseline> {
       needAdmin();
       await delay(80);
@@ -2932,7 +3144,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getClientStrategyTopics(): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     async importClientStrategyTopics(_id: string, body: unknown): Promise<AdminStrategyTopics> {
       needAdmin();
@@ -2940,7 +3152,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const topics = body && typeof body === "object" && Array.isArray((body as { topics?: unknown }).topics) ? (body as { topics: unknown[] }).topics : null;
       if (!topics || topics.length === 0) throw new ApiRequestError("no_topics", 422, { field: "topics" });
       demoAdminStrategy = { ...demoAdminStrategy, topic_set: { source: "manual", generator: null, count: topics.length, imported_at: new Date().toISOString(), brief_sha: demoAdminStrategy.brief_sha } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     // Выгрузка для генерации (Issue #514): в демо один согласованный план и текстовый архив-заглушка.
     async getClientGenerationInput(): Promise<GenerationInputPreview> {
@@ -2981,20 +3193,35 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const at = new Date().toISOString();
       demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
         topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: { decision, reason: reason.trim() || null, at } } : t)) } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
     async unreviewClientStrategyTopic(_id: string, key: string): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
       demoAdminStrategy = { ...demoAdminStrategy, review: { ...demoAdminStrategy.review, stale: ["reviews_changed"],
         topics: demoAdminStrategy.review.topics.map((t) => (t.key === key ? { ...t, review: null } : t)) } };
-      return demoAdminStrategy;
+      return withDemoSteps(demoAdminStrategy);
     },
-    async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
+    async setClientStrategyYmyl(_id: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);
-      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value, month_articles_manual: value, month_articles_source: value === null ? "none" : "manual" };
-      return demoAdminStrategy;
+      if (ymyl !== null && !["нет", "медицина", "право", "финансы", "безопасность"].includes(ymyl)) throw new ApiRequestError("bad_ymyl", 422);
+      if (!demoAdminStrategy.plan_topics.some((t) => t.key === key)) throw new ApiRequestError("topic_not_found", 404);
+      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl } : t)) };
+      return withDemoSteps(demoAdminStrategy);
+    },
+    async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      if (value !== null && !(reason ?? "").trim()) throw new ApiRequestError("reason_required", 422);
+      const tariff = demoAdminStrategy.month_tariff;
+      demoAdminStrategy = {
+        ...demoAdminStrategy,
+        month_articles: value ?? (tariff && tariff.started ? tariff.articles_per_month : null),
+        month_articles_source: value !== null ? "override" : tariff && tariff.started ? "package" : "none",
+        month_override: value === null ? null : { articles: value, reason: (reason ?? "").trim(), set_at: new Date().toISOString(), legacy: false, superseded: false },
+      };
+      return withDemoSteps(demoAdminStrategy);
     },
     async renameClientSlug(clientId: string, slug: string) {
       needFresh();

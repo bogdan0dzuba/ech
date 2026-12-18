@@ -60,7 +60,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
       {v.package ? (
         <>
           <p className="small">
-            {planLabel(v.package.title, v.package.articles_per_month, v.package.term_months)}. Начало {fmtDate(v.package.started_on)}, срок до {fmtDate(v.ends_on)}. Перенесено при назначении: {v.package.opening_balance}.
+            {planLabel(v.package.title, v.package.articles_per_month, v.package.term_months)} Начало {fmtDate(v.package.started_on)}, срок до {fmtDate(v.ends_on)}. Перенесено при назначении: {v.package.opening_balance}.
           </p>
           <p>{remainingText(v)}</p>
           <PackageMonths view={v} />

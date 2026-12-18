@@ -241,7 +241,7 @@ def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -
     audit(db, client_id, "auto_merge_stopped", role="system", object_id=site.id, now=now, reason=reason)
 
 
-def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
+def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason: str = "draft_in_main") -> ImportResult:
     """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
@@ -254,7 +254,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
         return ImportResult("skipped", None, "draft")
     site = _pub(db, art.id, "site")
     if _started(site):
-        _stop_auto_merge(db, client_id, site, now, "draft_in_main")
+        _stop_auto_merge(db, client_id, site, now, reason)
         return ImportResult("refused", art.id, "draft_article_%s" % site.status)
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
@@ -268,7 +268,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
     art.updated_at = now
     for v in variants:
         v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
-    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main",
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason=reason,
           was_approved=was_approved)
     return ImportResult("withdrawn", art.id, "draft")
 

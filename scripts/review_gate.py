@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Ворота приемки (Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8).
 
-Читает комментарии PR в строгом формате вердикта (docs/COORDINATION.md §3) и ставит на head SHA PR проверку
-«Приемка» (check run): зеленая, когда на этом SHA набраны вердикты по уровню приемки. Ничего не сливает и не
-читает код PR: только API GitHub (комментарии, список файлов, коммиты). Запускается из .github/workflows/review-gate.yml
+Читает комментарии PR в строгом формате вердикта (docs/COORDINATION.md §3) и ставит на head SHA PR статус коммита
+«Приемка» (commit status, решение 853; до него был check run): зеленый, когда на этом SHA набраны вердикты по уровню
+приемки. Ничего не сливает и не читает код PR: только API GitHub (комментарии, список файлов, коммиты). Запускается из .github/workflows/review-gate.yml
 по событиям workflow_run (CI PR завершен) и issue_comment, определение workflow берется из main, не из PR.
 
 Что это и чем не является. Ворота проверяют форму вердиктов (правило У6 и форму переноса по У4): на текущем head есть
@@ -15,7 +15,7 @@
 
 Запуск: python3 -I scripts/review_gate.py (окружение Actions: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_NAME,
 GITHUB_EVENT_PATH, GITHUB_RUN_ID, GITHUB_SERVER_URL; для ручного запуска вход pr в INPUT_PR).
-Код 0: расчет выполнен (результат в check run, красная проверка это тоже успешный расчет), 1: сбой расчета.
+Код 0: расчет выполнен (результат в статусе «Приемка», красный статус это тоже успешный расчет), 1: сбой расчета.
 """
 from __future__ import annotations
 
@@ -29,7 +29,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-CHECK_NAME = "Приемка"
+CHECK_NAME = "Приемка"  # контекст статуса коммита; это имя обязательно в ruleset main (источник ACTIONS_APP_ID)
+BEGIN = "пересчет: расчет начат"  # описание статуса pending в начале расчета (Reporter)
+RACE = "гонка расчетов: итог устарел, нужен пересчет (запуск «Ворота приемки» с номером PR)"  # Reporter.finish
+STATUS_DESCRIPTION_MAX = 140  # предел описания статуса коммита в API GitHub
 ACTIONS_APP_ID = 15368  # приложение GitHub Actions: так записан источник обязательных проверок в ruleset main
 # Кто может писать вердикты. До отдельной учетной записи агентов (docs/DEPLOY-SECURITY.md, раздел Б) это владелец
 # репозитория, под ним работают и агенты. Комментарий чужого пользователя публичного репозитория не засчитывается.
@@ -80,11 +83,11 @@ FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", 
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
 SCREEN_SENSITIVE = frozenset({
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
-    "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
+    "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articlecard", "cardview", "readerslot",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
-    # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2).
+    # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
-    "repoaccess", "blogplace",
+    "repoaccess", "blogplace", "githubappconnect", "blogconnect",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).
@@ -491,35 +494,114 @@ class Gate:
         return Result("pending", "ждет приемки: " + need, lines)
 
 
-# ---------------------------------------------------------------- отчет в check run
+# ---------------------------------------------------------------- отчет: статус коммита «Приемка»
 
 class Reporter:
+    """Пишет результат статусом коммита (commit status) с контекстом «Приемка», а не check run (решение 853).
+
+    Почему не check run. Check run, созданный через API с GITHUB_TOKEN, GitHub кладет в любой существующий набор
+    проверок (check suite) GitHub Actions на этом коммите, выбрать набор нельзя. Обязательные проверки ruleset
+    учитывают только последний набор каждого workflow: если проверка попала в набор workflow, который на том же коммите
+    запускался еще раз (например, «Запрет автозакрытия задач» на opened и edited), зеленая «Приемка» не засчитывается и в
+    интерфейсе остается Expected (документация GitHub «Troubleshooting required status checks», раздел «Check runs
+    created with GITHUB_TOKEN stay Expected»; PR 850: все четыре проверки в наборе 135793523316 старшего запуска).
+    Статус коммита в наборы не входит. Источник тот же: GITHUB_TOKEN = приложение GitHub Actions (ACTIONS_APP_ID).
+
+    Порядок расчетов. Каждый расчет сначала ставит статус pending с описанием BEGIN (его id растет со временем), затем
+    читает данные и перед итоговой записью смотрит статусы «Приемка» этого SHA: если есть более поздний BEGIN другого
+    расчета, итог не пишется (тот расчет прочитал данные позже и запишет свой). Так побеждает расчет, начатый последним,
+    а не закончившийся последним."""
+
     def __init__(self, api: Api, run_url: str):
         self.api, self.run_url = api, run_url
 
-    def _body(self, sha, **kw):
-        return {"name": CHECK_NAME, "head_sha": sha, "details_url": self.run_url, **kw}
+    def _post(self, sha: str, state: str, description: str) -> int:
+        status = self.api.post("/repos/%s/statuses/%s" % (self.api.repo, sha), {
+            "state": state, "context": CHECK_NAME, "description": description[:STATUS_DESCRIPTION_MAX],
+            "target_url": self.run_url})
+        return int(status["id"])
 
     def begin(self, sha: str) -> int:
-        """Каждый расчет создает свою проверку in_progress и дальше пишет только в нее. Последней считается созданная
-        позже (filter=latest, проверено пробой), а данные расчет читает после ее создания: параллельные расчеты
-        (комментарий и ручной пересчет в разных группах concurrency) не перезаписывают друг друга, итог за самым поздним.
-        Чужую незавершенную проверку не переиспользуют: ее завершит другой расчет, а завершенную обратно в ожидание API
-        не переводит (патч молча игнорируется). Время создания идет с точностью до секунды."""
-        run = self.api.post("/repos/%s/check-runs" % self.api.repo, self._body(
-            sha, status="in_progress", output={"title": "пересчет", "summary": "Ворота приемки пересчитывают вердикты."}))
-        return int(run["id"])
+        return self._post(sha, "pending", BEGIN)
 
-    def finish(self, run_id: int, res: Result) -> None:
-        summary = "\n".join("- " + x for x in res.lines)[:60000]
-        summary += ("\n\nВорота проверяют форму вердиктов, а не независимость: все комментарии пишет одна учетная"
-                    " запись (docs/REVIEW-TIERS.md, раздел 8).")
-        out = {"title": res.title[:250], "summary": summary}
-        if res.state == "pending":
-            self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, run_id), {"status": "in_progress", "output": out})
-        else:
-            self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, run_id), {
-                "status": "completed", "conclusion": res.state, "output": out})
+    def _statuses_after(self, sha: str, my_id: int) -> list[dict]:
+        """Статусы «Приемка» этого SHA с id больше my_id. API отдает статусы от новых к старым: чтение идет по страницам
+        и останавливается на первой странице, где встретился id не больше my_id."""
+        out = []
+        for page in range(1, MAX_PAGES + 1):
+            chunk = self.api.get("/repos/%s/commits/%s/statuses" % (self.api.repo, sha), {"per_page": 100, "page": page}) or []
+            for st in chunk:
+                if st.get("context") == CHECK_NAME and int(st.get("id", 0)) > my_id:
+                    out.append(st)
+            if len(chunk) < 100 or any(int(st.get("id", 0)) <= my_id for st in chunk):
+                return out
+        raise ApiError("статусы %s: больше %d страниц" % (sha[:7], MAX_PAGES))
+
+    def newer_begin(self, sha: str, my_id: int) -> bool:
+        """Есть ли BEGIN «Приемка» новее my_id (другой расчет начат позже)."""
+        return any(st.get("description") == BEGIN for st in self._statuses_after(sha, my_id))
+
+    def finish(self, sha: str, my_id: int, res: Result) -> bool:
+        """Итог расчета my_id. False: не записан, потому что начат более новый расчет.
+
+        Между проверкой newer_begin и записью итога нет атомарности (запись к тому же повторяется при 5xx): более новый
+        расчет может успеть записать свой итог раньше, и тогда последним окажется устаревший итог этого расчета. После
+        записи это проверяется: если более новый расчет начат и уже записал итог до нашего, ставится pending «гонка
+        расчетов», а не устаревший итог (слияние ждет пересчета; приемка «сломай» PR 853, Ж1)."""
+        if self.newer_begin(sha, my_id):
+            return False
+        mine = self._post(sha, res.state, res.title)
+        later = self._statuses_after(sha, my_id)
+        begins = [int(st["id"]) for st in later if st.get("description") == BEGIN and int(st["id"]) < mine]
+        if begins and any(min(begins) < int(st["id"]) < mine and st.get("description") != BEGIN for st in later):
+            self._post(sha, "pending", RACE)
+        return True
+
+    def retire_legacy_check_runs(self, sha: str) -> list[str]:
+        """Прежние проверки «Приемка» (check run) на этом SHA, не завершенные зеленым или нейтральным, закрываются как
+        neutral: если check run и статус с одним именем обязательны, проходить должны оба (документация GitHub), а
+        оставшийся in_progress от прежней схемы держал бы PR. Итог теперь несет только статус. Сбой здесь не мешает
+        расчету: он пишется в журнал."""
+        notes = []
+        try:
+            runs = self.api.get("/repos/%s/commits/%s/check-runs" % (self.api.repo, sha),
+                                {"check_name": CHECK_NAME, "filter": "all", "per_page": 100}).get("check_runs", [])
+        except (ApiError, AttributeError) as e:
+            return ["прежние проверки «Приемка» не прочитаны: %s" % type(e).__name__]
+        for run in runs:
+            if run.get("name") != CHECK_NAME or (run.get("app") or {}).get("id") != ACTIONS_APP_ID:
+                continue
+            if run.get("status") == "completed" and run.get("conclusion") in ("success", "neutral", "skipped"):
+                continue
+            try:
+                done = self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, int(run["id"])), {
+                    "status": "completed", "conclusion": "neutral", "output": {
+                        "title": "заменена статусом «Приемка»",
+                        "summary": "Итог ворот приемки теперь статус коммита «Приемка» (решение 853)."}}) or {}
+                if done.get("conclusion") == "neutral":
+                    notes.append("прежняя проверка %s закрыта как neutral" % run["id"])
+                else:  # GitHub может молча не изменить завершенную проверку: тогда она держит PR, пишем это явно
+                    notes.append("прежняя проверка %s не изменилась (conclusion %s): она держит PR, нужен аварийный выход"
+                                 " или новый коммит" % (run["id"], done.get("conclusion")))
+            except ApiError as e:
+                notes.append("прежняя проверка %s не закрыта: %s" % (run["id"], e))
+        return notes
+
+
+def report_lines(number: int, head: str, res: Result) -> str:
+    """Подробности расчета для журнала запуска и сводки задания (ссылка из статуса ведет на запуск)."""
+    out = ["### PR %d, head %s: %s" % (number, head[:7], res.title)] + ["- " + x for x in res.lines]
+    out.append("")
+    out.append("Ворота проверяют форму вердиктов, а не независимость: все комментарии пишет одна учетная"
+               " запись (docs/REVIEW-TIERS.md, раздел 8).")
+    return "\n".join(out)
+
+
+def write_summary(text: str) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text[:60000] + "\n\n")
 
 
 def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) -> str:
@@ -528,7 +610,7 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
     if pr["state"] != "open" or pr["base"]["ref"] != default_branch:
         return "PR %d: не открыт или база не %s, пропуск" % (number, default_branch)
     head = pr["head"]["sha"].lower()
-    run_id = reporter.begin(head)
+    my_id = reporter.begin(head)
     try:
         files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
         commits = api.pages("/repos/%s/pulls/%d/commits" % (api.repo, number))
@@ -536,15 +618,26 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
         res = Gate(api, pr, files, commits, comments).evaluate()
         if pr.get("draft"):  # слияние черновика невозможно и без ворот; пометка снимается пересчетом после готовности
             res.lines.append("PR в черновике: слияние невозможно, пока он не помечен готовым")
+        if res.state == "success" and not pr.get("auto_merge") and not pr.get("draft"):
+            # Ворота сами автослияние не включают: слияние от GITHUB_TOKEN не запускает push-задания main (CI, «Выкат»).
+            # Включает автор при открытии PR или приемщик после вердикта (решение 853); здесь только видно, что не включено.
+            res.title += "; автослияние не было включено"
+            res.lines.append("автослияние не включено: включите `gh api -X PUT repos/<repo>/pulls/<N>/ccr/auto_merge -f "
+                             "merge_method=squash` (PR без app/migrations/; с миграцией включает координатор, решение 799 (4))")
+        res.lines.extend(reporter.retire_legacy_check_runs(head))
         again = api.get("/repos/%s/pulls/%d" % (api.repo, number))
         if again["head"]["sha"].lower() != head:
             return "PR %d: head сменился во время расчета, результат %s для %s не записан" % (number, res.state, head[:7])
-        reporter.finish(run_id, res)
-        return "PR %d head %s: %s, %s" % (number, head[:7], res.state, res.title)
-    except Exception as e:  # любой сбой: красная проверка, а не старый зеленый результат
+        written = reporter.finish(head, my_id, res)
+        details = report_lines(number, head, res)
+        write_summary(details)
+        if not written:
+            return "PR %d head %s: начат более новый расчет, итог %s не записан\n%s" % (number, head[:7], res.state, details)
+        return "PR %d head %s: %s, %s\n%s" % (number, head[:7], res.state, res.title, details)
+    except Exception as e:  # любой сбой: красный статус, а не старый зеленый результат
         try:
-            reporter.finish(run_id, Result("failure", "сбой расчета ворот: %s" % type(e).__name__, [
-                "расчет не выполнен, повторите комментарием или запуском workflow «Ворота приемки»"]))
+            reporter.finish(head, my_id, Result("failure", "сбой расчета ворот: %s; повторите запуском «Ворота приемки»"
+                                                % type(e).__name__, []))
         except Exception:
             pass
         raise

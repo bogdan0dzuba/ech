@@ -51,6 +51,14 @@ class Client(Base):
                         name="ck_client_status"),
         CheckConstraint("strategy_month_articles IS NULL OR strategy_month_articles BETWEEN 1 AND 60",
                         name="ck_client_strategy_month"),
+        CheckConstraint("strategy_month_override IS NULL OR strategy_month_override BETWEEN 1 AND 60",
+                        name="ck_client_month_override_range"),
+        # исключение целиком или ничего: число, причина и время задаются вместе (миграция 0077, PR #825 З3)
+        CheckConstraint("(strategy_month_override IS NULL AND strategy_month_override_reason IS NULL "
+                        "AND strategy_month_override_at IS NULL) OR (strategy_month_override IS NOT NULL "
+                        "AND strategy_month_override_reason IS NOT NULL "
+                        "AND length(btrim(strategy_month_override_reason)) > 0 "
+                        "AND strategy_month_override_at IS NOT NULL)", name="ck_client_month_override"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -70,9 +78,21 @@ class Client(Base):
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
-    # потолок статей в месяц по договору (Issue #452, docs/STRATEGY.md): меняет админ, не генератор тем; NULL: не задан.
-    # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»)
+    # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
+    # читает: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение ниже. Пишется
+    # только зеркалом исключения (strategy_service.set_month) для отката релиза; стирается при удалении данных клиента.
     strategy_month_articles: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    # исключение из тарифа: потолок статей в месяц, отличный от тарифа (1-60), всегда с причиной (миграция 0077).
+    # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»). NULL: исключения нет.
+    strategy_month_override: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    strategy_month_override_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    strategy_month_override_at: Mapped[datetime | None] = _ts(nullable=True)
+    # перенесенное миграцией 0077 ручное число (причина «задано вручную до тарифов»): действует, пока нет начавшегося
+    # пакета, как прежнее ручное число (решение 145), и уступает тарифу, когда пакет начался; исключение, заданное
+    # админом сейчас, всегда сильнее тарифа и это поле сбрасывает
+    strategy_month_override_legacy: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    strategy_month_override_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_month_override_by"), nullable=True)
 
 
 class AppUser(Base):
@@ -284,6 +304,12 @@ class Site(Base):
         # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
         CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
                         name="ck_site_blog_url_path"),
+        # подключение Тильды (Issue #807, миграция 0075): проект и адрес потока вместе или ни одного
+        CheckConstraint("(tilda_project_id IS NULL) = (tilda_feed_url IS NULL) AND "
+                        "(tilda_project_id IS NULL OR tilda_project_id ~ '^[1-9][0-9]{0,11}$')", name="ck_site_tilda"),
+        UniqueConstraint("tilda_project_id", name="uq_site_tilda_project"),  # один проект Тильды у одного клиента
+        CheckConstraint("publish_handoff IS NULL OR publish_handoff IN ('agent', 'developer', 'later')",
+                        name="ck_site_publish_handoff"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -312,6 +338,15 @@ class Site(Base):
     # не предлагается
     blog_place: Mapped[str | None] = mapped_column(String(12), nullable=True)
     blog_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # публикатор Тильды (Issue #807, миграция 0075): номер проекта и адрес потока в админке Тильды. Задает только админ
+    # Echo AI после проверки, что наша учетка соавтора видит проект клиента; NULL у обоих = канала Тильды нет. Публичный
+    # адрес блога на Тильде это blog_url (ответ клиента «В разделе моего сайта»)
+    tilda_project_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    tilda_feed_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # кому клиент передал подключение автоматической публикации (миграция 0079): agent (ИИ-агент клиента), developer
+    # (разработчик), later (позже); NULL = не передавал. Подключением это не считается: статус дает publish_connection
+    publish_handoff: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    publish_handoff_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -358,7 +393,10 @@ class ClientBlog(Base):
 
 
 REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
-                "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved")
+                "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved",
+                # доступ через GitHub App (этап 5, github_app.PERMANENT): установку удалили, репозиторий убрали,
+                # установку приостановили
+                "app_removed", "app_repo_removed", "app_suspended")
 
 
 class RepoAccess(Base):
@@ -372,10 +410,19 @@ class RepoAccess(Base):
         UniqueConstraint("client_id", name="uq_repo_access_client"),
         CheckConstraint("provider IN ('github')", name="ck_repo_access_provider"),
         CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_repo_access_status"),
+        CheckConstraint("method IN ('token', 'app')", name="ck_repo_access_method"),
+        # один репозиторий GitHub у одного клиента Echo AI (через приложение, решение 819); у отключенных номер стерт
+        Index("uq_repo_access_repository", "repository_id", unique=True,
+              postgresql_where=text("repository_id IS NOT NULL")),
+        # token: ключ клиента (зашифрован, маска); app: установка GitHub App Echo AI (номера, секрета на клиента нет)
         CheckConstraint(
-            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL) OR "
-            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND repo IS NOT NULL "
-            "AND consented_at IS NOT NULL)",
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND repo IS NULL "
+            "AND installation_id IS NULL AND repository_id IS NULL) OR "
+            "(status <> 'revoked' AND repo IS NOT NULL AND consented_at IS NOT NULL AND ("
+            "(method = 'token' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL "
+            "AND installation_id IS NULL AND repository_id IS NULL) OR "
+            "(method = 'app' AND token_enc IS NULL AND token_last4 IS NULL "
+            "AND installation_id IS NOT NULL AND repository_id IS NOT NULL)))",
             name="ck_repo_access_secret",
         ),
         # согласие на автослияние (Issue #755): время и версия текста вместе; у отключенного доступа его нет
@@ -387,6 +434,10 @@ class RepoAccess(Base):
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(16), default="github", server_default="github")
+    # способ доступа: token (ключ клиента, этапы 2-4) или app (установка GitHub App Echo AI, этап 5, Issue #757)
+    method: Mapped[str] = mapped_column(String(8), default="token", server_default="token")
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # номер установки приложения
+    repository_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # номер репозитория (ключ на один)
     repo: Mapped[str | None] = mapped_column(String(141), nullable=True)  # owner/name
     base_branch: Mapped[str | None] = mapped_column(String(100), nullable=True)  # ветка по умолчанию при проверке
     token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
@@ -406,6 +457,48 @@ class RepoAccess(Base):
     # согласие клиента «сливать статьи автоматически» (Issue #755): когда и с какой версией текста; пусто = выключено
     auto_merge_at: Mapped[datetime | None] = _ts(nullable=True)
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+              "unexpected", "client", "bot_removed", "channel_released")
+
+
+class TgChannel(Base):
+    """Telegram-канал клиента и бот клиента (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»): токен бота,
+    который клиент создал у BotFather, только зашифрованным (crypto.py, TOKEN_ENC_KEY, в AAD клиент, провайдер и
+    числовой id канала), и канал, где бот администратор с правом публикации. Один на клиента. Отключенный доступ
+    хранит только статус и причину: токен, имя бота и канал стираются."""
+
+    __tablename__ = "tg_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_tg_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_tg_channel_status"),
+        CheckConstraint(
+            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND chat_id IS NULL) OR "
+            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND chat_id IS NOT NULL)",
+            name="ck_tg_channel_secret",
+        ),
+        CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in TG_REASONS),
+                        name="ck_tg_channel_reason"),
+        # один канал у одного клиента: у отключенного доступа chat_id пуст и индекс его не держит
+        Index("ux_tg_channel_chat", "chat_id", unique=True, postgresql_where=text("chat_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    bot_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chat_id: Mapped[str | None] = mapped_column(String(24), nullable=True)  # числовой -100...: имя канала переходит
+    chat_username: Mapped[str | None] = mapped_column(String(64), nullable=True)  # публичное имя, если есть
+    chat_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Telegram
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class WpCredential(Base):
@@ -678,6 +771,29 @@ class StrategyTopicReview(Base):
     query: Mapped[str] = mapped_column(String(200))
     decision: Mapped[str] = mapped_column(String(8))
     reason: Mapped[str] = mapped_column(String(500), default="")
+    decided_at: Mapped[datetime] = _ts(default=now)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class StrategyTopicYmyl(Base):
+    """Тематика ymyl темы, названная человеком Echo AI (PR #833, миграция 0078; решения 119 п. 3 и 734 п. 3: сервер ее
+    не угадывает). По ключу темы и облачному брифу плана (`brief_sha`): тема с тем же ключом в следующем плане под
+    тем же брифом получает ее снова; после смены брифа значение не действует (approved_plan отдает его как
+    `ymyl_prev`, человек подтверждает). План месяца для генерации несет ее в карточке темы."""
+
+    __tablename__ = "strategy_topic_ymyl"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_ymyl_site"),
+        CheckConstraint("ymyl IN ('нет', 'медицина', 'право', 'финансы', 'безопасность')",
+                        name="ck_strategy_topic_ymyl_value"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    ymyl: Mapped[str] = mapped_column(String(16))
+    # облачный бриф плана, при котором ymyl назван: под другим брифом значение не действует, человек подтверждает его
+    brief_sha: Mapped[str] = mapped_column(String(64))
     decided_at: Mapped[datetime] = _ts(default=now)
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
@@ -1657,8 +1773,9 @@ class YandexQaDay(Base):
 class ArticleSearchDay(Base):
     """Показы и клики Яндекса по адресу вышедшей статьи за один день (Issue #608, решение 154, миграция 0062): строка
     из того же полного чтения, что записало YandexQaDay клиента за этот день (оба пишутся одной транзакцией, прежние
-    строки дня заменяются). Нет строки при прочитанном дне = Яндекс не прислал адрес за день. Только адреса наших
-    статей; запросы и чужие страницы сайта не хранятся."""
+    строки дня заменяются). Строку получает каждая статья, участвовавшая в чтении; нули = Яндекс не прислал адрес за
+    день. Нет строки при прочитанном дне = статья в чтение не входила (вне охвата), не ноль (решение о границах
+    статьи и охвате, Issue #863). Только адреса наших статей; запросы и чужие страницы сайта не хранятся."""
 
     __tablename__ = "article_search_day"
     __table_args__ = (
@@ -2138,6 +2255,70 @@ class WeeklySignal(Base):
     is_new: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rules_version: Mapped[int] = mapped_column(SmallInteger)
     built_at: Mapped[datetime] = _ts()
+class ArticleWindow(Base):
+    """Вклад статей за период (Issue #604, B14.8, миграция 0080): строка на клиента, источник и период. Вариант
+    «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
+
+    source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika
+    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты). period:
+    28, 90 дней или start (с даты начала работы, metric_days.start_date). Числа и day_from..day_to это последний
+    удачный сбор (снимок целиком, частичных сумм нет); status и error это последняя попытка: при сбое прежний снимок
+    остается со своими датами. pages_fp: отпечаток набора статей снимка (вышла новая или снята: снимок пересобирается).
+    Пишет только echo_api.article_contribution; строки Google стираются при отключении Google
+    (connections.erase_google_data)."""
+
+    __tablename__ = "article_window"
+    __table_args__ = (
+        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_window_source"),
+        CheckConstraint("period IN ('28', '90', 'start')", name="ck_article_window_period"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_article_window_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_window_error"),
+        CheckConstraint("(fetched_at IS NULL) = (day_from IS NULL) AND (day_from IS NULL) = (day_to IS NULL)",
+                        name="ck_article_window_snapshot"),
+        CheckConstraint("site_leads IS NULL OR leads_set IS NOT NULL", name="ck_article_window_leads_set"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Search Console или номер счетчика снимка
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    day_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    day_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    pages_fp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    articles: Mapped[int | None] = mapped_column(Integer, nullable=True)  # статей в снимке
+    site_impressions: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # NULL: цели-заявки не выбраны
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # lead_goals.fingerprint снимка
+
+
+class ArticleWindowPage(Base):
+    """Числа одной статьи в снимке article_window (Issue #604): строка только у статьи с данными; статьи снимка без
+    строки в полном отчете имеют ноль визитов (Метрика) или не показывались (Search Console). Без адресов посетителей
+    и поисковых фраз."""
+
+    __tablename__ = "article_window_page"
+    __table_args__ = (
+        CheckConstraint("impressions >= 0 AND clicks >= 0 AND visits >= 0 AND (leads IS NULL OR leads >= 0)",
+                        name="ck_article_window_page_counts"),
+        ForeignKeyConstraint(["client_id", "source", "period"],
+                             ["article_window.client_id", "article_window.source", "article_window.period"],
+                             ondelete="CASCADE", name="fk_article_window_page_window"),
+        Index("ix_article_window_page_publication", "publication_id"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    impressions: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    clicks: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    visits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class IndexGate(Base):

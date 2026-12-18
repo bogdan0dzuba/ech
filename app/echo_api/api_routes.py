@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    client_slug,
     connections,
     crypto,
+    first_collect,
     google_oauth,
     lead_goals,
     mfa,
@@ -153,6 +155,8 @@ def _site_view(site, db=None):
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
         "blog_place": site.blog_place,
         "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
+        # блог на Тильде подключен админом (#807): при ответе path статьи ставим мы; проект и адрес не отдаем
+        "tilda_connected": site.tilda_project_id is not None,
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
@@ -201,12 +205,20 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
     }
 
 
+class YandexConnectBody(BaseModel):
+    webmaster_access: Literal["statistics"]
+    model_config = {"extra": "forbid"}
+
+
 @router.post("/connections/yandex/start")
-def connect_start(cur: Current = Depends(owner)):
+def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None = None):
     """Подключить Метрику и Вебмастер (в том числе другим Яндекс-аккаунтом, не меняя вход). Ответ: {url}."""
+    # Только отдельное действие владельца. Вход и Метрика сохраняют прежний запрос прав.
+    scopes = y.STATISTICS_SCOPES if body is not None else y.SCOPES
+    ref = (y.STATISTICS_REF if body is not None else "") + str(cur.client.id)
     try:
         url, nonce = y.start(
-            y.state_key(), str(cur.client.id), str(cur.session.id), svc.NoNonceStore(), scopes=y.SCOPES
+            y.state_key(), ref, str(cur.session.id), svc.NoNonceStore(), scopes=scopes
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
@@ -386,12 +398,15 @@ def put_site(
     settings: Settings = Depends(get_settings),
     tools=Depends(site_plan_service.get_tools),
     runner=Depends(site_plan_service.get_runner),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
     """Сохранить сайт клиента. Новый или другой счетчик Метрики должен подходить к сайту (resource_match, Issue #494):
     422 resource_mismatch, 409 resource_in_other_project (счетчик уже в другом проекте этого аккаунта),
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
-    Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет."""
+    Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет.
+    Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect)."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -463,13 +478,23 @@ def put_site(
     if host_of(site.url or "") != host_of(url):
         # ответ «где выходят статьи» относился к прежнему сайту (адрес раздела там другой): спросим заново
         site.blog_place, site.blog_url = None, None
+        # подключение Тильды (Issue #807) тоже относилось к прежнему сайту: проект и поток другого сайта не подойдут
+        site.tilda_project_id, site.tilda_feed_url = None, None
+    # первый сбор (first_collect): объект источника стал другим (номер счетчика, сайт Вебмастера); тот же объект нет
+    fresh = [name for name, before, after in (("metrika", site.metrika_counter_id, counter),
+                                              ("webmaster", site.webmaster_host_id, new_host))
+             if after is not None and after != before]
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
+    # случайный slug клиента (папка статей) сразу заменяется читаемым из адреса сайта (решение 825); не вышло: остается
+    client_slug.auto_assign(db, cur.client.id, url)
     db.commit()
     view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
+    if fresh:
+        first_collect.safely(cur.client.id, fresh, collector, collect_deps)
     return view
 
 

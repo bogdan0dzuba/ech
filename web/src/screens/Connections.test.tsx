@@ -41,6 +41,7 @@ function Ready() {
 async function show(initial: Me, path = "/connect", over: Record<string, unknown> = {}) {
   let current = initial;
   const api = {
+    getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
     saveSite: vi.fn(async (input: SiteInput) => {
       current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: input.webmaster_host_id } };
@@ -111,7 +112,7 @@ describe("экран «Подключения»", () => {
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
     await userEvent.click(within(card("site")).getByRole("button", { name: "Сохранить сайт" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null }));
-    await waitFor(() => expect(within(card("site")).getByText("Подключено")).toBeTruthy());
+    await waitFor(() => expect(within(card("site")).getByText("Адрес указан")).toBeTruthy());
     expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
     // после сохранения фокус на заголовке строки сайта, а не на body
     await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));
@@ -120,7 +121,7 @@ describe("экран «Подключения»", () => {
   it("сводка и полоса: подключено N из M, текущий шаг раскрыт, сегменты скрыты от чтения с экрана", async () => {
     await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 3 из 5")).toBeTruthy(); // сайт, Яндекс, Метрика
+    expect(screen.getByText("Подключено 2 из 4")).toBeTruthy(); // Яндекс и Метрика; адрес сайта в счет не входит (решение 809)
     // первый не подключенный: Вебмастер (в процессе); он раскрыт, у него одна синяя кнопка на помощника
     expect(card("webmaster").classList.contains("is-open")).toBe(true);
     const bar = document.querySelector(".progress")!;
@@ -133,7 +134,7 @@ describe("экран «Подключения»", () => {
     expect(within(card("webmaster")).getByRole("button", { name: "Пропустить" })).toBeTruthy();
     // у раскрытого шага заметка в теле, а не в колонке; у закрытого есть полный текст в title
     expect(card("webmaster").querySelector("p.cx-note")).toBeNull();
-    expect(within(card("webmaster")).getByText(/Яндекс подключен, осталось выбрать/).className).toBe("now");
+    expect(within(card("webmaster")).getByText(/Осталось выбрать сайт в Вебмастере/).className).toBe("now");
     expect(card("access").querySelector("p.cx-note")!.getAttribute("title")).toBeTruthy();
   });
 
@@ -295,8 +296,8 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Яндекс Метрика" });
     expect(where()).toBe("/connect?step=metrika&guided=1");
     const bar = screen.getByRole("list", { name: "Шаги подключения" });
-    await userEvent.click(within(bar).getByRole("button", { name: /Доступ/ }));
-    await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
+    await userEvent.click(within(bar).getByRole("button", { name: /Блог/ }));
+    await screen.findByRole("heading", { name: "Подключение блога" });
     expect(where()).toBe("/connect?step=access&guided=1");
     await userEvent.click(within(screen.getByRole("list", { name: "Шаги подключения" })).getByRole("button", { name: /Вебмастер/ }));
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });

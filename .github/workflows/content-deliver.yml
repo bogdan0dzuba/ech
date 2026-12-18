@@ -4,6 +4,8 @@ name: Доставка статей из закрытого репозитори
 # Отдельно от релиза кода: релиз deploy.yml уходит публичным артефактом и несет только публичного клиента (решение 66).
 # Репозиторий ech публичный, журнал этого workflow видят все: печатаются только SHA коммита ech-content, число файлов и счетчики
 # итога, без имен клиентов, файлов, текста и сообщений коммитов. Артефактов нет. Ключ CONTENT_REPO_KEY только для чтения ech-content.
+# Наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7): файлы content/<клиент>/topics/<ГГГГ-ММ-ДД>.json идут тем же архивом и загружаются
+# после статей той же проверкой, что ручная вставка в админке; в журнал попадают только счетчики (topics_loaded, topics_refused и т.д.).
 # Правила статей и граница клиента исполняются здесь, а не только в CI закрытого репозитория (Issue 618, аудит A9-04, A12-04):
 # защиты ветки в ech-content нет, прямой пуш или слитый красный PR иначе доходил бы до кабинетов клиентов. Коммит с блокирующими
 # нарушениями не доставляется (запуск красный, на сервере остается прежний каталог), в журнал идут только счетчики.
@@ -57,13 +59,16 @@ jobs:
             echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
           fi
           install -d -m 700 "$RUNNER_TEMP/ck"
-          printf '%s\n' "$CONTENT_REPO_KEY" > "$RUNNER_TEMP/ck/key"; chmod 600 "$RUNNER_TEMP/ck/key"
+          # Запись ключа: символы CR, пробелы в конце строк и пустые строки убираются, секрет без строк BEGIN/END (только тело ключа
+          # OpenSSH) дооформляется; итог (cleaned, wrapped) идет в разбор отказа key-diagnose.sh. Текст ключа только в окружении скрипта.
+          KEY_TEXT="$CONTENT_REPO_KEY" bash scripts/content-repo/key-write.sh "$RUNNER_TEMP/ck"
           cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
           # Ключ узла github.com закреплен в репозитории (ed25519, отпечаток SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU), без ssh-keyscan
           echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts" >> "$GITHUB_ENV"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts"
           tip=$(git ls-remote "git@github.com:$CONTENT_REPO.git" refs/heads/main 2>"$RUNNER_TEMP/ck/err" | cut -f1) || true
           if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            bash scripts/content-repo/key-diagnose.sh "$RUNNER_TEMP/ck/key" "$RUNNER_TEMP/ck/known_hosts" "$CONTENT_REPO" "$RUNNER_TEMP/ck/cleaned"  # только фиксированные слова
             echo "::error::Не удалось узнать вершину main ech-content (ключ, доступ или пустой репозиторий)"; exit 1
           fi
           echo "configured=1" >> "$GITHUB_OUTPUT"
@@ -188,7 +193,7 @@ jobs:
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then
             echo "files=0" >> "$GITHUB_OUTPUT"
-            echo "### В коммите ech-content $TIP нет статей внешних клиентов: импортировать нечего" >> "$GITHUB_STEP_SUMMARY"
+            echo "### В коммите ech-content $TIP нет статей и наборов тем внешних клиентов: импортировать нечего" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "files=1" >> "$GITHUB_OUTPUT"
           fi
@@ -235,8 +240,8 @@ jobs:
           case "$rc" in
             0) echo "done=1" >> "$GITHUB_OUTPUT" ;;
             3) echo "done=1" >> "$GITHUB_OUTPUT"
-               if [ "$SEEN3" = 1 ]; then echo "::notice::код 3 этого коммита уже был показан: статья в публикации, нужен человек"; exit 0; fi
-               echo "::error::Статья уже в публикации, новая версия не принята (код 3): нужен человек. Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
+               if [ "$SEEN3" = 1 ]; then echo "::notice::код 3 этого коммита уже был показан: статья в публикации или сверх потолка месяца, либо набор тем не принят, нужен человек"; exit 0; fi
+               echo "::error::Нужен человек (код 3): статья не принята (она уже в публикации или сверх потолка статей месяца клиента) либо не принят набор тем (причина кодом только в журнале сервера /var/log/echo/ctl.log, строки capped и topics_refused). Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
             *) echo "::error::Импорт не прошел (код $rc); подробности только в журнале сервера (/var/log/echo/ctl.log). Следующий запуск повторит"; exit 1 ;;
           esac
       - name: Оставить только каталог вершины (текст удаленного клиента не хранится в старых каталогах)

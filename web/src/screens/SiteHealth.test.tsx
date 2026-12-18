@@ -265,6 +265,14 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(reasonText({ key: "speed", status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
   });
 
+  it("первый сбор идет: «собираем первые числа», а не «чисел нет» и не сбой (first_collect)", () => {
+    for (const key of ["goals", "search", "google_search"]) {
+      const t = reasonText({ key, status: "pending", reason: "first_collect" });
+      expect(t).toMatch(/Собираем первые числа/);
+      expect(t).not.toMatch(/раз в сутки|не подключен|сбой/i);
+    }
+  });
+
   it("не обещает позиции и трафик", async () => {
     show(health([src(), gsc()]));
     await screen.findByRole("article", { name: "Показы и клики в Google" });
@@ -323,7 +331,7 @@ describe("Подписи здоровья сайта", () => {
       expect(text).toBeTruthy();
       expect(text).not.toContain(reason);
     }
-    expect(reasonText({ status: "no_data", reason: "sitemap_permission_missing" })).toMatch(/отдельное разрешение/);
+    expect(reasonText({ status: "no_data", reason: "sitemap_permission_missing" })).toMatch(/только читает данные Вебмастера/);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_not_found" })).toBe(false);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_empty" })).toBe(false);
   });

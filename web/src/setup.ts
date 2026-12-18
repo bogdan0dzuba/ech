@@ -108,8 +108,8 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
   // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
-  if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: не выбрано, где выходят статьи, ответить можно позже" } : { state: "todo", note: "Ответьте, где будут выходить статьи: в разделе сайта, на поддомене или блога пока нет" };
-  if (me.site.blog_place === "path") return { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: ставите их вы и указываете адрес страницы` };
+  if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: блог не подключен, подключить можно позже" } : { state: "todo", note: "Подключите блог: кабинет сам найдет его на сайте, нажмите «Подключить автоматически»" };
+  if (me.site.blog_place === "path") return { state: "done", note: me.site.tilda_connected ? `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` : `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
@@ -149,18 +149,18 @@ const SKIPPED_PUBLISHING_REPO: Pick<SetupStep, "state" | "note"> = { state: "ski
 
 /**
  * Шаг «Доступ» у сайта из репозитория GitHub (решение 131): состояние по ответу сервера о токене, те же правила, что у строки
- * «Доступ к репозиторию сайта» на «Подключениях». Нет ответа (не запрашивали, грузится, сбой) = unknown.
+ * «Подключение блога» на «Подключениях» (решение 874). Нет ответа (не запрашивали, грузится, сбой) = unknown.
  */
 function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
   if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
   if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
   const s = repo.data.status;
-  if (s === "active") return { state: "done", note: "Доступ к репозиторию сохранен: статьи выходят запросом на слияние, сливаете их вы" };
-  if (s === "needs_action") return { state: "attention", note: "Доступ к репозиторию перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
+  if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub и выходят после вашего согласия" };
+  if (s === "needs_action") return { state: "attention", note: "Подключение блога перестало работать: откройте «Подключение блога» и нажмите «Проверить подключение». Пока оно не работает, статьи на сайт не выйдут" };
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
   if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
   if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;
-  return { state: "todo", note: "Токен репозитория не выдан: без него статьи на сайт не выйдут" };
+  return { state: "todo", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
 }
 
 /**
@@ -212,9 +212,9 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"
-      ? { id: "access", title: "Доступ к репозиторию сайта", ...repoStep(opts.repo, opts.skipped) }
+      ? { id: "access", title: "Подключение блога", ...repoStep(opts.repo, opts.skipped) }
       : site && site.engine !== "wordpress"
-      ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Где выходят статьи", ...blogStep(me, opts.blog, opts.skipped) }
+      ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Подключение блога", ...blogStep(me, opts.blog, opts.skipped) }
       : site
         ? { id: "access", title: "Доступ к сайту для публикации", ...wordpressStep(opts.wordpress, opts.skipped) }
         : { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },

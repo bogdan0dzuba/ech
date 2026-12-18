@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import type { SetupStep } from "./setup";
-import { formatPending, publishBlocked, publishBlockLink } from "./ui/status";
+import { formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -26,6 +26,11 @@ export function blockedArticles(articles: ArticlesLoad): ArticleSummary[] {
 /** Утвержденные статьи, которые ждут не клиента, а нас: формат статьи канала «репозиторий сайта» еще не подтвердила команда Echo AI. */
 export function formatPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
   return articles.status === "ready" ? articles.data.filter((a) => formatPending(a.status, a.publish_target)) : [];
+}
+
+/** Утвержденные статьи, которые ждут нас: подключение блога на Тильде на сервере еще настраиваем мы (решение 813). */
+export function serverPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
+  return articles.status === "ready" ? articles.data.filter((a) => serverPending(a.status, a.publish_target)) : [];
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -53,24 +58,25 @@ export interface Need {
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
 function blockedNote(a: ArticleSummary): string {
   const t = a.publish_target;
-  if (t?.reason === "place_conflict") return t.kind === "repo" ? "Ответ «на поддомене» спорит с подключенным репозиторием сайта: отключите доступ или поменяйте ответ. До этого статьи ждут." : "Ответ «в разделе сайта» спорит с включенным блогом на поддомене: выключите блог или поменяйте ответ. До этого статьи ждут.";
+  if (t?.kind === "tilda" && t.reason !== null) return publishBlockText(t); // у Тильды конфликт и «нужно внимание» значат другое (решение 813)
+  if (t?.reason === "place_conflict") return t.kind === "repo" ? "Ответ «на поддомене» спорит с подключенным блогом на GitHub: отключите его или поменяйте ответ на экране «Подключение блога». До этого статьи ждут." : "Ответ «в разделе сайта» спорит с включенным блогом на поддомене: выключите блог или поменяйте ответ. До этого статьи ждут.";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
   if (t?.kind === "repo") {
     return t.reason === "needs_attention"
-      ? "Доступ к репозиторию сайта не работает: проверка не прошла или он выдан для другого адреса. Обновите токен, и статьи встанут в очередь публикации."
-      : "Нет доступа к репозиторию сайта. Выдайте токен на шаге «Доступ», и статьи встанут в очередь публикации.";
+      ? "Подключение блога не работает: проверка не прошла или оно сделано для другого адреса. Откройте «Подключение блога» и нажмите «Проверить подключение», и статьи встанут в очередь публикации."
+      : "Блог не подключен. Подключите его на экране «Подключение блога», и статьи встанут в очередь публикации.";
   }
-  if (t?.reason === "place_unknown") return "Не выбрано, где выходят статьи. Ответьте на один вопрос, и статьи встанут в очередь публикации.";
+  if (t?.reason === "place_unknown") return "Блог не подключен. Откройте «Подключение блога» и нажмите «Подключить автоматически», и статьи встанут в очередь публикации.";
   if (t?.reason === "needs_attention") return "Доступ к сайту не работает: проверка не прошла или он выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
   if (t?.kind === "blog") return "Не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статьи встанут в очередь публикации.";
   return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
 }
 
 function blockedLinkText(t: ArticleSummary["publish_target"]): string {
-  if (t?.reason === "place_conflict") return "Открыть «Как будут выходить статьи»";
+  if (t?.kind === "tilda" && t.reason === "needs_attention") return "Открыть «Подключение блога»";
+  if (t?.reason === "place_conflict") return "Открыть «Подключение блога»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
-  if (t?.kind === "repo") return t.reason === "needs_attention" ? "Обновить токен репозитория" : "Подключить репозиторий сайта";
-  if (t?.reason === "place_unknown") return "Ответить, где выходят статьи";
+  if (t?.kind === "repo" || t?.reason === "place_unknown") return "Открыть «Подключение блога»";
   if (t?.reason === "needs_attention") return "Обновить доступ к сайту";
   return t?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту";
 }
@@ -138,6 +144,8 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
   const waitingForUs = formatPendingArticles(articles).length;
   if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
+  const tildaWaiting = serverPendingArticles(articles).length;
+  if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
   const skippedPub = steps.find(isSkippedPublishing);
   if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";

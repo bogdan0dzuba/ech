@@ -10,7 +10,7 @@ import {
   CONFIRM_NOT_PUBLISHED,
   CONFIRM_RETRY,
   PII_NOTE,
-  PUBLICATION_STATUS,
+  publicationStatusView,
   safeHttpsUrl,
 } from "./attention";
 import { saveBlob } from "./ledger";
@@ -107,7 +107,7 @@ export default function Attention() {
               </thead>
               <tbody>
                 {publications.map((p) => {
-                  const st = PUBLICATION_STATUS[p.status];
+                  const st = publicationStatusView(p);
                   const has = (a: AdminAttentionPublication["actions"][number]) => p.actions.includes(a);
                   const here = asking?.id === p.id ? asking : null;
                   return (
@@ -125,7 +125,7 @@ export default function Attention() {
                       <td>{CHANNEL_LABEL[p.channel]}</td>
                       <td>
                         <Badge tone={st.tone}>{st.label}</Badge>
-                        {p.reason && <div className="xs muted">{p.reason}</div>}
+                        {st.reason && <div className="xs muted">{st.reason}</div>}
                         <div className="xs">
                           <ExtLink href={p.url}>Открыть публикацию</ExtLink>
                         </div>

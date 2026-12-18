@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArticleStatus } from "../api/types";
-import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText } from "./status";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./status";
 
 const fmt = (iso: string) => `d(${iso})`;
 const D = "2026-12-20T09:00:00Z";
@@ -64,6 +64,36 @@ describe("статья, которой некуда выйти (Issue #574)", ()
   });
 });
 
+describe("канал Тильды: статусы и подписи (Issue #807)", () => {
+  const t = (reason: "place_conflict" | "engine_changed" | "needs_attention" | "place_unknown" | "server_pending") => ({ ready: false, kind: "tilda", reason }) as const;
+  it("«ждет открытия страницы» известный статус, а не «вышла» и не «ждет слияния»", () => {
+    expect(articleBadge("awaiting_page", null).label).toBe("Ждет открытия страницы");
+  });
+  it("причины блока говорят про Тильду, а не про WordPress, репозиторий или поддомен", () => {
+    for (const reason of ["place_conflict", "engine_changed", "needs_attention"] as const) {
+      const text = publishBlockText(t(reason));
+      expect(text).toMatch(/Тильд/);
+      expect(text).not.toMatch(/WordPress|поддомен/);
+    }
+    expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
+    expect(publishBlockText(t("place_unknown"))).toMatch(/блог не подключен/);
+  });
+  it("server_pending: ждем мы, это не блок доступа: свой бейдж и подпись, без «нет доступа»", () => {
+    const target = t("server_pending");
+    expect(publishBlocked("approved", target)).toBe(false);
+    expect(articleBadge("approved", target).label).toBe("Ждет настройки Echo AI");
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).toMatch(/команда Echo AI настроит/);
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).not.toMatch(/доступ/);
+    expect(serverPending("approved", target)).toBe(true);
+    expect(serverPending("published", target)).toBe(false);
+  });
+  it("учетка Тильды на сервере еще не настроена: честный текст без просьбы ставить статью самим", () => {
+    const text = publishBlockText(t("server_pending"));
+    expect(text).toMatch(/Тильд/);
+    expect(text).toMatch(/ставить статью самим не надо/);
+  });
+});
+
 describe("канал «репозиторий сайта»: статусы и подписи (решение 131)", () => {
   const pending = { ready: false, kind: "repo", reason: "format_pending" } as const;
   const noAccess = { ready: false, kind: "repo", reason: "no_access" } as const;
@@ -101,6 +131,6 @@ describe("ответ «где выходят статьи» и площадка 
     const manual = { ready: false, kind: "blog", reason: "manual_section" } as const;
     expect(publishBlocked("scheduled", manual)).toBe(false);
     expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
-    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Ответьте на шаге «Как будут выходить статьи»/);
+    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Откройте «Подключение блога» и нажмите «Подключить автоматически»/);
   });
 });

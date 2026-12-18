@@ -190,6 +190,9 @@ def brief_public_export(client_id: str, body: BriefExportIn, admin: Admin = Depe
     content/<клиент>/brief-public.md и записать выгрузку в журнал brief_export (только просмотренная версия, только
     названному получателю)."""
     client = _client(db, client_id)
+    # выгрузка закрепляет slug (путь файла): случайный сначала заменяется именем из адреса сайта (решение 825), отказ
+    # ниже откатывает и назначение
+    client_slug.auto_assign(db, client.id)
     try:
         state = brief_svc.export_public(db, client.id, body.sha, admin.user.id, body.recipient)
     except brief_svc.BriefError as e:

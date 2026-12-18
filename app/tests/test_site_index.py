@@ -70,7 +70,8 @@ def import_topics(b, db, cid, *topics, month=5):
     url = "/api/admin/clients/%s" % cid
     r = b.post(url + "/strategy-topics", json=topics_body(db, cid, *topics), headers=H)
     assert r.status_code == 201, r.text
-    assert b.put(url + "/strategy-month", json={"month_articles": month}, headers=H).status_code == 200
+    r = b.put(url + "/strategy-month", json={"month_articles": month, "reason": "по договору"}, headers=H)
+    assert r.status_code == 200
 
 
 def build(web):

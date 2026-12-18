@@ -1,3 +1,5 @@
+import type { ArticleOpportunityExamples } from "./articleOpportunities";
+
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
 // ее нужно подтвердить в PR с серверной частью (см. web/docs/CONTRACT.md).
@@ -55,6 +57,8 @@ export interface Site {
   blog_url?: string | null;
   /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
   repo_kept?: boolean;
+  /** админ Echo AI подключил блог на Тильде: у ответа path статьи ставим мы, клиент их не ставит (Issue #807); проекта и адреса потока нет */
+  tilda_connected?: boolean;
 }
 
 export type BlogPlace = "path" | "subdomain" | "none";
@@ -280,7 +284,7 @@ export interface SiteInput {
 }
 
 /** Движок по пробе сайта. unknown: признаков нет или они спорят. null: проверить не удалось (нет данных). */
-export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "unknown" | null;
+export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "static" | "unknown" | null;
 /**
  * Что проба нашла в коде главной страницы (POST и GET /api/site/probe, docs/CABINET.md, раздел 4).
  * found: номера найдены. not_in_html: в коде главной нет, но скрипты и теги-менеджеры проба не читает: это не «счетчика нет».
@@ -297,6 +301,8 @@ export interface SiteProbe {
   status: "ok" | "no_data";
   reason: string | null;
   engine: ProbeEngine;
+  /** Генератор сайта из файлов (astro, hugo, next и др.), только при engine static. Нет поля: проба старой версии. */
+  generator?: string | null;
   counters: ProbeCounters;
   /** Потоки GA4 (G-...) в коде главной (Issue #338), статусы как у counters. Нет поля: проба старой версии. */
   ga4?: { status: ProbeCounters["status"]; ids: string[] };
@@ -424,6 +430,7 @@ export type ArticleStatus =
   | "approved"
   | "scheduled"
   | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+  | "awaiting_page" // запись в потоке блога на Тильде есть, публичная страница еще не подтверждена (Issue #807)
   | "published"
   | "revision_requested"
   | "rejected"
@@ -556,17 +563,18 @@ export interface ArticleSummary {
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
+  | { kind: "awaiting_page"; mismatch: boolean; stuck: boolean } // Тильда: страница не открылась (mismatch: открылась, но текст не тот; stuck: 6 часов без подтверждения)
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
-  kind: "wordpress" | "blog" | "repo";
+  kind: "wordpress" | "blog" | "repo" | "tilda"; // tilda: наша учетка пишет в поток блога на Тильде (Issue #807)
   /**
    * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
    * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
-   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат.
+   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
    */
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | null;
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
@@ -670,11 +678,88 @@ export interface PublishedResultItem {
   too_early: boolean;
   indexing: { source: string; state: "in_search" | "not_in_search" | null; checked_at: string | null };
   windows: Record<ResultSpan, ResultWindow>;
+  /** Показы и клики Яндекса по адресу статьи: только первые 7 и 28 дней после выхода (до выхода у Яндекса данных нет). Нет поля: старый ответ. */
+  yandex_windows?: Record<"after7" | "after28", YandexWindow>;
+}
+/** Отрезок Яндекса. gap: день отрезка не прочитан окончательным и дочитать нельзя (нет данных, не ноль); unavailable: причина в reason. */
+export interface YandexWindow extends Omit<ResultWindow, "status"> {
+  status: "ok" | "no_rows" | "gap" | "pending" | "too_early" | "unavailable";
 }
 export interface PublishedResults {
   google: "ok" | "not_connected" | "action_required" | "no_permission" | "no_site";
+  /** Можно ли показывать отрезки Яндекса: ok или причина (not_collected, threshold_unset, not_connected, action_required, no_site). Нет поля: старый ответ. */
+  yandex?: string;
   min_age_days: number;
   items: PublishedResultItem[];
+}
+
+/** GET /api/articles/{id}/card (Issue #865, пакет «Статьи»): все, что известно о статье, по запросу. Нет данных = null или статус, не ноль. */
+export interface ArticleCardBlock {
+  source: string;
+  /** ok: числа есть; no_data: причина в reason (не собрано, не подключено, статья вышла позже периода, режим поддержки). */
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  values: Record<string, number | null>;
+  /** Те же числа по всему сайту на той же основе (для доли). */
+  site: Record<string, number | null>;
+  share: Record<string, number | null>;
+  last_error: string | null;
+  /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
+  leads_reason?: "not_chosen" | "no_data";
+}
+export interface ArticleCardPeriod {
+  period: "28" | "90" | "start";
+  from: string | null;
+  to: string | null;
+  reason: string | null;
+  google: ArticleCardBlock | { status: "no_data"; reason: string };
+  metrika: ArticleCardBlock | { status: "no_data"; reason: string };
+}
+export interface ArticleHistoryItem {
+  at: string | null;
+  kind: string;
+  by: "client" | "echo";
+  text: string;
+}
+export interface ArticleRecommendation {
+  /** age_only: правила видят только возраст и охват статьи; числа поиска, целей и чтения к ним еще не подключены. */
+  inputs: "age_only";
+  rules_version: number;
+  status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
+  status_text: string;
+  reason: { code: string; text: string } | null;
+  action: { code: string; text: string } | null;
+  competing: { code: string; text: string } | null;
+  limitations: { code: string; text: string }[];
+}
+export interface ArticleCard {
+  article_id: string;
+  title: string;
+  status: ArticleStatus;
+  withdrawn: boolean;
+  published: { channel: string; title: string; url: string | null; published_at: string | null; status: string }[];
+  published_on: string | null;
+  age_days: number | null;
+  url: string | null;
+  results: {
+    google: PublishedResults["google"];
+    yandex: string;
+    min_age_days: number;
+    /** not_published, withdrawn, not_in_collection (дальше потолка сбора Google) или null. */
+    reason: "not_published" | "withdrawn" | "not_in_collection" | null;
+    item: PublishedResultItem | null;
+  };
+  periods: Partial<Record<"28" | "90" | "start", ArticleCardPeriod>>;
+  history: ArticleHistoryItem[];
+  recommendation: ArticleRecommendation;
+  /** none_recorded: журнал правок после выхода не ведется, это не «правок не было». */
+  optimizations: { status: "none_recorded"; items: never[] };
+  /** Поведение читателей (время, прокрутка, дочтения) собирает отдельный блок (Issue 858). */
+  reading: { status: "not_collected" };
 }
 
 export interface ApiError {
@@ -1629,6 +1714,24 @@ export interface MetricPeriods {
   no_control: boolean | null;
   /** reason history_short: первый день периода, с которого у сервиса есть числа (YYYY-MM-DD). */
   data_from?: string;
+  /**
+   * Ряд графика за тот же период, что и числа (Issue #808): по точке на каждый день current.from..current.to (у «с
+   * начала» и при too_early: с даты начала). Есть и при неполном периоде (incomplete_period, history_short): итога нет,
+   * а дни с числами видны. Пусто, если источник закрыт или дней нет.
+   */
+  days?: MetricDay[];
+  /**
+   * Дни прошлого периода той же длины (Issue 865): пунктир на графике, день к дню по порядку. У «с начала» пусто:
+   * там сравнение с исходным срезом, а не с рядом дней.
+   */
+  previous_days?: MetricDay[];
+}
+
+/** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
+export interface MetricDay {
+  day: string;
+  state: "ok" | "empty" | "missing";
+  values: Record<string, number | null> | null;
 }
 
 /**
@@ -2086,6 +2189,28 @@ export interface RepoAccess {
   auto_merge_outdated: boolean;
   /** Версия текста согласия на автослияние, которую ждет сервер. */
   auto_merge_version: string;
+  /** Способ доступа: token (ключ клиента), app (приложение Echo AI на GitHub), null: доступа нет. */
+  method: RepoMethod | null;
+  /** Сервер умеет подключать через приложение GitHub; false: кнопку приложения не показываем. */
+  app_available: boolean;
+  /** Версия текста согласия для подключения через приложение, которую ждет сервер. */
+  app_consent_version: string;
+  /** Публичная страница приложения на GitHub (там «Configure»: сменить репозитории или удалить); null: приложения нет. */
+  app_page: string | null;
+}
+export type RepoMethod = "token" | "app";
+/** Репозиторий, который клиент выбирает после установки приложения (GET /api/repo-access/github-app/choices). */
+export interface GithubAppChoice {
+  installation_id: number;
+  repository_id: number;
+  repo: string;
+  account: string;
+}
+/** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
+export interface GithubAppChoices {
+  items: GithubAppChoice[];
+  more: boolean;
+  wholeAccount: boolean;
 }
 export interface RepoAccessInput {
   repo: string;
@@ -2096,7 +2221,35 @@ export interface RepoAccessInput {
 /** Итог проверки: problem: временный сбой GitHub (network, unexpected), статус тогда не менялся. */
 export type RepoAccessCheck = RepoAccess & { problem: string | null };
 
+/**
+ * Единый статус подключения автоматической публикации (GET /api/publish-connection, docs/CONNECT-BLOG.md, раздел 3).
+ * Сохраненный адрес блога подключением не считается: connected только при рабочем канале (то же правило, что у публикатора).
+ */
+export type PublishConnectionState = "connected" | "action_required" | "developer_pending" | "team_pending" | "manual" | "error";
+export type PublishHandoff = "agent" | "developer" | "later";
+export interface PublishConnection {
+  state: PublishConnectionState;
+  kind: "wordpress" | "repo" | "tilda" | "blog" | null;
+  reason: string | null;
+  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, place_conflict, причины доступа и др.). */
+  fix: string | null;
+  handoff: PublishHandoff | null;
+  handoff_at: string | null;
+  blog_place: BlogPlace | null;
+  blog_url: string | null;
+}
+/** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
+export type PublishConnectionCheck = PublishConnection & {
+  check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
+};
+
 export interface Api {
+  /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
+  getPublishConnection(): Promise<PublishConnection>;
+  /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
+  checkPublishConnection(): Promise<PublishConnectionCheck>;
+  /** PUT /api/publish-connection/handoff (только владелец): кому передано подключение; null сбрасывает отметку. */
+  setPublishHandoff(mode: PublishHandoff | null): Promise<PublishConnection>;
   /** GET /api/repo-access: доступ к репозиторию сайта (читают все участники клиента). */
   getRepoAccess(): Promise<RepoAccess>;
   /** PUT /api/repo-access (только владелец): проверить доступ чтением и сохранить токен зашифрованным; нужно согласие. */
@@ -2104,7 +2257,13 @@ export interface Api {
   /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
   checkRepoAccess(): Promise<RepoAccessCheck>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
-  disconnectRepoAccess(): Promise<{ remote_revoked: boolean }>;
+  disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
+  /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
+  startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
+  /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
+  getGithubAppChoices(): Promise<GithubAppChoices>;
+  /** POST /api/repo-access/github-app/choose (только владелец): привязать выбранный репозиторий. */
+  chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess>;
   /** Подтвердить новый текст согласия без нового ключа (POST /api/repo-access/consent). */
   reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess>;
   /** Включить (с версией текста) или выключить автослияние (PUT /api/repo-access/auto-merge). */
@@ -2197,7 +2356,7 @@ export interface Api {
   /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
   resumePublishing(): Promise<PublishingState>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
-  startConnect(): Promise<string>;
+  startConnect(opts?: { webmasterAccess: "statistics" }): Promise<string>;
   discover(): Promise<DiscoverResponse>;
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
@@ -2293,6 +2452,8 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
+  getArticleCard(id: string): Promise<ArticleCard>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */
@@ -2391,6 +2552,8 @@ export interface Api {
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
+  /** GET /api/admin/article-opportunities/examples (раздел «Клиенты», Issue #859): правила улучшения статей на вымышленных примерах, данных клиентов нет. */
+  getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples>;
   /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
   getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
@@ -2400,11 +2563,14 @@ export interface Api {
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
-  setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
+  /** value: исключение из тарифа (1-60, причина обязательна); null снимает исключение, потолок снова из тарифа. */
+  setClientStrategyMonth(clientId: string, value: number | null, reason?: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews: решение человека по теме последней версии (Issue #624). 409 not_check, 422 reason_required. */
   reviewClientStrategyTopic(clientId: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews/remove: снять решение, тема возвращается к решению правила. */
   unreviewClientStrategyTopic(clientId: string, key: string): Promise<AdminStrategyTopics>;
+  /** PUT .../strategy-ymyl (PR #833): ymyl темы согласованного плана (null снимает). 422 bad_ymyl, 404 topic_not_found, 409 not_approved. */
+  setClientStrategyYmyl(clientId: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
   /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
@@ -2564,7 +2730,8 @@ export type PackageReason =
   | "publishing_paused"
   | "publishing_paused_client"
   | "revision_requested"
-  | "no_publish_target";
+  | "no_publish_target"
+  | "tilda_setup_pending";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
 export interface PackageView {
@@ -2663,14 +2830,35 @@ export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
   month_articles: number | null;
-  /** Откуда потолок: открытый пакет услуги (Issue #601), ручное значение или не задан. */
-  month_articles_source: "package" | "manual" | "none";
-  /** Ручное значение потолка: отдельно от действующего, пока открыт пакет услуги. */
-  month_articles_manual: number | null;
+  /** Откуда потолок (PR #825, З3): исключение из тарифа, тариф клиента (пакет услуги, Issue #601) или нет данных (нет тарифа). */
+  month_articles_source: "override" | "package" | "none";
+  /** Тариф клиента (открытый пакет): показывается и тогда, когда его перекрывает исключение или пакет еще не начался. */
+  month_tariff: { title: string; articles_per_month: number; started_on: string; started: boolean } | null;
+  /** Исключение из тарифа: число и обязательная причина. legacy: перенесено миграцией («задано вручную до тарифов»), действует, пока нет начавшегося тарифа; superseded: тариф начался, число не действует. */
+  month_override: { articles: number; reason: string; set_at: string | null; legacy: boolean; superseded: boolean } | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */
   review: AdminStrategyReview;
+  /** Шаги подготовки стратегии (PR #833): считает сервер, по порядку tariff, brief, site, topics, review, plan, ymyl. */
+  steps: AdminStrategyStep[];
+  /** Ключ текущего шага (первый неготовый) или null, если готово все. */
+  current: string | null;
+  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null }[];
+}
+
+export interface AdminStrategyStep {
+  key: string;
+  title: string;
+  done: boolean;
+  state: "done" | "current" | "pending";
+  /** Кто действует, пока шаг не готов: админ, клиент или система. */
+  who: "admin" | "client" | "system" | null;
+  text: string;
+  /** Единственное действие админа на шаге: форма исключения, экран брифа, вход набора тем, решения по темам, ymyl. */
+  action: "month_override" | "open_brief" | "topics_input" | "review" | "ymyl" | null;
+  at: string | null;
 }
 
 export interface AdminStrategyReviewTopic {
@@ -2694,9 +2882,12 @@ export interface AdminStrategyReview {
 /** Выгрузка согласованного плана стратегии во вход генерации (Issue #514, docs/STRATEGY.md, раздел 6б). */
 export interface GenerationInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, под которым выйдет архив (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string }[];
+  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;
@@ -2709,6 +2900,8 @@ export interface GenerationInputPreview {
 /** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
 export interface TopicsInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, которое выгрузка назначит сама (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { RepoAccess } from "./api/types";
-import { articleSiteNote, CONSENT_RISKS, DISCONNECT_NOTE, expiryNote, repoStateNote, safePrUrl } from "./repoAccess";
+import { accessExpiryNote, APP_AUTO_MERGE_LABEL, APP_AUTO_MERGE_RISKS, APP_AUTO_MERGE_VERSION, APP_CONSENT_LABEL, APP_CONSENT_RISKS, APP_CONSENT_VERSION, APP_DISCONNECT_NOTE, APP_REMOTE_NOTE, articleSiteNote, CONSENT_RISKS, DISCONNECT_NOTE, expiryNote, isApp, repoStateNote, safePrUrl } from "./repoAccess";
 import { repoErrorText, repoReasonText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
-const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "am" };
+const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "am", method: null, app_available: false, app_consent_version: "", app_page: null };
 
 describe("срок токена", () => {
   it("нет срока: «нет данных», а не «бессрочный»", () => {
@@ -28,7 +28,7 @@ describe("срок токена", () => {
 
 describe("состояние для списков", () => {
   it.each([
-    ["none", null, "not_connected", /не выдан/],
+    ["none", null, "not_connected", /Блог не подключен/],
     ["none", "site_changed", "not_connected", /Адрес сайта изменился/],
     ["no_format", null, "in_progress", /ждем настройки формата/],
     ["active", null, "connected", /сливаете их вы/],
@@ -37,6 +37,16 @@ describe("состояние для списков", () => {
     const r = repoStateNote({ ...base, status, reason });
     expect(r.state).toBe(state);
     expect(r.note).toMatch(note);
+  });
+});
+
+describe("статья в канале Тильды", () => {
+  it("запись есть, страницы нет: проверяем сами, без слов про слияние и обещаний «вышла»", () => {
+    const wait = articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: false })!;
+    expect(wait).toMatch(/ждем, когда ее страница откроется/);
+    expect(wait).not.toMatch(/слиян|репозитор/);
+    expect(articleSiteNote({ kind: "awaiting_page", mismatch: true, stuck: false })).toMatch(/не такие, как в согласованной/);
+    expect(articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: true })).toMatch(/за 6 часов не подтвердилась/);
   });
 });
 
@@ -110,5 +120,72 @@ describe("состояние запроса на слияние: неизвес�
     const unknown = articleSiteNote({ kind: "awaiting", merged: null })!;
     expect(unknown).toMatch(/неизвестно/);
     expect(unknown).not.toMatch(/Ждет слияния/);
+  });
+});
+
+const app: RepoAccess = { ...base, status: "active", method: "app", repo: "o/r", app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients", consent_version: APP_CONSENT_VERSION };
+
+describe("доступ через приложение GitHub", () => {
+  it("isApp: только строка с доступом и методом app", () => {
+    expect(isApp(app)).toBe(true);
+    expect(isApp({ ...app, status: "none", method: null })).toBe(false);
+    expect(isApp({ ...app, method: "token" })).toBe(false);
+    expect(isApp({ ...app, method: null })).toBe(false);
+  });
+  it("срока токена у приложения нет, фраза «GitHub не сообщил срок токена» не показывается", () => {
+    expect(accessExpiryNote(app, NOW)).toBeNull();
+    expect(accessExpiryNote({ ...app, method: "token" }, NOW)?.text).toMatch(/не сообщил срок токена/);
+  });
+  it("состояние для списков: через приложение, причины needs_action говорят, что делать на GitHub", () => {
+    expect(repoStateNote(app).note).toMatch(/через приложение GitHub/);
+    expect(repoStateNote({ ...app, status: "no_format" }).state).toBe("in_progress");
+    const gone = repoStateNote({ ...app, status: "needs_action", reason: "app_removed" });
+    expect(gone.state).toBe("action_required");
+    expect(gone.note).toMatch(/удалено из GitHub/);
+    expect(repoStateNote({ ...app, status: "needs_action", reason: "app_repo_removed" }).note).toMatch(/Репозиторий убран/);
+    expect(repoStateNote({ ...app, status: "needs_action", reason: "app_suspended" }).note).toMatch(/приостановлена/);
+    expect(repoStateNote({ ...app, status: "needs_action", reason: "x" }).note).not.toMatch(/токен/);
+    expect(repoStateNote({ ...app, status: "needs_action", reason: null }).note).not.toMatch(/токен/);
+  });
+  it("тексты согласия честно называют права, от чьего имени работаем, сборку и отзыв", () => {
+    expect(APP_CONSENT_VERSION).toBe("2026-12-17.1");
+    expect(APP_AUTO_MERGE_VERSION).toBe("2026-12-17.1");
+    const risks = APP_CONSENT_RISKS.join("\n");
+    for (const part of [/Echo-AI-clients/, /Contents/, /Pull requests/, /\.github\/workflows/, /echo-ai-clients\[bot\]/, /сборку/, /48 часов/, /7 суток/, /Configure/, /echo\//]) expect(risks).toMatch(part);
+    expect(risks).not.toMatch(/ваш токен/);
+    expect(APP_CONSENT_LABEL).toMatch(/В основную ветку Echo AI не пишет/);
+    expect(APP_AUTO_MERGE_RISKS.join("\n")).toMatch(/приложение Echo AI \(echo-ai-clients\[bot\]\)/);
+    expect(APP_AUTO_MERGE_RISKS.join("\n")).not.toMatch(/вашим токеном|ваш токен/);
+    expect(APP_AUTO_MERGE_LABEL).toMatch(/приложению Echo AI/);
+  });
+  it("отключение: токена нет, отзывать нечего, приложение убирается на GitHub; без «ё» и обещаний", () => {
+    expect(APP_DISCONNECT_NOTE).toMatch(/отзывать нечего/);
+    expect(APP_DISCONNECT_NOTE).toMatch(/Configure/);
+    expect(APP_DISCONNECT_NOTE).toMatch(/останутся в вашем репозитории/);
+    expect(APP_REMOTE_NOTE).toMatch(/Configure/);
+    const text = JSON.stringify([APP_CONSENT_RISKS, APP_CONSENT_LABEL, APP_AUTO_MERGE_RISKS, APP_AUTO_MERGE_LABEL, APP_DISCONNECT_NOTE, APP_REMOTE_NOTE]);
+    expect(text).not.toMatch(/[ёЁ]/);
+    expect(text).not.toMatch(/гарантир/i);
+  });
+  it("коды возврата GitHub и причины приложения: русский текст без имен кодов, у приложения свои тексты вместо «токена»", async () => {
+    const { githubAppErrorText, githubConnectErrorText } = await import("./errors");
+    for (const code of ["denied", "session_expired", "oauth_failed", "consent_outdated", "install_requested", "no_repo", "network", "service_hold", "place_blog", "no_site", "repo_not_found", "contents_unreadable", "pulls_unreadable", "archived", "repo_moved", "busy", "rate_limited", "app_removed", "app_repo_removed", "app_suspended"]) {
+      const t = githubConnectErrorText(code);
+      expect(t, code).toBeTruthy();
+      expect(t, code).not.toMatch(/[ёЁ]/);
+      expect(t, code).not.toMatch(/\b[a-z]+(_[a-z]+)+\b/);
+      expect(t, code).not.toMatch(/Не удалось подключить GitHub/);
+    }
+    expect(githubConnectErrorText("install_requested")).toMatch(/владельцу/);
+    expect(githubConnectErrorText("no_repo")).toMatch(/добавьте репозиторий/);
+    expect(githubConnectErrorText("new_code")).toBe("Не удалось подключить GitHub (код: new_code).");
+    expect(githubConnectErrorText(null)).toBeNull();
+    expect(repoReasonText("repo_not_found", "app")).not.toMatch(/токен/i);
+    expect(repoReasonText("repo_not_found", "token")).toMatch(/токену/);
+    expect(repoReasonText("repo_not_found")).toMatch(/токену/);
+    expect(repoReasonText("app_removed")).toMatch(/удалено/);
+    expect(githubAppErrorText(new ApiRequestError("not_configured", 503))).toMatch(/токеном/);
+    expect(githubAppErrorText(new ApiRequestError("no_choice", 404))).toMatch(/10 минут/);
+    expect(githubAppErrorText(new ApiRequestError("service_hold", 409))).toBe(repoErrorText(new ApiRequestError("service_hold", 409)));
   });
 });

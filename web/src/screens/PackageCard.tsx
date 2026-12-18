@@ -114,7 +114,7 @@ export function PackageCard() {
       {p && v.totals && (
         <>
           <p className="small">
-            {planLabel(p.title, p.articles_per_month, p.term_months)}. Начало работы: {fmtDate(p.started_on)}, срок до {fmtDate(v.ends_on)}. Всего оплачено статей: {v.totals.paid}
+            {planLabel(p.title, p.articles_per_month, p.term_months)} Начало работы: {fmtDate(p.started_on)}, срок до {fmtDate(v.ends_on)}. Всего оплачено статей: {v.totals.paid}
             {v.totals.opening_balance > 0 ? `, плюс ${v.totals.opening_balance} перенесено из прежнего тарифа` : ""}.
           </p>
           <p data-testid="package-remaining">{remainingText(v)}</p>

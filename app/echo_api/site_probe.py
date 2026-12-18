@@ -1,6 +1,6 @@
 """Проба сайта клиента без его участия (Refs #104). Только стандартная библиотека.
 
-Вызов: probe(url) -> словарь с датой проверки (checked_at). Что определяет: движок (wordpress, tilda, bitrix,
+Вызов: probe(url) -> словарь с датой проверки (checked_at). Что определяет: движок (wordpress, tilda, bitrix, static (сайт из генератора: Astro, Hugo, Next.js и др.),
 unknown), номера счетчиков Метрики в коде главной, ответ главной, HTTPS и редиректы, robots.txt, sitemap, noindex.
 
 Правила честности: нет данных = «нет данных», не ноль и не «нет счетчика». Сайт недоступен: у каждого раздела
@@ -53,6 +53,10 @@ BLOG_LINK_TEXTS = ('блог', 'blog')
 BLOG_TEXT_SEGMENTS = BLOG_SEGMENTS + ('blogs', 'novosti', 'journal', 'zhurnal')
 MAX_LINKS = 2000  # ссылок главной и адресов карты сайта, которые разбираем при поиске блога
 REDIRECT_CODES = {301, 302, 303, 307, 308}
+
+
+# Имя сайта не находится в DNS. Текст читает клиент на «Обзоре» и в мастере: простыми словами, без «разрешается» (Issue #696).
+DNS_MISSING = 'Сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)'
 
 
 class ProbeError(Exception):
@@ -210,7 +214,7 @@ def resolve(host, port, timeout=None):
     if 'ips' not in box:
         if thread.is_alive():
             raise ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
-        raise ProbeError('dns', 'Имя сайта не разрешается')
+        raise ProbeError('dns', DNS_MISSING)
     return box['ips']
 
 
@@ -335,9 +339,9 @@ class Fetcher:
         except ProbeError:
             raise
         except OSError:
-            raise ProbeError('dns', 'Имя сайта не разрешается') from None
+            raise ProbeError('dns', DNS_MISSING) from None
         if not ips:
-            raise ProbeError('dns', 'Имя сайта не разрешается')
+            raise ProbeError('dns', DNS_MISSING)
         own_ok = None
         for ip in ips:
             try:
@@ -453,6 +457,8 @@ class _Meta(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.metas = []  # (name, content)
         self.links = []  # (rel, href)
+        self.assets = []  # адреса скриптов и стилей: <script src>, <link href> (признаки генератора сайта, решение 849)
+        self.gatsby_root = False  # корневой блок id="___gatsby"
 
     def handle_starttag(self, tag, attrs):
         data = {k.lower(): (v or '') for k, v in attrs}
@@ -460,6 +466,12 @@ class _Meta(html.parser.HTMLParser):
             self.metas.append((data['name'].lower(), data.get('content', '')))
         elif tag == 'link' and 'rel' in data:
             self.links.append((data['rel'].lower(), data.get('href', '')))
+        if tag == 'script' and data.get('src') and len(self.assets) < 500:
+            self.assets.append(data['src'].strip())
+        elif tag == 'link' and data.get('href') and len(self.assets) < 500:
+            self.assets.append(data['href'].strip())
+        if data.get('id') == '___gatsby':
+            self.gatsby_root = True
 
 
 def parse_meta(text):
@@ -476,18 +488,39 @@ def _short(value, limit=80):
     return re.sub(r'\s+', ' ', value).strip()[:limit]
 
 
-def detect_engine(text, headers, meta, wp_json=None):
-    """Движок по признакам. Возвращает {'value', 'evidence'}. Неясно или конфликт признаков = unknown."""
+def _own_asset(value, prefix, origin):
+    """Адрес ресурса страницы на этом же сайте и начинается с prefix (/_astro/): относительный или своего хоста.
+    Чужие адреса (CDN другого сайта, картинка в статье) признаком генератора этого сайта не считаются."""
+    v = value.strip().lower()
+    if v.startswith(prefix) or v.startswith('.' + prefix):
+        return True
+    if not origin or not v.startswith(('http://', 'https://', '//')):
+        return False
+    parsed = urllib.parse.urlsplit(v if not v.startswith('//') else 'https:' + v)
+    own = urllib.parse.urlsplit(origin.lower()).hostname or ''
+    host = parsed.hostname or ''
+    return bool(own) and host.removeprefix('www.') == own.removeprefix('www.') and parsed.path.startswith(prefix)
+
+
+def detect_engine(text, headers, meta, wp_json=None, origin=None):
+    """Движок по признакам. Возвращает {'value', 'evidence'}. Неясно или конфликт признаков = unknown.
+    origin: адрес сайта, чтобы отличить свои ресурсы /_astro/ от чужих."""
     low = text.lower()
     header_map = {}
     for key, value in headers:
         header_map.setdefault(key, []).append(value)
-    generator = ' '.join(c for n, c in meta.metas if n == 'generator')
-    strong = {'wordpress': [], 'tilda': [], 'bitrix': []}
-    weak = {'wordpress': [], 'tilda': [], 'bitrix': []}
+    generators = [c for n, c in meta.metas if n == 'generator']
+    generator = ' '.join(generators)
+    strong = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
+    weak = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
+    strong_static_gens = []  # генератор каждого сильного признака static
+    weak_static_gens = []  # генератор каждого слабого признака static (слабые разных генераторов не складываются)
+    static_gens = []  # все узнанные генераторы; имя в ответе выбирается ниже по решающим признакам (решение 874)
 
-    if generator.lower().startswith('wordpress'):
-        strong['wordpress'].append('generator: ' + _short(generator))
+    # каждый meta generator отдельно: два тега (Hugo и WordPress) дают два сильных признака и спор, а не первый по порядку
+    wp_gen = next((g for g in generators if g.lower().strip().startswith('wordpress')), None)
+    if wp_gen is not None:
+        strong['wordpress'].append('generator: ' + _short(wp_gen))
     if any('api.w.org' in v for v in header_map.get('link', [])) or \
             any('api.w.org' in rel + href for rel, href in meta.links):
         strong['wordpress'].append('ссылка на REST API WordPress (api.w.org)')
@@ -522,18 +555,93 @@ def detect_engine(text, headers, meta, wp_json=None):
     if 'bitrix_sessid' in low or 'bx.message(' in low:
         weak['bitrix'].append('скрипты ядра Битрикса (BX.*)')
 
-    found = {name: strong[name] + weak[name] for name in strong
-             if strong[name] or len(weak[name]) >= 2}
+    # сайт, собранный генератором из файлов (обычно хранится в git): Astro, Hugo, Next.js и другие
+    # сильные признаки только в своих тегах: meta generator, свои скрипты и стили /_astro/, корневой блок Gatsby;
+    # то же слово в тексте статьи или в чужом адресе картинки остается слабым признаком (приемка PR 849, З1)
+    for g in generators:
+        g_low = g.lower().strip()
+        hit = next((gen for prefix, gen in _STATIC_GENERATORS if g_low.startswith(prefix)), None)
+        if hit:
+            strong['static'].append('generator: ' + _short(g))
+            static_gens.append(hit)
+            strong_static_gens.append(hit)
+            break
+    if any(_own_asset(a, '/_astro/', origin) for a in meta.assets):
+        strong['static'].append('свои скрипты или стили /_astro/')
+        static_gens.append('astro')
+        strong_static_gens.append('astro')
+    elif '/_astro/' in low:
+        weak['static'].append('/_astro/ в коде')
+        static_gens.append('astro')
+        weak_static_gens.append('astro')
+    if meta.gatsby_root or any(_own_asset(a, '/_gatsby/', origin) for a in meta.assets):
+        strong['static'].append('корневой блок или ресурсы Gatsby')
+        static_gens.append('gatsby')
+        strong_static_gens.append('gatsby')
+    elif '/_gatsby/' in low or '___gatsby' in low:
+        weak['static'].append('следы Gatsby в коде')
+        static_gens.append('gatsby')
+        weak_static_gens.append('gatsby')
+    if '/_next/static/' in low:
+        weak['static'].append('/_next/static/ в коде')
+        static_gens.append('next')
+        weak_static_gens.append('next')
+    if any(g.lower().strip().startswith('next.js') for g in generators):
+        weak['static'].append('generator: ' + _short(generator))
+        static_gens.append('next')
+        weak_static_gens.append('next')
+    if '/_nuxt/' in low:
+        weak['static'].append('/_nuxt/ в коде')
+        static_gens.append('nuxt')
+        weak_static_gens.append('nuxt')
+    if any(g.lower().strip().startswith('nuxt') for g in generators):
+        weak['static'].append('generator: ' + _short(generator))
+        static_gens.append('nuxt')
+        weak_static_gens.append('nuxt')
+
+    # слабые признаки static считаются по одному генератору: /_astro/ и ___gatsby в тексте (два разных) не складываются
+    static_weak_ok = any(weak_static_gens.count(g) >= 2 for g in set(weak_static_gens))
+    # имя генератора у static: от сильного признака, иначе от генератора с двумя слабыми (не первое по порядку проверок)
+    weak_pair = [g for g in weak_static_gens if weak_static_gens.count(g) >= 2]
+    static_gens = (strong_static_gens or weak_pair)[:1]
+
+    def enough(name):
+        if strong[name]:
+            return True
+        return static_weak_ok if name == 'static' else len(weak[name]) >= 2
+    found = {name: strong[name] + weak[name] for name in strong if enough(name)}
+    # static только по слабым признакам и любой признак CMS рядом: спор, а не «сайт из файлов» (хвост PR 849, #870)
+    cms_sign = any(strong[n] or weak[n] for n in ('wordpress', 'tilda', 'bitrix'))
+    if 'static' in found and not strong['static'] and cms_sign:
+        names = sorted(set(found) | {n for n in ('wordpress', 'tilda', 'bitrix') if strong[n] or weak[n]})
+        if not any(strong[n] for n in found if n != 'static'):
+            return {'value': 'unknown', 'evidence': ['признаки нескольких движков: ' + ', '.join(names)]}
+        found.pop('static')
     if len(found) == 1:
         name = next(iter(found))
-        return {'value': name, 'evidence': found[name]}
+        return _engine_result(name, found[name], static_gens)
     if len(found) > 1:
         solid = [name for name in found if strong[name]]
         if len(solid) == 1:
-            return {'value': solid[0], 'evidence': found[solid[0]]}
+            return _engine_result(solid[0], found[solid[0]], static_gens)
         evidence = ['признаки нескольких движков: ' + ', '.join(sorted(found))]
         return {'value': 'unknown', 'evidence': evidence}
     return {'value': 'unknown', 'evidence': []}
+
+
+# начало meta generator (в нижнем регистре) -> имя генератора; порядок важен только для общих начал
+_STATIC_GENERATORS = (
+    ('astro', 'astro'), ('hugo', 'hugo'), ('gatsby', 'gatsby'), ('jekyll', 'jekyll'), ('eleventy', 'eleventy'),
+    ('hexo', 'hexo'), ('docusaurus', 'docusaurus'), ('vuepress', 'vuepress'), ('vitepress', 'vitepress'),
+)
+
+
+def _engine_result(name, evidence, static_gens):
+    """Ответ detect_engine; у static дополнительно generator (astro, hugo, next и т.д., иначе None)."""
+    result = {'value': name, 'evidence': evidence}
+    if name == 'static':
+        result['generator'] = static_gens[0] if static_gens else None
+    return result
 
 
 _COUNTER_PATTERNS = (
@@ -779,9 +887,10 @@ def _probe(url, result, fetcher, discovery=None):
     else:
         blog_reason = None
         wp_json = None
-        if detect_engine(text, page.headers, meta)['value'] in ('unknown', 'wordpress'):
+        # /wp-json/ спрашиваем и у «сайта из файлов»: WordPress без ссылки на REST API не должен уйти в GitHub
+        if detect_engine(text, page.headers, meta, origin=origin)['value'] in ('unknown', 'wordpress', 'static'):
             wp_json = _wp_json(fetcher, origin)
-        result['engine'] = detect_engine(text, page.headers, meta, wp_json)
+        result['engine'] = detect_engine(text, page.headers, meta, wp_json, origin=origin)
         result['metrika'] = find_counters(text, page.truncated)
         result['ga4'] = find_ga4(text, page.truncated)
         result['verification'] = find_verification(meta, page.truncated)
@@ -802,7 +911,36 @@ def _probe(url, result, fetcher, discovery=None):
                                        discovery, hosts)
             except Exception:  # noqa: BLE001 - поиск блога не должен ронять пробу: остальные поля целы, блог «нет данных»
                 result['blog'] = {'status': 'no_data', 'url': None, 'via': None, 'reason': 'блог не удалось проверить'}
+            engine = result.get('engine') or {}
+            blog = result.get('blog') or {}
+            if engine.get('value') == 'unknown' and not engine.get('evidence') and blog.get('status') == 'found':
+                try:
+                    result['engine'] = _blog_engine(fetcher, blog.get('url'), page.url) or engine
+                except Exception:  # noqa: BLE001 - сбой проверки раздела не роняет пробу: остается прежний unknown (#870)
+                    result['engine'] = engine
     return result
+
+
+def _blog_engine(fetcher, blog_url, home_url):
+    """Главная без признаков движка, а раздел блога на этом же сайте найден (лендинг вручную, блог из генератора, как
+    у Лиды): движок по странице раздела. Берем только «сайт из файлов» (static): у него статьи кладутся в тот же
+    репозиторий; другие движки по разделу не выводим. Один запрос; сбой = прежний ответ (unknown)."""
+    if not blog_url:
+        return None
+    home_host = domain_info.strip_www(parse_url(home_url)[1])
+    if domain_info.strip_www(parse_url(blog_url)[1]) != home_host:
+        return None
+    try:
+        page = fetcher.get(blog_url, LIMIT_PAGE)
+    except ProbeError:
+        return None
+    if page.status >= 400 or domain_info.strip_www(parse_url(page.url)[1]) != home_host:
+        return None
+    found = detect_engine(page.text, page.headers, parse_meta(page.text), origin=_origin(page.url))
+    if found.get('value') != 'static':
+        return None
+    found['evidence'] = ['раздел блога: ' + e for e in found['evidence']]
+    return found
 
 
 def _wp_json(fetcher, origin):

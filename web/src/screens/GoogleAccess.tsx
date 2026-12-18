@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -35,6 +35,14 @@ function GooglePolicyLink() {
       <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
         Политика конфиденциальности
       </a>
+    </p>
+  );
+}
+
+function GoogleUnverifiedNote() {
+  return (
+    <p className="small muted" data-google-unverified>
+      {GOOGLE_UNVERIFIED_NOTE}
     </p>
   );
 }
@@ -178,6 +186,9 @@ export function GoogleCard() {
           )}
         </div>
       )}
+      {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке.
+          При action_required то же пояснение уже стоит в плашке над экраном (Layout, ReconnectBanner): второй раз не повторяем. */}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
@@ -230,7 +241,13 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   const started = useRef(false);
   const keyRef = useRef(siteKey);
   const seq = useRef(0);
-  const run = useCallback((force: boolean) => {
+  // Есть ли на экране список: тогда 429 оставляет его с подсказкой, и повторять самим незачем.
+  const shown = useRef(false);
+  shown.current = state.status === "ready";
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const run = useCallback((force: boolean, auto = false) => {
+    if (timer.current) clearTimeout(timer.current);
     const mine = ++seq.current;
     // Свежий ответ (моложе интервала сервера) показываем без запроса; явное «Повторить» всегда идет на сервер.
     const hit = force ? null : getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover);
@@ -252,6 +269,14 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
         // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
         const dead = code === "reconnect_needed" || code === "not_connected";
         const cached = code === "rate_limited" ? getDiscover<GoogleDiscoverResponse>("google", cacheRef.current, isGoogleDiscover)?.data : undefined;
+        // Показать нечего (новая вкладка, кэш пуст), а поиск запускали секунды назад: один раз повторяем сами, когда пройдет
+        // интервал сервера, как у Яндекса (Issue #695). Повторный отказ показываем как раньше, без бесконечных повторов.
+        if (code === "rate_limited" && !cached && !shown.current && !auto) {
+          timer.current = setTimeout(() => {
+            if (mine === seq.current) run(true, true);
+          }, 16000);
+          return;
+        }
         setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : cached ? { status: "ready", data: withSelectedGoogle(cached, siteRef.current), staleNote: message } : { status: "failed", message, code }));
       },
     );
@@ -691,6 +716,7 @@ export function GoogleStep({
           </button>
         </div>
       )}
+      {needConnect && canConnect && askGa4 && <GoogleUnverifiedNote />}
       {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
 
@@ -705,6 +731,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
+          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && askGa4 && <GoogleUnverifiedNote />}
         </>
       )}
       {connected && data && (
@@ -733,6 +760,7 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(askGa4)} />}
+          {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
           {(data.search_console.status === "error" || (ga4Open && data.analytics.status === "error")) && (
             <div className="row">
@@ -783,6 +811,7 @@ export function GoogleStep({
                 </button>
               </div>
             )}
+            {!ga4Loses && canConnect && me.membership_role === "owner" && <GoogleUnverifiedNote />}
           </div>
         )}
         {ga4Open && reach.ga4 && needConnect && canConnect && <p className="small">При подключении Google выше мы попросим и доступ к GA4.</p>}

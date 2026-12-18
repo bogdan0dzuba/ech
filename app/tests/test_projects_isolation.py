@@ -325,6 +325,7 @@ ISOLATION = {
     "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
     # решения Echo AI по темам и индекс страниц сайта (Issue #624): кабинет читает через стратегию по current
     "strategy_topic_review": ROUTE + " (чтение через стратегию); решение: " + ADMIN,
+    "strategy_topic_ymyl": ROUTE + " (чтение через стратегию); ymyl: " + ADMIN,
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
@@ -340,6 +341,9 @@ ISOLATION = {
     # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета
     "weekly_report_part": ROUTE + " (reports/weekly); запись: " + WORKER,
     "weekly_signal": ROUTE + " (reports/weekly, сигналы); запись: " + WORKER,
+    # снимки вклада статей (Issue #604): пишет задание article_contribution, кабинет читает по client_id из current
+    "article_window": ROUTE + " (articles-contribution); запись: " + WORKER,
+    "article_window_page": ROUTE + " (articles-contribution); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
     # админка, замеры пишет служба замеров (#661)
     "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,
@@ -355,6 +359,8 @@ ISOLATION = {
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
+    # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
+    "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 
 

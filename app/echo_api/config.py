@@ -35,6 +35,8 @@ class Settings:
     owner_login_sha256: str = ""  # хэш логина владельца из кода, если переменной нет (решение 53)
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
+    # учетка Тильды на сервере настроена (Issue #280, решение 813): кабинет обещает выход статьи Тильды только при on
+    tilda_server: bool = False
     admin_invite_mail: bool = False  # письмо приглашения админа (#186): выкл., пока нет ECHO_ADMIN_INVITE_MAIL=on
     # первая диагностика сайта сама после сохранения (Issue #439): off выключает автозапуск, кнопка плана работает
     site_auto_plan: bool = True
@@ -73,6 +75,7 @@ def get_settings() -> Settings:
         owner_login_source="off" if env_owner == OWNER_OFF else "env" if env_owner else "code",
         email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
         admin_invite_mail=os.getenv("ECHO_ADMIN_INVITE_MAIL", "off").strip().lower() == "on",
+        tilda_server=os.getenv("ECHO_TILDA_SERVER", "off").strip().lower() == "on",
         site_auto_plan=os.getenv("ECHO_SITE_AUTO_PLAN", "on").strip().lower() != "off",
         api_origin=os.getenv("ECHO_API_ORIGIN", "https://api.echo-ai.tech").strip().rstrip("/"),
         audit_origins=tuple(

@@ -20,6 +20,13 @@ describe("шаги запуска", () => {
     expect(get(base, "site").state).toBe("todo");
     expect(get(base, "metrika").state).toBe("todo");
   });
+  it("раздел сайта, где статьи ставит клиент: шаг пройден, текст говорит, что Echo AI туда не публикует (решение 809)", () => {
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "path" as const, blog_url: "https://a.ru/blog/", metrika_counter_id: null, webmaster_host_id: null } };
+    const step = get(me, "access");
+    expect(step.title).toBe("Статьи в разделе сайта");
+    expect(step.state).toBe("done");
+    expect(step.note).toBe("Статьи в разделе https://a.ru/blog/. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес");
+  });
   it("сайт и счетчик выбраны: шаги готовы", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "site").state).toBe("done");
@@ -279,7 +286,7 @@ describe("шаг «Доступ» у сайта из репозитория GitH
   const acc = (status: "none" | "no_format" | "active" | "needs_action") =>
     ({ status: "ready" as const, data: { status, reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v" } as import("./api/types").RepoAccess });
   const step = (repo?: Parameters<typeof computeSteps>[1]["repo"], skipped?: ReadonlySet<string>) => computeSteps(stat, { briefFilled: false, repo, skipped }).find((s) => s.id === "access")!;
-  it("название про репозиторий", () => expect(step().title).toBe("Доступ к репозиторию сайта"));
+  it("название как у экрана блога, без слова «репозиторий»", () => expect(step().title).toBe("Подключение блога"));
   it("нет ответа, загрузка или сбой: нет данных, не «не выдан»", () => {
     expect(step().state).toBe("unknown");
     expect(step({ status: "loading" }).state).toBe("unknown");

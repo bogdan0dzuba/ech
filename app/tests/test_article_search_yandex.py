@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from helpers import ORIGIN
 from notify_support import make_published
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_webmaster_collect import HOST, SITE, FakeSite, FakeWm, setup_client
 
 from echo_api import article_results as ar
@@ -224,7 +224,10 @@ def test_complete_read_records_days_ages_sums_and_only_our_articles(web, db, gw)
     assert marks[date(2026, 12, 20)].read_age == 0 and marks[date(2026, 12, 20)].impressions == 0
     assert (marks[date(2026, 12, 10)].impressions, marks[date(2026, 12, 10)].clicks) == (15, 1)  # весь сайт
     rows = list(db.scalars(select(ArticleSearchDay)))
-    assert {r.publication_id for r in rows} == {pid} and len(rows) == 10  # чужие страницы не хранятся
+    # чужие страницы и статья другого сайта не хранятся; наша статья участвовала в чтении всех 14 дней: 10 дней с
+    # показами и 4 дня нулями (нет строки = вне охвата, не ноль, #863)
+    assert {r.publication_id for r in rows} == {pid} and len(rows) == 14
+    assert sum(1 for r in rows if r.impressions == 0 and r.clicks == 0 and r.position is None) == 4
     assert got["qa_articles"] == 1 and got["qa_matched"] == 1 and got["qa_days_written"] == 14
     assert got["qa_oldest_age"] == 13 and got["qa_newest_nonzero_age"] == 4
 
@@ -431,6 +434,55 @@ def test_read_days_without_article_rows_give_no_rows(web, db, gw, monkeypatch):
     assert close(db, cid, date(2026, 12, 16))["qa_spans_no_rows"] == 1
     res = result(db, pid, "after7")
     assert res.status == "no_rows" and res.impressions is None
+
+
+def test_read_has_no_200_cap_and_every_article_gets_every_day(web, db, gw):
+    """#863: прежде record_search брал 200 новых статей (MAX_PAGES), 201-я в чтение не входила. Теперь входят все
+    статьи сайта; у статьи без строк в ответе Яндекса 14 дней нулями, у статьи другого сайта и без адреса строк нет."""
+    cid, _ = setup_client(web, db, gw)
+    ids = [published(db, cid, "Статья %03d" % i, date(2026, 6, 1) + timedelta(days=i), SITE + "/s%03d" % i)
+           for i in range(201)]
+    other = published(db, cid, "Другой сайт", date(2026, 6, 1), "https://blog.other.ru/a")
+    make_published(db, db.get(Client, cid), "Без адреса", datetime(2026, 6, 1, 9, tzinfo=UTC), None)
+    newest = {SITE + "/s%03d" % i: days(date(2026, 12, 7), date(2026, 12, 20), 2, 1, 5.0) for i in range(1, 201)}
+    got = record(db, cid, listing(newest))
+    assert got["qa_articles"] == 201 and got["qa_matched"] == 200
+    per = Counter(r.publication_id for r in db.scalars(select(ArticleSearchDay)))
+    assert set(per) == set(ids) and set(per.values()) == {14} and other not in per
+    oldest = list(db.scalars(select(ArticleSearchDay).where(ArticleSearchDay.publication_id == ids[0])))
+    assert {(r.impressions, r.clicks, r.position) for r in oldest} == {(0, 0, None)}
+
+
+def test_day_the_article_was_outside_the_read_gives_gap_not_no_rows(web, db, gw, monkeypatch):
+    """Адрес статьи был на другом сайте, затем перенесен на сайт Вебмастера. Дни, последнее чтение которых статью не
+    включало, а перечитать их уже нельзя, дают gap, а не ложное «нет строк». До #863 было no_rows."""
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", date(2026, 12, 3), "https://blog.other.ru/a")
+    for n in range(4, 24):
+        at = datetime(2026, 12, n, 6, tzinfo=UTC)
+        if n == 20:
+            db.execute(text("UPDATE publication SET url = :u WHERE id = :p"), {"u": SITE + "/a", "p": pid})
+            db.commit()
+        record(db, cid, listing({SITE + "/other": days(at.date() - timedelta(days=13), at.date(), 1, 0, 9.0)}), at)
+    got = close(db, cid, date(2026, 12, 23))
+    res = result(db, pid, "after7")
+    assert got["qa_spans_gap"] >= 1 and res.status == "error" and res.error == "gap"
+
+
+def test_recent_day_outside_the_read_waits_for_the_next_read(web, db, gw, monkeypatch):
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    cid, _ = setup_client(web, db, gw)
+    pid = published(db, cid, "Наша", date(2026, 12, 3), SITE + "/a")
+    at = datetime(2026, 12, 16, 6, tzinfo=UTC)
+    record(db, cid, listing({SITE + "/other": days(date(2026, 12, 3), date(2026, 12, 12))}), at)
+    with session_factory()() as s:  # день 05.12 статья в чтении не участвовала: перечитать можно, решать рано
+        s.execute(text("DELETE FROM article_search_day WHERE publication_id = :p AND day = '2026-12-05'"), {"p": pid})
+        s.commit()
+    assert close(db, cid, date(2026, 12, 16)) == Counter() and result(db, pid, "after7") is None
+    record(db, cid, listing({SITE + "/other": days(date(2026, 12, 3), date(2026, 12, 12))}),
+           datetime(2026, 12, 17, 6, tzinfo=UTC))
+    assert close(db, cid, date(2026, 12, 17))["qa_spans_no_rows"] == 1
 
 
 def test_decided_span_is_not_recomputed_and_other_site_rows_ignored(web, db, gw, monkeypatch):

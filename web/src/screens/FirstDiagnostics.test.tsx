@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me, OptimizationPlan, SitePlanState } from "../api/types";
-import FirstDiagnostics, { diagView, MAX_AUTO_TRIES } from "./FirstDiagnostics";
+import FirstDiagnostics, { diagView, MAX_AUTO_TRIES, midSentence } from "./FirstDiagnostics";
 
 const me = (role: "owner" | "member"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -142,5 +142,14 @@ describe("блок «Первая диагностика»", () => {
     await screen.findByText(/Нет данных: не удалось загрузить состояние диагностики/);
     screen.getByRole("button", { name: "Повторить" }).click();
     await screen.findByText(/Нет данных: сайт не ответил/);
+  });
+});
+
+describe("причина «нет данных» внутри предложения (Issue #696)", () => {
+  it("заглавная причина сервера идет со строчной, аббревиатура не трогается", () => {
+    expect(midSentence("Сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)")).toBe("сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)");
+    expect(midSentence("проверка еще не запускалась")).toBe("проверка еще не запускалась");
+    expect(midSentence("TLS не прошел")).toBe("TLS не прошел");
+    expect(midSentence("")).toBe("");
   });
 });

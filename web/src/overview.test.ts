@@ -75,6 +75,17 @@ describe("шапка «Обзора»", () => {
     expect(headline(allDone, ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
     expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Утвержденные статьи не выходят: 1.");
     expect(headline(allDone, { status: "failed" }, false)).toBe("Нет данных о статьях.");
+    // Тильда: подключение к блогу еще настраиваем мы (решение 813): не «не выходят», не просим доступ
+    const pending = ready(art("approved", { ready: false, kind: "tilda", reason: "server_pending" }));
+    expect(headline(allDone, pending, false)).toBe("Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет 1.");
+    expect(needFromYou(allDone, pending, false)).toBeNull();
+    // два блока Тильды на Главной говорят про Тильду, а не про WordPress или поддомен
+    const attn = needFromYou(allDone, ready(art("approved", { ready: false, kind: "tilda", reason: "needs_attention" })), false);
+    expect(attn).toMatchObject({ kind: "blocked", linkText: "Открыть «Подключение блога»" });
+    expect((attn as { note: string }).note).toMatch(/Тильд/);
+    const conflict = needFromYou(allDone, ready(art("approved", { ready: false, kind: "tilda", reason: "place_conflict" })), false);
+    expect((conflict as { note: string }).note).toMatch(/Тильд/);
+    expect((conflict as { note: string }).note).not.toMatch(/выключите блог/);
     expect(headline(allDone, { status: "loading" }, false)).toBe("Загружаем…");
   });
   it("оставшиеся и без данных называются по имени; по желанию не считаются", () => {
@@ -94,12 +105,13 @@ describe("шапка «Обзора»", () => {
 describe("канал «репозиторий сайта» в «Обзоре» (решение 131)", () => {
   const noRepo: PublishTarget = { ready: false, kind: "repo", reason: "no_access" };
   const pendingFmt: PublishTarget = { ready: false, kind: "repo", reason: "format_pending" };
-  it("нет токена: ведет на шаг «Доступ» с текстом про репозиторий", () => {
+  it("нет подключения: ведет на «Подключение блога» без слов «токен» и «репозиторий»", () => {
     const need = needFromYou(allDone, ready(art("approved", noRepo)), false);
-    expect(need).toMatchObject({ kind: "blocked", link: "/connect?step=access", linkText: "Подключить репозиторий сайта" });
-    expect((need as { note: string }).note).toMatch(/репозитор/);
+    expect(need).toMatchObject({ kind: "blocked", link: "/connect?step=access", linkText: "Открыть «Подключение блога»" });
+    expect((need as { note: string }).note).toMatch(/Блог не подключен/);
+    expect((need as { note: string }).note).not.toMatch(/токен|репозитор/);
     const upd = needFromYou(allDone, ready(art("approved", { ...noRepo, reason: "needs_attention" })), false);
-    expect(upd).toMatchObject({ linkText: "Обновить токен репозитория" });
+    expect(upd).toMatchObject({ linkText: "Открыть «Подключение блога»" });
   });
   it("формат ждет нас: от клиента ничего не нужно, а в итоге статья названа ждущей нас", () => {
     expect(blockedArticles(ready(art("approved", pendingFmt)))).toHaveLength(0);

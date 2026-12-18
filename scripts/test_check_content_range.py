@@ -78,6 +78,26 @@ class Range(unittest.TestCase):
                 for line in out.splitlines()[1:]:
                     self.assertTrue(line.startswith("::error::"), out)  # имя файла не подделает команду workflow
 
+    def test_topic_set_names_and_clients(self):
+        """Наборы тем (З5): имя файла как у упаковки, а набор клиента считается в правиле «один коммит, один клиент»."""
+        self.put("content/c-1/topics/2026-12-17.json", "{}\n")
+        self.commit()
+        self.assertEqual(self.run_check()[0], 0)
+        for bad in ("content/c-1/topics/2026-12-17-v2.json", "content/c-1/topics/2026-12-17.JSON", "content/c-1/topics/README.md",
+                    "content/c-1/topics/sub/2026-12-17.json"):
+            self.put(bad, "{}\n")
+            self.commit("плохое имя")
+            code, out = self.run_check()
+            self.assertEqual(code, 1, bad)
+            self.assertIn("набора тем", out)
+            (self.repo / bad).unlink()
+            self.commit("убрать")
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.put("content/c-2/topics/2026-12-18.json", "{}\n")
+        self.commit("два клиента")
+        self.assertEqual(self.run_check(self.base)[0], 1)
+        self.assertEqual(self.run_check(self.base, "HEAD", "--counts-only")[0], 1)
+
     def test_two_clients_in_one_squash_commit_fail_but_two_commits_pass(self):
         self.put("content/c-1/2026-12/02-a.md", ART)
         self.commit()

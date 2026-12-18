@@ -30,6 +30,7 @@ from .base import (
     Rejected,
     Unknown,
 )
+from .github_repo import AWAITING
 
 
 def wordpress_target(site_url: str) -> str:
@@ -84,8 +85,12 @@ class TildaChannel:
     channel = "site"
     auto_reconcile = False
 
-    def __init__(self, driver_factory, halt, project_id: str, lock, notify=None):
-        """lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
+    def __init__(self, driver_factory, halt, project_id: str, lock, notify=None, public_base: str | None = None):
+        """public_base: адрес раздела блога на сайте клиента (https://сайт/blog/, ответ клиента «В разделе моего сайта»).
+        С ним запись в потоке это `awaiting` с публичным адресом `<public_base>/tpost/<id>-<slug>`: «вышла» ставит публикатор
+        только после живой проверки этой страницы (заголовок и начало текста), как у канала «репозиторий сайта».
+        Без него (прототип, CLI) итог остается прежним, `publish`.
+        lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
         занято: publish это NotSentFree (попытка строки не тратится).
         notify: оповещение владельцу для событий, которые публикатор не видит (ready(): небезопасная блокировка,
         учетка занята дольше 30 минут). Рабочая сборка передает его всегда (TildaChannelFactory)."""
@@ -95,6 +100,7 @@ class TildaChannel:
         self._lock = lock
         self._notify = notify or (lambda _message: None)
         self._project = str(project_id)
+        self._public_base = public_base.rstrip("/") if public_base else None
         # оповещает публикатор: адаптеру отдаем пустую функцию, иначе на один сбой придет два сообщения
         self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None, lock)
 
@@ -165,6 +171,8 @@ class TildaChannel:
         result = self._publisher.publish(self._article(item))
         reason = "tilda:" + (result.reason or result.status.value)
         if result.status is Status.PUBLISHED and result.url:
+            if self._public_base is not None:
+                return self._awaiting_page(item, result)
             return Published(external_id=result.external_id or "", url=result.url, remote_status="publish")
         if result.status is Status.RETRY:  # учетка занята: браузер не запускался, попытку не тратим
             raise NotSentFree(reason)
@@ -173,6 +181,18 @@ class TildaChannel:
         if result.status is Status.FAILED:
             raise Rejected(reason)
         raise Unknown(reason)  # UNKNOWN и опубликовано без адреса: пост мог выйти
+
+    def _awaiting_page(self, item: Outgoing, result) -> Published:
+        """Запись в потоке есть (после импорта список прочитан заново), а открывается ли публичная страница, мы не знаем:
+        Тильда могла оставить запись черновиком или не показать ее в блоге. Итог `awaiting`; адрес собираем сами из адреса
+        блога клиента и хвоста `<id>-<slug>` ссылки списка, а не берем ссылку админки как есть."""
+        from echo_api.publishers.tilda import _TPOST
+
+        m = _TPOST.search(result.url or "")
+        if m is None or m.group(2) != item.slug:  # PUBLISHED без нашего slug не бывает; страхуем от чужого адреса
+            raise Unknown("tilda: у записи неожиданный адрес")
+        url = "%s/tpost/%s-%s" % (self._public_base, m.group(1), item.slug)
+        return Published(external_id=result.external_id or m.group(1), url=url, remote_status=AWAITING)
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
@@ -221,9 +241,9 @@ class TildaChannelFactory:
 
         return cls(load_account(), notify)
 
-    def channel(self, project_id: str, feed_url: str, client_id) -> TildaChannel:
+    def channel(self, project_id: str, feed_url: str, client_id, public_base: str | None = None) -> TildaChannel:
         """client_id обязателен: один проект Тильды принадлежит одному клиенту (опечатка в подключении клиента Б не должна
-        отправить его статьи в блог клиента А)."""
+        отправить его статьи в блог клиента А). public_base: адрес блога клиента на его сайте (см. TildaChannel)."""
         from echo_api.publishers.tilda import HaltFlag
         from echo_api.publishers.tilda_config import TildaConfigError, check_project
 
@@ -245,21 +265,31 @@ class TildaChannelFactory:
 
             return PlaywrightTildaDriver(feed_url, project_id, acc.session_path, executable_path=acc.chromium)
 
-        return TildaChannel(driver_factory, HaltFlag(acc.halt_path), project_id, acc.lock, notify=self._notify)
+        return TildaChannel(driver_factory, HaltFlag(acc.halt_path), project_id, acc.lock, notify=self._notify,
+                            public_base=public_base)
 
 
 class TelegramChannel:
     platform = "telegram"
     channel = "tg"
     auto_reconcile = False  # у Bot API нет поиска по каналу: unknown решает человек (ARCHITECTURE.md)
+    # из картинок статьи канал берет только обложку (role cover, Issue #806): sendPhoto с вариантом подписью; картинки
+    # текста игнорируются (в анонсе их нет)
+    supports_media = True
+    MAX_PHOTO_BYTES = 10_000_000  # предел Bot API на фото при загрузке
+    MAX_PHOTO_RATIO = 20  # sendPhoto: отношение сторон не больше 20, иначе 400
 
-    def __init__(self, api, chat_id: str, secret: bytes):
-        """api: telegram_publisher.TelegramApi; chat_id: -100... или @имя из подключения клиента (мастер #110)."""
+    def __init__(self, api, chat_id: str, secret: bytes, on_access_problem=None):
+        """api: telegram_publisher.TelegramApi (бот клиента); chat_id: числовой -100... из подключения клиента
+        (tg_channel). on_access_problem(причина): Telegram отказал по доступу (токен отозван, бот исключен или лишен
+        права): публикатор отметит подключение needs_action, и до починки клиентом строки канала ждут."""
         from echo_api import telegram_publisher as tp
 
         if not isinstance(secret, bytes):
             raise ValueError("секрет: bytes из ECHO_MARKER_SECRET (marker_secret_from_env)")
         self._tp, self._api, self._secret = tp, api, secret
+        self._on_problem = on_access_problem
+        self._blocked = False  # после отказа по доступу этот запуск больше не берет строки канала
         self._chat = tp.normalize_chat_id(chat_id)
         tp.idempotency_token("echo-0-0-tg", secret)  # секрет проверяется сразу, а не при первой публикации
 
@@ -267,7 +297,20 @@ class TelegramChannel:
         return self._chat.lower()  # имена каналов без учета регистра
 
     def ready(self) -> str:
-        return ""
+        # отказ по доступу в этом запуске: бот исключен или токен отозван, следующая строка получила бы тот же отказ
+        return "tg_access" if self._blocked else ""
+
+    def _cover(self, item):
+        """Обложка из `item.images` (Image: name, role, mime, width, height, data по контракту #806) или None, когда
+        ее нет или Telegram такую картинку не примет (тогда уходит текст с карточкой ссылки, а не `failed`)."""
+        cover = next((i for i in (getattr(item, "images", None) or ()) if getattr(i, "role", None) == "cover"), None)
+        if cover is None:
+            return None
+        width, height, data = getattr(cover, "width", 0), getattr(cover, "height", 0), getattr(cover, "data", b"")
+        if not width or not height or not data or len(data) > self.MAX_PHOTO_BYTES \
+                or max(width, height) / min(width, height) > self.MAX_PHOTO_RATIO:
+            return None
+        return cover
 
     def publish(self, item: Outgoing) -> Published:
         tp = self._tp
@@ -282,8 +325,15 @@ class TelegramChannel:
         boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
+        # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
+        cover = self._cover(item)
         try:
-            reply = self._api.send_message(self._chat, plain, entities, preview)
+            if cover is not None:
+                reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)
+            else:
+                reply = self._api.send_message(self._chat, plain, entities, preview)
+        except tp.PostError as e:  # подпись или файл не прошли проверку до запроса: ничего не ушло
+            raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         except Exception as e:  # после возможной отправки: пост мог выйти
             raise Unknown("telegram: сбой после отправки: %s" % type(e).__name__) from None
         reason = "telegram: " + tp.redact(reply.reason or "")[:200]
@@ -295,8 +345,29 @@ class TelegramChannel:
         if reply.kind == tp.RETRY:  # 429 или соединение не установлено: пост точно не принят
             raise NotSent(reason, retry_after=reply.retry_after)
         if reply.kind == tp.REJECTED:
+            self._report_problem(reply)
             raise Rejected(reason)
         raise Unknown(reason)
+
+    def _report_problem(self, reply) -> None:
+        """Отказ по доступу, а не по тексту: подключение клиента переводится в needs_action (повторно не стучимся)."""
+        description = (reply.description or "").lower()
+        if reply.code == 401:
+            problem = "token_invalid"
+        elif reply.code == 403:
+            problem = "bot_removed"  # бот исключен из канала или заблокирован
+        elif reply.code == 400 and ("chat not found" in description or "not enough rights" in description
+                                    or "have no rights" in description):
+            problem = "channel_not_found" if "chat not found" in description else "no_post_right"
+        else:
+            return
+        self._blocked = True
+        if self._on_problem is None:
+            return
+        try:
+            self._on_problem(problem)
+        except Exception:  # noqa: BLE001 - отметка доступа не должна подменять исход публикации
+            pass
 
     def _post_url(self, message_id: int) -> str:
         if self._chat.startswith("@"):

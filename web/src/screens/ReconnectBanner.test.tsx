@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { reconnectNotice } from "../setup";
-import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { GA4_SCOPE, GOOGLE_UNVERIFIED_NOTE, GSC_SCOPE } from "../google";
 import { ReconnectBanner } from "./Layout";
 
 const base: Me = {
@@ -87,6 +87,23 @@ describe("плашка «Подключить заново» (Issue #111)", () =
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?c=1"));
   });
 
+  it("кнопка нажата на экране «Подключения»: после согласия вернемся туда же; с других экранов места не запоминаем (Issue #695)", async () => {
+    sessionStorage.clear();
+    Object.defineProperty(window, "location", { value: { ...window.location, pathname: "/connect", search: "", assign }, writable: true });
+    await show(withYa({ status: "action_required", reason: "refresh_rejected" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(JSON.parse(sessionStorage.getItem("echo.connect.return.v1")!)).toMatchObject({ provider: "yandex", path: "/connect" });
+
+    sessionStorage.clear();
+    cleanup();
+    Object.defineProperty(window, "location", { value: { ...window.location, pathname: "/articles", search: "", assign }, writable: true });
+    await show(withYa({ status: "action_required", reason: "refresh_rejected" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(sessionStorage.getItem("echo.connect.return.v1")).toBeNull();
+  });
+
   it("при работающем подключении на экране плашки нет", async () => {
     await show(withYa({ status: "connected" }));
     expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
@@ -130,6 +147,24 @@ describe("плашка «нужно действие» для Google отдел�
     const api = await show(both({}, {}));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
     await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
+  });
+
+  it("GA4 выбран: под кнопкой Google пояснение об экране непроверенного приложения, без GA4 его нет (Issue #557)", async () => {
+    const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" };
+    await show({ ...both({}, {}), site });
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+    expect(screen.getByText(GOOGLE_UNVERIFIED_NOTE)).toBeTruthy();
+    cleanup();
+    await show({ ...both({}, {}), site: { ...site, ga4_property_id: null } });
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+    expect(screen.queryByText(GOOGLE_UNVERIFIED_NOTE)).toBeNull();
+  });
+
+  it("GA4 выбран, но кнопки нет (участник): пояснения нет", async () => {
+    const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null, ga4_property_id: "111" };
+    await show({ ...both({}, {}), membership_role: "member", site });
+    expect(screen.queryByRole("button", { name: "Подключить Google заново" })).toBeNull();
+    expect(screen.queryByText(GOOGLE_UNVERIFIED_NOTE)).toBeNull();
   });
 
   it("Google работает: плашки нет", async () => {

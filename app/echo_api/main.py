@@ -20,9 +20,13 @@ from echo_api import (
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
+    admin_tilda_routes,
     ai_bots_routes,
     ai_panel_routes,
     api_routes,
+    article_card_routes,
+    article_contribution_routes,
+    article_opportunities_routes,
     article_results_routes,
     articles_routes,
     audit_cabinet_routes,
@@ -34,6 +38,7 @@ from echo_api import (
     deletion_routes,
     email_routes,
     finance_routes,
+    github_app_routes,
     google_routes,
     lead_goals_routes,
     manual_routes,
@@ -42,6 +47,7 @@ from echo_api import (
     own_sites,
     package_routes,
     projects_routes,
+    publish_connection_routes,
     publisher_guard_routes,
     publishing_routes,
     repo_routes,
@@ -51,6 +57,7 @@ from echo_api import (
     strategy_routes,
     support_routes,
     team_routes,
+    tg_routes,
     traffic_sources_routes,
     webmaster_routes,
     weekly_report_routes,
@@ -148,15 +155,20 @@ app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
+app.include_router(publish_connection_routes.router)  # единый статус подключения публикации
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
+app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
+app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
 app.include_router(article_results_routes.router)  # результаты по вышедшим статьям (Issue #453)
+app.include_router(article_card_routes.router)  # карточка статьи для раздела «Статьи» (Issue #865)
 app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
+app.include_router(article_contribution_routes.router)  # /api/site/articles-contribution: вклад статей (Issue #604)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
@@ -181,7 +193,9 @@ app.include_router(audit_routes.router)  # /public/audit без входа: ли
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(article_opportunities_routes.router)  # правила улучшения статей, примеры (Issue #859)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
+app.include_router(admin_tilda_routes.router)  # подключение Тильды у клиента (Issue #807)
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)

@@ -9,6 +9,7 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import {
   ApiRequestError,
   BRIEF_FIELDS,
@@ -50,6 +51,7 @@ import {
   type SiteEditStatus,
   type SitePlanState,
   type AdminStrategyReview,
+  type AdminStrategyStep,
   type AdminStrategyTopics,
   type AdminRepoAccess,
   type AdminRepoFormat,
@@ -78,8 +80,13 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type GithubAppChoice,
+  type GithubAppChoices,
   type RepoAccess,
   type RepoAccessCheck,
+  type PublishConnection,
+  type PublishConnectionCheck,
+  type PublishHandoff,
   type RepoAccessInput,
   type WordPressAccess,
   type WordPressInput,
@@ -134,6 +141,7 @@ import {
   type ArticleSummary,
   type ManualState,
   type ManualText,
+  type ArticleCard,
   type PublishedList,
   type PublishedResults,
   type AuditClaim,
@@ -182,6 +190,7 @@ import {
   type MetricChange,
   type MetricDaySource,
   type MetricPeriod,
+  type MetricDay,
   type MetricPeriods,
   type MetricPoint,
   type MetricSeries,
@@ -207,6 +216,16 @@ export function isGoogleUrl(u: string): boolean {
   try {
     const x = new URL(u);
     return x.protocol === "https:" && x.hostname === "accounts.google.com";
+  } catch {
+    return false;
+  }
+}
+
+/** Адрес установки или входа GitHub: только https и github.com, как у Яндекса и Google выше. */
+export function isGithubUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname === "github.com";
   } catch {
     return false;
   }
@@ -936,7 +955,33 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     auto_merge: status !== "none" && r.auto_merge === true,
     auto_merge_outdated: status !== "none" && r.auto_merge_outdated === true,
     auto_merge_version: typeof r.auto_merge_version === "string" ? r.auto_merge_version : "",
+    method: status === "none" ? null : r.method === "app" || r.method === "token" ? r.method : null,
+    app_available: r.app_available === true,
+    app_consent_version: typeof r.app_consent_version === "string" ? r.app_consent_version : "",
+    app_page: normalizeAppPage(r.app_page),
   };
+}
+
+/** Страница приложения: только https://github.com/apps/<имя> с именем GitHub (до 34 знаков). Иное не показываем ссылкой. */
+export function normalizeAppPage(v: unknown): string | null {
+  return typeof v === "string" && /^https:\/\/github\.com\/apps\/[a-z0-9-]{1,34}$/.test(v) ? v : null;
+}
+
+export function normalizeGithubChoices(raw: unknown): GithubAppChoices {
+  const r = asObj(raw);
+  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true };
+}
+
+function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
+  if (!Array.isArray(items)) return [];
+  const out: GithubAppChoice[] = [];
+  for (const x of items) {
+    const o = asObj(x);
+    const repo = strOrNull(o.repo);
+    if (!Number.isSafeInteger(o.installation_id) || !Number.isSafeInteger(o.repository_id) || !repo || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) continue;
+    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0] });
+  }
+  return out;
 }
 
 export function normalizePublishing(raw: unknown): PublishingState {
@@ -1241,7 +1286,28 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     changes,
     compare_reason: strOrNull(r.compare_reason),
     no_control: r.no_control === true ? true : r.no_control === false ? false : null,
+    ...(typeof r.data_from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.data_from) ? { data_from: r.data_from } : {}),
+    days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.days) : [],
+    previous_days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.previous_days) : [],
   };
+}
+
+/**
+ * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
+ * (values null, state missing), а не ноль. Дни по порядку, без повторов.
+ */
+function metricDays(v: unknown): MetricDay[] {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  const out: MetricDay[] = [];
+  for (const d of v) {
+    if (!isRec(d) || typeof d.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.day) || seen.has(d.day)) continue;
+    seen.add(d.day);
+    const values = d.state === "ok" && isRec(d.values) ? numMap(d.values) : null;
+    const has = values !== null && Object.values(values).some((x) => x !== null);
+    out.push({ day: d.day, state: has ? "ok" : d.state === "empty" ? "empty" : "missing", values: has ? values : null });
+  }
+  return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
 /** Ряд по дням. Точка без чисел или с битыми числами = пропуск (values null), а не ноль. */
@@ -1661,6 +1727,7 @@ const PACKAGE_REASONS: PackageReason[] = [
   "publishing_paused_client",
   "revision_requested",
   "no_publish_target",
+  "tilda_setup_pending",
 ];
 
 export function normalizePlans(raw: unknown): ServicePlan[] {
@@ -1810,6 +1877,22 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
   };
 }
 
+function monthTariff(raw: unknown): AdminStrategyTopics["month_tariff"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const t = asObj(raw);
+  const n = t.articles_per_month;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 60) return null;
+  return { title: str(t.title), articles_per_month: n, started_on: str(t.started_on), started: t.started === true };
+}
+
+function monthOverride(raw: unknown): AdminStrategyTopics["month_override"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = asObj(raw);
+  const n = o.articles;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 60) return null;
+  return { articles: n, reason: str(o.reason), set_at: strOrNull(o.set_at), legacy: o.legacy === true, superseded: o.superseded === true };
+}
+
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
   const r = asObj(raw);
   const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
@@ -1820,11 +1903,33 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
       ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
       : null,
     month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
-    month_articles_manual: typeof r.month_articles_manual === "number" && Number.isInteger(r.month_articles_manual) && r.month_articles_manual >= 1 && r.month_articles_manual <= 60 ? r.month_articles_manual : null,
-    month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "manual" ? r.month_articles_source : "none",
+    month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "override" ? r.month_articles_source : "none",
+    month_tariff: monthTariff(r.month_tariff),
+    month_override: monthOverride(r.month_override),
     brief_sha: str(r.brief_sha),
     review: adminReview(r.review),
+    steps: strategySteps(r.steps),
+    current: strOrNull(r.current),
+    plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
+      .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev) })),
   };
+}
+
+const STEP_ACTIONS: AdminStrategyStep["action"][] = ["month_override", "open_brief", "topics_input", "review", "ymyl"];
+
+function strategySteps(raw: unknown): AdminStrategyStep[] {
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  return (Array.isArray(raw) ? raw.filter(isObj) : []).map((s) => ({
+    key: str(s.key),
+    title: str(s.title),
+    done: s.done === true,
+    state: s.state === "done" || s.state === "current" ? s.state : "pending",
+    who: s.who === "admin" || s.who === "client" || s.who === "system" ? s.who : null,
+    text: str(s.text),
+    action: STEP_ACTIONS.includes(s.action as AdminStrategyStep["action"]) ? (s.action as AdminStrategyStep["action"]) : null,
+    at: strOrNull(s.at),
+  }));
 }
 
 function adminReview(raw: unknown): AdminStrategyReview {
@@ -1861,7 +1966,7 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
   return {
     slug: str(r.slug),
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
-    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand) })),
+    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl) })),
     skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
     plan_sha: str(r.plan_sha),
     ymyl_values: stringList(r.ymyl_values),
@@ -2139,8 +2244,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
-    startConnect: async () => {
-      const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
+    startConnect: async (opts?: { webmasterAccess: "statistics" }) => {
+      const body = opts?.webmasterAccess === "statistics" ? { webmaster_access: "statistics" } : undefined;
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start", body);
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
@@ -2207,6 +2313,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getPublishConnection: () => must<PublishConnection>("GET", "/api/publish-connection"),
+    checkPublishConnection: () => must<PublishConnectionCheck>("POST", "/api/publish-connection/check"),
+    setPublishHandoff: (mode: PublishHandoff | null) => must<PublishConnection>("PUT", "/api/publish-connection/handoff", { mode }),
     getRepoAccess: async () => normalizeRepoAccess(await must<unknown>("GET", "/api/repo-access")),
     saveRepoAccess: async (input: RepoAccessInput) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access", { repo: input.repo, token: input.token, consent: input.consent === true, consent_version: input.consent_version })),
@@ -2216,8 +2325,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     disconnectRepoAccess: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
-      return { remote_revoked: r.remote_revoked === true };
+      return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };
     },
+    startGithubApp: async (mode: "install" | "authorize", consentVersion: string) => {
+      const r = await must<{ url?: unknown }>("POST", "/api/repo-access/github-app/start", { consent: true, consent_version: consentVersion, mode });
+      if (typeof r.url !== "string" || !isGithubUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return { url: r.url };
+    },
+    getGithubAppChoices: async () => normalizeGithubChoices(await must<unknown>("GET", "/api/repo-access/github-app/choices")),
+    chooseGithubAppRepo: async (installationId: number, repositoryId: number) =>
+      normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/github-app/choose", { installation_id: installationId, repository_id: repositoryId })),
     reconfirmRepoConsent: async (consentVersion: string) =>
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
@@ -2263,6 +2380,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     listPublished: () => must<PublishedList>("GET", "/api/published"),
     listPublishedResults: () => must<PublishedResults>("GET", "/api/published/results"),
+    getArticleCard: (id: string) => must<ArticleCard>("GET", `/api/articles/${encodeURIComponent(id)}/card`),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
@@ -2374,6 +2492,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     getClientWebmasterQueries: async (clientId: string) =>
       normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
+    getArticleOpportunityExamples: async () => normalizeArticleOpportunityExamples(await must<unknown>("GET", "/api/admin/article-opportunities/examples")),
     getClientRepoAccess: async (clientId: string) =>
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>
@@ -2384,12 +2503,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
-    setClientStrategyMonth: async (clientId: string, value: number | null) =>
-      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
+    setClientStrategyMonth: async (clientId: string, value: number | null, reason?: string) =>
+      normalizeAdminStrategyTopics(
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, value === null ? { month_articles: null } : { month_articles: value, reason }),
+      ),
     reviewClientStrategyTopic: async (clientId: string, key: string, decision: "new" | "refuse", reason: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews`, { key, decision, reason })),
     unreviewClientStrategyTopic: async (clientId: string, key: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-reviews/remove`, { key })),
+    setClientStrategyYmyl: async (clientId: string, key: string, ymyl: string | null) =>
+      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-ymyl`, { key, ymyl })),
     getClientGenerationInput: async (clientId: string) =>
       normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
     exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>

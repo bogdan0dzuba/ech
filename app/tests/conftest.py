@@ -14,14 +14,17 @@ TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, "
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
-    "wp_credential, repo_access, publication, article_variant, article_media, article, audit_log, deletion_request, "
+    "wp_credential, repo_access, tg_channel, publication, article_variant, article_media, article, audit_log, "
+    "deletion_request, "
     "brief_export, "
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
-    "strategy_topic_review, strategy_topic_veto, strategy, strategy_topic_set, site_index_page, site_index, "
+    "strategy_topic_review, strategy_topic_ymyl, strategy_topic_veto, strategy, strategy_topic_set, "
+    "site_index_page, site_index, "
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, weekly_report_part, weekly_signal, "
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
+    "article_window_page, article_window, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
     "client"
@@ -188,6 +191,7 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
+    monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 

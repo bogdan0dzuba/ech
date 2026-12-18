@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto
+from echo_api import connections, crypto, first_collect
 from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
@@ -96,6 +96,8 @@ def callback(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     gateway: YandexGateway = Depends(get_gateway),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
     query = dict(request.query_params)
     nonce = request.cookies.get(NONCE_COOKIE, "")
@@ -103,7 +105,9 @@ def callback(
     if ref is not None and ref.startswith(LINK_REF):
         result = _finish_link(request, query, nonce, db, settings, gateway)
     elif ref is not None and not ref.startswith("login|"):
-        result = _finish_connect(request, query, nonce, db, settings, gateway)
+        result = _finish_connect(request, query, nonce, db, settings, gateway,
+                                 lambda client_id: first_collect.safely(client_id, first_collect.YANDEX, collector,
+                                                                        collect_deps))
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway)
     _clear_flow(result)
@@ -167,8 +171,9 @@ def _store_login_tokens(db, user, info, tokens) -> bool:
         return False
 
 
-def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
-    """Подключение аналитики вошедшим клиентом (может быть другой Яндекс-аккаунт, чем при входе)."""
+def _finish_connect(request, query, nonce, db, settings, gateway, connected=None) -> Response:
+    """Подключение аналитики вошедшим клиентом (может быть другой Яндекс-аккаунт, чем при входе). connected(client_id):
+    после сохранения токенов, первый сбор того, что уже выбрано (first_collect)."""
     if query.get("error") == "access_denied":
         return _back_connect(settings, "denied")
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
@@ -178,15 +183,23 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
     # проект берется из state (его подписал /connections/yandex/start для проекта вкладки), а не «первый клиент»
     # (решение 107): сначала только членство человека в нем, потом check_state проверяет подпись и совпадение id
     wanted = _peek_ref(query.get("state", ""))
+    statistics = wanted is not None and wanted.startswith(y.STATISTICS_REF)
+    if statistics:
+        wanted = wanted[len(y.STATISTICS_REF):]
     membership = None if wanted is None else svc.client_for_user(db, user, wanted)
     if membership is None or membership[1] != "owner":
         return _back_connect(settings, "oauth_failed")
     client = membership[0]
     try:
         ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
-        if query.get("error") or not query.get("code") or ref != str(client.id):
+        expected = (y.STATISTICS_REF if statistics else "") + str(client.id)
+        if query.get("error") or not query.get("code") or ref != expected:
             raise y.OAuthError("неверный ответ")
-        tokens = gateway.exchange_code(query["code"], required=y.SCOPES)
+        required = y.STATISTICS_SCOPES if statistics else y.SCOPES
+        tokens = gateway.exchange_code(query["code"], required=required)
+        if statistics and tokens.scope is None:
+            # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.
+            tokens.scope = " ".join(required)
         info = gateway.user_info(tokens.access_token)
         connections.save_tokens(db, client.id, user.id, info.uid, tokens)
     except y.ScopesMissing:
@@ -196,6 +209,8 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
         return _back_connect(settings, "storage")
     except y.OAuthError:
         return _back_connect(settings, "oauth_failed")
+    if connected is not None:
+        connected(client.id)
     return _back_connect(settings)
 
 

@@ -99,10 +99,29 @@ test('внутренние ссылки ведут на существующие
   }
 });
 
-test('Метрика: нет счетчика по умолчанию, один скрипт при METRIKA_ID, мусор отвергается', () => {
-  assert.ok(!read(out, 'index.html').includes('mc.yandex.ru'));
+test('Метрика: по умолчанию счетчик Echo AI 114964106 на каждой странице, один скрипт и один noscript, мусор отвергается, off отключает', () => {
+  const idx = read(out, 'index.html');
+  assert.equal((idx.match(/mc\.yandex\.ru\/metrika\/tag\.js/g) || []).length, 1);
+  assert.ok(idx.includes('ym(114964106,"init"'));
+  assert.ok(idx.includes('webvisor:true'));
+  assert.equal((idx.match(/<noscript><div><img src="https:\/\/mc\.yandex\.ru\/watch\/114964106"/g) || []).length, 1);
+  // noscript стоит в начале body, скрипт в head
+  assert.ok(idx.indexOf('tag.js') < idx.indexOf('<body>') && idx.indexOf('<body>') < idx.indexOf('/watch/114964106'));
+  // счетчик на всех страницах сайта, кроме файла подтверждения Вебмастера и демо-кабинета (publicHtml их уже исключает)
+  for (const f of publicHtml) assert.ok(readFileSync(f, 'utf8').includes('ym(114964106,"init"'), `${f}: нет счетчика`);
+  // пустая переменная репозитория (так GitHub отдает незаданную vars.*) не отключает счетчик
+  assert.ok(read(build({ METRIKA_ID: '' }).out, 'index.html').includes('ym(114964106,"init"'));
   const m = build({ METRIKA_ID: '12345678' });
-  assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru/g) || []).length, 1);
+  assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru\/metrika/g) || []).length, 1);
+  assert.ok(read(m.out, 'index.html').includes('ym(12345678,"init"') && !read(m.out, 'index.html').includes('114964106'));
+  // демо-кабинет и файл подтверждения Вебмастера счетчика Echo AI не получают
+  assert.ok(!read(out, 'demo/index.html').includes('mc.yandex.ru'));
+  assert.ok(!readFileSync(join(out, 'yandex_c016710c36711a04.html'), 'utf8').includes('mc.yandex.ru'));
+  // пробой счетчика: границы номера как у пробы сайта (5-10 цифр, без ведущего нуля)
+  for (const bad of ['1234', '12345678901', '0123456', '12345678);alert(1);//', '1234 5678']) assert.throws(() => build({ METRIKA_ID: bad }), /METRIKA_ID/, bad);
+  assert.ok(read(build({ METRIKA_ID: ' 12345 \n' }).out, 'index.html').includes('ym(12345,"init"'));
+  const off = read(build({ METRIKA_ID: 'OFF' }).out, 'index.html');
+  assert.ok(!off.includes('mc.yandex.ru') && !off.includes('noscript><div><img'));
   assert.throws(() => build({ METRIKA_ID: '1;alert(1)' }), /METRIKA_ID/);
 });
 
@@ -207,9 +226,44 @@ test('кнопка «Уже есть кабинет?»: адрес кабине�
 test('ссылки с ключом отчета не отдаются Метрике (trackLinks), подпись кнопки не обещает регистрацию', () => {
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
   assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', 'Уже есть кабинет\? Сохранить отчет в нем'\)/);
-  assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', full \?/); // ссылка PDF: ключ в пути
+  assert.match(js, /el\('button', 'btn btn-ghost ym-disable-tracklink', full \?/); // кнопка PDF: ссылки с ключом в странице нет
   assert.ok(!/Сохранить отчет в кабинете/.test(js));
   assert.ok(!/ё/i.test(js));
+});
+
+test('Вебвизор: ключ отчета аудита не попадает в страницу, поле контакта скрыто от записи, согласие закрыто от индекса', () => {
+  const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
+  // адрес PDF с ключом: одно вычисление и одно использование (в window.open по нажатию); в атрибуты и текст он не идет
+  assert.equal((js.match(/\bpdf_url\b/g) || []).length, 3); // условие, проверка формата, вычисление pdfUrl
+  assert.equal((js.match(/\bpdfUrl\b/g) || []).length, 2);
+  assert.match(js, /var pdfUrl = api \+ d\.pdf_url;/);
+  assert.match(js, /window\.open\(pdfUrl, '_blank', 'noopener'\)/);
+  const pdfBlock = js.slice(js.indexOf("var a = el('button'"), js.indexOf('acts.appendChild(a)'));
+  assert.ok(pdfBlock.length > 100);
+  assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');
+  assert.match(pdfBlock, /a\.type = 'button'/);
+  // поле контакта: оба класса скрытия от Вебвизора (окно выводится только при тексте согласия, поэтому проверяем шаблон)
+  const home = readFileSync(join(root, 'lib', 'home.mjs'), 'utf8');
+  assert.match(home, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
+  // страница согласия не индексируется
+  const pages = readFileSync(join(root, 'lib', 'pages.mjs'), 'utf8');
+  const consent = pages.slice(pages.indexOf('export function consentPage'), pages.indexOf('export function notFoundPage'));
+  assert.match(consent, /noindex: true/);
+  // тексты: контакты и политика не обещают, что данные не собираются или не принимаются
+  const k = read(out, 'kontakty/index.html');
+  assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
+  assert.match(k, /сообщения и контакты через сайт не принимаются/);
+  assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
+  const priv = read(out, 'politika-konfidencialnosti/index.html');
+  assert.match(priv, /Редакция от 18\.12\.2026/);
+  assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
+  assert.match(priv, /Данные получает Яндекс/);
+  assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-18</);
+  // счетчик отключен: ни политика, ни контакты о Метрике не говорят
+  const offDir = build({ METRIKA_ID: 'off' }).out;
+  assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
+  assert.ok(!/Метрик/.test(read(offDir, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0]));
 });
 
 test('главная: блок «Как это работает» без обещаний, шаги текстом, своя часть клиента, экраны скрыты от чтения с экрана', () => {

@@ -286,7 +286,7 @@ describe("шаг «Доступ» у сайта из репозитория GitH
   const acc = (status: "none" | "no_format" | "active" | "needs_action") =>
     ({ status: "ready" as const, data: { status, reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v" } as import("./api/types").RepoAccess });
   const step = (repo?: Parameters<typeof computeSteps>[1]["repo"], skipped?: ReadonlySet<string>) => computeSteps(stat, { briefFilled: false, repo, skipped }).find((s) => s.id === "access")!;
-  it("название про репозиторий", () => expect(step().title).toBe("Доступ к репозиторию сайта"));
+  it("название как у экрана блога, без слова «репозиторий»", () => expect(step().title).toBe("Подключение блога"));
   it("нет ответа, загрузка или сбой: нет данных, не «не выдан»", () => {
     expect(step().state).toBe("unknown");
     expect(step({ status: "loading" }).state).toBe("unknown");

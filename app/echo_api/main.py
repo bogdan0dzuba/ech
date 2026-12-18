@@ -25,6 +25,7 @@ from echo_api import (
     ai_panel_routes,
     api_routes,
     article_contribution_routes,
+    article_opportunities_routes,
     article_results_routes,
     articles_routes,
     audit_cabinet_routes,
@@ -192,6 +193,7 @@ app.include_router(audit_routes.router)  # /public/audit без входа: ли
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(article_opportunities_routes.router)  # правила улучшения статей, примеры (Issue #859)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_tilda_routes.router)  # подключение Тильды у клиента (Issue #807)
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)

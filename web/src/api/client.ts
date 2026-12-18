@@ -9,6 +9,7 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import {
   ApiRequestError,
   BRIEF_FIELDS,
@@ -2540,6 +2541,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     getClientWebmasterQueries: async (clientId: string) =>
       normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
+    getArticleOpportunityExamples: async () => normalizeArticleOpportunityExamples(await must<unknown>("GET", "/api/admin/article-opportunities/examples")),
     getClientRepoAccess: async (clientId: string) =>
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>

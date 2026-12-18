@@ -105,12 +105,13 @@ describe("шапка «Обзора»", () => {
 describe("канал «репозиторий сайта» в «Обзоре» (решение 131)", () => {
   const noRepo: PublishTarget = { ready: false, kind: "repo", reason: "no_access" };
   const pendingFmt: PublishTarget = { ready: false, kind: "repo", reason: "format_pending" };
-  it("нет токена: ведет на шаг «Доступ» с текстом про репозиторий", () => {
+  it("нет подключения: ведет на «Подключение блога» без слов «токен» и «репозиторий»", () => {
     const need = needFromYou(allDone, ready(art("approved", noRepo)), false);
-    expect(need).toMatchObject({ kind: "blocked", link: "/connect?step=access", linkText: "Подключить репозиторий сайта" });
-    expect((need as { note: string }).note).toMatch(/репозитор/);
+    expect(need).toMatchObject({ kind: "blocked", link: "/connect?step=access", linkText: "Открыть «Подключение блога»" });
+    expect((need as { note: string }).note).toMatch(/Блог не подключен/);
+    expect((need as { note: string }).note).not.toMatch(/токен|репозитор/);
     const upd = needFromYou(allDone, ready(art("approved", { ...noRepo, reason: "needs_attention" })), false);
-    expect(upd).toMatchObject({ linkText: "Обновить токен репозитория" });
+    expect(upd).toMatchObject({ linkText: "Открыть «Подключение блога»" });
   });
   it("формат ждет нас: от клиента ничего не нужно, а в итоге статья названа ждущей нас", () => {
     expect(blockedArticles(ready(art("approved", pendingFmt)))).toHaveLength(0);

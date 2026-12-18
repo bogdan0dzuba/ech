@@ -7,8 +7,8 @@ import { ApiRequestError, type Api, type ServicePlan } from "../api/types";
 import ServicePackagePanel, { packageErrorText, Tariffs } from "./ServicePackage";
 
 const plans: ServicePlan[] = [
-  { id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, active: true },
-  { id: "p2", title: "Старый", articles_per_month: 5, term_months: 1, active: false },
+  { id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_230_000, active: true },
+  { id: "p2", title: "Старый", articles_per_month: 5, term_months: 1, price_minor: null, active: false },
 ];
 const empty = normalizePackageView({ plans });
 const assigned = normalizePackageView({
@@ -20,7 +20,7 @@ const assigned = normalizePackageView({
   previous: [{ id: "o", title: "Старый", articles_per_month: 5, term_months: 1, started_on: "2026-10-01", opening_balance: 0, closed: true, closed_reason: "replaced", closed_at: "2026-12-01T10:00:00Z" }],
 });
 
-function panel(over: Record<string, unknown> = {}) {
+function panel(over: Record<string, unknown> = {}): Record<string, ReturnType<typeof vi.fn>> {
   const api = {
     getClientPackage: vi.fn().mockResolvedValue(empty),
     assignClientPackage: vi.fn().mockResolvedValue(assigned),
@@ -44,8 +44,8 @@ describe("Тариф клиента (админка)", () => {
     await userEvent.clear(date);
     await userEvent.type(date, "2026-12-01");
     await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
-    expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true });
-    expect(await screen.findByText("Тариф назначен.")).toBeTruthy();
+    expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true, kind: "paid" });
+    expect(await screen.findByText(/Тариф назначен\. Оплату отметьте/)).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/)).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/).textContent).toMatch(/мес\. Начало/); // одна точка, а не «мес.. Начало»
     expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();
@@ -81,11 +81,53 @@ describe("Тариф клиента (админка)", () => {
   });
 });
 
+describe("Тариф клиента: решение 945", () => {
+  it("индивидуальная цена, срок месяцами и пробный период с последним днем", async () => {
+    const api = panel();
+    const priceInput = await screen.findByLabelText(/Стоимость в месяц/);
+    expect((priceInput as HTMLInputElement).value).toBe("12300"); // подставлена цена тарифа
+    await userEvent.clear(priceInput);
+    await userEvent.type(priceInput, "30000");
+    const term = screen.getByLabelText("Срок, мес.");
+    await userEvent.clear(term);
+    await userEvent.type(term, "12");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    expect(api.assignClientPackage).toHaveBeenLastCalledWith("c1", expect.objectContaining({ kind: "paid", price_minor: 3_000_000, months: 12 }));
+    await userEvent.click(screen.getByLabelText("Пробный период"));
+    expect(screen.queryByLabelText(/Стоимость в месяц/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Заменить|Назначить/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Да, заменить|Назначить/ }));
+    expect(await screen.findByText(/укажите последний день/)).toBeTruthy();
+  });
+
+  it("продление, приостановка с причиной, предложение продлить на дни паузы, история", async () => {
+    const suspended = normalizePackageView({ ...JSON.parse(JSON.stringify({ plans })), package: { id: "k", title: "Старт", articles_per_month: 10, term_months: 3, started_on: "2026-12-01", ends_on: "2027-02-28", kind: "paid", price_minor: 1_230_000, opening_balance: 0, closed: false, closed_reason: null, plan_id: "p1" }, ends_on: "2027-02-28", client: { internal: false, status: "suspended", status_changed_at: null } });
+    const resumed = { ...suspended, client: { internal: false, status: null, status_changed_at: null }, paused_days: 5 };
+    const api = panel({
+      getClientPackage: vi.fn().mockResolvedValue(suspended),
+      extendClientPackage: vi.fn().mockResolvedValueOnce(suspended).mockResolvedValue(resumed),
+      setClientService: vi.fn().mockResolvedValue(resumed),
+      getClientPackageChanges: vi.fn().mockResolvedValue([{ id: "e1", action: "suspend", at: "2026-12-18T10:00:00Z", detail: { title: "Старт", kind: "paid", price_minor: 1_230_000 }, reason: "пауза", actor: "Анна" }]),
+    });
+    expect(await screen.findByText(/Стоимость в месяц: 12\s300 ₽/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Продлить" }));
+    expect(api.extendClientPackage).toHaveBeenCalledWith("c1", { months: 1 });
+    expect((screen.getByRole("button", { name: "Возобновить" }) as HTMLButtonElement).disabled).toBe(true); // без причины
+    await userEvent.type(screen.getByLabelText("Причина"), "оплатил");
+    await userEvent.click(screen.getByRole("button", { name: "Возобновить" }));
+    expect(api.setClientService).toHaveBeenCalledWith("c1", "resume", "оплатил");
+    await userEvent.click(await screen.findByRole("button", { name: "Продлить на 5 дн." }));
+    expect(api.extendClientPackage).toHaveBeenLastCalledWith("c1", expect.objectContaining({ days: 5 }));
+    await userEvent.click(screen.getByRole("button", { name: "Показать историю" }));
+    expect(await screen.findByText(/Обслуживание приостановлено, Старт.*12\s300 ₽ в месяц\. Причина: пауза \(Анна\)/)).toBeTruthy();
+  });
+});
+
 describe("Справочник тарифов", () => {
   it("создает тариф с проверкой чисел и переключает состояние", async () => {
     const api = {
       listTariffs: vi.fn().mockResolvedValue(plans),
-      createTariff: vi.fn().mockResolvedValue([...plans, { id: "p3", title: "Рост", articles_per_month: 30, term_months: 3, active: true }]),
+      createTariff: vi.fn().mockResolvedValue([...plans, { id: "p3", title: "Рост", articles_per_month: 30, term_months: 1, price_minor: null, active: true }]),
       updateTariff: vi.fn().mockResolvedValue([{ ...plans[0], active: false }, plans[1]]),
     };
     render(
@@ -103,7 +145,7 @@ describe("Справочник тарифов", () => {
     await userEvent.clear(per);
     await userEvent.type(per, "30");
     await userEvent.click(screen.getByRole("button", { name: "Добавить" }));
-    expect(api.createTariff).toHaveBeenCalledWith({ title: "Рост", articles_per_month: 30, term_months: 3 });
+    expect(api.createTariff).toHaveBeenCalledWith({ title: "Рост", articles_per_month: 30, term_months: 1 });
     expect(await screen.findByText("Рост")).toBeTruthy();
     await userEvent.click(screen.getAllByRole("button", { name: "Выключить" })[0]);
     expect(api.updateTariff).toHaveBeenCalledWith("p1", { active: false });

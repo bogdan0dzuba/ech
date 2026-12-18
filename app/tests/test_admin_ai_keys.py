@@ -215,6 +215,7 @@ SUPER_ONLY = {
     ("/api/admin/publisher/guard/release", "POST"),
     # выгрузка комментариев клиента автору статей (модель вне России): как выгрузка брифа, только super_admin (#621)
     ("/api/admin/publications/{client_id}/revisions.md", "POST"),
+    ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
@@ -233,7 +234,12 @@ PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/
             # справочник тарифов и пакет услуги клиента: тоже «finance» (Issue #601)
             ("/api/admin/tariffs", "GET"), ("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH"),
             ("/api/admin/clients/{client_id}/package", "GET"), ("/api/admin/clients/{client_id}/package", "PUT"),
-            ("/api/admin/clients/{client_id}/package/end", "POST")}
+            ("/api/admin/clients/{client_id}/package/end", "POST"),
+            # продление, история, приостановка и возобновление (решение 945): тоже «finance»
+            ("/api/admin/clients/{client_id}/package/extend", "POST"),
+            ("/api/admin/clients/{client_id}/package/history", "GET"),
+            ("/api/admin/clients/{client_id}/service/suspend", "POST"),
+            ("/api/admin/clients/{client_id}/service/resume", "POST")}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):

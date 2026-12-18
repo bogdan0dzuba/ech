@@ -121,6 +121,8 @@ import {
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
+  type AssignPackageBody,
+  type PackageEvent,
   type PackageInfo,
   type PackageMonth,
   type PackageView,
@@ -1497,10 +1499,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Тарифы и пакет услуги (Issue #601): в демо один пакет на клиента, счетчики условные (на месяц по одной статье меньше оплаченного).
   let demoPlans: ServicePlan[] = [
-    { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, active: true },
-    { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, active: true },
+    { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, price_minor: null, active: true },
+    { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
+  const demoEvents: Record<string, PackageEvent[]> = {};
+  const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
+    const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+    const ev: PackageEvent = { id: "e" + Math.random().toString(36).slice(2), action, at: new Date().toISOString(), detail: open ? { title: open.title, kind: open.kind, started_on: open.started_on, ends_on: open.ends_on, price_minor: open.price_minor ?? null } : {}, reason, actor: "Демо-админ" };
+    demoEvents[clientId] = [ev, ...(demoEvents[clientId] ?? [])];
+  };
   const addMonths = (iso: string, n: number): string => {
     const d = new Date(iso + "T00:00:00Z");
     const day = d.getUTCDate();
@@ -1513,7 +1522,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoPackageView = (clientId: string, admin: boolean): PackageView => {
     const list = demoPackages[clientId] ?? [];
     const open = list.find((p) => !p.closed) ?? null;
-    const view: PackageView = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: admin ? list.filter((p) => p.closed) : [], plans: admin ? demoPlans : [] };
+    const flags = demoClientFlags[clientId] ?? { internal: false, status: null, status_changed_at: null };
+    const view: PackageView = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: admin ? list.filter((p) => p.closed) : [], plans: admin ? demoPlans : [], ...(admin ? { client: flags } : {}) };
     if (!open) return view;
     const today = new Date().toISOString().slice(0, 10);
     const months: PackageMonth[] = [];
@@ -1537,10 +1547,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     }
     const obligation = open.opening_balance + open.term_months * open.articles_per_month;
     const started = today >= open.started_on;
+    const endsOn = open.ends_on ?? new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10);
     return {
       ...view,
-      package: admin ? open : { ...open, plan_id: undefined },
-      ends_on: new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10),
+      package: admin ? { ...open, ends_on: endsOn } : { ...open, ends_on: endsOn, plan_id: undefined, price_minor: undefined, note: undefined },
+      ends_on: endsOn,
       months,
       totals: { paid: open.term_months * open.articles_per_month, opening_balance: open.opening_balance, obligation, published: started ? cum : null, published_in_term: started ? cum : null, remaining: started ? Math.max(0, obligation - cum) : null },
     };
@@ -2534,11 +2545,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return demoPlans;
     },
-    async createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]> {
+    async createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]> {
       needAdmin();
       await delay(80);
       if (demoPlans.some((p) => p.title === body.title.trim())) throw new ApiRequestError("title_taken", 409);
-      demoPlans = [...demoPlans, { id: "p" + (demoPlans.length + 1), title: body.title.trim(), articles_per_month: body.articles_per_month, term_months: body.term_months, active: true }];
+      if (body.price_minor !== undefined && body.price_minor !== null && body.price_minor < 1) throw new ApiRequestError("bad_price", 422);
+      demoPlans = [...demoPlans, { id: "p" + (demoPlans.length + 1), title: body.title.trim(), articles_per_month: body.articles_per_month, term_months: body.term_months, price_minor: body.price_minor ?? null, active: true }];
       return demoPlans;
     },
     async updateTariff(id: string, body: Partial<ServicePlan>): Promise<ServicePlan[]> {
@@ -2553,17 +2565,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return demoPackageView(clientId, true);
     },
-    async assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView> {
+    async assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView> {
       needAdmin();
       await delay(100);
       const plan = demoPlans.find((p) => p.id === body.plan_id);
       if (!plan) throw new ApiRequestError("plan_not_found", 404);
       if (!plan.active) throw new ApiRequestError("plan_inactive", 409);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(body.started_on)) throw new ApiRequestError("bad_start", 422);
+      const kind = body.kind ?? "paid";
+      if (demoClientFlags[clientId]?.internal && kind !== "free") throw new ApiRequestError("internal_free_only", 409);
+      if (kind === "trial" && !body.ends_on) throw new ApiRequestError("trial_needs_end", 422);
       const left = body.carry_over ? demoPackageView(clientId, true).totals?.remaining ?? 0 : 0;
+      const had = (demoPackages[clientId] ?? []).some((p) => !p.closed);
       const list = (demoPackages[clientId] ?? []).map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "replaced", closed_at: new Date().toISOString() }));
-      const carried = left;
-      demoPackages[clientId] = [...list, { id: "k" + (list.length + 1), title: plan.title, articles_per_month: plan.articles_per_month, term_months: plan.term_months, started_on: body.started_on, opening_balance: Math.min(carried, 2160), closed: false, closed_reason: null, plan_id: plan.id }];
+      const term = body.months ?? plan.term_months;
+      const price = kind === "paid" ? (body.price_minor !== undefined ? body.price_minor : plan.price_minor) : null;
+      demoPackages[clientId] = [...list, { id: "k" + (list.length + 1), title: plan.title, articles_per_month: plan.articles_per_month, term_months: term, started_on: body.started_on, opening_balance: Math.min(left, 2160), closed: false, closed_reason: null, plan_id: plan.id, kind, price_minor: price, note: body.note ?? null, ...(body.ends_on ? { ends_on: body.ends_on } : {}) }];
+      demoEvent(clientId, had ? "replace" : "assign");
       return demoPackageView(clientId, true);
     },
     async endClientPackage(clientId: string): Promise<PackageView> {
@@ -2571,7 +2589,48 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       const list = demoPackages[clientId] ?? [];
       if (!list.some((p) => !p.closed)) throw new ApiRequestError("no_package", 404);
+      demoEvent(clientId, "end");
       demoPackages[clientId] = list.map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "ended", closed_at: new Date().toISOString() }));
+      return demoPackageView(clientId, true);
+    },
+    async extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string }): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+      if (!open) throw new ApiRequestError("no_package", 404);
+      const last = demoPackageView(clientId, true).ends_on ?? open.started_on;
+      const next = body.months ? new Date(new Date(addMonths(new Date(Date.parse(last) + 86400000).toISOString().slice(0, 10), body.months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10)
+        : body.days ? new Date(Date.parse(last) + body.days * 86400000).toISOString().slice(0, 10) : body.until ?? "";
+      if (!next || next <= last) throw new ApiRequestError("extend_not_longer", 409);
+      let term = 1;
+      while (addMonths(open.started_on, term) <= next) term++;
+      Object.assign(open, { term_months: term, ends_on: next });
+      demoEvent(clientId, "extend");
+      return demoPackageView(clientId, true);
+    },
+    async getClientPackageChanges(clientId: string): Promise<PackageEvent[]> {
+      needAdmin();
+      await delay(60);
+      return demoEvents[clientId] ?? [];
+    },
+    async setClientService(clientId: string, action: "suspend" | "resume", reason: string): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      if (!reason.trim()) throw new ApiRequestError("bad_reason", 422);
+      const flags = demoClientFlags[clientId] ?? { internal: false, status: null, status_changed_at: null };
+      if (action === "suspend" && flags.status === "suspended") throw new ApiRequestError("status_suspended", 409);
+      if (action === "resume" && flags.status !== "suspended") throw new ApiRequestError("not_suspended", 409);
+      demoClientFlags[clientId] = { ...flags, status: action === "suspend" ? "suspended" : null, status_changed_at: new Date().toISOString() };
+      demoEvent(clientId, action, reason);
+      return { ...demoPackageView(clientId, true), ...(action === "resume" ? { paused_days: 0 } : {}) };
+    },
+    async setClientInternal(clientId: string, internal: boolean): Promise<PackageView> {
+      needFresh();
+      await delay(80);
+      const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+      if (internal && open && open.kind !== "free") throw new ApiRequestError("internal_needs_free", 409);
+      demoClientFlags[clientId] = { ...(demoClientFlags[clientId] ?? { status: null, status_changed_at: null }), internal };
+      demoEvent(clientId, internal ? "internal_on" : "internal_off");
       return demoPackageView(clientId, true);
     },
     async getStrategy(): Promise<StrategyState> {

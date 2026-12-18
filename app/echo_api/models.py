@@ -435,7 +435,9 @@ REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreada
                 "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved",
                 # доступ через GitHub App (этап 5, github_app.PERMANENT): установку удалили, репозиторий убрали,
                 # установку приостановили
-                "app_removed", "app_repo_removed", "app_suspended")
+                "app_removed", "app_repo_removed", "app_suspended",
+                # репозиторий продукта Echo AI (gh_guard, решение 895 (1), миграция 0089)
+                "repo_protected", "repo_not_allowed")
 
 
 class RepoAccess(Base):

@@ -72,6 +72,7 @@ function seconds(w: ReadingWeek["shares"], minBase: number): string {
   const s = w?.seconds_per_view;
   if (!s) return "нет данных";
   if (s.value !== null) return `${s.value.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} с`;
+  if (s.reason === "zero") return "просмотров не было";
   return s.reason === "small_base" ? `мало данных (меньше ${minBase})` : "нет данных";
 }
 
@@ -134,6 +135,16 @@ function Body({ r }: { r: ArticleReading }) {
           Еще {plural(win.other_series.reduce((n, o) => n + o.weeks, 0), "неделя", "недели", "недель")} с данными относятся к другой разметке или часовому поясу. Мы их не складываем с этими числами, они только в таблице по неделям.
         </p>
       )}
+      {!win.complete && win.series && (
+        <p className="small muted" data-note="incomplete">
+          Часть недель не собрана, с ошибкой или с другой разметкой: итоги выше только по неделям с данными, подробности в таблице.
+        </p>
+      )}
+      {!win.series && r.weeks.some((w) => w.state === "not_in_report") && (
+        <p className="small muted" data-note="not-in-report">
+          Метрика не показала статью ни за одну из закрытых недель: чисел чтения нет, это не ноль.
+        </p>
+      )}
       {win.weeks_without_rows > 0 && (
         <p className="small muted">
           За {plural(win.weeks_without_rows, "неделю", "недели", "недель")} Метрика не показала статью: числа этих недель неизвестны, в итог они не входят.
@@ -182,7 +193,7 @@ function WeekTable({ r }: { r: ArticleReading }) {
             return (
               <tr key={w.week_start} data-state={w.state}>
                 <th scope="row">
-                  {rangeText(w.week_start, w.week_end)}
+                  <span className="nowrap">{rangeText(w.week_start, w.week_end)}</span>
                   <span className="small faint block">{MARKUP[w.markup]}{w.first_week ? "; неделя выхода" : ""}</span>
                 </th>
                 {note ? (

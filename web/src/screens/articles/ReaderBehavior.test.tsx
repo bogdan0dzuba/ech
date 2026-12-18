@@ -108,6 +108,33 @@ describe("как читают статью", () => {
     expect(await screen.findByText("Не удалось загрузить чтение статьи")).toBeTruthy();
   });
 
+  it("ноль просмотров, вся серия без строк и неполная серия называются словами", async () => {
+    const zero = week("2026-12-14", { views: 0, full_scroll: 0, full_read: 0, seconds: 0, shares: sharesOf(0, 0, 0, 0) });
+    zero.shares!.scrolled_of_views.reason = "zero";
+    zero.shares!.seconds_per_view.reason = "zero";
+    show(reading({ weeks: [zero] }));
+    const t = await screen.findByRole("table", { name: "Чтение статьи по неделям" });
+    const cells = within(t).getAllByRole("row")[1].querySelectorAll("td");
+    expect(cells[3].textContent).toBe("просмотров не было");
+  });
+
+  it("серия без данных: Метрика не показала статью; неполная серия оговорена", async () => {
+    const empty = { ...reading().window, series: null, weeks_with_data: 0, views: null, full_scroll: null, full_read: null, seconds: null, shares: null };
+    const { unmount } = render(
+      <ApiProvider api={{ getArticleReading: vi.fn().mockResolvedValue(reading({ weeks: [week("2026-12-14", { state: "not_in_report", views: null, shares: null, recirculation: null })], window: empty })) } as unknown as Api}>
+        <ReaderBehavior articleId="a1" />
+      </ApiProvider>,
+    );
+    await vi.waitFor(() => {
+      if (!document.querySelector('[data-note="not-in-report"]')) throw new Error("ждем");
+    });
+    unmount();
+    show(reading({ window: { ...reading().window, complete: false } }));
+    await vi.waitFor(() => {
+      if (!document.querySelector('[data-note="incomplete"]')) throw new Error("ждем");
+    });
+  });
+
   it("режим поддержки: чтение закрыто, сказано словами и без кнопки повтора", async () => {
     show(new ApiRequestError("support_forbidden", 403));
     const el = await vi.waitFor(() => {

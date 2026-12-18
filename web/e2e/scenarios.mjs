@@ -1292,6 +1292,15 @@ export const scenarios = {
     const vw2 = page.viewportSize().width;
     const rights2 = await page.evaluate(() => [".alist", ".kpi-grid", ".acard"].map((q) => document.querySelector(q)?.getBoundingClientRect().right ?? 0));
     check(rights2.every((r) => r <= vw2 + 1), `вышедшие: список, итоги и карточка не шире окна ${vw2}: ${rights2.join(", ")}`);
+    // Блок «Как читают статью» не шире своей колонки: таблица недель прокручивается внутри, а не растягивает блок (приемка PR 923)
+    await page.locator("[data-slot=\"reader-behavior\"]").first().waitFor();
+    const reader = await page.evaluate(() => {
+      const el = document.querySelector("[data-slot=\"reader-behavior\"]");
+      const box = el?.closest(".acard-block");
+      return el && box ? { reader: el.getBoundingClientRect().width, block: box.getBoundingClientRect().width, right: el.getBoundingClientRect().right } : null;
+    });
+    check(reader !== null && reader.reader <= reader.block + 1, `блок «Как читают статью» не шире колонки: ${reader?.reader} из ${reader?.block}`);
+    check(reader !== null && reader.right <= vw2 + 1, `блок «Как читают статью» не выходит за окно ${vw2}: ${reader?.right}`);
     await noYo("вышедшие материалы");
     await shot("20-published");
   },

@@ -11,6 +11,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogConnect } from "./BlogConnect";
+import { BriefPartIfMoved } from "./BriefPart";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
@@ -107,6 +108,8 @@ export default function Settings() {
           <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
+      {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
+      <BriefPartIfMoved section="contact" />
       <LoginMethodsCard />
       <PublishingCard />
       {me.site && <BlogConnect />}

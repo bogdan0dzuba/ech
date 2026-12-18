@@ -103,6 +103,7 @@ describe("Тема по адресу страницы", () => {
     ["/connect", "?step=done", "connect"],
     ["/connect", "?step=__proto__", "connect"],
     ["/brief", "", "brief"],
+    ["/connect", "?step=company&guided=1", "brief"], // шаг мастера «О компании» (решение 935)
     ["/strategy", "", "strategy"],
     ["/articles", "", "articles"],
     ["/articles/abc", "", "articles"],

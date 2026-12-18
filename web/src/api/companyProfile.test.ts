@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import { createMockApi } from "./mock";
-import { COMPANY_DEMO_KINDS, demoCompanyChanges, demoCompanyProfile, setCompanyDemoKind } from "./mockCompanyProfile";
+import { COMPANY_DEMO_KINDS, DEMO_RESEARCH_MS, demoCompanyChanges, demoCompanyProfile, demoGet, setCompanyDemoKind } from "./mockCompanyProfile";
 import { ApiRequestError } from "./types";
 
 function memoryStorage(): Storage {
@@ -93,7 +93,31 @@ describe("демо «О компании» повторяет контракт �
     expect((await api.getCompanySource("i1")).page_url).toMatch(/^https:\/\//);
     await expect(api.getCompanySource("nope")).rejects.toMatchObject({ code: "item_not_found", status: 404 });
     expect(await api.patchCompanyDraft(3, [])).toMatchObject({ version: 4 });
-    expect((await api.decideCompanyChanges(3, ["c1"], true)).version).toBe(4);
+    // версия проверяется, как на сервере: устаревшая дает 409 version_conflict
+    await expect(api.patchCompanyDraft(3, [])).rejects.toMatchObject({ code: "version_conflict", status: 409 });
+    expect((await api.decideCompanyChanges(4, ["c1"], true)).version).toBe(5);
+    expect((await api.getCompanyChanges()).map((c) => c.id)).toEqual(["c2"]);
+    expect((await api.getCompanyProfile()).changes_pending).toBe(1);
+  });
+
+  it("по умолчанию выключено: 404 feature_off, кабинет показывает прежнюю анкету", async () => {
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1&mock_company=off");
+    await api.me();
+    await expect(api.getCompanyProfile()).rejects.toMatchObject({ code: "feature_off", status: 404 });
+  });
+
+  it("изучение сайта заканчивается само, подтверждение помечает значения", async () => {
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1&mock_company=researching");
+    await api.me();
+    expect((await api.getCompanyProfile()).analysis.status).toBe("running");
+    expect(demoGet(Date.now() + 1000)).toMatchObject({ analysis: { status: "running" } });
+    expect(demoGet(Date.now() + DEMO_RESEARCH_MS + 1000)).toMatchObject({ analysis: { status: "done" } });
+    const done = await api.getCompanyProfile();
+    expect(done.analysis.status).toBe("done");
+    await api.confirmCompanyProfile({ version: done.version, seen_version: done.version, ops: [], seen: ["company"] });
+    const after = await api.getCompanyProfile();
+    expect(after.needs_confirm).toBe(false);
+    expect(after.fields.find((f) => f.id === "company")?.items[0].status).toBe("confirmed");
   });
 
   it("подтверждение оставляет «нужно уточнить» в left и не подтверждает их", async () => {

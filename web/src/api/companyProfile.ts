@@ -3,6 +3,7 @@
 // элемент с непонятным статусом считается «нужно уточнить» (его не подтвердить молча), а непонятное состояние
 // изучения «не запускали».
 import {
+  type AdminCompanyProfile,
   ApiRequestError,
   type CompanyAnalysisStatus,
   type CompanyChange,
@@ -51,6 +52,7 @@ function item(o: Record<string, unknown>): CompanyItem {
     sources: list(o.sources).filter(isObj).map((s) => ({ page_title: strOrNull(s.page_title) })),
     conflict: conflict(o.conflict),
     ...(typeof o.priority === "boolean" ? { priority: o.priority } : {}),
+    ...(typeof o.reason === "string" && o.reason !== "" ? { reason: o.reason } : {}),
   };
 }
 
@@ -68,7 +70,13 @@ function question(o: Record<string, unknown>): CompanyQuestion {
   return {
     id: str(o.id),
     text: str(o.text),
-    options: list(o.options).filter(isObj).map((x) => ({ id: str(x.id), label: str(x.label), preselected: x.preselected === true })),
+    options: list(o.options).filter(isObj).map((x) => ({
+      id: str(x.id),
+      label: str(x.label),
+      preselected: x.preselected === true,
+      ...(x.suggested === true ? { suggested: true } : {}),
+      ...(x.own === true ? { own: true } : {}),
+    })),
     multiple: o.multiple === true,
   };
 }
@@ -119,4 +127,28 @@ export function normalizeCompanySource(raw: unknown): CompanySource {
 export function normalizeCompanyConfirm(raw: unknown): CompanyConfirmResult {
   const r = obj(raw);
   return { confirmed_at: str(r.confirmed_at), fields: strings(r.fields), left: strings(r.left), unseen: strings(r.unseen) };
+}
+
+/** Раздел «О компании» карточки клиента в админке: тот же разбор состояния плюс запуски, отброшенное и журнал. */
+export function normalizeAdminCompanyProfile(raw: unknown): AdminCompanyProfile {
+  const r = obj(raw);
+  const dropped: Record<string, number> = {};
+  if (isObj(r.dropped)) for (const [k, v] of Object.entries(r.dropped)) if (/^[a-z_]{1,40}$/.test(k)) dropped[k] = int(v);
+  return {
+    profile: normalizeCompanyProfile(r.profile),
+    runs: list(r.runs).filter(isObj).map((o) => ({
+      status: ANALYSIS.find((s) => s === o.status) ?? "not_started",
+      reason: strOrNull(o.reason),
+      reason_text: strOrNull(o.reason_text),
+      trigger: strOrNull(o.trigger),
+      pages_read: int(o.pages_read),
+      facts: int(o.facts),
+      extractor_version: strOrNull(o.extractor_version),
+      started_at: strOrNull(o.started_at),
+      finished_at: strOrNull(o.finished_at),
+    })),
+    dropped,
+    confirms: list(r.confirms).filter(isObj).map((o) => ({ confirmed_at: str(o.confirmed_at), fields: strings(o.fields), by: strOrNull(o.by) })),
+    changes: normalizeCompanyChanges({ changes: r.changes }),
+  };
 }

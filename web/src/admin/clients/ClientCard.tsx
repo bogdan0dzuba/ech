@@ -14,6 +14,7 @@ import { useClientPayments } from "./useClientPayments";
 import { ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, STAGE, STATE } from "./view";
 
 import "../../styles/clients.css";
+import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
 
@@ -101,6 +102,11 @@ export default function ClientCard({ id }: { id: string }) {
             </p>
           </li>
         </ul>
+      </Section>
+
+      {/* «О компании» с сайта (решение 935, раздел 6.6): только чтение */}
+      <Section title="О компании">
+        <CompanyProfileAdmin id={id} />
       </Section>
 
       <Section title="Действия">

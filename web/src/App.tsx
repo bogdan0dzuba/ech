@@ -7,7 +7,7 @@ import AiVisibility from "./screens/AiVisibility";
 import Analytics from "./screens/Analytics";
 import Articles from "./screens/Articles";
 import Published from "./screens/Published";
-import Brief from "./screens/Brief";
+import CompanyProfileScreen from "./screens/CompanyProfile";
 import Connect from "./screens/Connect";
 import Guide from "./screens/Guide";
 import Help from "./screens/Help";
@@ -46,7 +46,8 @@ export default function App() {
             <Route path="articles/:id" element={<ArticleView />} />
             <Route element={<SettingsSection />}>
               <Route path="settings" element={<Settings />} />
-              <Route path="brief" element={<Brief />} />
+              {/* «О компании»: при включенном выключателе черновик с сайта (решение 935), иначе прежняя анкета */}
+              <Route path="brief" element={<CompanyProfileScreen />} />
               <Route path="notifications" element={<Notify />} />
             </Route>
             <Route path="connect" element={<Connect />} />

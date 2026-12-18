@@ -2678,6 +2678,9 @@ export interface CompanyItem {
   conflict: CompanyConflictOption[] | null;
   /** Услуга или регион «в первую очередь» (пример: «В первую очередь: А, Б» в анкете). */
   priority?: boolean;
+  /** Причина одной фразой: у «предложено системой» почему предложено («по словам «для бизнеса» на 3 страницах»),
+   * у «нужно уточнить» что уточнить (пакет П3, раздел 6.1). Нет причины: null или поля нет. */
+  reason?: string | null;
 }
 export interface CompanyField {
   /** Поле анкеты (BriefField): company, services, price_note, experience, audience, regions и другие поля раздела «О компании». */
@@ -2689,10 +2692,22 @@ export interface CompanyField {
   /** Что показать, когда пусто («Не нашли на сайте»). */
   empty_text: string | null;
 }
+export interface CompanyQuestionOption {
+  id: string;
+  label: string;
+  /** Выбран сейчас: ответ клиента, а пока ответа нет, предвыбор системы (раздел 6.3). */
+  preselected: boolean;
+  /** Вариант предложила система по признакам сайта (аудитория «Компании», найденные отрасли): пометка «Предложено системой». */
+  suggested?: boolean;
+  /** Свой вариант клиента (добавлен операцией add с id вопроса в field). */
+  own?: boolean;
+}
 export interface CompanyQuestion {
+  /** Вопросы раздела 6.3: q_services, q_audience, q_regions, q_goal, q_avoid. Ответ кабинет шлет операцией choose
+   * ({field: id вопроса, item_id: id варианта, value: "1" выбран | "0" снят}) или add (свой вариант). */
   id: string;
   text: string;
-  options: { id: string; label: string; preselected: boolean }[];
+  options: CompanyQuestionOption[];
   multiple: boolean;
 }
 export interface CompanyProfileState {
@@ -2751,6 +2766,37 @@ export interface CompanySource {
   page_title: string | null;
   quotes: string[];
   captured_at: string;
+}
+
+/** Карточка клиента в админке, раздел «О компании» (решение 935, раздел 6.6): все, что видит клиент, плюс запуски изучения
+ * с кодами причин и версией правил, отброшенное числом, журнал подтверждений (поля без значений) и предложения изменений.
+ * GET /api/admin/clients/{id}/company-profile, админ и поддержка, только чтение. Технические сведения облачного брифа
+ * (хеш, одобрение, выгрузки) по-прежнему в «Действиях» карточки (BriefPublicPanel). */
+export interface AdminCompanyRun {
+  status: CompanyAnalysisStatus;
+  /** Код причины (dns, server_error, robots_closed, script_site...) или null. */
+  reason: string | null;
+  reason_text: string | null;
+  trigger: string | null;
+  pages_read: number;
+  facts: number;
+  extractor_version: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+export interface AdminCompanyConfirm {
+  confirmed_at: string;
+  fields: string[];
+  /** Кто подтвердил словами (имя в проекте) или null, если человека больше нет. */
+  by: string | null;
+}
+export interface AdminCompanyProfile {
+  profile: CompanyProfileState;
+  runs: AdminCompanyRun[];
+  /** Отброшено при извлечении: признаки внедрения, личные данные, скрытый текст и другое, числом по причинам. */
+  dropped: Record<string, number>;
+  confirms: AdminCompanyConfirm[];
+  changes: CompanyChange[];
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -3258,6 +3304,8 @@ export interface Api {
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
+  getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
@@ -3415,6 +3463,11 @@ export interface ApiErrorData {
   field?: string;
   /** Предел в знаках при отказе too_long и too_large брифа. */
   limit?: number;
+  /** «О компании», 409 field_changed у подтверждения: значение поля в анкете и в черновике (решение 935, раздел 8.3). */
+  brief_value?: string;
+  draft_value?: string;
+  /** «О компании», 409 version_conflict у подтверждения: элементы черновика новее показанной версии (их подсветить). */
+  new_items?: string[];
   /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
   detail?: string;
 }

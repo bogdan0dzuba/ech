@@ -79,8 +79,13 @@ describe("aiSummary", () => {
     });
   });
 
-  it("только знания модели: сводки нет", () => {
-    expect(aiSummary({ ...base, systems: base.systems.filter((s) => s.kind === "model") })).toEqual({ kind: "none" });
+  it("только знания модели: замеры есть, но не с поиском, а не «не запущены» (приемка PR 947, Н5)", () => {
+    const s = aiSummary({ ...base, systems: base.systems.filter((x) => x.kind === "model") });
+    expect(s.kind).toBe("no_search");
+  });
+
+  it("замеров нет совсем: сводки нет", () => {
+    expect(aiSummary({ ...base, systems: [] })).toEqual({ kind: "none" });
   });
 
   it("у систем с поиском нет вывода: без вывода с последней датой замера с поиском", () => {

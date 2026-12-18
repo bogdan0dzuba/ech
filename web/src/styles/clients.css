@@ -14,7 +14,9 @@
 .cl-table td { vertical-align: top; }
 .cl-tight { gap: 4px; justify-items: start; min-width: 0; }
 .cl-name { font-weight: 600; overflow-wrap: anywhere; }
-.cl-email { overflow-wrap: anywhere; }
+/* адрес в одну строку: длинный обрезается многоточием, целиком в подсказке и при копировании (поручение 18.12, п. 6) */
+/* width 0 и min-width 100%: адрес не задает минимальную ширину столбца (иначе таблица шире рамки на 1280 px), но занимает всю ячейку */
+.cl-email { display: block; width: 0; min-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* источники: четыре чипа в ряд, состояние значком и цветом */
 .cl-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -48,6 +50,10 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-pop { position: fixed; z-index: 60; width: min(300px, calc(100vw - 16px)); box-sizing: border-box; display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); font-size: 13px; line-height: 1.4; white-space: normal; color: var(--fg); }
 .cl-pop:focus { outline: none; }
 
+/* «Возможный дубль» переносится на две строки: иначе на 1280 px столбец «Клиент» раздвигает таблицу шире рамки */
+.cl-dup .badge { white-space: normal; }
+/* длинные слова в ячейке владельца («подтверждения», «одноразовый») переносятся: ячейка не раздвигает таблицу на 1280 px */
+.cl-owner { overflow-wrap: anywhere; }
 /* Ход работы клиента (client_progress): шаги по порядку, значок и подпись, чтобы состояние читалось не только цветом */
 .cl-progress { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; }
 .cl-step { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: start; }

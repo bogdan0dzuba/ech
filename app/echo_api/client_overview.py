@@ -12,9 +12,21 @@ from datetime import UTC, datetime
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
+from echo_api import client_contacts as cc
 from echo_api import client_stage as stage_mod
 from echo_api import site_health as sh
-from echo_api.models import AppUser, Client, Connection, Membership, ServicePackage, Site
+from echo_api.models import (
+    AppUser,
+    Article,
+    Brief,
+    Client,
+    Connection,
+    Membership,
+    Publication,
+    ServicePackage,
+    Site,
+    SiteMetricHistory,
+)
 
 SORTS = ("created", "activity", "name", "domain", "stage", "email")
 _SEARCH_MAX = 100
@@ -51,6 +63,8 @@ def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
         .where(Membership.client_id.in_(ids))
         .order_by(Membership.client_id, case((Membership.role == "owner", 0), else_=1), AppUser.created_at, AppUser.id)
     ).all()
+    users = {u.id for _c, _r, _a, u in rows}
+    pending = cc.pending_ids(db, users)
     out: dict[uuid.UUID, dict] = {}
     for cid, _role, active_at, user in rows:
         moment = _aware(active_at)
@@ -61,7 +75,12 @@ def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
             continue
         out[cid] = {
             "user_id": str(user.id),
+            # имя владельца: от Яндекс ID; при входе по почте имени нет (часть адреса до @ именем не считается)
+            "name": user.display_name if cc.name_known(user) else None,
             "email": user.email,  # подтвержденный адрес или null
+            # verified, pending (адрес введен, код не введен), yandex_only (есть почта из Яндекс ID), no_email
+            "email_state": cc.email_state(user, user.id in pending),
+            "yandex_email": user.yandex_email,  # адрес из Яндекс ID (не способ входа) или null
             "yandex_login": user.yandex_login,
             "login_methods": login_methods(user),
             "is_staff": user.platform_role != "client",
@@ -137,7 +156,8 @@ def _like(text: str) -> str:
 
 
 def _matching(db: Session, q: str) -> list[tuple]:
-    """Клиенты, у которых название, адрес сайта или почта владельца содержит q (без учета регистра). Без q все."""
+    """Клиенты, у которых название, адрес сайта, почта владельца (подтвержденная или из Яндекс ID), имя владельца или
+    контакт клиента (имя, почта, телефон по цифрам) содержит q (без учета регистра). Без q все."""
     query = (
         select(Client.id, Client.name, Client.slug, Client.created_at, Client.status, Site.url)
         .outerjoin(Site, Site.client_id == Client.id)
@@ -149,21 +169,58 @@ def _matching(db: Session, q: str) -> list[tuple]:
     # Кандидаты по почте любого участника отбираются в базе, затем остаются только те, у кого q есть в почте
     # владельца, той самой, что показывает список: иначе поиск выдавал бы почты остальных участников (приемка PR 901).
     members = (select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
-               .where(func.lower(AppUser.email).like(pattern, escape="\\")))
-    rows = db.execute(query.where(or_(func.lower(Client.name).like(pattern, escape="\\"),
-                                      func.lower(Site.url).like(pattern, escape="\\"),
-                                      Client.id.in_(members)))).all()
-    by_email = [r[0] for r in rows
-                if needle not in (r[1] or "").lower() and needle not in (r[5] or "").lower()]
-    shown = owners(db, by_email) if by_email else {}
-    return [r for r in rows
-            if r[0] not in by_email or needle in ((shown.get(r[0]) or {}).get("email") or "").lower()]
+               .where(or_(func.lower(AppUser.email).like(pattern, escape="\\"),
+                          func.lower(AppUser.yandex_email).like(pattern, escape="\\"),
+                          func.lower(AppUser.display_name).like(pattern, escape="\\"))))
+    direct = [func.lower(Client.name).like(pattern, escape="\\"), func.lower(Site.url).like(pattern, escape="\\"),
+              func.lower(Client.contact_name).like(pattern, escape="\\"),
+              func.lower(Client.contact_email).like(pattern, escape="\\")]
+    digits = "".join(c for c in needle if c.isdigit())
+    if len(digits) >= 3 and not set(needle) - set("0123456789+-() "):
+        direct.append(func.regexp_replace(Client.contact_phone, "[^0-9]", "", "g").like("%" + digits + "%"))
+    hit = select(Client.id).outerjoin(Site, Site.client_id == Client.id).where(or_(*direct))
+    rows = db.execute(query.where(or_(Client.id.in_(hit), Client.id.in_(members)))).all()
+    direct_ids = set(db.scalars(hit).all())
+    by_member = [r[0] for r in rows if r[0] not in direct_ids]
+    shown = owners(db, by_member) if by_member else {}
+
+    def owner_hit(cid) -> bool:
+        o = shown.get(cid) or {}
+        return any(needle in (o.get(k) or "").lower() for k in ("email", "yandex_email", "name"))
+
+    return [r for r in rows if r[0] in direct_ids or owner_hit(r[0])]
 
 
 def _domain(url: str | None) -> str | None:
     if not url:
         return None
-    return url.split("://", 1)[-1].split("/", 1)[0].lower().removeprefix("www.")
+    # хост без схемы, пути, логина, порта, точки в конце и www: echo-ai.tech:443 и echo-ai.tech. это тот же сайт
+    host = url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]
+    if not host.startswith("["):
+        host = host.split(":", 1)[0]
+    return host.lower().rstrip(".").removeprefix("www.") or None
+
+
+def duplicates(db: Session, client_ids) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Возможные дубли: другие клиенты с тем же сайтом (имя хоста без www). Только подсказка админу: одна компания может
+    законно вести сайт из двух аккаунтов (агентство и владелец), поэтому ничего не объединяется и не скрывается.
+    Сравнение по всем клиентам, а не по странице или поиску: дубль виден, даже если второй клиент не нашелся поиском."""
+    wanted = set(client_ids)
+    if not wanted:
+        return {}
+    by_host: dict[str, list[uuid.UUID]] = {}
+    for cid, url in db.execute(select(Site.client_id, Site.url)).all():
+        host = _domain(url)
+        if host:
+            by_host.setdefault(host, []).append(cid)
+    out: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for ids in by_host.values():
+        if len(ids) < 2:
+            continue
+        for cid in ids:
+            if cid in wanted:
+                out[cid] = [o for o in ids if o != cid]
+    return out
 
 
 def problem_of(info: dict) -> bool:
@@ -183,6 +240,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     who = owners(db, ids)
     infos = stage_mod.stages(db, ids, publish_state)
     pack = plans(db, ids)
+    dups = duplicates(db, ids)
     internal = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.internal.is_(True)))) if ids else set()
     rows = []
     for cid, name, slug, created, status, url in base:
@@ -193,6 +251,8 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
             "owner": owner, "plan": pack.get(cid), "stage": info["stage"], "sources": info["sources"],
             "publish": info["publish"], "ready": info["ready"], "problem": problem_of(info),
             "last_activity_at": owner["last_activity_at"] if owner else None,
+            "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
+            "duplicates": [str(d) for d in dups.get(cid, [])],
             "internal": cid in internal, "commerce": commerce_of(status, cid in internal, pack.get(cid)),
         })
     return rows
@@ -207,7 +267,7 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 
 
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
-               sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
+               sort: str = "created", desc: bool = True, dup: bool = False) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
     Размер ограничен числом клиентов. Предел: проверка публикации (около 5 запросов) идет у каждого клиента с сайтом
     (решение 926), а не только у страницы; для десятков клиентов терпимо, пакетная проверка в Issue #913."""
@@ -216,13 +276,16 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
     for r in rows:
         counts[r["stage"]] += 1
     counts_extra = {"problem": sum(1 for r in rows if r["problem"]),
-                    "no_email": sum(1 for r in rows if r["owner"] is None or r["owner"]["email"] is None)}
+                    "no_email": sum(1 for r in rows if r["owner"] is None or r["owner"]["email"] is None),
+                    "dup": sum(1 for r in rows if r["duplicates"])}
     if stage:
         rows = [r for r in rows if r["stage"] == stage]
     if problem:
         rows = [r for r in rows if r["problem"]]
     if no_email:
         rows = [r for r in rows if r["owner"] is None or r["owner"]["email"] is None]
+    if dup:
+        rows = [r for r in rows if r["duplicates"]]
     rows = _sorted(rows, sort, desc)
     return rows, {**counts, **counts_extra}
 
@@ -274,6 +337,47 @@ def source_titles(db: Session, client_id) -> dict[str, list[dict]]:
     return out
 
 
+def compare(db: Session, client_ids) -> list[dict]:
+    """Сравнение возможных дублей для решения админа: кто владелец и как входит, когда создан, что подключено, сколько
+    дней истории чисел, статей, публикаций, есть ли анкета и тариф. Без адресов и чисел (решение 110): только факты для
+    выбора основного клиента. Решение и действия (переименование, отключение сайта, удаление) за людьми, см. решение
+    949: здесь ничего не меняется."""
+    ids = list(client_ids)
+    if not ids:
+        return []
+    rows = {r["id"]: r for r in rows_for(db, ids)}
+    history = dict(db.execute(
+        select(SiteMetricHistory.client_id, func.count(func.distinct(SiteMetricHistory.day)))
+        .where(SiteMetricHistory.client_id.in_(ids), SiteMetricHistory.grain == "day")
+        .group_by(SiteMetricHistory.client_id)).all())
+    articles = dict(db.execute(select(Article.client_id, func.count()).where(Article.client_id.in_(ids))
+                               .group_by(Article.client_id)).all())
+    published = dict(db.execute(select(Publication.client_id, func.count())
+                                .where(Publication.client_id.in_(ids), Publication.status == "published")
+                                .group_by(Publication.client_id)).all())
+    briefs = set(db.scalars(select(Brief.client_id).where(Brief.client_id.in_(ids))).all())
+    off = dict(db.execute(select(Client.id, Client.site_off_at).where(Client.id.in_(ids))).all())
+    out = []
+    for cid in ids:
+        r = rows.get(cid)
+        if r is None:
+            continue
+        owner = r["owner"]
+        out.append({
+            "id": str(cid), "name": r["name"], "slug": r["slug"], "created_at": r["created_at"].isoformat(),
+            "owner": None if owner is None else {
+                "login_methods": owner["login_methods"], "is_staff": owner["is_staff"],
+                "email_state": owner["email_state"], "members": owner["members"],
+                "last_activity_at": owner["last_activity_at"]},
+            "stage": r["stage"], "sources": {k: v["state"] for k, v in r["sources"].items()},
+            "publish": r["publish"], "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
+            "history_days": int(history.get(cid, 0)), "articles": int(articles.get(cid, 0)),
+            "published": int(published.get(cid, 0)), "brief": cid in briefs,
+            "site_off": off.get(cid) is not None,
+        })
+    return out
+
+
 def card(db: Session, client: Client) -> dict:
     """Карточка клиента (GET /api/admin/clients/{id}/overview). Группы источников берут состояние из `client_stage`,
     как список, поэтому заголовок карточки и строка списка не расходятся; части групп (`parts`) из `site_health.build`
@@ -307,6 +411,7 @@ def card(db: Session, client: Client) -> dict:
         problems.append({"where": "paused", "reason": client.publishing_paused_role})
     owner = owners(db, [cid]).get(cid)
     pack = plans(db, [cid]).get(cid)
+    dups = duplicates(db, [cid]).get(cid, [])
     return {
         "id": str(cid),
         "name": client.name,
@@ -314,6 +419,10 @@ def card(db: Session, client: Client) -> dict:
         "created_at": client.created_at.isoformat(),
         "site": None if site is None else {"url": site.url, "engine": site.engine, "blog_place": site.blog_place},
         "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
+        "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
+        "contacts": cc.contacts(client),
+        # возможные дубли по сайту: этот клиент первым, затем остальные (решение 949, только подсказка)
+        "duplicates": compare(db, [cid, *dups]) if dups else [],
         "plan": pack,
         "stage": stage,
         "ready": stage_mod.is_ready(stage, publish["state"] if publish else None,

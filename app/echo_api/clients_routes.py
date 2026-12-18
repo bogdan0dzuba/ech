@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_overview, client_slug, index_gate
+from echo_api import access, client_contacts, client_overview, client_slug, index_gate
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
@@ -70,9 +70,13 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "index_gate_closed": r["id"] in gate_closed,
             # владелец для связи: почта подтвержденная или null, способы входа, число людей клиента
             "owner": None if owner is None else {
-                "email": owner["email"], "login_methods": owner["login_methods"], "is_staff": owner["is_staff"],
-                "members": owner["members"], "registered_at": owner["registered_at"],
+                "name": owner["name"], "email": owner["email"], "email_state": owner["email_state"],
+                "yandex_email": owner["yandex_email"], "login_methods": owner["login_methods"],
+                "is_staff": owner["is_staff"], "members": owner["members"], "registered_at": owner["registered_at"],
                 "last_login_at": owner["last_login_at"]},
+            # absent (людей нет), no_email, pending, yandex_only, verified (client_contacts, решение 949)
+            "owner_state": r["owner_state"],
+            "duplicates": r["duplicates"],  # id других клиентов с тем же сайтом: возможный дубль, только подсказка
             # последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету
             "last_activity_at": r["last_activity_at"],
             # тариф без цены (цена только в разделе «finance»): вид, начало, последний день, дней осталось
@@ -99,10 +103,11 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
 def clients_list(
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0, le=100000),
-    q: str = Query("", max_length=100),  # поиск по названию, адресу сайта и почте владельца
+    q: str = Query("", max_length=100),  # название, сайт, почта и имя владельца, контакт клиента (имя, почта, телефон)
     stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected)$"),
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
+    dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
@@ -114,7 +119,7 @@ def clients_list(
     if re.search(r"[\x00-\x1f\x7f]", q):
         raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
     total = db.scalar(select(func.count()).select_from(Client))
-    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc")
+    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup)
     items = _items(db, rows[offset:offset + limit])
     summary = db.execute(
         select(
@@ -149,6 +154,34 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
 
 class PauseIn(BaseModel):
     reason: StrictStr
+
+
+class ContactsIn(BaseModel):
+    """Поле не передано: не меняется; null или пустая строка: стереть."""
+    name: StrictStr | None = None
+    email: StrictStr | None = None
+    phone: StrictStr | None = None
+
+
+@router.put("/clients/{client_id}/contacts")
+def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(require_clients),
+                 db: Session = Depends(get_db)):
+    """Контакт для связи по клиенту: имя, почта, телефон (решение 949). Почта контакта не способ входа и не
+    подтверждается; почта владельца для входа меняется только самим владельцем кодом в «Настройках». В журнал
+    платформы только факт и какие поля менялись, без значений (ПДн)."""
+    given = body.model_dump(exclude_unset=True)
+    client = db.get(Client, _client(db, client_id).id, with_for_update=True, populate_existing=True)
+    if client.status == "deleted":
+        raise HTTPException(409, "client_deleted")
+    try:
+        changed = client_contacts.set_contacts(db, client, by=admin.user.id, **given)
+    except client_contacts.ContactError as e:
+        db.rollback()
+        raise HTTPException(422, e.code) from None
+    if changed:
+        access.audit(db, admin.user, "client.contacts", client.id, fields=sorted(given))
+    db.commit()
+    return {"contacts": client_contacts.contacts(client), "changed": changed}
 
 
 def _client(db: Session, client_id: str) -> Client:

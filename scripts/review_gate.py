@@ -90,6 +90,8 @@ SCREEN_SENSITIVE = frozenset({
     "repoaccess", "blogplace", "githubappconnect", "blogconnect", "siteoff",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
     "loginmethodscard", "sessionscard",
+    # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов
+    "accountswitcher",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

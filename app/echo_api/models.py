@@ -59,6 +59,7 @@ class Client(Base):
                         "AND strategy_month_override_reason IS NOT NULL "
                         "AND length(btrim(strategy_month_override_reason)) > 0 "
                         "AND strategy_month_override_at IS NOT NULL)", name="ck_client_month_override"),
+        CheckConstraint("contact_email = lower(contact_email)", name="ck_client_contact_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -101,6 +102,15 @@ class Client(Base):
     site_off_at: Mapped[datetime | None] = _ts(nullable=True)
     site_off_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_site_off_by"), nullable=True)
+    # контакт для связи по клиенту (миграция 0093, echo_api.client_contacts): имя, почта, телефон. Задает админ с
+    # разделом «Клиенты» (перенос из приглашения отложен, решение 949). Контактная почта не способ входа
+    # и не подтверждается.
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    contact_updated_at: Mapped[datetime | None] = _ts(nullable=True)
+    contact_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_contact_updated_by"), nullable=True)
 
 
 class AppUser(Base):
@@ -116,6 +126,7 @@ class AppUser(Base):
         CheckConstraint("yandex_uid IS NOT NULL OR email IS NOT NULL", name="ck_app_user_identity"),
         CheckConstraint("email = lower(email)", name="ck_app_user_email_lower"),
         CheckConstraint("(yandex_uid IS NULL) = (yandex_login IS NULL)", name="ck_app_user_yandex_pair"),
+        CheckConstraint("yandex_email = lower(yandex_email)", name="ck_app_user_yandex_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     yandex_uid: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
@@ -123,6 +134,10 @@ class AppUser(Base):
     # подтвержденный кодом из письма адрес; без подтверждения в эту колонку ничего не пишется
     email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
     email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    # адрес из Яндекс ID (право login:email, выключатель ECHO_YANDEX_EMAIL, миграция 0093): для связи, не способ входа,
+    # без UNIQUE; аккаунты по нему не связываются. Войти по почте можно только после кода (колонка email выше).
+    yandex_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    yandex_email_at: Mapped[datetime | None] = _ts(nullable=True)
     display_name: Mapped[str] = mapped_column(String(200))
     platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
     created_at: Mapped[datetime] = _ts(default=now)

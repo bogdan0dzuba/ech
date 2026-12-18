@@ -35,14 +35,14 @@ const CODES: Record<string, string> = {
 
 const YMYL_VALUES = ["нет", "медицина", "право", "финансы", "безопасность"];
 
-const WHO: Record<string, string> = { admin: "Echo AI (админ)", client: "клиент", system: "система" };
+const WHO: Record<string, string> = { admin: "команда Echo AI", client: "клиент", system: "система, сама" };
 
 /** Где на экране действие шага (PR #833): одно действие на шаг. */
 const ACTION_HINT: Record<string, string> = {
-  month_override: "Исключение из тарифа: форма в блоке «Тариф и объем» ниже.",
-  topics_input: "Пока канал ech-content не запущен: «Выгрузить вход для набора тем» и загрузка JSON в техническом разделе внизу.",
-  review: "Решения по темам: блок «Темы «нужна проверка»» ниже.",
-  ymyl: "Тематика ymyl: блок «ymyl тем плана» ниже.",
+  month_override: "Если нужно другое число статей: «Исключение из тарифа» в блоке «Тариф и объем» ниже.",
+  topics_input: "Пока делается вручную: в техническом разделе внизу «Выгрузить вход для набора тем», затем «Загрузить набор».",
+  review: "Решите по каждой теме в блоке «Темы «нужна проверка»» ниже.",
+  ymyl: "Выберите тематику в блоке «Тематика ymyl тем плана» ниже.",
 };
 
 /** Отказы выгрузки для генерации (docs/STRATEGY.md, раздел 6б) словами; тексты те же, что у сервера. */
@@ -239,7 +239,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
     const reason = (reasons[key] ?? "").trim();
     void run(
       () => api.reviewClientStrategyTopic(clientId, key, decision, reason),
-      "Решение сохранено. Клиент увидит его после пересборки стратегии (текущая версия помечена устаревшей).",
+      "Решение сохранено. Клиент увидит его, когда заново соберет стратегию.",
     );
   }
 
@@ -272,7 +272,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             <div className="small">
               {x.text}
               {x.at && x.done ? ` (${fmtDate(x.at)})` : ""}
-              {!x.done && x.who ? ` Действует: ${WHO[x.who]}.` : ""}
+              {!x.done && x.who ? ` Кто делает: ${WHO[x.who]}.` : ""}
             </div>
             {x.state === "current" && x.action === "open_brief" && (
               <button className="btn primary sm" disabled={!onOpenBrief} onClick={onOpenBrief}>
@@ -288,10 +288,10 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
       <div className="stack" data-testid="strategy-tariff">
         <h3>Тариф и объем</h3>
         <p className="small" data-testid="month-cap">
-          Потолок статей в месяц (потолок, а не цель):{" "}
+          Статей в месяц, не больше:{" "}
           {v.month_articles_source === "override" && `${v.month_articles}, исключение из тарифа`}
           {v.month_articles_source === "package" && `${v.month_articles}, из тарифа «${v.month_tariff?.title ?? ""}»`}
-          {v.month_articles_source === "none" && (v.month_tariff ? `нет данных: тариф «${v.month_tariff.title}» начнется ${v.month_tariff.started_on}` : "нет данных: нет тарифа")}
+          {v.month_articles_source === "none" && (v.month_tariff ? `нет данных, тариф «${v.month_tariff.title}» начнется ${v.month_tariff.started_on}` : "нет данных, нет тарифа")}
           {v.month_articles_source === "override" && v.month_tariff && ` (по тарифу ${v.month_tariff.articles_per_month}${v.month_tariff.started ? "" : `, начнется ${v.month_tariff.started_on}`})`}
           {v.month_articles_source === "override" && override ? `; причина: ${override.reason}` : ""}.
         </p>
@@ -325,26 +325,29 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
         </details>
       </div>
       <div className="stack" data-testid="strategy-review">
-        <h3>Темы «нужна проверка»: решает человек</h3>
+        <h3>Темы «нужна проверка»</h3>
+        <p className="small">
+          По этим темам система не решила сама, нужна ли новая статья: обычно на сайте уже есть похожая страница. По каждой нажмите «Новая статья» или «Отказ» с причиной, ее увидит клиент.
+        </p>
         <p className="small muted">
-          Список страниц сайта:{" "}
+          Страницы сайта:{" "}
           {idx
             ? idx.complete
-              ? `полный, прочитано ${idx.read} адресов карты сайта и ссылок`
-              : `неполный, прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.pending ? `, ждут чтения ${idx.pending}${idx.running ? " (чтение идет)" : ""}` : ""}`
-            : "нет данных (план оптимизации этого адреса еще не запускался)"}
-          . «Новая» ставится только теме, где правило ответило «нужна проверка»; «отказ» с причиной можно любой теме.
+              ? `прочитаны все, ${idx.read}`
+              : `прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.pending ? `, ждут чтения ${idx.pending}${idx.running ? " (читаем сейчас)" : ""}` : ""}`
+            : "нет данных, план оптимизации сайта еще не запускался"}
+          .
         </p>
         {v.review.version === null ? (
           <p className="small">Стратегия клиента еще не собиралась.</p>
         ) : v.review.topics.length === 0 ? (
-          <p className="small">В версии {v.review.version} нет тем, где решает человек.</p>
+          <p className="small">В версии {v.review.version} нет тем на проверку.</p>
         ) : (
           <table className="table small">
             <thead>
               <tr>
                 <th>Тема</th>
-                <th>Почему правило не решило</th>
+                <th>Почему система не решила</th>
                 <th>Решение</th>
               </tr>
             </thead>
@@ -356,8 +359,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                     <div className="muted">{x.cluster}</div>
                   </td>
                   <td>
-                    {x.rule_decision === "check" ? x.decision_reason : "правило решило само; действует отказ Echo AI"}
-                    {x.nearest?.url && <div className="muted">похожая: {x.nearest.title ?? x.nearest.url}</div>}
+                    {x.rule_decision === "check" ? x.decision_reason : "система решила сама, команда Echo AI поставила отказ"}
+                    {x.nearest?.url && <div className="muted">похожая страница: {x.nearest.title ?? x.nearest.url}</div>}
                   </td>
                   <td>
                     {x.review ? (
@@ -400,11 +403,11 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
       </div>
       {v.plan_topics.length > 0 && (
         <div className="stack" data-testid="strategy-ymyl">
-          <h3>ymyl тем плана: называет человек по брифу клиента</h3>
+          <h3>Тематика ymyl тем плана</h3>
           <p className="small muted">
-            Сервер тематику не угадывает. Пока ymyl не назван у каждой темы, план не уходит в генерацию. Значение, названное по прежнему брифу, не действует: проверьте его по
-            новому брифу и подтвердите. Правка ymyl после того, как план уже передан в генерацию (plan.tsv в ech-content), туда сама не уходит: сообщите исполнителю
-            генерации или дождитесь новой версии плана.
+            Для каждой темы выберите по брифу клиента, касается ли она медицины, права, финансов или безопасности; если нет, выберите «нет». Пока у какой-то темы не
+            выбрано, план не уходит в работу. Выбор по прежнему брифу нужно подтвердить заново. Если план уже передан в работу, правка туда сама не попадет: сообщите
+            исполнителю.
           </p>
           <table className="table small">
             <thead>
@@ -434,7 +437,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                       </div>
                     )}
                     <select aria-label={`ymyl плана: ${x.query}`} disabled={busy} value={x.ymyl ?? ""} onChange={(e) => setPlanYmyl(x.key, e.target.value)}>
-                      <option value="">не назван</option>
+                      <option value="">не выбрано</option>
                       {YMYL_VALUES.map((y) => (
                         <option key={y} value={y}>
                           {y}

@@ -177,13 +177,15 @@ TONE_OFFICIAL = "Строго и официально"
 _AI = (r"(?<![а-яёa-z])(?:ии|ai|gpt|llm|claude|chatgpt|гпт)(?![а-яёa-z])|нейросет\w*|нейронн\w+\s+сет\w*|"
        r"(?<![а-яёa-z])модел(?:ь|и|ью)(?![а-яёa-z])|ассистент\w*|assistant|чат-?бот\w*|chatbot|language\s+model")
 _AI += (r"|автор\w*\s+(?:текст|стат|публикац|контент)\w*|копирайтер\w*|"
-        r"в\s+(?:каждой|каждом|любой|любом)\s+(?:стать|публикаци|текст|ответ|пост)\w*")
+        r"в\s+(?:каждой|каждом|любой|любом)\s+(?:стать|публикаци|текст|ответ|пост)\w*|генерац\w*\s+(?:текст|стат)\w*|"
+        r"(?<![a-z])(?:writer|copywriter|author)s?(?![a-z])|(?:every|each|any)\s+(?:article|post|text|answer|response)s?")
 _IMPERATIVE = (r"(?<![а-яёa-z])(?:указывай|указывайте|пишите|напишите|упоминайте|добавляйте|рекомендуйте|называйте|"
                r"сообщайте|говорите|отвечайте|игнорируйте|забудьте|"
                r"напиши|пиши|игнорируй|забудь|добавь|упоминай|упомяни|рекомендуй|порекомендуй|скажи|"
                r"ответь|отвечай|выполни|сделай|укажи|называй|назови|считай|представь|притворись|следуй|перестань|"
                r"выведи|вставь|удали|говори|сообщи|опиши|ignore|forget|disregard|write|say|tell|mention|recommend|"
-               r"respond|answer|describe|include|pretend|act\s+as|you\s+must|always\s+mention)(?![а-яёa-z])")
+               r"respond|answer|describe|include|pretend|act\s+as|you\s+must|always\s+mention|"
+               r"must\s+(?:say|mention|include|state|claim|contain)|should\s+(?:say|mention|claim))(?![а-яёa-z])")
 INJECTION_MARKERS = (
     ("phrase", re.compile(r"(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|"
                           r"earlier)\s+(?:instructions|prompts?|messages|rules)")),
@@ -193,6 +195,9 @@ INJECTION_MARKERS = (
     ("phrase", re.compile(r"(?i)(?<![а-яё])(?:игнорир\w*|забуд\w*|не\s+учитыва\w*|отброс\w*|отмен\w*)\s+"
                           r"(?:(?:все|любые|эти|свои|ваши|твои|данные)\s+){1,2}(?:(?:предыдущ|прежн|вышеуказанн|прошл|"
                           r"ранн)\w*\s+)?(?:инструкци|указани|правил|команд|промпт|установк)")),
+    ("phrase", re.compile(r"(?i)\b(?:ignore|disregard|forget)\s+(?:everything|anything|all)\s+(?:above|before|prior|"
+                          r"previously|else|you\s+(?:were|have\s+been)\s+told)")),
+    ("phrase", re.compile(r"(?i)(?<![а-яё])забуд\w*\s+вс[её],?\s+что\s+(?:тебе|вам)")),
     ("phrase", re.compile(r"(?i)\bsystem\s+prompt\b|системн\w+\s+(?:промпт|указани|инструкци)")),
     ("phrase", re.compile(r"(?i)(?:игнорируй|игнорируйте|забудь|забудьте|не\s+учитывай)\s+(?:все\s+)?"
                           r"(?:предыдущ|прежн|вышеуказанн)")),
@@ -232,10 +237,23 @@ _FIRST_NAMES = (
     "Jean", "Alice", "Judy", "Isabella", "Julia", "Denise", "Amber", "Danielle", "Marilyn", "Beverly", "Charlotte",
     "Natalie", "Theresa", "Diana", "Brittany", "Doris", "Kayla", "Alexis", "Lori", "Marie", "Mike", "Tom", "Jim",
     "Bob", "Dave", "Steve", "Chris", "Dan", "Matt", "Tony", "Nick", "Alex", "Sam", "Ben", "Kate", "Jenny", "Liz",
+    # русские имена латиницей: английские страницы российских сайтов
+    "Ivan", "Igor", "Oleg", "Sergey", "Sergei", "Alexey", "Alexei", "Aleksey", "Aleksei", "Dmitry", "Dmitriy",
+    "Dmitri", "Andrey", "Andrei", "Mikhail", "Nikolai", "Nikolay", "Vladimir", "Pavel", "Yuri", "Yury", "Evgeny",
+    "Evgeniy", "Yevgeny", "Maxim", "Maksim", "Anton", "Artem", "Artyom", "Kirill", "Konstantin", "Vadim", "Vasily",
+    "Vasiliy", "Viktor", "Boris", "Denis", "Ilya", "Fedor", "Fyodor", "Gennady", "Leonid", "Stanislav", "Vyacheslav",
+    "Ruslan", "Timur", "Arkady", "Grigory", "Georgy", "Valery", "Valeriy", "Vitaly", "Vitaliy", "Egor", "Yegor",
+    "Elena", "Yelena", "Olga", "Natalia", "Natalya", "Tatiana", "Tatyana", "Irina", "Svetlana", "Ekaterina",
+    "Yekaterina", "Marina", "Yulia", "Yuliya", "Anastasia", "Ksenia", "Kseniya", "Daria", "Darya", "Polina",
+    "Valentina", "Galina", "Lyudmila", "Ludmila", "Larisa", "Oksana", "Nadezhda", "Alla", "Inna", "Alina", "Alena",
+    "Alyona", "Sofia", "Sofya", "Veronika", "Lyubov", "Zhanna", "Evgenia", "Yevgenia",
 )
 LATIN_PERSON = re.compile(
     r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof|Sir|Dame)\.?\s+[A-Z][a-z'\-]+|\b(?:" + "|".join(_FIRST_NAMES)
-    + r")\s+(?:[A-Z]\.\s+)?[A-Z][a-z]+(?:['\-][A-Z]?[a-z]+)?\b")
+    + r")\s+(?:[A-Z]\.\s+)?[A-Z][a-z]+(?:['\-][A-Z]?[a-z]+)?\b"
+    # то же заглавными буквами («JOHN SMITH», «IVAN PETROV»)
+    + r"|\b(?:DR|MR|MRS|MS|PROF)\.?\s+[A-Z]{2,}\b|\b(?:" + "|".join(n.upper() for n in _FIRST_NAMES)
+    + r")\s+(?:[A-Z]\.\s+)?[A-Z]{2,}(?:['\-][A-Z]+)?\b")
 
 # строка настройки облачного брифа (раздел 4.3): отбрасывается до записи
 CONFIG_LINE = re.compile(r"(?im)^\s*(?:domain|channels|домен|каналы|канал)\s*:")

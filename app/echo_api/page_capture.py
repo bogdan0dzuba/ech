@@ -64,9 +64,11 @@ _ZERO = r"-?(?:0+(?:\.0*)?|\.0+)(?:px|em|rem|pt|%|vh|vw)?\s*(?:!important\s*)?(?
 _HIDDEN_STYLE = re.compile(
     r"(?:^|[;\s])(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|font-size\s*:\s*" + _ZERO
     + r"|opacity\s*:\s*" + _ZERO + r"|clip\s*:\s*rect\(\s*0|clip-path\s*:\s*inset\(\s*50%"
-    + r"|text-indent\s*:\s*-\d{3,}|(?:left|top|right|margin-left|margin-top)\s*:\s*-\d{4,}"
-    + r"|transform\s*:\s*scale\(\s*0(?:\.0*)?\s*\))", re.I)
-_ZERO_BOX = re.compile(r"(?:^|[;\s])(?:max-)?(?:height|width)\s*:\s*" + _ZERO, re.I)
+    + r"|text-indent\s*:\s*-\d{3,}|(?:left|top|right|margin-left|margin-top)\s*:\s*-\d{3,}"
+    + r"|transform\s*:\s*scale\(\s*0(?:\.0*)?\s*(?:,\s*0(?:\.0*)?\s*)?\))", re.I)
+# нулевой или однопиксельный блок с обрезкой (обычный visually-hidden: width:1px;height:1px;overflow:hidden)
+_ZERO_BOX = re.compile(r"(?:^|[;\s])(?:max-)?(?:height|width)\s*:\s*(?:" + _ZERO + r"|1px\s*(?:!important\s*)?(?:;|$))",
+                       re.I)
 _OVERFLOW_HIDDEN = re.compile(r"overflow(?:-[xy])?\s*:\s*hidden", re.I)
 
 
@@ -105,11 +107,13 @@ def norm(text: str) -> str:
 # Пробел на границе строчного тега (span, a): «<span>А</span><span>Б</span>» не склеивается в «АБ», но и не дает
 # «ссылкой .» перед знаком препинания и «( слово» после открывающей скобки.
 SOFT = "\ue000"
-_SOFT_BEFORE = re.compile(SOFT + r"+(?=[.,;:!?»)\]…%])")
-_SOFT_AFTER = re.compile(r"(?<=[(«\[])" + SOFT + "+")
+_SOFT_RUN = re.compile(SOFT + "{2,}")
+_SOFT_BEFORE = re.compile(SOFT + r"(?=[.,;:!?»)\]…%])")
+_SOFT_AFTER = re.compile(r"(?<=[(«\[])" + SOFT)
 
 
 def _soft_spaces(text: str) -> str:
+    text = _SOFT_RUN.sub(SOFT, text)  # цепочки уже схлопнуты в _soft; здесь на случай SOFT в тексте страницы
     return _SOFT_AFTER.sub("", _SOFT_BEFORE.sub("", text)).replace(SOFT, " ")
 
 
@@ -268,6 +272,12 @@ class CaptureParser(html.parser.HTMLParser):
     def _unit(self) -> str:
         return self.units[-1] if self.units else "div"
 
+    def _soft(self):
+        """Мягкий пробел границы строчного тега, не больше одного подряд: страница из пустых <a></a> или
+        <span></span> не дает длинной цепочки, которую разбор пробелов обходил бы квадратично (замечание С8)."""
+        if not self.buf or self.buf[-1] != SOFT:
+            self.buf.append(SOFT)
+
     def _push(self, tag, hidden, nav_li) -> bool:
         if len(self.stack) >= MAX_DEPTH:
             self.cut = True  # вложенность сверх разумной: дальше страница не захватывается
@@ -371,7 +381,7 @@ class CaptureParser(html.parser.HTMLParser):
             if tag != "p" and self.stack and self.stack[-1][0] == "p" and tag not in ("br",):
                 self._pop_to("p")  # блочный элемент внутри незакрытого <p> закрывает его, как в браузере
         elif tag not in GLUE:
-            self.buf.append(SOFT)
+            self._soft()
         hidden = (tag in SKIP_TAGS or "hidden" in a or a.get("aria-hidden", "").strip().lower() == "true"
                   or hidden_style(a.get("style", "")))
         nav_li = tag == "li" and self._has(NAV_ZONES)
@@ -404,7 +414,7 @@ class CaptureParser(html.parser.HTMLParser):
         if tag in BOUNDARY or tag in BLOCK_TAGS:
             self._flush()
         elif tag not in GLUE:
-            self.buf.append(SOFT)
+            self._soft()
         self._pop_to(tag)
 
     def _end_link(self):

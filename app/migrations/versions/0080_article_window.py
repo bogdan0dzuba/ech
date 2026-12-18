@@ -3,12 +3,12 @@
 Только расширяющая: две новые таблицы, существующие не меняются; прежний код (откат релиза) их не читает и не пишет.
 Откат (downgrade) удаляет обе таблицы: снимки пересоберутся следующим сбором из Search Console и Метрики.
 
-Номер 0080, родитель 0078 (голова main на 18.12.2026 09:00 UTC; 0079 держит открытый PR #849). Перенос PR #717 на
+Номер 0080, родитель 0079 (голова main на 18.12.2026 09:00 UTC, PR #849 влит). Перенос PR #717 на
 переписанную историю main (решение 864). Перед слиянием родитель = голова main на момент слияния, голова одна
 (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0080
-Revises: 0078
+Revises: 0079
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0080'
-down_revision: Union[str, Sequence[str], None] = '0078'
+down_revision: Union[str, Sequence[str], None] = '0079'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

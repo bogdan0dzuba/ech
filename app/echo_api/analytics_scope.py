@@ -1,5 +1,5 @@
 """«Аналитика»: произвольный диапазон дат, фильтр «весь сайт / материалы Echo AI / остальные страницы» и сравнение с
-исходными показателями (Issue #865, пакет П2, решение 878).
+исходными показателями (Issue #865, пакет П2, решение 879).
 
 GET /api/site/health/periods принимает period = 28, 90, start или custom (с from и to, по Москве) и scope = all, echo,
 rest. Числа «весь сайт» считает metric_days (решение 148), этот модуль добавляет к ответу:
@@ -147,7 +147,7 @@ def _scoped_body(body: dict, scope: str) -> dict:
     """Ответ под фильтром: те же постоянные поля, чисел всего сайта нет."""
     return {"source": body["source"], "title": body["title"], "origin": body["origin"], "period": body["period"],
             "status": "no_data", "reason": None, "metrics": [], "current": None, "previous": None, "changes": None,
-            "compare_reason": None, "no_control": None, "days": [], "baseline": None,
+            "compare_reason": None, "no_control": None, "days": [], "previous_days": [], "baseline": None,
             "scope": {"key": scope, "supported": True, "reason": None, "text": None, "basis": None,
                       "unsupported_metrics": []}}
 
@@ -155,7 +155,8 @@ def _scoped_body(body: dict, scope: str) -> dict:
 def _unsupported(out: dict, reason: str, status: str = "no_data") -> dict:
     """Фильтр у источника не поддерживается или не считается: явный признак, числа пустые."""
     out["scope"].update(supported=False, reason=reason, text=REASONS.get(reason))
-    out.update(status=status, reason="scope_unsupported", current=None, previous=None, changes=None, days=[])
+    out.update(status=status, reason="scope_unsupported", current=None, previous=None, changes=None, days=[],
+               previous_days=[])
     return out
 
 
@@ -163,7 +164,8 @@ def _empty(out: dict, reason: str) -> dict:
     """Фильтр поддерживается, но данных пока нет (сбор не шел, источник не подключен): не ноль и не unsupported."""
     out["scope"]["reason"] = reason
     out["scope"]["text"] = REASONS.get(reason)
-    out.update(status="no_data", reason=reason, current=None, previous=None, changes=None, days=[])
+    out.update(status="no_data", reason=reason, current=None, previous=None, changes=None, days=[],
+               previous_days=[])
     return out
 
 
@@ -263,11 +265,11 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
                 "days_missing": sum(1 for p in pts if p["state"] != "ok")}, pts
 
     cur_w, pts = window(first, last)
-    prev_w = window(prev_first, first - timedelta(days=1))[0] if period != "start" else None
+    prev_w, prev_pts = window(prev_first, first - timedelta(days=1)) if period != "start" else (None, [])
     out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
     out["scope"].update(basis="yandex_webmaster_queries_by_page", articles=_count_articles(db, client_id, last),
                         unsupported_metrics=[{"key": "avg_position", "reason": "no_page_split"}])
-    out["current"], out["days"] = cur_w, [dict(p, values=(p["values"] and dict(p["values"]))) for p in pts]
+    out["current"], out["days"], out["previous_days"] = cur_w, pts, prev_pts
     if all(v is None for v in cur_w["values"].values()):
         return _empty(out, "days_not_final")
     out["status"] = "ok"

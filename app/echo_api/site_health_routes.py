@@ -42,7 +42,7 @@ def get_site_health_history(source: str, weeks: int = metric_history.WEEKS_DEFAU
 def get_site_health_periods(source: str, period: str = "28", scope: str = "all", date_from: str | None = Query(
         None, alias="from"), date_to: str | None = Query(None, alias="to"), cur: Current = Depends(current),
         db: Session = Depends(get_db)):
-    """period = 28, 90, start или custom (с from и to, YYYY-MM-DD по Москве); scope = all, echo, rest (решение 878)."""
+    """period = 28, 90, start или custom (с from и to, YYYY-MM-DD по Москве); scope = all, echo, rest (решение 879)."""
     try:
         body = analytics_scope.view(db, cur.client.id, source, period, scope, date_from, date_to,
                                     hide_google=cur.support is not None)
@@ -57,7 +57,7 @@ def get_site_health_periods(source: str, period: str = "28", scope: str = "all",
 def get_site_health_markers(period: str = "28", date_from: str | None = Query(None, alias="from"),
                             date_to: str | None = Query(None, alias="to"), cur: Current = Depends(current),
                             db: Session = Depends(get_db)):
-    """Отметки на графике «Аналитики»: выход статей и проверенные правки сайта за период (решение 878)."""
+    """Отметки на графике «Аналитики»: выход статей и проверенные правки сайта за период (решение 879)."""
     try:
         return analytics_markers.view(db, cur.client.id, period, date_from, date_to)
     except (metric_days.DaysError, analytics_scope.RangeError) as exc:

@@ -1,5 +1,5 @@
 """«Аналитика»: произвольный диапазон дат, фильтр групп материалов, сравнение с исходным срезом, отметки на графике,
-фильтр системы у источников визитов (Issue #865, пакет П2, решение 878). Внешние сервисы не вызываются: числа лежат в
+фильтр системы у источников визитов (Issue #865, пакет П2, решение 879). Внешние сервисы не вызываются: числа лежат в
 базе, как после сборщиков."""
 from datetime import UTC, date, datetime, timedelta
 
@@ -286,6 +286,7 @@ def test_scope_yandex_echo_by_days_requires_final_days(web, db, cid, monkeypatch
     assert body["current"]["values"] == {"impressions": 280, "clicks": 56, "ctr": 20.0}
     assert body["previous"]["values"]["impressions"] == 140 and body["changes"]["impressions"]["delta"] == 140
     assert len(body["days"]) == 28 and body["days"][0]["values"] == {"impressions": 10, "clicks": 2}
+    assert len(body["previous_days"]) == 28 and body["previous_days"][0]["values"] == {"impressions": 5, "clicks": 1}
     # один день периода не окончательный: итога периода нет (не сумма без него), день пропущен
     row = db.get(YandexQaDay, (cid, end))
     row.read_age = 1

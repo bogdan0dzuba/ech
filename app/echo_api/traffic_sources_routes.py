@@ -21,7 +21,7 @@ def get_traffic_sources(days: int = 28, source: str = "all", scope: str = "all",
                         date_to: str | None = Query(None, alias="to"), cur: Current = Depends(current),
                         db: Session = Depends(get_db)):
     """days = 28 или 90 либо диапазон from и to (YYYY-MM-DD, по Москве); source = all, yandex, google (поиск этой
-    системы по последнему переходу Метрики); scope = all (echo и rest: «не поддерживается», решение 878)."""
+    системы по последнему переходу Метрики); scope = all (echo и rest: «не поддерживается», решение 879)."""
     try:
         return analytics_scope.traffic_view(db, cur.client.id, days, date_from, date_to, source, scope)
     except (traffic_sources.ReportError, analytics_scope.RangeError) as exc:

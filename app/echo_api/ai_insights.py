@@ -37,13 +37,15 @@ from echo_api.ai_providers import SYSTEM_RE
 from echo_api.ai_results import measured_on
 from echo_api.models import AiPanel, AiProbeAnswer, AiProbeRun
 
-# закрытые замеры с ответами; `failed` (в том числе «имя модели неизвестно») их не дает и прежний замер не заслоняет
+# закрытые замеры; `failed` (в том числе «имя модели неизвестно») в выдачу не входит, а замер без полных ответов
+# отбрасывается в `_scope`: он прежний замер не заслоняет
 CLOSED = ("done", "limit")
 MODES = ("live", "fake")
 MAX_DAYS = 365
 EXAMPLES = 20  # адресов-примеров на источник
 MAX_DOMAINS = 50  # источников в выдаче (всего считается и отдается `total_domains`)
 OWN, COMPETITOR, OTHER, UNKNOWN = "own", "competitor", "other", "unknown"
+_RANK = {OWN: 0, COMPETITOR: 1, OTHER: 2, UNKNOWN: 3}
 _TRACKING = ("gclid", "fbclid", "msclkid")
 OBSERVATION = ("Наблюдение по ответам нейросетей на контрольные вопросы: это не доказанная причина, не позиция и не "
                "доля голоса.")
@@ -84,6 +86,10 @@ def _scope(db: Session, client_id, mode: str, days, today: date):
     runs = sorted(db.scalars(select(AiProbeRun).where(
         AiProbeRun.client_id == client_id, AiProbeRun.mode == mode, AiProbeRun.panel_id == panel.id,
         AiProbeRun.status.in_(CLOSED))), key=_order)
+    if runs:  # замер без единого полного ответа (лимит кончился до первого вопроса) прежний замер не заслоняет
+        with_answers = set(db.scalars(select(AiProbeAnswer.run_id).where(
+            AiProbeAnswer.run_id.in_([r.id for r in runs]), AiProbeAnswer.status == "ok").distinct()))
+        runs = [r for r in runs if r.id in with_answers]
     if days is None:
         last: dict = {}
         for run in runs:
@@ -186,11 +192,12 @@ def clean_source_url(url) -> str | None:
         s = "http://" + s
     try:
         parts = urlsplit(s)
+        port = parts.port  # плохой порт (`:99999`, `:abc`) поднимает ValueError: такой адрес не источник
     except ValueError:
         return None
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
              if not k.lower().startswith("utm_") and k.lower() not in _TRACKING]
-    netloc = host + (":%d" % parts.port if parts.port and parts.port not in (80, 443) else "")
+    netloc = host + (":%d" % port if port and port not in (80, 443) else "")
     return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", urlencode(query), ""))
 
 
@@ -219,7 +226,6 @@ def sources(db: Session, client_id, *, mode: str = "live", days: int | None = No
     questions = _general_keys(db, panel)
     by_run = {r.id: r for r in runs}
     groups: dict = {}
-    class_answers = {c: set() for c in out["by_class"]}
     for a in _answers(db, runs, questions):
         if a.status != "ok":
             continue
@@ -233,20 +239,23 @@ def sources(db: Session, client_id, *, mode: str = "live", days: int | None = No
                 out["ignored_urls"] += 1
                 continue
             domain = dn.registrable_domain(host)
-            g = groups.setdefault(domain, {"domain": domain, "class": known.get(host, (UNKNOWN, None))[0],
-                                           "competitor": known.get(host, (None, None))[1], "answers": set(),
+            g = groups.setdefault(domain, {"domain": domain, "class": UNKNOWN, "competitor": None, "answers": set(),
                                            "questions": set(), "systems": defaultdict(set), "urls": Counter()})
+            cls, label = known.get(host, (UNKNOWN, None))
+            if _RANK[cls] < _RANK[g["class"]]:  # порядок строк из базы не задан: берется известный класс по приоритету
+                g["class"], g["competitor"] = cls, label
             if domain not in seen_domains:
                 seen_domains.add(domain)
                 g["answers"].add(ident)
                 g["questions"].add(a.question_key)
                 g["systems"][(run.system, run.kind)].add(ident)
-                class_answers[g["class"]].add(ident)
             if url not in seen_urls:
                 seen_urls.add(url)
                 g["urls"][url] += 1
-    for g in groups.values():
+    class_answers = {c: set() for c in out["by_class"]}
+    for g in groups.values():  # класс домена окончателен только после всех ответов
         out["by_class"][g["class"]]["domains"] += 1
+        class_answers[g["class"]] |= g["answers"]
     for cls, ids in class_answers.items():
         out["by_class"][cls]["answers"] = len(ids)
     out["total_domains"] = len(groups)

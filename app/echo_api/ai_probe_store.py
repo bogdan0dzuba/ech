@@ -132,6 +132,18 @@ def start_run(db: Session, run: AiProbeRun) -> None:
     db.refresh(run)
 
 
+def fail_planned_run(db: Session, run: AiProbeRun) -> None:
+    """Закрыть назначенный замер как `failed` без запросов (имя модели неизвестно): одним условным UPDATE planned ->
+    failed, чтобы не перезаписать замер, который другая копия службы уже взяла в работу. Не planned: PanelError
+    already_started (409)."""
+    stamp = now()
+    result = db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id, AiProbeRun.status == "planned")
+                        .values(status="failed", started_at=stamp, finished_at=stamp))
+    if result.rowcount != 1:
+        raise PanelError("already_started", 409)
+    db.refresh(run)
+
+
 def fail_stale_runs(db: Session, older_than: timedelta = timedelta(hours=3), at: datetime | None = None) -> int:
     """Замеры, оставшиеся в работе после сбоя службы (SIGTERM, падение), закрыть как `failed`. Резерв без исхода у
     таких замеров остается и считается потраченным по оценке (docs/AI-VISIBILITY.md, 3.3). Возвращает число замеров."""

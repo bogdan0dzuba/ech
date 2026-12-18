@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_ai_probe_store import DAY, approved_panel
 
 from echo_api import ai_probe_limits as lim
@@ -450,6 +450,22 @@ def test_unknown_model_name_stops_the_run_before_any_spend(db, ready):
     assert run.status == "failed" and run.started_at is not None
     assert provider.calls == [] and provider.model_checks == 1 and spent_rows(db, run) == []
     assert len(notes.items) == 1 and "имя модели" in notes.items[0] and QUESTION_TEXTS not in notes.items[0]
+
+
+def test_unknown_model_does_not_overwrite_a_run_another_copy_already_started(db, ready):
+    """Приемка «сломай» Ж1: замер, взятый в работу другой копией службы, не закрывается как «не начат»."""
+    boss, cid = ready
+    notes = Notes()
+    run = new_run(db, cid)
+    assert run.status == "planned"  # копия B держит объект planned
+    db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id).values(status="running")
+               .execution_options(synchronize_session=False))  # копия A уже взяла замер (в памяти еще planned)
+    provider = FakeProvider(price_kop=100, model_ok=False)
+    with pytest.raises(PanelError) as err:
+        rn.execute_run(db, run, provider, notify=notes)
+    assert err.value.code == "already_started" and notes.items == [] and provider.calls == []
+    db.expire_all()
+    assert db.get(AiProbeRun, run.id).status == "running"
 
 
 def test_model_list_unavailable_keeps_the_run_planned_until_the_next_start(db, ready):

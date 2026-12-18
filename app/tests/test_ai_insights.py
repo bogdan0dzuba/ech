@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from helpers import ORIGIN
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_ai_panel_api import admin_url, setup
 from test_ai_probe_store import approved_panel, general_keys
 from test_strategy_api import sign_boss
@@ -434,3 +434,104 @@ def test_a_failed_run_does_not_hide_the_previous_measurement(db):
     make_run(db, cid, [], planned=date(2026, 12, 16), finished=TODAY, status="failed")  # имя модели не нашлось
     out = ins.gaps(db, cid, today=TODAY)
     assert len(out["items"]) == 1 and out["runs"][0]["measured_on"] == "2026-12-10"
+
+
+def test_a_hostile_link_with_a_bad_port_does_not_break_the_sources(db):
+    """Приемка «сломай» С1: `:99999` и `:abc` в ссылке ответа не должны ронять сводку всего клиента."""
+    cid, panel = approved_panel(db)
+    make_run(db, cid, full(GAP, 3), finished=TODAY,
+             cites={0: ["http://lotos.ru:99999/x", "http://a.com:abc/", "https://lotos.ru/ok"], 1: ["http://x.ru:-1/"]})
+    out = ins.sources(db, cid, today=TODAY)
+    assert out["ignored_urls"] == 3 and out["domains"][0]["domain"] == "lotos.ru"
+    assert out["domains"][0]["examples"] == [{"url": "https://lotos.ru/ok", "answers": 1}]
+    assert ins.clean_source_url("https://lotos.ru:8443/a") == "https://lotos.ru:8443/a"
+
+
+def test_a_run_stopped_by_the_limit_before_any_answer_does_not_hide_the_previous_one(db):
+    """Приемка «сломай» С2: замер `limit` без ответов (лимит кончился на проверке) прежний полный замер не заслоняет."""
+    cid, panel = approved_panel(db)
+    make_run(db, cid, full(GAP), planned=date(2026, 12, 1), finished=date(2026, 12, 10))
+    make_run(db, cid, [], planned=date(2026, 12, 16), finished=TODAY, status="limit")
+    for fn in (ins.gaps, ins.sources, ins.order_observation):
+        out = fn(db, cid, today=TODAY)
+        assert [r["measured_on"] for r in out["runs"]] == ["2026-12-10"], fn.__name__
+    assert len(ins.gaps(db, cid, today=TODAY)["items"]) == 1
+    # частичный замер с полными ответами, оборванный лимитом посреди, остается
+    make_run(db, cid, full(NONE, 3), planned=date(2026, 12, 17), finished=TODAY, status="limit")
+    assert ins.gaps(db, cid, today=TODAY)["runs"][0]["measured_on"] == "2026-12-18"
+
+
+def test_the_class_of_a_source_does_not_depend_on_the_order_of_answers(db):
+    cid, panel = approved_panel(db)
+    run = make_run(db, cid, full(GAP, 2), finished=TODAY, cites={0: ["https://lotos.ru/a"], 1: ["https://lotos.ru/b"]})
+    first = db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id)
+                       .order_by(AiProbeAnswer.question_key)).first()
+    db.execute(update(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id, AiProbeAnswer.question_key ==
+                                           first.question_key).values(links=[]))  # у первого класс «не известен»
+    db.commit()
+    out = ins.sources(db, cid, today=TODAY)
+    assert out["domains"][0]["class"] == "competitor" and out["by_class"]["competitor"] == {"domains": 1, "answers": 2}
+    assert out["by_class"]["unknown"] == {"domains": 0, "answers": 0}
+
+
+def second_client(db):
+    from test_ai_panel import BRIEF, make_client
+
+    cid = make_client(db, "other", "https://other.ru", BRIEF)
+    svc.start_draft(db, cid, None)
+    svc.approve(db, cid, None)
+    db.commit()
+    return cid
+
+
+def test_other_clients_runs_never_enter_the_outputs(db):
+    """Приемка «сломай» С3: граница клиента в каждой выборке (в сравнении периодов это единственная граница)."""
+    mine, _ = approved_panel(db)
+    theirs = second_client(db)
+    other_keys = general_keys(db, svc.approved(db, theirs))
+    for planned, day in ((date(2026, 11, 1), date(2026, 11, 10)), (date(2026, 12, 1), date(2026, 12, 10))):
+        run = st.create_run(db, theirs, system="alice", kind="search", route="direct", planned_for=planned,
+                            mode="live", model="m-1")
+        for i, key in enumerate(other_keys):
+            st.record_answer(db, run, key, text=GAP, citations=["https://lotos.ru/a"])
+        st.finish_run(db, run, "done")
+        db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id).values(finished_at=moment(day)))
+    db.commit()
+    assert ins.compare_periods(db, mine, "alice", "search", days=30, today=TODAY)["status"] == "no_data"
+    assert ins.gaps(db, mine, today=TODAY)["items"] == [] and ins.gaps(db, mine, today=TODAY)["runs"] == []
+    assert ins.sources(db, mine, today=TODAY)["domains"] == []
+    assert ins.order_observation(db, mine, today=TODAY)["systems"] == []
+    assert len(ins.gaps(db, theirs, today=TODAY)["items"]) == 15  # у второго клиента данные на месте
+    # свои замеры не смешиваются с чужими и в сравнении
+    period(db, mine, 3, date(2026, 11, 10), date(2026, 11, 1))
+    period(db, mine, 6, date(2026, 12, 10), date(2026, 12, 1))
+    out = ins.compare_periods(db, mine, "alice", "search", days=30, today=TODAY)
+    assert out["status"] == "comparable" and out["current"]["runs"] == 1 and out["previous"]["runs"] == 1
+
+
+def test_an_admin_without_the_clients_section_gets_403_on_every_insight_route(web, db, gw, monkeypatch):
+    from test_admin_ai_keys import staff_user
+
+    cid, _ = approved_panel(db)
+    audit_only = staff_user(gw, db, "5005", "kira", sections=("audit",))
+    allowed = staff_user(gw, db, "6006", "lena", sections=("clients",))
+    base = "/api/admin/clients/%s/ai-insights/" % cid
+    for tail in ("gaps", "sources", "order", "compare?system=alice"):
+        r = audit_only.get(base + tail)
+        assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), tail
+        assert allowed.get(base + tail).status_code == 200, tail
+
+
+def test_window_edges_are_exact(db):
+    """Границы окна `days`: конец включительно, начало нет."""
+    cid, panel = approved_panel(db)
+    make_run(db, cid, full(GAP), planned=date(2026, 11, 18), finished=date(2026, 11, 18))  # ровно 30 суток назад: вне
+    make_run(db, cid, full(GAP), system="gpt", planned=date(2026, 11, 19), finished=date(2026, 11, 19))  # первый день
+    make_run(db, cid, full(GAP), system="yandex", planned=date(2026, 12, 18), finished=TODAY)  # сегодня: внутри
+    month = ins.gaps(db, cid, days=30, today=TODAY)
+    assert sorted({i["system"] for i in month["items"]}) == ["gpt", "yandex"]
+
+
+def test_near_duplicate_threshold_is_inclusive():
+    qs = drafts("Как выбрать диван для гостиной?", "Какой диван выбрать для гостиной?")
+    assert ap.near_duplicates(qs, threshold=1.0) != []  # сходство ровно 1,0 проходит порог «не ниже»

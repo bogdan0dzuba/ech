@@ -166,7 +166,7 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
         log.warning("ai_probe: %s: список моделей не получен, замер ждет следующего запуска", run.system)
         return "model_unavailable"
     if state == "unknown":
-        st.finish_run(db, run, "failed")
+        st.fail_planned_run(db, run)  # условно: замер, взятый другой копией службы, не перезаписывается
         db.commit()
         log.warning("ai_probe: %s: имя модели не найдено в списке поставщика, замер не начат", run.system)
         _send(notify, "Echo AI: замер нейросети %s не начат: имя модели не найдено в списке поставщика (платных "

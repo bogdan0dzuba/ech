@@ -59,15 +59,29 @@ describe("Что изменилось и что делать", () => {
     expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings");
   });
 
-  it("свои даты: у «Что делать» пометка, что шаги по сегодняшнему состоянию; у 28 дней и без шагов ее нет (Х3)", () => {
-    const { unmount } = draw(body({ period: "custom", range: { from: "2025-11-01", to: "2025-11-14" } }));
-    expect(document.querySelector('[data-role="actions-today"]')?.textContent).toMatch(/на сегодня, а не на выбранные даты/);
-    unmount();
-    const again = draw(body());
-    expect(document.querySelector('[data-role="actions-today"]')).toBeNull();
-    again.unmount();
-    draw(body({ period: "custom", actions: [], nothing_to_do: true }));
-    expect(document.querySelector('[data-role="actions-today"]')).toBeNull();
+  it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {
+    const custom = { period: "custom" as const, range: { from: "2025-11-01", to: "2025-11-14" } };
+    const note = () => document.querySelector('[data-role="actions-today"]')?.textContent ?? null;
+    const drop = body().actions[1];
+    const goals = body().actions[0];
+    // DO-2 и DO-3: пометка с оговоркой про проверку падения
+    let v = draw(body(custom));
+    expect(note()).toBe("Шаги, кроме проверки падения, по состоянию на сегодня, а не на выбранные даты.");
+    v.unmount();
+    // только DO-2: пометка без оговорки
+    v = draw(body({ ...custom, actions: [goals] }));
+    expect(note()).toBe("Шаги по состоянию на сегодня, а не на выбранные даты.");
+    v.unmount();
+    // только DO-3: он посчитан за выбранные даты, пометки нет
+    v = draw(body({ ...custom, actions: [drop] }));
+    expect(note()).toBeNull();
+    v.unmount();
+    // 28 дней и свои даты без шагов: пометки нет
+    v = draw(body());
+    expect(note()).toBeNull();
+    v.unmount();
+    draw(body({ ...custom, actions: [], nothing_to_do: true }));
+    expect(note()).toBeNull();
   });
 
   it("система Google: только Google, Яндекс не смешивается", () => {

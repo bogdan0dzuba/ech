@@ -104,8 +104,13 @@ export function WhatChangedBody({ data }: { data: Insights }) {
           </p>
         )}
         {data.actions.length > MAX_ACTIONS && <p className="small muted">И еще {data.actions.length - MAX_ACTIONS}.</p>}
-        {data.period === "custom" && data.actions.length > 0 && (
-          <p className="small muted" data-role="actions-today">Шаги по состоянию подключений на сегодня, а не на выбранные даты.</p>
+        {/* Д2 «документы»: DO-3 (drop_check) считается за выбранные даты, остальные шаги по сегодняшнему состоянию */}
+        {data.period === "custom" && data.actions.some((a) => a.code !== "drop_check") && (
+          <p className="small muted" data-role="actions-today">
+            {data.actions.some((a) => a.code === "drop_check")
+              ? "Шаги, кроме проверки падения, по состоянию на сегодня, а не на выбранные даты."
+              : "Шаги по состоянию на сегодня, а не на выбранные даты."}
+          </p>
         )}
       </div>
     </div>

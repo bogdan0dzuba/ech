@@ -67,9 +67,11 @@ ROLLBACK_JOB = "Ручной откат"
 
 
 class Stop(Exception):
-    def __init__(self, go, code, msg):
+    def __init__(self, go, code, msg, ref=None):
         super().__init__(msg)
-        self.go, self.code, self.msg = go, code, msg
+        # ref: полный SHA для ручного выката; только там, где этот коммит можно выкатить без нового коммита
+        # (ручные пути). При откате, стоп-кране, сбоях SHA не называется: после отката он вернул бы откаченный код.
+        self.go, self.code, self.msg, self.ref = go, code, msg, ref
 
 
 def glob_re(pat):
@@ -169,7 +171,8 @@ def check_rollback(api, repo, own_run):
         raise Stop("false", 1, "не удалось прочитать прошлые запуски «Выкат»: %s" % e)
     if kind == "rollback":
         raise Stop("false", 1, "последним на сервере был ручной откат (запуск %s). Автовыкат вернул бы откаченный код: "
-                   "сначала revert-коммит в main, затем ручной выкат main" % rid)
+                   "сначала revert-коммит в main, затем ручной выкат полным SHA revert-коммита (или более нового) "
+                   "с прошедшим CI main" % rid)
     if kind is None:
         raise Stop("false", 1, "среди %d последних запусков «Выкат» нет ни выката, ни отката" % RUNS_LOOKBACK)
     return rid
@@ -213,7 +216,7 @@ def decide(sha, prev, api, repo, own_run, stage):
     manual = sorted(n for n in names if MANUAL_RE.match(n))
     if manual:
         raise Stop("false", 1, "с релиза %s изменены миграции, зависимости, alembic.ini или ops/, нужен ручной выкат: %s"
-                   % (prev, ", ".join(manual[:20])))
+                   % (prev, ", ".join(manual[:20])), ref=sha)
     # На выборе коммита правила «в main есть более новый коммит» нет (решение 932 (4)): более новый может быть не проверен.
     # Перед переключением (stage deploy) пропуск, если в main уже есть более новый ПРОВЕРЕННЫЙ коммит с путями релиза:
     # его событие поставило ожидающий запуск в группе deploy-auto, он выкатит вершину; без этого запуск, ждавший в
@@ -370,8 +373,9 @@ def main(argv=None):
         text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
     except Stop as s:
         if s.code:
-            # после шага 3 #931 у промежуточных коммитов main нет своего CI: называем полный SHA проверенного коммита
-            ref = a.sha if a.stage != "pick" and SHA_RE.match(a.sha) else "полный SHA коммита main с прошедшим CI main"
+            # после шага 3 #931 у промежуточных коммитов main нет своего CI: SHA называем только при остановке по
+            # ручным путям (коммит проверен и выкатывается как есть); иначе общий текст (после отката нужен revert)
+            ref = s.ref if s.ref and SHA_RE.match(s.ref) else "полный SHA коммита main с прошедшим CI main"
             print("::error title=Нужен ручной выкат::%s. Выкатите вручную (Actions > Выкат, ref = %s) "
                   "или устраните причину (docs/COORDINATION.md §5)" % (s.msg, ref))
         else:

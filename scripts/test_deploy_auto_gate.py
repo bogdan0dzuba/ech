@@ -555,6 +555,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("ref = %s)" % B, out)
         self.assertNotIn("ref = main", out)
 
+    def test_rollback_annotation_names_no_sha(self):
+        # после ручного отката выбранный коммит содержит откаченный код: его SHA в аннотации быть не должно
+        Handler.body = (A + "\n").encode()
+        self.put("runs_10_jobs", {"jobs": rolled_back()})
+        for stage in ("verify", "deploy"):
+            rc, go, out = self.run_gate("--stage", stage, "--prev", A, B)
+            self.assertEqual((rc, go), (1, "false"), out)
+            self.assertIn("ручной откат", out)
+            self.assertNotIn(B, out)
+            self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
+
     def test_skip_is_green_notice(self):
         rc, go, out = self.run_gate("--stage", "deploy", "--prev", B, B)
         self.assertEqual((rc, go), (0, "false"), out)

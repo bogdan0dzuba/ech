@@ -11,7 +11,8 @@ package_kind, price_minor, term_months, trial_days: условия пакета 
 месяцами у paid и free, срок днями у trial). Цена видна только разделу «finance».
 package_applied_at: когда пакет из приглашения создан (при регистрации или активацией админа).
 invited_client_id: клиент, созданный регистрацией по этому приглашению (только когда приглашение применено к новому
-аккаунту); по нему ищется «Тариф ждет активации». ON DELETE SET NULL: клиент удален, ожидания нет.
+аккаунту); по нему ищется «Тариф ждет активации». Обычный uuid без внешнего ключа: ссылка на client из таблицы
+человека нарушила бы правила слияния аккаунтов (решение 50); удаленный клиент ожидания не показывает, его не ищут.
 
 Номер 0096 по распределению координатора; родитель 0093 (голова main на 18.12.2026 17:00 UTC). Перед слиянием
 номер и down_revision сверяются с main (PR 956 берет 0094, PR 981 0095), голова alembic должна быть одна.
@@ -58,8 +59,6 @@ def upgrade() -> None:
     op.add_column('access_grant', sa.Column('trial_days', sa.SmallInteger(), nullable=True))
     op.add_column('access_grant', sa.Column('package_applied_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('access_grant', sa.Column('invited_client_id', sa.Uuid(), nullable=True))
-    op.create_foreign_key('fk_access_grant_invited_client', 'access_grant', 'client', ['invited_client_id'], ['id'],
-                          ondelete='SET NULL')
     for name, condition in CHECKS.items():
         op.create_check_constraint(name, 'access_grant', condition)
 
@@ -67,6 +66,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     for name in reversed(list(CHECKS)):
         op.drop_constraint(name, 'access_grant', type_='check')
-    op.drop_constraint('fk_access_grant_invited_client', 'access_grant', type_='foreignkey')
     for col in reversed(COLUMNS):
         op.drop_column('access_grant', col)

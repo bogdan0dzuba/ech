@@ -2,12 +2,14 @@ import type { AdminClient, ClientSourceKey, ClientSourceState, ClientStage, FinC
 import { Badge } from "../../ui/kit";
 import { stateText } from "../payments";
 import type { PaymentsView } from "./useClientPayments";
-import { publishLabel, SOURCE, STAGE, STATE } from "./view";
+import { publishLabel, READY_LABEL, SOURCE, STAGE, STATE } from "./view";
 
-/** Этап подключения плашкой. Цвет по смыслу: готов зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
-export function StageBadge({ stage }: { stage: ClientStage }) {
+/** Этап подключения аналитики плашкой. Цвет по смыслу: подключена зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
+export function StageBadge({ stage, ready = false }: { stage: ClientStage; ready?: boolean }) {
+  // «Готов к работе» (поручение 18.12, п. 4) итог двух готовностей: аналитика подключена и публикация работает (решение 926)
+  if (ready) return <Badge tone="ok">{READY_LABEL}</Badge>;
   return (
-    <Badge tone={stage === "ready" ? "ok" : stage === "analytics_connected" ? "accent" : undefined} plain={stage === "registered" || stage === "site_added"}>
+    <Badge tone={stage === "analytics_connected" ? "accent" : undefined} plain={stage === "registered" || stage === "site_added"}>
       {STAGE[stage].label}
     </Badge>
   );
@@ -35,8 +37,8 @@ export function Sources({ c }: { c: Pick<AdminClient, "sources"> }) {
   );
 }
 
-export function PublishBadge({ state }: { state: string | null }) {
-  const p = publishLabel(state);
+export function PublishBadge({ state, noSite = false }: { state: string | null; noSite?: boolean }) {
+  const p = noSite ? { label: "Нет сайта", tone: undefined } : publishLabel(state);
   return <Badge tone={p.tone} plain={!p.tone}>{p.label}</Badge>;
 }
 

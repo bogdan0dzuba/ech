@@ -1305,12 +1305,15 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
-  /** Публикация статей: connected и manual это «работает»; null: проверка нужна только клиентам с подключенной аналитикой. */
+  /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
+  /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
+  ready: boolean;
   /** Нужно внимание: источник в сбое или публикация сломана. */
   problem: boolean;
 }
-export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected" | "ready";
+/** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
+export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
 export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
@@ -1342,10 +1345,15 @@ export interface AdminClientCard {
   owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
+  /** «Готов к работе»: аналитика подключена и публикация работает (решение 926). */
+  ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
   problems: { where: string; reason: string | null }[];
+  /** Следующее действие по аналитике. */
   next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
+  /** Следующее действие по публикации статей, отдельно от аналитики (решение 926). */
+  next_publish: { code: string; who: "client" | "team" | "none"; reason?: string | null };
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;

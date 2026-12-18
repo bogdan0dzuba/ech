@@ -138,10 +138,10 @@ describe("Исходный срез (админка, Issue #625)", () => {
       { ...base, id: "1", name: "Лида", slug: "lida", site_url: "https://a.ru", baseline: { state: "none", waiting: 1 } },
       { ...base, id: "2", name: "Без сайта", slug: "c-00000002", site_url: null, baseline: { state: "no_site", waiting: 0 } },
     ];
-    const card = { id: "1", name: "Лида", slug: "lida", created_at: "2026-12-01T00:00:00Z", site: { url: "https://a.ru", engine: "other", blog_place: null }, owner: null, plan: null, stage: "site_added", sources: [], publish: null, problems: [], next_action: { code: "none", who: "none" }, row: items[0], can_rename_slug: false };
+    const card = { id: "1", name: "Лида", slug: "lida", created_at: "2026-12-01T00:00:00Z", site: { url: "https://a.ru", engine: "other", blog_place: null }, owner: null, plan: null, stage: "site_added", sources: [], publish: null, problems: [], next_action: { code: "none", who: "none" }, next_publish: { code: "none", who: "none" }, row: items[0], can_rename_slug: false };
     const api = {
       listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
-      listClients: vi.fn().mockResolvedValue({ total: 2, with_site: 1, yandex_connected: 0, matched: 2, counts: { registered: 0, site_added: 2, connecting: 0, analytics_connected: 0, ready: 0, problem: 0, no_email: 2 }, items }),
+      listClients: vi.fn().mockResolvedValue({ total: 2, with_site: 1, yandex_connected: 0, matched: 2, counts: { registered: 0, site_added: 2, connecting: 0, analytics_connected: 0, problem: 0, no_email: 2 }, items }),
       getClientOverview: vi.fn().mockResolvedValue(card),
       getClientBaseline: vi.fn().mockResolvedValue(view()),
     };

@@ -92,7 +92,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     await show({ ...base, google_available: true });
     expect(screen.getAllByText("По желанию").length).toBe(3);
     // Шапка называет только обязательные шаги: по желанию в «осталось» не входят.
-    expect(await screen.findByText(/^Осталось шагов до запуска: 1 \(Бриф о компании\)\./)).toBeTruthy();
+    expect(await screen.findByText(/Для публикации статей осталось: 1 \(Бриф о компании\)\./)).toBeTruthy();
     expect(screen.getByText("Google Search Console")).toBeTruthy();
     // GA4 необязателен и по умолчанию не предлагается: шага нет, пока ресурс не выбран (решение 802)
     expect(screen.queryByText("Google Analytics 4 (GA4)")).toBeNull();
@@ -135,8 +135,10 @@ describe("обзор: возврат из Google и шаги запуска", ()
 
   it("gsc и «нужно действие», выдан только Search Console, ресурс GA4 выбран раньше: GA4 не «Нужно действие» и не в оставшихся, у него нет «Открыть»", async () => {
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] })], site: { ...site, ga4_property_id: "5" } });
-    const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!;
+    const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!.querySelector("ol")!;
     expect(within(steps).getAllByText("Нужно действие").length).toBe(1);
+    // готовность аналитики называет то же действие (решение 926)
+    expect(document.querySelector('[data-ready="analytics"]')!.getAttribute("data-state")).toBe("attention");
     expect(within(steps).getByText("Пока недоступно")).toBeTruthy();
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
     expect(ga4.querySelector("a")).toBeNull();

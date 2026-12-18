@@ -5,7 +5,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Engine, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Home from "./Home";
-import { homeStubs } from "./homeStubs";
+import { homeStubs, pcStub } from "./homeStubs";
 
 // Issue #567: шаг «Доступ» на «Обзоре» у сайта не на WordPress берет состояние у блога, а не «навсегда нет данных».
 
@@ -22,7 +22,7 @@ function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <Home /> : null;
 }
-async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>, brief: Record<string, string> = { company: "К", services: "У", regions: "Р" }) {
+async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>, brief: Record<string, string> = { company: "К", services: "У", regions: "Р" }, getPublishConnection?: ReturnType<typeof vi.fn>) {
   const api = {
     ...homeStubs(),
     me: vi.fn().mockResolvedValue(me),
@@ -30,6 +30,7 @@ async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>, brief: Record<st
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
     getBlog: getBlog ?? vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
+    getPublishConnection: getPublishConnection ?? vi.fn().mockResolvedValue(pcStub("action_required", "blog", { reason: "place_unknown", fix: "place_unknown" })),
   };
   render(
     <ApiProvider api={api as unknown as Api}>
@@ -55,7 +56,7 @@ describe("«Обзор»: шаг публикации у сайта не на Wo
 
   it("запрашивает блог; готовый блог в карточке запуска не повторяется", async () => {
     // Бриф не заполнен: карточка запуска со шагами на месте (у запущенного клиента вместо нее одна строка, B14.11).
-    const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }), {});
+    const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }), {}, vi.fn().mockResolvedValue(pcStub("connected", "blog")));
     // готовый блог: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), бриф остался
     await waitFor(() => expect(document.querySelector('[data-step="brief"]')).toBeTruthy());
     expect(api.getBlog).toHaveBeenCalled();
@@ -69,7 +70,7 @@ describe("«Обзор»: шаг публикации у сайта не на Wo
   });
 
   it("сбой ответа о блоге: «нет данных о состоянии блога», а не «проверяем» и не «не подключен»", async () => {
-    await show(meWith("unknown"), vi.fn().mockRejectedValue(new Error("500")));
+    await show(meWith("unknown"), vi.fn().mockRejectedValue(new Error("500")), undefined, vi.fn().mockRejectedValue(new Error("500")));
     await waitFor(() => expect(steps().getByText("Нет данных о состоянии блога")).toBeTruthy());
     expect(screen.queryByText("Проверяем состояние блога")).toBeNull();
   });

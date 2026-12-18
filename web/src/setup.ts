@@ -1,4 +1,4 @@
-import type { BlogView, Connection, Me, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
+import type { BlogView, Connection, Me, PublishConnection, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
 import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 import { publishKind } from "./blogPlace";
@@ -13,6 +13,78 @@ export interface SetupStep {
   optional?: boolean;
   /** Что видит клиент под названием шага. */
   note: string;
+  /** Шаг клиента сделан, но дальше ждем команду Echo AI (формат статьи репозитория сайта): статьи пока не выходят. */
+  waitingUs?: boolean;
+  /** Место для статей это раздел сайта, куда статьи ставит сам клиент: сами мы не публикуем (решение 94). */
+  manual?: boolean;
+  /** Подключение блога клиент передал помощнику (ИИ-агенту или разработчику), статьи пока не выходят: ждем его. */
+  helper?: boolean;
+}
+
+/**
+ * К какой готовности относится шаг (решение 926): base нужен для всего (вход, сайт), analytics для чисел Яндекса и Google,
+ * articles для статей (бриф и место публикации). Готовность аналитики не ждет статей: блог, который еще не подключен,
+ * не держит ни подключение Яндекса и Google, ни «Нужно от вас» про них.
+ */
+export type ReadinessTrack = "base" | "analytics" | "articles";
+export const TRACK: Record<SetupStep["id"], ReadinessTrack> = {
+  login: "base",
+  site: "base",
+  metrika: "analytics",
+  webmaster: "analytics",
+  search_console: "analytics",
+  ga4: "analytics",
+  access: "articles",
+  brief: "articles",
+};
+
+/** Готовность одним словом и фразой для клиента. ready: готово; waiting_us: от клиента ничего не нужно, ждет команду Echo AI. */
+export interface Readiness {
+  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us" | "waiting_helper" | "manual";
+  text: string;
+}
+
+const titles = (xs: SetupStep[]) => xs.map((s) => s.title).join(", ");
+
+/**
+ * Две готовности (решение 926): «Аналитика» и «Публикация статей» считаются отдельно, ни одна не ждет другую.
+ * Аналитика готова, когда подключены и Метрика, и Вебмастер (как этап «Аналитика подключена» в админке); любой
+ * подключенный источник уже дает числа (partial). Статьи готовы, когда сделаны бриф и место публикации и публикуем мы;
+ * раздел сайта, куда статьи ставит клиент, это manual («Ставите сами»), формат репозитория за нами это waiting_us.
+ * Нет ответа сервера = unknown («нет данных»), а не «не готово».
+ */
+export function readiness(steps: SetupStep[]): { analytics: Readiness; articles: Readiness } {
+  const site = steps.find((s) => s.id === "site");
+  const noSite = !site || site.state !== "done";
+  const an = steps.filter((s) => TRACK[s.id] === "analytics" && s.state !== "not_offered");
+  const ar = steps.filter((s) => TRACK[s.id] === "articles");
+  const of = (xs: SetupStep[], st: SetupStep["state"]) => xs.filter((s) => s.state === st);
+  let analytics: Readiness;
+  if (noSite) analytics = { state: "todo", text: "Сначала укажите сайт" };
+  else if (of(an, "attention").length > 0) analytics = { state: "attention", text: `Нужно действие: ${titles(of(an, "attention"))}` };
+  else {
+    const done = of(an, "done");
+    const yandexDone = ["metrika", "webmaster"].every((id) => done.some((s) => s.id === id));
+    const rest = an.filter((s) => s.state === "todo");
+    if (yandexDone) analytics = { state: "ready", text: `Подключена: ${titles(done)}` };
+    else if (done.length > 0) analytics = { state: "partial", text: `Подключено: ${titles(done)}${rest.length > 0 ? `. Можно добавить: ${titles(rest)}` : ""}` };
+    else if (rest.length > 0) analytics = { state: "todo", text: `Не подключена: ${titles(rest)}` };
+    else if (of(an, "unknown").length > 0) analytics = { state: "unknown", text: `Нет данных: ${titles(of(an, "unknown"))}` };
+    else analytics = { state: "skipped", text: "Пропущено: подключить можно позже" };
+  }
+  let articles: Readiness;
+  const access = ar.find((s) => s.id === "access");
+  if (noSite) articles = { state: "todo", text: "Сначала укажите сайт" };
+  else if (of(ar, "attention").length > 0) articles = { state: "attention", text: `Нужно действие: ${titles(of(ar, "attention"))}` };
+  else if (access?.state === "skipped") articles = { state: "skipped", text: `Статьи не будут выходить: пропущен шаг «${access.title}»` };
+  else if (of(ar, "todo").length > 0) articles = { state: "todo", text: `Осталось: ${titles(of(ar, "todo"))}` };
+  else if (of(ar, "unknown").length > 0) articles = { state: "unknown", text: `Нет данных: ${titles(of(ar, "unknown"))}` };
+  else if (access?.waitingUs) articles = { state: "waiting_us", text: access.note };
+  else if (access?.helper) articles = { state: "waiting_helper", text: access.note };
+  // раздел сайта без нашей публикации: не «готова», статьи ставит клиент (решение 94, приемка PR 926, Д1)
+  else if (access?.manual) articles = { state: "manual", text: "Ставите сами: статьи выходят в разделе сайта, сами мы их не публикуем" };
+  else articles = { state: "ready", text: "Готова: бриф заполнен, место для статей подключено" };
+  return { analytics, articles };
 }
 
 /**
@@ -103,13 +175,13 @@ export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: 
  * Шаг «Доступ» у сайта не на WordPress: доступа в сайт нет, статьи выходят в блоге на поддомене, и состояние шага это состояние блога.
  * Нет ответа сервера (не запрашивали, грузится, сбой) = unknown: «нет данных», а не «не сделано».
  */
-function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "manual"> {
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
   // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
   if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: блог не подключен, подключить можно позже" } : { state: "todo", note: "Подключите блог: кабинет сам найдет его на сайте, нажмите главную кнопку подключения" };
-  if (me.site.blog_place === "path") return { state: "done", note: me.site.tilda_connected ? `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` : `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
+  if (me.site.blog_place === "path") return me.site.tilda_connected ? { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` } : { state: "done", manual: true, note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
@@ -151,14 +223,14 @@ const SKIPPED_PUBLISHING_REPO: Pick<SetupStep, "state" | "note"> = { state: "ski
  * Шаг «Доступ» у сайта из репозитория GitHub (решение 131): состояние по ответу сервера о токене, те же правила, что у строки
  * «Подключение блога» на «Подключениях» (решение 874). Нет ответа (не запрашивали, грузится, сбой) = unknown.
  */
-function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "waitingUs"> {
   if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
   if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
   const s = repo.data.status;
   if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub и выходят после вашего согласия" };
   if (s === "needs_action") return { state: "attention", note: "Подключение блога перестало работать: откройте «Подключение блога» и нажмите «Проверить подключение». Пока оно не работает, статьи на сайт не выйдут" };
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
-  if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
+  if (s === "no_format") return { state: "done", waitingUs: true, note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
   if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;
   return { state: "todo", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
 }
@@ -189,6 +261,51 @@ function googleSteps(me: Me): SetupStep[] {
   const steps = [make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`)];
   if (site?.ga4_property_id || (offers.ga4 && !offers.gsc)) steps.push(make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`));
   return steps;
+}
+
+export type PublishConnectionLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: PublishConnection };
+
+/**
+ * Шаг места публикации по единому статусу сервера GET /api/publish-connection (приемка PR 926, С1): тот же источник, что у
+ * экрана «Подключение блога», поэтому Главная не пишет «Готова», когда сервер говорит «настраивает команда» или «ошибка».
+ * Локальные ответы (доступ WordPress, репозиторий, блог, раздел сайта) дают только текст шага, итог решает сервер:
+ * error = нужно действие; team_pending и остановленный у нас публикатор = настраиваем мы; developer_pending = ждем помощника;
+ * manual = ставите сами; action_required = не сделано; нет ответа = нет данных. Пропуск клиента сохраняется, кроме ошибки.
+ */
+export function applyPublishConnection(steps: SetupStep[], pc: PublishConnectionLoad | undefined): SetupStep[] {
+  if (!pc || pc.status === "loading") return steps;
+  return steps.map((s) => (s.id === "access" ? accessFromServer(s, pc) : s));
+}
+
+function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { status: "loading" }>): SetupStep {
+  const plain: SetupStep = { id: s.id, title: s.title, state: s.state, note: s.note, ...(s.optional ? { optional: true } : {}) };
+  const keepSkip = s.state === "skipped";
+  // свой ответ шага уже «нет данных» с причиной: его текст точнее общего
+  if (pc.status === "failed") return keepSkip || s.state === "unknown" ? s : { ...plain, state: "unknown", note: "Нет данных: статус подключения блога не получен" };
+  const d = pc.data;
+  switch (d.state) {
+    case "error":
+      return { ...plain, state: "attention", note: "Публикация статей остановилась: откройте «Подключение блога», там написано, что исправить" };
+    case "team_pending":
+      return {
+        ...plain,
+        state: "done",
+        waitingUs: true,
+        note: d.reason === "server_pending" ? "Доступ предоставлен; публикацию в Тильду включает команда Echo AI, до этого статьи не выходят" : "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят",
+      };
+    case "developer_pending":
+      return { ...plain, state: "done", helper: true, note: "Подключение передано помощнику: когда он закончит, нажмите «Проверить подключение» на экране «Подключение блога»" };
+    case "manual":
+      return keepSkip ? s : { ...plain, state: "done", manual: true, note: s.state === "done" ? s.note : "Статьи ставите вы: своего канала публикации для этого сайта у нас нет, подробнее на экране «Подключение блога»" };
+    case "connected": {
+      if (d.publisher === "hold") return { ...plain, state: "done", waitingUs: true, note: "Подключено, но публикация у нас приостановлена для проверки: от вас ничего не нужно, статьи подождут" };
+      if (d.publisher === "off") return { ...plain, state: "done", waitingUs: true, note: "Подключено; автоматическую публикацию на нашей стороне еще не запустили: от вас ничего не нужно" };
+      if (d.kind === "repo" && d.merge === "manual") return { ...plain, state: "done", note: "Подключено: статьи приходят запросом на слияние в репозиторий и выходят, когда вы его сливаете" };
+      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: согласованные статьи выходят сами" };
+    }
+    default:
+      return keepSkip ? s : { ...plain, state: "todo", note: s.state === "todo" ? s.note : "Нужно ваше действие: откройте «Подключение блога»" };
+  }
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */

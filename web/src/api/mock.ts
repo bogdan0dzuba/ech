@@ -1426,10 +1426,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
       owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", problem: false },
+      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, problem: false },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -3525,7 +3525,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       const q = (query.q ?? "").trim().toLowerCase();
       const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? ""].some((t) => t.toLowerCase().includes(q)));
-      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
       for (const c of hit) counts[c.stage] += 1;
       const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email));
       const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
@@ -3549,6 +3549,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
         plan: c.plan && { title: c.plan.title, articles_per_month: 8, term_months: 3, started_on: "2026-12-10" },
         stage: c.stage,
+        ready: c.ready,
         sources: [
           { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
           { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
@@ -3556,8 +3557,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
         ],
         publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
-        problems: c.publish === "action_required" ? [{ where: "publish", reason: "no_access" }] : [],
-        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "publish_action_required", who: "client", reason: "no_access" },
+        problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "none", who: "none" },
+        next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
       };

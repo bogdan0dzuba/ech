@@ -51,7 +51,7 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     for item in data["items"]:  # только перечисленные поля: ни токенов, ни паролей, ни логина Яндекса
         assert set(item) == {"id", "name", "slug", "slug_locked", "site_url", "created_at", "last_login_at", "yandex",
                             "publishing_paused", "site_off", "index_gate_closed", "baseline", "owner",
-                            "last_activity_at", "plan", "stage", "sources", "publish", "problem"}
+                            "last_activity_at", "plan", "stage", "sources", "publish", "ready", "problem"}
         assert set(item["baseline"]) == {"state", "waiting"}  # исходный срез без чисел (Issue #625)
         # вход через Яндекс ID без почты: почты нет, это null, а не пустая строка и не выдуманный адрес
         assert item["owner"]["email"] is None and item["owner"]["login_methods"] == ["yandex"]

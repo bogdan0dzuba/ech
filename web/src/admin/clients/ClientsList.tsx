@@ -22,8 +22,8 @@ const SORTS: { id: string; label: string; sort: NonNullable<AdminClientsQuery["s
   { id: "name:asc", label: "По названию", sort: "name", dir: "asc" },
   { id: "domain:asc", label: "По домену", sort: "domain", dir: "asc" },
   { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
-  { id: "stage:asc", label: "По этапу: с начала", sort: "stage", dir: "asc" },
-  { id: "stage:desc", label: "По этапу: готовые сверху", sort: "stage", dir: "desc" },
+  { id: "stage:asc", label: "По этапу аналитики: с начала", sort: "stage", dir: "asc" },
+  { id: "stage:desc", label: "По этапу аналитики: подключенные сверху", sort: "stage", dir: "desc" },
 ];
 
 /**
@@ -107,7 +107,7 @@ export default function ClientsList() {
         </label>
       </form>
       <div className="cl-filters">
-        <Segmented label="Этап подключения" value={stage ?? "all"} options={stageOptions} onChange={(v) => patch({ stage: v === "all" ? null : v })} size="sm" />
+        <Segmented label="Этап аналитики" value={stage ?? "all"} options={stageOptions} onChange={(v) => patch({ stage: v === "all" ? null : v })} size="sm" />
         <label className="cl-check">
           <input type="checkbox" checked={problem} onChange={(e) => patch({ problem: e.target.checked ? "1" : null })} />
           <span>Нужно внимание{counts ? ` · ${counts.problem}` : ""}</span>
@@ -192,7 +192,7 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
       </td>
       <td data-label="Этап">
         <span className="stack cl-tight">
-          <StageBadge stage={c.stage} />
+          <StageBadge stage={c.stage} ready={c.ready} />
           {c.problem && <Badge tone="crit">Нужно внимание</Badge>}
           {c.site_off && <Badge tone="warn">Сайт отключен клиентом</Badge>}
           {c.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
@@ -201,7 +201,7 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
       <td data-label="Подключено">
         <span className="stack cl-tight">
           <Sources c={c} />
-          <span className="xs"><span className="muted">Публикация: </span><PublishBadge state={c.publish} /></span>
+          <span className="xs"><span className="muted">Публикация: </span><PublishBadge state={c.publish} noSite={!c.site_url} /></span>
         </span>
       </td>
       <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} /></td>

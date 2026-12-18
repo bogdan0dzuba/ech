@@ -226,19 +226,44 @@ test('кнопка «Уже есть кабинет?»: адрес кабине�
 test('ссылки с ключом отчета не отдаются Метрике (trackLinks), подпись кнопки не обещает регистрацию', () => {
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
   assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', 'Уже есть кабинет\? Сохранить отчет в нем'\)/);
-  assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', full \?/); // ссылка PDF: ключ в пути
+  assert.match(js, /el\('button', 'btn btn-ghost ym-disable-tracklink', full \?/); // кнопка PDF: ссылки с ключом в странице нет
   assert.ok(!/Сохранить отчет в кабинете/.test(js));
   assert.ok(!/ё/i.test(js));
 });
 
-test('Вебвизор: ключ отчета аудита не лежит в адресе ссылки на странице, политика и контакты не говорят «данные не собираем»', () => {
+test('Вебвизор: ключ отчета аудита не попадает в страницу, поле контакта скрыто от записи, согласие закрыто от индекса', () => {
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  assert.ok(!/a\.href = api \+ d\.pdf_url/.test(js));
+  // адрес PDF с ключом: одно вычисление и одно использование (в window.open по нажатию); в атрибуты и текст он не идет
+  assert.equal((js.match(/\bpdf_url\b/g) || []).length, 3); // условие, проверка формата, вычисление pdfUrl
+  assert.equal((js.match(/\bpdfUrl\b/g) || []).length, 2);
+  assert.match(js, /var pdfUrl = api \+ d\.pdf_url;/);
   assert.match(js, /window\.open\(pdfUrl, '_blank', 'noopener'\)/);
-  assert.ok(!/сайт данные не собирает/.test(read(out, 'kontakty/index.html')));
-  assert.match(read(out, 'kontakty/index.html'), /Яндекс Метрику/);
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Редакция от 18\.12\.2026/);
+  const pdfBlock = js.slice(js.indexOf("var a = el('button'"), js.indexOf('acts.appendChild(a)'));
+  assert.ok(pdfBlock.length > 100);
+  assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');
+  assert.match(pdfBlock, /a\.type = 'button'/);
+  // поле контакта: оба класса скрытия от Вебвизора (окно выводится только при тексте согласия, поэтому проверяем шаблон)
+  const home = readFileSync(join(root, 'lib', 'home.mjs'), 'utf8');
+  assert.match(home, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
+  // страница согласия не индексируется
+  const pages = readFileSync(join(root, 'lib', 'pages.mjs'), 'utf8');
+  const consent = pages.slice(pages.indexOf('export function consentPage'), pages.indexOf('export function notFoundPage'));
+  assert.match(consent, /noindex: true/);
+  // тексты: контакты и политика не обещают, что данные не собираются или не принимаются
+  const k = read(out, 'kontakty/index.html');
+  assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
+  assert.match(k, /сообщения и контакты через сайт не принимаются/);
+  assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
+  const priv = read(out, 'politika-konfidencialnosti/index.html');
+  assert.match(priv, /Редакция от 18\.12\.2026/);
+  assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
+  assert.match(priv, /Данные получает Яндекс/);
+  assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
   assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-18</);
+  // счетчик отключен: ни политика, ни контакты о Метрике не говорят
+  const offDir = build({ METRIKA_ID: 'off' }).out;
+  assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
+  assert.ok(!/Метрик/.test(read(offDir, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0]));
 });
 
 test('главная: блок «Как это работает» без обещаний, шаги текстом, своя часть клиента, экраны скрыты от чтения с экрана', () => {

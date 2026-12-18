@@ -312,12 +312,11 @@
     }
     var acts = el('div', 'arep-acts');
     if (!running && d.pdf_url && /^\/public\/audit\/[A-Za-z0-9_-]+\/pdf$/.test(d.pdf_url)) {
-      var a = el('a', 'btn btn-ghost ym-disable-tracklink', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF'); // ключ в пути: Метрике как загрузку файла не отдаем
+      var a = el('button', 'btn btn-ghost ym-disable-tracklink', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF'); // ключ в пути: Метрике как загрузку файла не отдаем
       a.setAttribute('data-act', 'pdf');
       // Ключ отчета в адрес ссылки в странице не кладем: Вебвизор Метрики записывает страницу вместе с адресами ссылок.
       // Адрес с ключом вычисляется только в момент нажатия; без JavaScript этой кнопки нет вовсе (отчет строит скрипт).
-      a.href = '#';
-      a.setAttribute('role', 'button');
+      a.type = 'button';
       var pdfUrl = api + d.pdf_url;
       a.addEventListener('click', function (ev) {
         ev.preventDefault();

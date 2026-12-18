@@ -10,6 +10,7 @@ import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import { PlanCell, PublishBadge, Sources, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
+import { useTariffs } from "./useTariffs";
 import { activityText, domainOf, loginText, OWNER_STATE, ownerStateOf, STAGE, STAGES, whenText } from "./view";
 
 import "../../styles/clients.css";
@@ -35,6 +36,7 @@ export default function ClientsList() {
   const session = useSessionOptional();
   const me = session && session.state.status === "ready" ? session.state.me : null;
   const payments = useClientPayments(me !== null && hasSection(me, "finance"));
+  const tariffs = useTariffs(me !== null && hasSection(me, "finance"));
   const [params, setParams] = useSearchParams();
   const urlQ = params.get("q") ?? "";
   const stage = (STAGES as string[]).includes(params.get("stage") ?? "") ? (params.get("stage") as ClientStage) : null;
@@ -161,7 +163,7 @@ export default function ClientsList() {
               </thead>
               <tbody>
                 {data.items.map((c) => (
-                  <Row key={c.id} c={c} payments={payments} />
+                  <Row key={c.id} c={c} payments={payments} tariffs={tariffs} />
                 ))}
               </tbody>
             </table>
@@ -180,7 +182,7 @@ export default function ClientsList() {
   );
 }
 
-function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useClientPayments> }) {
+function Row({ c, payments, tariffs }: { c: AdminClient; payments: ReturnType<typeof useClientPayments>; tariffs: ReturnType<typeof useTariffs> }) {
   const domain = domainOf(c.site_url);
   const o = c.owner;
   const ownerState = ownerStateOf(c);
@@ -229,7 +231,7 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
           <span className="xs"><span className="muted">Публикация: </span><PublishBadge state={c.publish} noSite={!c.site_url} /></span>
         </span>
       </td>
-      <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} /></td>
+      <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} tariffs={tariffs} /></td>
       <td data-label="Активность">
         <span className="stack cl-tight">
           <span>{activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>

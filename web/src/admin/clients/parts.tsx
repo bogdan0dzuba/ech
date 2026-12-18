@@ -1,9 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { AdminClient, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
+import { Link } from "react-router-dom";
+import { useApi } from "../../api/context";
+import type { AdminClient, AdminClientPlan, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
 import { Badge, fmtDate } from "../../ui/kit";
 import { fmtDateTime } from "../aiKeys";
 import { stateText } from "../payments";
+import { packageErrorText, rub, todayMsk } from "../ServicePackage";
 import type { PaymentsView } from "./useClientPayments";
+import type { TariffsView } from "./useTariffs";
 import { checkedText, publishLabel, READY_LABEL, reasonText, SOURCE, sourceAdvice, sourceLook, STAGE } from "./view";
 
 /** Этап подключения аналитики плашкой. Цвет по смыслу: подключена зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
@@ -151,17 +155,78 @@ export function PublishBadge({ state, noSite = false }: { state: string | null; 
   return <Badge tone={p.tone} plain={!p.tone}>{p.label}</Badge>;
 }
 
-/** Тариф и оплата одной ячейкой. Оплата только у админа с разделом «ДДС и финансы»; нет раздела и нет данных называются по-разному. */
-export function PlanCell({ c, payments }: { c: Pick<AdminClient, "id" | "plan">; payments: PaymentsView }) {
+/**
+ * Выбор тарифа прямо в строке списка (поручение владельца 18.12): тариф из списка, «Назначить», готово. Без подтверждений:
+ * дата начала сегодня по Москве, срок и цена из тарифа, вид «Платный» (внутреннему проекту «Бесплатно»). Остальное
+ * (пробный период, свой срок и цена, замена) в карточке клиента. Назначение оплату не подтверждает.
+ */
+function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "name" | "internal">; tariffs: TariffsView; onAssigned: (p: AdminClientPlan, noPrice: boolean) => void }) {
+  const api = useApi();
+  const [planId, setPlanId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (tariffs.status === "off") return null;
+  if (tariffs.status === "loading") return <span className="xs muted">Тарифы загружаются</span>;
+  if (tariffs.status === "error") return <span className="xs muted">Тарифы не загрузились: назначьте в карточке клиента</span>;
+  const options = tariffs.plans;
+  if (options.length === 0) return <span className="xs muted">Нет включенных тарифов: создайте в «Финансы» → «Тарифы»</span>;
+  const kind = c.internal ? "free" : "paid";
+  async function assign() {
+    const plan = options.find((p) => p.id === planId);
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const v = await api.assignClientPackage(c.id, { plan_id: plan.id, started_on: todayMsk(), carry_over: true, kind });
+      const pkg = v.package;
+      onAssigned({ title: pkg?.title ?? plan.title, kind: pkg?.kind ?? kind, started_on: pkg?.started_on, ends_on: pkg?.ends_on ?? v.ends_on ?? undefined }, kind === "paid" && plan.price_minor === null);
+    } catch (e) {
+      setError(packageErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="cl-assign">
+      <select aria-label={`Тариф для клиента ${c.name}`} value={planId} disabled={busy} onChange={(e) => setPlanId(e.target.value)}>
+        <option value="">Выберите тариф</option>
+        {options.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.title}, {p.articles_per_month} статей в месяц, {p.term_months} мес., {c.internal ? "бесплатно" : p.price_minor === null ? "цена не задана" : `${rub(p.price_minor)} в месяц`}
+          </option>
+        ))}
+      </select>
+      <button type="button" className="btn primary sm" disabled={busy || !planId} onClick={() => void assign()}>
+        {busy ? "Назначаем…" : "Назначить"}
+      </button>
+      {c.internal && <span className="xs muted">Внутренний проект: назначится «Бесплатно»</span>}
+      {error && <span className="xs cl-assign-err" role="alert">{error}</span>}
+    </span>
+  );
+}
+
+/** Тариф и оплата одной ячейкой. Оплата только у админа с разделом «ДДС и финансы»; нет раздела и нет данных называются по-разному.
+ * Без тарифа и с разделом «ДДС и финансы» тариф выбирается здесь же (tariffs); без tariffs ячейка только показывает. */
+export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" | "plan"> & Partial<Pick<AdminClient, "name" | "internal">>; payments: PaymentsView; tariffs?: TariffsView }) {
   const fin: FinClient | undefined = payments.status === "ready" ? payments.byId[c.id] : undefined;
   const pay = fin ? stateText(fin.payment) : null;
+  // только что назначенный тариф показывается сразу, список целиком не перечитывается
+  const [assigned, setAssigned] = useState<{ plan: AdminClientPlan; noPrice: boolean } | null>(null);
+  const plan = c.plan ?? assigned?.plan ?? null;
   return (
     <span className="stack cl-tight">
-      <span>{c.plan ? c.plan.title : <span className="muted">Тариф не назначен</span>}</span>
-      {c.plan?.ends_on && (
+      <span>{plan ? plan.title : <span className="muted">Тариф не назначен</span>}</span>
+      {plan?.ends_on && (
         <span className="xs muted">
-          {c.plan.kind === "trial" ? "Пробный, " : c.plan.kind === "free" ? "Бесплатно, " : ""}до {fmtDate(c.plan.ends_on)}
-          {c.plan.days_left !== undefined && (c.plan.days_left > 0 ? `, осталось ${c.plan.days_left} дн.` : ", срок прошел")}
+          {plan.kind === "trial" ? "Пробный, " : plan.kind === "free" ? "Бесплатно, " : ""}до {fmtDate(plan.ends_on)}
+          {plan.days_left !== undefined && (plan.days_left > 0 ? `, осталось ${plan.days_left} дн.` : ", срок прошел")}
+        </span>
+      )}
+      {!plan && tariffs && <PlanAssign c={{ id: c.id, name: c.name ?? "", internal: c.internal }} tariffs={tariffs} onAssigned={(p, noPrice) => setAssigned({ plan: p, noPrice })} />}
+      {!c.plan && assigned && (
+        <span className="xs muted">
+          Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты клиентов».{" "}
+          <Link to={`/admin/clients/${c.id}`}>Изменить в карточке</Link>
         </span>
       )}
       {payments.status === "off" && <span className="xs muted">Оплата: нужен раздел «ДДС и финансы»</span>}

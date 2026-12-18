@@ -181,7 +181,25 @@ describe("Справочник тарифов", () => {
     await userEvent.click(screen.getByRole("button", { name: "Добавить" }));
     expect(api.createTariff).toHaveBeenCalledWith({ title: "Рост", articles_per_month: 30, term_months: 1 });
     expect(await screen.findByText("Рост")).toBeTruthy();
-    await userEvent.click(screen.getAllByRole("button", { name: "Выключить" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: "В архив" })[0]);
     expect(api.updateTariff).toHaveBeenCalledWith("p1", { active: false });
+    expect(await screen.findByText(/^Архив: \d/)).toBeTruthy();
+  });
+
+  it("меняет цену существующего тарифа на месте, без нового названия", async () => {
+    const api = {
+      listTariffs: vi.fn().mockResolvedValue([{ id: "p9", title: "3 месяца", articles_per_month: 30, term_months: 3, price_minor: null, active: true }]),
+      updateTariff: vi.fn().mockResolvedValue([{ id: "p9", title: "3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_230_000, active: true }]),
+    };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <Tariffs />
+      </ApiProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Цена не задана, добавьте" }));
+    await userEvent.type(screen.getByLabelText("Цена за месяц у тарифа, ₽"), "12300");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(api.updateTariff).toHaveBeenCalledWith("p9", { price_minor: 1_230_000 });
+    expect(await screen.findByText(/12\s300 ₽/)).toBeTruthy();
   });
 });

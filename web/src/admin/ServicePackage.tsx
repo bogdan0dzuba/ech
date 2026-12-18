@@ -5,6 +5,7 @@ import { PackageMonths } from "../screens/PackageCard";
 import { PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
+import "../styles/clients.css";
 
 export function packageErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && PACKAGE_ERROR_TEXT[e.code]) return PACKAGE_ERROR_TEXT[e.code];
@@ -40,7 +41,7 @@ function toMinor(raw: string): number | null | undefined {
   return Math.round(n * 100);
 }
 
-const todayMsk = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
+export const todayMsk = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
 
 /** Дней до последнего дня включительно по Москве; прошел: отрицательное. */
 export function daysLeft(lastDay: string | null | undefined): number | null {
@@ -363,7 +364,16 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
   );
 }
 
-/** Справочник тарифов (Issue #601, решение 945): название, статей в месяц, срок в месяцах, цена в месяц. */
+/** Рубли из копеек для поля ввода: «12300», «12300.5»; null: пусто. */
+function rubInput(minor: number | null): string {
+  return minor === null ? "" : String(minor / 100);
+}
+
+type PlanDraft = { title: string; per: string; term: string; price: string };
+
+/** Справочник тарифов (Issue #601, решение 945): название, сколько статей выходит в месяц, на сколько месяцев тариф,
+ * цена одного месяца. Правка цены и условий на месте; «В архив» убирает тариф из выбора, назначенным клиентам копия
+ * условий остается (удаления нет: назначенные пакеты и история на него ссылаются). */
 export function Tariffs() {
   const api = useApi();
   const q = useAsync(() => api.listTariffs(), [api]);
@@ -372,92 +382,168 @@ export function Tariffs() {
   const [perMonth, setPerMonth] = useState("30");
   const [term, setTerm] = useState("1");
   const [priceRub, setPriceRub] = useState("");
+  const [editId, setEditId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<PlanDraft>({ title: "", per: "", term: "", price: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем тарифы" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить тарифы" hint={packageErrorText(q.error)} onRetry={q.retry} />;
   const list = plans ?? q.data;
+  const current = list.filter((p) => p.active);
+  const archived = list.filter((p) => !p.active);
 
-  async function run(fn: () => Promise<ServicePlan[]>) {
+  async function run(fn: () => Promise<ServicePlan[]>, ok: string | null = null): Promise<boolean> {
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
       setPlans(await fn());
+      setNote(ok);
+      return true;
     } catch (e) {
-      setError(packageErrorText(e));
+      setError(e instanceof ApiRequestError && e.code === "title_taken" ? "Тариф с таким названием уже есть. Чтобы поменять цену или условия, нажмите «Изменить» у этого тарифа." : packageErrorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
+  function numbers(d: { per: string; term: string; price: string }): { a: number; t: number; m: number | null } | null {
+    const a = Number(d.per);
+    const t = Number(d.term);
+    if (!Number.isInteger(a) || a < 1 || a > 60) return void setError(PACKAGE_ERROR_TEXT.bad_articles), null;
+    if (!Number.isInteger(t) || t < 1 || t > 36) return void setError(PACKAGE_ERROR_TEXT.bad_term), null;
+    const m = toMinor(d.price);
+    if (m === undefined) return void setError(PACKAGE_ERROR_TEXT.bad_price), null;
+    return { a, t, m };
+  }
+
   function create() {
-    const a = Number(perMonth);
-    const t = Number(term);
-    if (!Number.isInteger(a) || a < 1 || a > 60) return setError(PACKAGE_ERROR_TEXT.bad_articles);
-    if (!Number.isInteger(t) || t < 1 || t > 36) return setError(PACKAGE_ERROR_TEXT.bad_term);
-    const m = toMinor(priceRub);
-    if (m === undefined) return setError(PACKAGE_ERROR_TEXT.bad_price);
+    const n = numbers({ per: perMonth, term, price: priceRub });
+    if (!n) return;
     void run(async () => {
-      const out = await api.createTariff({ title, articles_per_month: a, term_months: t, ...(m !== null ? { price_minor: m } : {}) });
+      const out = await api.createTariff({ title, articles_per_month: n.a, term_months: n.t, ...(n.m !== null ? { price_minor: n.m } : {}) });
       setTitle("");
       setPriceRub("");
       return out;
-    });
+    }, "Тариф добавлен.");
   }
+
+  function startEdit(p: ServicePlan) {
+    setEditId(p.id);
+    setError(null);
+    setNote(null);
+    setDraft({ title: p.title, per: String(p.articles_per_month), term: String(p.term_months), price: rubInput(p.price_minor) });
+  }
+
+  async function save(p: ServicePlan) {
+    const n = numbers(draft);
+    if (!n) return;
+    const body: Record<string, unknown> = {};
+    if (draft.title.trim() !== p.title) body.title = draft.title;
+    if (n.a !== p.articles_per_month) body.articles_per_month = n.a;
+    if (n.t !== p.term_months) body.term_months = n.t;
+    if (n.m !== p.price_minor) body.price_minor = n.m;
+    if (Object.keys(body).length === 0) return setEditId(null);
+    if (await run(() => api.updateTariff(p.id, body), "Тариф изменен. Уже назначенным клиентам условия не меняются: у них своя копия на день назначения.")) setEditId(null);
+  }
+
+  const editing = (p: ServicePlan) => editId === p.id;
+  const row = (p: ServicePlan) =>
+    editing(p) ? (
+      <tr key={p.id}>
+        <td data-label="Название"><input aria-label="Название тарифа" value={draft.title} maxLength={80} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></td>
+        <td data-label="Статей в месяц"><input aria-label="Статей в месяц у тарифа" inputMode="numeric" value={draft.per} maxLength={2} className="tf-num" onChange={(e) => setDraft({ ...draft, per: e.target.value })} /></td>
+        <td data-label="На сколько месяцев"><input aria-label="Месяцев у тарифа" inputMode="numeric" value={draft.term} maxLength={2} className="tf-num" onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></td>
+        <td data-label="Цена за месяц, ₽"><input aria-label="Цена за месяц у тарифа, ₽" inputMode="decimal" value={draft.price} maxLength={14} className="tf-price" placeholder="не задана" onChange={(e) => setDraft({ ...draft, price: e.target.value })} /></td>
+        <td className="tf-actions">
+          <button className="btn primary sm" disabled={busy || !draft.title.trim()} onClick={() => void save(p)}>Сохранить</button>
+          <button className="btn ghost sm" disabled={busy} onClick={() => setEditId(null)}>Отмена</button>
+        </td>
+      </tr>
+    ) : (
+      <tr key={p.id}>
+        <td data-label="Название">{p.title}</td>
+        <td data-label="Статей в месяц">{p.articles_per_month}</td>
+        <td data-label="На сколько месяцев">{p.term_months}</td>
+        <td data-label="Цена за месяц">
+          {p.price_minor === null ? (
+            <button className="btn sm" disabled={busy} onClick={() => startEdit(p)}>Цена не задана, добавьте</button>
+          ) : (
+            rub(p.price_minor)
+          )}
+        </td>
+        <td className="tf-actions">
+          <button className="btn sm" disabled={busy} onClick={() => startEdit(p)}>Изменить</button>
+          {p.active ? (
+            <button className="btn ghost sm" disabled={busy} title="Тариф пропадет из выбора. Назначенным клиентам копия условий остается." onClick={() => void run(() => api.updateTariff(p.id, { active: false }), `Тариф «${p.title}» в архиве. Вернуть можно в блоке «Архив» ниже.`)}>В архив</button>
+          ) : (
+            <button className="btn sm" disabled={busy} onClick={() => void run(() => api.updateTariff(p.id, { active: true }), `Тариф «${p.title}» снова в списке.`)}>Вернуть из архива</button>
+          )}
+        </td>
+      </tr>
+    );
+  const table = (rows: ServicePlan[], label: string) => (
+    <div className="table-wrap">
+      <table className="table tf-table" aria-label={label}>
+        <thead>
+          <tr>
+            <th>Название</th>
+            <th title="Сколько статей выходит у клиента каждый месяц">Статей в месяц</th>
+            <th title="На сколько месяцев назначается тариф: срок оплаченной работы">На сколько месяцев</th>
+            <th title="Сколько стоит один месяц работы по тарифу">Цена за месяц, ₽</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>{rows.map(row)}</tbody>
+      </table>
+    </div>
+  );
 
   return (
     <section className="card stack" aria-labelledby="tariffs-h">
       <h2 id="tariffs-h">Тарифы</h2>
-      <p className="small muted">Справочник условий: статей в месяц, срок и цена в месяц. Тариф назначается клиенту в разделе «Клиенты»; в пакете хранится копия условий на день назначения, цену можно изменить для одного клиента. Клиент цену в кабинете не видит.</p>
+      <p className="small muted">
+        Здесь условия, из которых выбирают тариф для клиента. Назначается тариф в разделе «Клиенты»: в строке клиента, столбец «Тариф и оплата», выберите тариф и нажмите «Назначить».
+        При назначении условия копируются клиенту, поэтому правка тарифа уже назначенных клиентов не меняет. Клиент цену в кабинете не видит.
+      </p>
       {error && <Banner kind="crit">{error}</Banner>}
-      {list.length === 0 ? (
-        <p className="small">Тарифов пока нет.</p>
-      ) : (
-        <div className="table-wrap">
-          <table className="table" aria-label="Тарифы">
-            <thead>
-              <tr>
-                <th>Название</th>
-                <th>Статей в месяц</th>
-                <th>Срок, мес.</th>
-                <th>В месяц</th>
-                <th>Состояние</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.title}</td>
-                  <td>{p.articles_per_month}</td>
-                  <td>{p.term_months}</td>
-                  <td>{rub(p.price_minor)}</td>
-                  <td>{p.active ? <Badge tone="ok">Включен</Badge> : <Badge tone="warn">Выключен</Badge>}</td>
-                  <td>
-                    <button className="btn sm" disabled={busy} onClick={() => void run(() => api.updateTariff(p.id, { active: !p.active }))}>
-                      {p.active ? "Выключить" : "Включить"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {note && <Banner kind="info">{note}</Banner>}
+      {current.length === 0 ? <p className="small">Тарифов пока нет: добавьте первый ниже.</p> : table(current, "Тарифы")}
       <h3>Новый тариф</h3>
-      <div className="row">
-        <label className="small" htmlFor="tariff-title">Название</label>
-        <input id="tariff-title" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} />
-        <label className="small" htmlFor="tariff-articles">Статей в месяц</label>
-        <input id="tariff-articles" inputMode="numeric" value={perMonth} maxLength={2} style={{ width: 56 }} onChange={(e) => setPerMonth(e.target.value)} />
-        <label className="small" htmlFor="tariff-term">Срок, мес.</label>
-        <input id="tariff-term" inputMode="numeric" value={term} maxLength={2} style={{ width: 56 }} onChange={(e) => setTerm(e.target.value)} />
-        <label className="small" htmlFor="tariff-price">Цена в месяц, ₽</label>
-        <input id="tariff-price" inputMode="decimal" value={priceRub} maxLength={14} style={{ width: 110 }} onChange={(e) => setPriceRub(e.target.value)} />
+      <div className="tf-form">
+        <div className="field">
+          <label className="small" htmlFor="tariff-title">Название</label>
+          <input id="tariff-title" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} />
+          <span className="xs muted">Как тариф увидят в списке выбора</span>
+        </div>
+        <div className="field">
+          <label className="small" htmlFor="tariff-articles">Статей в месяц</label>
+          <input id="tariff-articles" inputMode="numeric" value={perMonth} maxLength={2} className="tf-num" onChange={(e) => setPerMonth(e.target.value)} />
+          <span className="xs muted">От 1 до 60</span>
+        </div>
+        <div className="field">
+          <label className="small" htmlFor="tariff-term">На сколько месяцев</label>
+          <input id="tariff-term" inputMode="numeric" value={term} maxLength={2} className="tf-num" onChange={(e) => setTerm(e.target.value)} />
+          <span className="xs muted">Срок работы, от 1 до 36</span>
+        </div>
+        <div className="field">
+          <label className="small" htmlFor="tariff-price">Цена за месяц, ₽</label>
+          <input id="tariff-price" inputMode="decimal" value={priceRub} maxLength={14} className="tf-price" onChange={(e) => setPriceRub(e.target.value)} />
+          <span className="xs muted">Можно добавить позже</span>
+        </div>
         <button className="btn primary sm" disabled={busy || !title.trim()} onClick={create}>
           Добавить
         </button>
       </div>
+      {archived.length > 0 && (
+        <details>
+          <summary>Архив: {archived.length}</summary>
+          <p className="small muted">Тарифы не показываются при выборе. У клиентов, которым они назначены, ничего не меняется.</p>
+          {table(archived, "Архив тарифов")}
+        </details>
+      )}
     </section>
   );
 }

@@ -390,6 +390,9 @@ def admin_view(db: Session, client_id) -> dict:
     client = db.get(Client, client_id)
     out["client"] = {"internal": bool(client.internal), "status": client.status,
                      "status_changed_at": client.status_changed_at.isoformat() if client.status_changed_at else None}
+    from echo_api import client_invites  # тариф из приглашения ждет активации (решение 945, п. 7)
+
+    out["pending_activation"] = client_invites.pending_view(db, client_id, money=True)
     return out
 
 

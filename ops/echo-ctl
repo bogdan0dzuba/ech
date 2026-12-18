@@ -28,6 +28,10 @@
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
+#   site-blog-decide         решение по файлам блога echo-ai.tech (решение 895, часть 5а): stdin строки «blob путь» вершины echo-ai-blog (git ls-tree), в stdout строка live=<sha1 выложенного перечня|none> и одна строка JSON (дерево сборки: путь, blob, откуда брать; удержанное); удержанное пишется в «Ждет решения»; без текста статей
+#   site-live-set ИМЯ ОЖИДАЕМЫЙ  выложить сборку /opt/echo/site-builds/ИМЯ (<sha кода>-<sha1 перечня>): только если выложен перечень ОЖИДАЕМЫЙ (или none), код сборки равен текущему релизу и новый перечень прошел решение по файлам; коды 0, 4 (решение не сошлось), 5 (выложен другой блог), 6 (код не текущий), 1 (отказ)
+#   site-live-follow         после переключения или отката релиза: страницы со сборки под текущий код, иначе сайт релиза без статей (код 5); без python и базы
+#   site-live-status         site-live=, blog=, current=, match=yes|no
 set +x
 set -Eeuo pipefail
 umask 027
@@ -75,6 +79,133 @@ install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
 die() { log "ОШИБКА: $*"; exit 1; }
 [[ $(id -u) -eq 0 ]] || die "нужен root"
+# Страницы echo-ai.tech со статьями блога (решение 895, часть 5а, docs/SITE-REPO-ISOLATION.md, раздел 3): Caddy отдает их
+# из симлинка $SITE_LIVE, а /version.txt и страницу «нет релиза» из текущего релиза. $SITE_LIVE указывает на сборку
+# $SITE_BUILDS/<sha кода>-<sha1 перечня блога> (пишет echo-deploy) или на $ROOT/current/site (сайт релиза без статей).
+# Перечни, которые сервер проверил решением по файлам, root хранит у себя ($SITE_STATE/lists): сборкам echo-deploy
+# root доверяет только в пределах проверок ниже (как каталогам релизов), а «что выложено» берет из своей копии.
+# Выложенный перечень (последний, что прошел site-live-set) root записывает в $SITE_STATE/deployed: после отката релиза
+# site-live-follow ставит только сборку с этим перечнем, иначе сайт релиза без статей (старый перечень решение человека
+# не отменяет). Все функции ниже вызываются как `f || rc=$?` (errexit внутри выключен): каждый шаг, после которого нельзя
+# идти дальше, проверяется явно.
+SITE_LIVE=$ROOT/site-live
+SITE_BUILDS=$ROOT/site-builds
+SITE_STATE=$STATE/site-live
+SITE_LOCK=/run/echo/site-live.lock
+SWITCH_LOCK=/run/echo/deploy-switch.lock   # блокировка deploy-switch: current не меняется между сверкой кода и переключением
+SITE_FALLBACK=$ROOT/current/site
+SITE_NAME_RE='^[0-9a-f]{40}-[0-9a-f]{40}$'
+SITE_LIST_RE='^[0-9a-f]{40} blog/[a-z0-9]+(-[a-z0-9]+)*\.md$'
+SITE_MAX_FILES=5000
+
+current_release() {  # печатает 40 знаков текущего релиза или пусто (как current_id в deploy-switch)
+  local t
+  t=$(readlink "$ROOT/current" 2>/dev/null || true)
+  [[ "$t" =~ ^$ROOT/releases/[0-9a-f]{40}$ ]] || return 0
+  printf '%s' "${t#"$ROOT/releases/"}"
+}
+site_live_name() {  # имя сборки, на которую указывает $SITE_LIVE; fallback (сайт релиза), none (ссылки нет), unknown
+  local t
+  if [[ ! -L $SITE_LIVE ]]; then
+    if [[ -e $SITE_LIVE ]]; then echo unknown; else echo none; fi
+    return 0
+  fi
+  t=$(readlink "$SITE_LIVE")
+  if [[ "$t" == "$SITE_FALLBACK" ]]; then echo fallback
+  elif [[ "$t" == "$SITE_BUILDS/"* && "${t#"$SITE_BUILDS/"}" =~ $SITE_NAME_RE ]]; then echo "${t#"$SITE_BUILDS/"}"
+  else echo unknown; fi
+}
+site_live_hash() {  # sha1 перечня сборки, на которую указывает ссылка, или none (сайт релиза без статей, нет ссылки)
+  local n; n=$(site_live_name)
+  if [[ "$n" =~ $SITE_NAME_RE ]]; then printf '%s' "${n#*-}"; else printf none; fi
+}
+site_deployed_hash() {  # sha1 выложенного перечня из записи root (none: еще не выкладывался); нет записи: по ссылке; запись испорчена: bad
+  local h
+  if [[ ! -e "$SITE_STATE/deployed" && ! -L "$SITE_STATE/deployed" ]]; then site_live_hash; return 0; fi
+  [[ -f "$SITE_STATE/deployed" && ! -L "$SITE_STATE/deployed" ]] || { printf bad; return 0; }
+  h=$(head -c 64 -- "$SITE_STATE/deployed" 2>/dev/null) || { printf bad; return 0; }
+  if [[ "$h" =~ ^[0-9a-f]{40}$ || "$h" == none ]]; then printf '%s' "$h"; else printf bad; fi
+}
+site_deployed_set() {  # site_deployed_set ХЕШ: атомарная запись выложенного перечня
+  local tmp=$SITE_STATE/.deployed.$$
+  install -d -m 0700 -o root -g root "$SITE_STATE" || die "не создан $SITE_STATE"
+  rm -f -- "$tmp"
+  { printf '%s\n' "$1" > "$tmp" && mv -T -- "$tmp" "$SITE_STATE/deployed"; } || { rm -f -- "$tmp"; die "запись выложенного перечня $1 не удалась: нужен человек"; }
+}
+site_list_ok() {  # site_list_ok ФАЙЛ: перечень «blob путь» строго нашего вида, пути по порядку без повторов
+  local f=$1 n
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  n=$(wc -l < "$f")
+  (( n <= SITE_MAX_FILES )) || return 1
+  [[ ! -s "$f" || "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" == '\n' ]] || return 1   # последняя строка с переводом строки
+  ! grep -qvE "$SITE_LIST_RE" "$f" || return 1
+  awk 'length($2) > 150 { exit 1 }' "$f" || return 1
+  cut -d' ' -f2 "$f" | LC_ALL=C sort -c -u 2>/dev/null
+}
+site_build_ok() {  # site_build_ok ИМЯ: каталог сборки годен к выдаче; иначе печатает причину и код 1
+  local name=$1 dir=$SITE_BUILDS/$1 code hash
+  [[ "$name" =~ $SITE_NAME_RE ]] || { echo "неверное имя сборки"; return 1; }
+  code=${name%-*}; hash=${name#*-}
+  [[ -d "$dir" && ! -L "$dir" && "$(realpath -e -- "$dir")" == "$SITE_BUILDS/$name" ]] || { echo "сборка $name не найдена"; return 1; }
+  # Caddy идет по симлинкам: ссылка внутри сборки открыла бы ключи Caddy и другие файлы (как у релиза в deploy-switch)
+  [[ -z "$(find "$dir" -type l -print -quit)" ]] || { echo "в сборке есть симлинки"; return 1; }
+  [[ -f "$dir/index.html" && -f "$dir/404.html" ]] || { echo "в сборке нет index.html или 404.html"; return 1; }
+  [[ -f "$dir/site-version.txt" ]] && grep -qx "code=$code" "$dir/site-version.txt" && grep -qx "blog=$hash" "$dir/site-version.txt" \
+    || { echo "site-version.txt сборки не называет код $code и блог $hash"; return 1; }
+  [[ ! -e "$dir/version.txt" ]] || { echo "в сборке есть version.txt (его отдает только релиз)"; return 1; }
+  site_list_ok "$dir/blog.list" || { echo "blog.list сборки не нашего вида"; return 1; }
+  [[ "$(sha1sum < "$dir/blog.list" | cut -c1-40)" == "$hash" ]] || { echo "blog.list сборки не совпал с именем"; return 1; }
+}
+site_point() {  # site_point ЦЕЛЬ: атомарная замена симлинка $SITE_LIVE
+  local tmp=$ROOT/.site-live.$$
+  [[ ! -e $SITE_LIVE || -L $SITE_LIVE ]] || die "$SITE_LIVE не симлинк: нужен человек"
+  rm -f -- "$tmp"
+  { ln -s -- "$1" "$tmp" && mv -T -- "$tmp" "$SITE_LIVE"; } || { rm -f -- "$tmp"; die "замена $SITE_LIVE на $1 не удалась (ссылка прежняя: $(readlink "$SITE_LIVE" 2>/dev/null || echo нет))"; }
+  [[ "$(readlink "$SITE_LIVE")" == "$1" ]] || die "$SITE_LIVE после замены указывает не на $1"
+}
+site_locks() {  # блокировки выкладки (своя) и переключения релиза (deploy-switch держит ее до 4 минут на перезапуске API)
+  install -d -m 0700 -o root -g root /run/echo
+  exec 7>"$SITE_LOCK"
+  flock -w 300 7 || die "другая выкладка блога еще выполняется"
+}
+site_live_follow() {  # после переключения или отката релиза: сборка «текущий код + выложенный перечень», иначе сайт релиза без статей (код 5)
+  local cur live dh want why
+  site_locks
+  exec 9>"$SWITCH_LOCK"
+  flock -w 300 9 || die "переключение релиза еще выполняется"
+  cur=$(current_release); live=$(site_live_name); dh=$(site_deployed_hash)
+  [[ "$live" != unknown ]] || die "site-live-follow: $SITE_LIVE указывает не туда: нужен человек"
+  [[ "$dh" != bad ]] || die "site-live-follow: запись $SITE_STATE/deployed испорчена: нужен человек"
+  # записи еще нет (выкладка до нее): закрепить перечень по ссылке, пока ссылка его называет
+  [[ -e "$SITE_STATE/deployed" || "$dh" == none ]] || site_deployed_set "$dh"
+  if [[ "$dh" == none ]]; then   # статьи еще не выкладывались: сайт релиза и есть выложенное состояние
+    [[ "$live" == fallback ]] || site_point "$SITE_FALLBACK"
+    [[ "$live" == fallback ]] || log "site-live-follow: $live -> сайт релиза (статьи еще не выкладывались)"
+    echo "site-live=fallback"; return 0
+  fi
+  # Только сборка с выложенным сейчас перечнем: более старая сборка под этот код вернула бы статьи, которые снял человек
+  want=$cur-$dh
+  if [[ -n "$cur" && -f "$SITE_STATE/lists/$dh.list" ]] && why=$(site_build_ok "$want") \
+       && cmp -s -- "$SITE_STATE/lists/$dh.list" "$SITE_BUILDS/$want/blog.list"; then
+    if [[ "$live" != "$want" ]]; then
+      site_point "$SITE_BUILDS/$want"
+      log "site-live-follow: $live -> $want (релиз $cur)"
+    fi
+    echo "site-live=$want"; return 0
+  fi
+  [[ "$live" == fallback ]] || site_point "$SITE_FALLBACK"
+  log "site-live-follow: $live -> сайт релиза без статей (сборки $cur-$dh с выложенным перечнем нет; соберет site-blog-sync)"
+  echo "site-live=fallback"; return 5
+}
+site_live_status() {
+  local cur live
+  local dh
+  cur=$(current_release); live=$(site_live_name); dh=$(site_deployed_hash)
+  echo "site-live=$live"
+  echo "blog=$dh"   # выложенный перечень (запись root), не обязательно тот, что отдается сейчас
+  echo "current=${cur:-нет}"
+  if [[ -n "$cur" && "$live" == "$cur-$dh" ]]; then echo "match=yes"; else echo "match=no"; fi
+}
 # Системные обновления (решение 62): до блокировки echo-ctl, потому что root-apply.sh внутри проверяет `echo-ctl status`.
 # Аргументы фиксированы, архив и токен echo-sysupdate берет сам и проверяет подпись GitHub.
 case "${1:-}" in
@@ -82,6 +213,15 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -x $ROOT/bin/echo-sysupdate && ! -L $ROOT/bin/echo-sysupdate ]] || die "echo-sysupdate не установлен (однократный запуск ops/root-apply.sh владельцем)"
     exec "$ROOT/bin/echo-sysupdate" "${1#sysupdate-}" ;;
+  # до общей блокировки echo-ctl: откат релиза не ждет долгих команд (migrate, token-health-run); python и база не нужны
+  site-live-follow)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE HUP   # обрыв SSH не должен останавливать переключение симлинка
+    rc=0; site_live_follow || rc=$?
+    exit "$rc" ;;
+  site-live-status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    site_live_status; exit 0 ;;
 esac
 install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 8>/run/echo/echo-ctl.lock
@@ -388,6 +528,99 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
   url=$(db_url) || exit 1   # отдельной строкой и с явным выходом: функция вызывается и там, где errexit подавлен (|| rc=$?, конвейер), и пустой DATABASE_URL уходить в python не должен
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
+}
+
+site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код
+  local cur api vid heads rc=0
+  cur=$(current_release)
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$sl_work/err" | head -c 4096 | sed "s/^/site-blog $1: /" >> "$LOG" || true
+  printf '%s' "$rc"
+}
+site_deployed_lines() {  # строки «D blob путь» выложенного перечня из копии root; еще не выкладывался: пусто; копии нет: отказ
+  local h; h=$(site_deployed_hash)
+  [[ "$h" != bad ]] || die "запись $SITE_STATE/deployed испорчена: нужен человек"
+  [[ "$h" != none ]] || return 0
+  [[ -f "$SITE_STATE/lists/$h.list" && ! -L "$SITE_STATE/lists/$h.list" ]] || die "нет копии выложенного перечня $h у root: нужен человек"
+  sed 's/^/D /' "$SITE_STATE/lists/$h.list"
+}
+site_blog_decide() {  # stdin: строки «blob путь» вершины echo-ai-blog (git ls-tree), stdout: live=<хеш|none> и одна строка JSON решения
+  local live rc n
+  sl_work=$(mktemp -d /var/tmp/echo-site.XXXXXX) || die "site-blog-decide: не удалось создать временный каталог"
+  [[ -n "$sl_work" && -d "$sl_work" && ! -L "$sl_work" ]] || die "site-blog-decide: временный каталог не создан"
+  head -c 4194305 > "$sl_work/raw"
+  [[ $(stat -c %s "$sl_work/raw") -le 4194304 ]] || die "site-blog-decide: ввод больше 4 МиБ"
+  n=$(wc -l < "$sl_work/raw")
+  (( n <= 50000 )) || die "site-blog-decide: больше 50000 строк"
+  [[ ! -s "$sl_work/raw" || "$(tail -c 1 "$sl_work/raw" | od -An -c | tr -d ' ')" == '\n' ]] || die "site-blog-decide: последняя строка без перевода строки"
+  ! LC_ALL=C grep -qvE '^[0-9a-f]{40} [^[:cntrl:]]{1,400}$' "$sl_work/raw" || die "site-blog-decide: строка не вида «blob путь»"
+  exec 7>"$SITE_LOCK"; flock -w 300 7 || die "другая выкладка блога еще выполняется"   # выложенный перечень не меняется, пока считаем
+  live=$(site_deployed_hash)
+  site_deployed_lines > "$sl_work/in" || die "site-blog-decide: выложенный перечень не прочитан"
+  rc=0; LC_ALL=C grep -E "$SITE_LIST_RE" "$sl_work/raw" > "$sl_work/head" || rc=$?
+  (( rc <= 1 )) || die "site-blog-decide: ввод не прочитан"
+  sed 's/^/H /' "$sl_work/head" >> "$sl_work/in" || die "site-blog-decide: ввод python не записан"
+  rc=$(site_py decide) || exit 1
+  [[ "$rc" == 0 ]] || die "site-blog-decide: python завершился с кодом $rc (подробности в журнале сервера)"
+  [[ "$(wc -l < "$sl_work/out")" == 1 && "$(stat -c %s "$sl_work/out")" -le 4194304 ]] || die "site-blog-decide: вывод не одна строка"
+  LC_ALL=C grep -q '^{.*"schema":1}$' "$sl_work/out" || die "site-blog-decide: вывод не того вида"
+  echo "live=$live"
+  cat -- "$sl_work/out"
+}
+site_live_set() {  # site_live_set ИМЯ ОЖИДАЕМЫЙ: сборка ИМЯ на сайт, если выложен ОЖИДАЕМЫЙ перечень (сравнение с заменой) и код сборки текущий
+  local name=$1 expect=$2 code hash live lhash why cur rc
+  [[ "$name" =~ $SITE_NAME_RE ]] || die "site-live-set: ИМЯ <sha кода>-<sha1 перечня>"
+  [[ "$expect" == none || "$expect" =~ ^[0-9a-f]{40}$ ]] || die "site-live-set: ОЖИДАЕМЫЙ sha1 перечня или none"
+  code=${name%-*}; hash=${name#*-}
+  why=$(site_build_ok "$name") || die "site-live-set: $why"
+  site_locks
+  lhash=$(site_deployed_hash); live=$(site_live_name)
+  [[ "$live" != unknown ]] || die "site-live-set: $SITE_LIVE указывает не туда: нужен человек"
+  [[ "$lhash" != bad ]] || die "site-live-set: запись $SITE_STATE/deployed испорчена: нужен человек"
+  if [[ "$lhash" != "$expect" ]]; then
+    log "site-live-set: выложен другой блог ($lhash, ожидался $expect), $name не выложена"
+    exit 5
+  fi
+  cur=$(current_release)
+  if [[ "$cur" != "$code" ]]; then log "site-live-set: сборка под код $code, а текущий релиз ${cur:-нет}"; exit 6; fi
+  # копия перечня у root до сверки: решение и запись «что выложено» относятся к одним и тем же байтам
+  install -d -m 0700 -o root -g root "$SITE_STATE" "$SITE_STATE/lists" || die "site-live-set: не создан $SITE_STATE/lists"
+  install -m 0600 -o root -g root "$SITE_BUILDS/$name/blog.list" "$SITE_STATE/lists/.$hash.$$" \
+    || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня не записана"; }
+  if ! site_list_ok "$SITE_STATE/lists/.$hash.$$" || [[ "$(sha1sum < "$SITE_STATE/lists/.$hash.$$" | cut -c1-40)" != "$hash" ]]; then
+    rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: перечень сборки изменился во время проверки"
+  fi
+  if [[ "$hash" != "$lhash" ]]; then
+    # новый перечень: сервер заново сверяет каждый файл с решениями базы (между сборкой и выкладкой могли снять статью или одобрение)
+    sl_work=$(mktemp -d /var/tmp/echo-site.XXXXXX) || die "site-live-set: не удалось создать временный каталог"
+    [[ -n "$sl_work" && -d "$sl_work" && ! -L "$sl_work" ]] || die "site-live-set: временный каталог не создан"
+    { site_deployed_lines && sed 's/^/M /' "$SITE_STATE/lists/.$hash.$$"; } > "$sl_work/in" \
+      || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: ввод сверки не записан"; }
+    rc=$(site_py verify) || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; exit 1; }
+    if [[ "$rc" != 0 ]]; then
+      rm -f -- "$SITE_STATE/lists/.$hash.$$"
+      if [[ "$rc" == 4 ]]; then log "site-live-set: перечень $hash не прошел решение по файлам, $name не выложена"; exit 4; fi
+      die "site-live-set: сверка решений завершилась с кодом $rc (подробности в журнале сервера)"
+    fi
+  fi
+  mv -T -- "$SITE_STATE/lists/.$hash.$$" "$SITE_STATE/lists/$hash.list" \
+    || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня $hash не сохранена"; }
+  # код текущего релиза сверяется второй раз под блокировкой deploy-switch: выкат мог переключить current, пока шла сверка
+  exec 9>"$SWITCH_LOCK"
+  flock -w 300 9 || die "переключение релиза еще выполняется"
+  cur=$(current_release)
+  if [[ "$cur" != "$code" ]]; then log "site-live-set: сборка под код $code, а текущий релиз ${cur:-нет}"; exit 6; fi
+  why=$(site_build_ok "$name") || die "site-live-set: $why"
+  # запись до ссылки: если ссылка не заменится, follow или следующий set доведут ее до записанного перечня;
+  # обратный порядок оставил бы на сайте перечень, о котором root не знает
+  site_deployed_set "$hash"
+  site_point "$SITE_BUILDS/$name"
+  log "site-live-set: $live -> $name"
+  echo "site-live=$name"
 }
 
 restored_db_name() {  # имя восстановленной базы (echo-backup restore): не боевая и не служебная
@@ -903,6 +1136,19 @@ case "$cmd" in
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
+  site-blog-decide)
+    [[ $# -eq 1 ]] || die "site-blog-decide без аргументов: вершина echo-ai-blog читается из stdin"
+    trap '' PIPE
+    sl_work=""; trap 'rm -rf -- "${sl_work:-}"' EXIT; trap 'exit 1' HUP INT TERM
+    rc=0; site_blog_decide || rc=$?
+    log "site-blog-decide: код выхода $rc"
+    exit "$rc" ;;
+  site-live-set)
+    [[ $# -eq 3 ]] || die "site-live-set ИМЯ ОЖИДАЕМЫЙ"
+    trap '' PIPE HUP   # обрыв SSH не должен останавливать переключение симлинка
+    sl_work=""; trap 'rm -rf -- "${sl_work:-}"' EXIT; trap 'exit 1' INT TERM
+    rc=0; site_live_set "$2" "$3" || rc=$?
+    exit "$rc" ;;
   content-input)
     [[ $# -eq 1 ]] || die "content-input без аргументов: манифест читается из stdin"
     trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
@@ -1092,5 +1338,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

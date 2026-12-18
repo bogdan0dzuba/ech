@@ -5,8 +5,11 @@
 приглашение заменяет. Тариф в приглашении: только тот, кто может назначать тарифы (раздел «finance»), и окно 10 минут,
 как у назначения пакета (package_routes.require_finance_fresh). Каждое действие в журнале платформы без адресов.
 """
+import re
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, StrictStr
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -27,6 +30,21 @@ class InviteIn(BaseModel):
     company: StrictStr | None = Field(None, max_length=400)
     site_url: StrictStr | None = Field(None, max_length=300)
     plan_id: StrictStr | None = Field(None, max_length=64)
+    # решение 945, п. 7: контакт и внутренний комментарий (раздел «Клиенты»); условия пакета и начало обслуживания
+    # (только раздел «finance», вместе с тарифом)
+    contact_name: StrictStr | None = Field(None, max_length=400)
+    contact_phone: StrictStr | None = Field(None, max_length=64)
+    note: StrictStr | None = Field(None, max_length=1000)
+    kind: StrictStr | None = Field(None, max_length=8)
+    price_minor: StrictInt | None = None
+    months: StrictInt | None = None
+    trial_days: StrictInt | None = None
+    start_mode: StrictStr | None = Field(None, max_length=8)
+    start_on: StrictStr | None = Field(None, max_length=10)
+
+    def terms_given(self) -> bool:
+        return any(v is not None for v in (self.kind, self.price_minor, self.months, self.trial_days, self.start_mode,
+                                           self.start_on))
 
 
 def _iso(value):
@@ -42,21 +60,45 @@ def _require_fresh(admin: Admin, window) -> None:
         raise HTTPException(403, "reauth_required")
 
 
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _day(raw: str | None) -> date | None:
+    if raw is None:
+        return None
+    try:
+        if not _DATE.fullmatch(raw):
+            raise ValueError
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise ci.InviteError("bad_start") from None
+
+
 def _fail(response: Response, e: ci.InviteError) -> dict:
     response.status_code = e.status
     return {"error": e.code}
 
 
-def _view(grant, plans: dict, clients: dict, names: dict) -> dict:
+def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -> dict:
     status = ci.status_of(grant)
     owned = clients.get(grant.used_by) if grant.used_by else None
     after = client_invite_mail.resend_after(grant)
-    return {
+    out = {
         "id": str(grant.id),
         "email": grant.label,
         "company": grant.company,
         "site_url": grant.site_url,
+        "contact_name": grant.contact_name,
+        "contact_phone": grant.contact_phone,
+        "note": grant.note,
         "plan_title": plans.get(grant.plan_id),
+        # условия без цены видны разделу «Клиенты»; цена только разделу «finance» (решение 945, п. 7)
+        "kind": (grant.package_kind or "paid") if grant.plan_id else None,
+        "term_months": grant.term_months,
+        "trial_days": grant.trial_days,
+        "start_mode": (grant.start_mode or "signup") if grant.plan_id else None,
+        "start_on": grant.start_on.isoformat() if grant.start_on else None,
+        "package_applied_at": _iso(grant.package_applied_at),
         "status": status,  # invited | expired | registered
         "created_at": _iso(grant.created_at),
         "created_by": names.get(grant.created_by),
@@ -71,9 +113,12 @@ def _view(grant, plans: dict, clients: dict, names: dict) -> dict:
         "can_resend": status != "registered" and (grant.mail_count or 0) < client_invite_mail.MAX_PER_INVITE,
         "resend_after": _iso(after),
     }
+    if money:
+        out["price_minor"] = grant.price_minor
+    return out
 
 
-def _views(db: Session, grants) -> list[dict]:
+def _views(db: Session, grants, money: bool = False) -> list[dict]:
     plan_ids = {g.plan_id for g in grants if g.plan_id}
     plans = dict(db.execute(select(ServicePlan.id, ServicePlan.title).where(ServicePlan.id.in_(plan_ids)))
                  .all()) if plan_ids else {}
@@ -81,7 +126,7 @@ def _views(db: Session, grants) -> list[dict]:
     names = dict(db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(users))).all()) \
         if users else {}
     clients = ci.owner_clients(db, {g.used_by for g in grants if g.used_by})
-    return [_view(g, plans, clients, names) for g in grants]
+    return [_view(g, plans, clients, names, money) for g in grants]
 
 
 @router.get("/client-invites")
@@ -91,10 +136,10 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
     plans = []
     if can_plan:
         plans = [{"id": str(p.id), "title": p.title, "articles_per_month": p.articles_per_month,
-                  "term_months": p.term_months}
+                  "term_months": p.term_months, "price_minor": p.price_minor}
                  for p in db.scalars(select(ServicePlan).where(ServicePlan.active.is_(True))
                                      .order_by(ServicePlan.title))]
-    return {"items": _views(db, ci.listing(db, limit)), "can_set_plan": can_plan, "plans": plans,
+    return {"items": _views(db, ci.listing(db, limit), can_plan), "can_set_plan": can_plan, "plans": plans,
             "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session, TEAM_FRESH_LOGIN)),
             "strict_fresh_until": _iso(fresh_until(admin.session, FRESH_LOGIN)),
             # режим «закрыта»: приглашение этого админа регистрацию не откроет, пока режим не сменят (решение 894)
@@ -102,12 +147,12 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
             and admin.user.platform_role != "super_admin"}
 
 
-def _send(db: Session, grant, settings: Settings, sender, renew=None) -> dict:
+def _send(db: Session, grant, settings: Settings, sender, renew=None, money: bool = False) -> dict:
     """Резерв попытки, commit, затем одно письмо. Вид строки собирается до commit: отмена между commit и письмом
     удалит строку, а ответ все равно опишет, что произошло (письмо не ушло, статус inactive)."""
     status, attempt = client_invite_mail.reserve(db, grant, settings.admin_invite_mail, renew)
     db.flush()
-    view = _views(db, [grant])[0]
+    view = _views(db, [grant], money)[0]
     gid, email, company = grant.id, grant.label, grant.company
     db.commit()
     if attempt:
@@ -125,14 +170,19 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
         email, identity = ci.clean_email(body.email)
         company = ci.clean_company(body.company)
         site_url = ci.clean_site(body.site_url)
-        if body.plan_id:
-            if not _can_plan(db, admin):
-                raise HTTPException(403, "section_closed")  # тариф назначает раздел «finance»
+        contact_name, contact_phone = ci.clean_contact(body.contact_name, body.contact_phone)
+        note = ci.clean_note(body.note)
+        can_plan = _can_plan(db, admin)
+        if body.plan_id or body.terms_given():
+            if not can_plan:
+                raise HTTPException(403, "section_closed")  # тариф, цену и срок назначает раздел «finance»
             _require_fresh(admin, FRESH_LOGIN)
         plan = ci.clean_plan(db, body.plan_id)
+        terms = ci.clean_terms(plan, kind=body.kind, price_minor=body.price_minor, months=body.months,
+                               trial_days=body.trial_days, start_mode=body.start_mode, start_on=_day(body.start_on))
         grant = ci.create(db, admin.user, email=email, identity=identity, company=company, site_url=site_url,
-                          plan=plan)
-        view = _send(db, grant, settings, sender)
+                          plan=plan, contact_name=contact_name, contact_phone=contact_phone, note=note, terms=terms)
+        view = _send(db, grant, settings, sender, money=can_plan)
     except ci.InviteError as e:
         db.rollback()
         return _fail(response, e)
@@ -150,7 +200,7 @@ def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(req
     _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         grant = ci.prepare_resend(db, admin.user, invite_id)
-        view = _send(db, grant, settings, sender, renew=ci.TTL)
+        view = _send(db, grant, settings, sender, renew=ci.TTL, money=_can_plan(db, admin))
     except ci.InviteError as e:
         db.rollback()
         return _fail(response, e)

@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { ClientInvite, ClientInviteList } from "../api/types";
+import type { ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeys";
 import {
   COMPANY_HINT,
+  CONTACT_HINT,
   dayText,
+  inviteInput,
+  type InviteFormValues,
+  NOTE_HINT,
+  START_HINT,
+  START_LABEL,
+  termsText,
   INVITE_HINT,
   SIGNUP_CLOSED_NOTE,
   inviteCopyText,
@@ -22,6 +29,7 @@ import {
   splitInvites,
   STATUS,
 } from "./clientInvites";
+import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 
 type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite };
@@ -35,27 +43,35 @@ async function copy(text: string) {
   }
 }
 
-/** Форма приглашения. Почта обязательна, остальное по желанию; тариф только у того, кто может назначать тарифы. */
-function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: { email: string; company: string; site: string; plan: string }) => Promise<boolean>; onCancel: () => void }) {
-  const [email, setEmail] = useState("");
-  const [company, setCompany] = useState("");
-  const [site, setSite] = useState("");
-  const [plan, setPlan] = useState("");
+const EMPTY: InviteFormValues = {
+  email: "", company: "", site: "", contactName: "", contactPhone: "", note: "", plan: "", kind: "paid", price: "", months: "",
+  trialDays: "14", startMode: "signup", startOn: "",
+};
+
+/** Форма приглашения (решение 945, п. 7). Почта обязательна, остальное по желанию; тариф, цену, срок и начало
+ * обслуживания видит только тот, кто может назначать тарифы (раздел «Финансы»). */
+function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: InviteFormValues) => Promise<boolean>; onCancel: () => void }) {
+  const [v, setV] = useState<InviteFormValues>(EMPTY);
   const [local, setLocal] = useState<string | null>(null);
+  const set = <K extends keyof InviteFormValues>(key: K, value: InviteFormValues[K]) => {
+    setV((x) => ({ ...x, [key]: value }));
+    setLocal(null);
+  };
   const shown = local ?? error;
+  const plan = data.plans.find((p) => p.id === v.plan);
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
-    if (!email.trim()) {
+    if (!v.email.trim()) {
       setLocal("Введите адрес электронной почты клиента.");
       return;
     }
-    setLocal(null);
-    if (await onSubmit({ email: email.trim(), company: company.trim(), site: site.trim(), plan })) {
-      setEmail("");
-      setCompany("");
-      setSite("");
-      setPlan("");
+    const body = inviteInput(v);
+    if (typeof body === "string") {
+      setLocal(body);
+      return;
     }
+    setLocal(null);
+    if (await onSubmit(v)) setV(EMPTY);
   };
   return (
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
@@ -64,30 +80,98 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
       {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
         <label htmlFor="ci-email">Электронная почта клиента</label>
-        <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => { setEmail(e.target.value); setLocal(null); }} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />
+        <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={v.email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => set("email", e.target.value)} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />
       </div>
       <div className="field">
         <label htmlFor="ci-company">Компания (необязательно)</label>
-        <input id="ci-company" className="input" value={company} maxLength={200} onChange={(e) => setCompany(e.target.value)} aria-describedby="ci-company-h" />
+        <input id="ci-company" className="input" value={v.company} maxLength={200} onChange={(e) => set("company", e.target.value)} aria-describedby="ci-company-h" />
         <span id="ci-company-h" className="hint">{COMPANY_HINT}</span>
       </div>
+      <div className="row">
+        <div className="field">
+          <label htmlFor="ci-contact">Контактное лицо (необязательно)</label>
+          <input id="ci-contact" className="input" value={v.contactName} maxLength={200} autoComplete="off" onChange={(e) => set("contactName", e.target.value)} aria-describedby="ci-contact-h" />
+        </div>
+        <div className="field">
+          <label htmlFor="ci-phone">Телефон (необязательно)</label>
+          <input id="ci-phone" type="tel" className="input" value={v.contactPhone} maxLength={32} autoComplete="off" placeholder="+7 999 123-45-67" onChange={(e) => set("contactPhone", e.target.value)} aria-describedby="ci-contact-h" />
+        </div>
+      </div>
+      <span id="ci-contact-h" className="hint">{CONTACT_HINT}</span>
       <div className="field">
         <label htmlFor="ci-site">Сайт (необязательно)</label>
-        <input id="ci-site" className="input" value={site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => setSite(e.target.value)} aria-describedby="ci-site-h" />
+        <input id="ci-site" className="input" value={v.site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => set("site", e.target.value)} aria-describedby="ci-site-h" />
         <span id="ci-site-h" className="hint">{SITE_HINT}</span>
       </div>
       {data.can_set_plan && data.plans.length > 0 && (
-        <div className="field">
-          <label htmlFor="ci-plan">Тариф (необязательно)</label>
-          <select id="ci-plan" className="input" value={plan} onChange={(e) => setPlan(e.target.value)} aria-describedby="ci-plan-h">
-            <option value="">Без тарифа</option>
-            {data.plans.map((p) => (
-              <option key={p.id} value={p.id}>{`${p.title}: ${p.articles_per_month} в месяц, ${p.term_months} мес.`}</option>
-            ))}
-          </select>
-          <span id="ci-plan-h" className="hint">{PLAN_HINT}</span>
-        </div>
+        <fieldset className="stack">
+          <legend>Тариф и начало обслуживания</legend>
+          <div className="field">
+            <label htmlFor="ci-plan">Тариф (необязательно)</label>
+            <select id="ci-plan" className="input" value={v.plan} onChange={(e) => set("plan", e.target.value)} aria-describedby="ci-plan-h">
+              <option value="">Без тарифа</option>
+              {data.plans.map((p) => (
+                <option key={p.id} value={p.id}>{`${p.title}: ${p.articles_per_month} в месяц, ${p.term_months} мес.`}</option>
+              ))}
+            </select>
+            <span id="ci-plan-h" className="hint">{PLAN_HINT}</span>
+          </div>
+          {plan && (
+            <>
+              <div className="row">
+                <div className="field">
+                  <label htmlFor="ci-kind">Вид</label>
+                  <select id="ci-kind" className="input" value={v.kind} onChange={(e) => set("kind", e.target.value as PackageKind)}>
+                    <option value="paid">Платный</option>
+                    <option value="trial">Пробный период</option>
+                    <option value="free">Бесплатно</option>
+                  </select>
+                </div>
+                {v.kind === "paid" && (
+                  <div className="field">
+                    <label htmlFor="ci-price">Цена в месяц, ₽</label>
+                    <input id="ci-price" className="input" inputMode="decimal" value={v.price} placeholder={plan.price_minor ? String(plan.price_minor / 100) : "не задана"} onChange={(e) => set("price", e.target.value)} aria-describedby="ci-price-h" />
+                    <span id="ci-price-h" className="hint">{plan.price_minor ? `Пусто: по тарифу, ${rub(plan.price_minor)}.` : "У тарифа цены нет: укажите или оставьте пустым."}</span>
+                  </div>
+                )}
+                {v.kind === "trial" ? (
+                  <div className="field">
+                    <label htmlFor="ci-trial">Дней пробного периода</label>
+                    <input id="ci-trial" className="input" inputMode="numeric" value={v.trialDays} onChange={(e) => set("trialDays", e.target.value)} />
+                  </div>
+                ) : (
+                  <div className="field">
+                    <label htmlFor="ci-months">Срок, месяцев</label>
+                    <input id="ci-months" className="input" inputMode="numeric" value={v.months} placeholder={String(plan.term_months)} onChange={(e) => set("months", e.target.value)} />
+                  </div>
+                )}
+              </div>
+              <div className="row">
+                <div className="field">
+                  <label htmlFor="ci-start">Начало обслуживания</label>
+                  <select id="ci-start" className="input" value={v.startMode} onChange={(e) => set("startMode", e.target.value as InviteStartMode)} aria-describedby="ci-start-h">
+                    {(["signup", "admin", "date"] as const).map((m) => (
+                      <option key={m} value={m}>{START_LABEL[m]}</option>
+                    ))}
+                  </select>
+                </div>
+                {v.startMode === "date" && (
+                  <div className="field">
+                    <label htmlFor="ci-start-on">Дата начала</label>
+                    <input id="ci-start-on" type="date" className="input" value={v.startOn} onChange={(e) => set("startOn", e.target.value)} />
+                  </div>
+                )}
+              </div>
+              <span id="ci-start-h" className="hint">{START_HINT[v.startMode]}</span>
+            </>
+          )}
+        </fieldset>
       )}
+      <div className="field">
+        <label htmlFor="ci-note">Внутренний комментарий (необязательно)</label>
+        <textarea id="ci-note" className="input" rows={2} value={v.note} maxLength={500} onChange={(e) => set("note", e.target.value)} aria-describedby="ci-note-h" />
+        <span id="ci-note-h" className="hint">{NOTE_HINT}</span>
+      </div>
       {shown && <span id="ci-email-err" className="error-text" role="alert">{shown}</span>}
       <div className="row">
         <button type="submit" className="btn primary" disabled={busy}>{busy ? "Отправляем…" : "Отправить приглашение"}</button>
@@ -108,12 +192,14 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
         <span className="stack">
           <span>{inv.email}</span>
           {inv.company && <span className="xs muted">{inv.company}</span>}
+          {(inv.contact_name || inv.contact_phone) && <span className="xs muted">{[inv.contact_name, inv.contact_phone].filter(Boolean).join(", ")}</span>}
+          {inv.note && <span className="xs muted">{`Комментарий: ${inv.note}`}</span>}
         </span>
       </td>
       <td data-label="Сайт и тариф">
         <span className="stack">
           <span>{inv.site_url ? inv.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</span>
-          <span className="xs muted">{inv.plan_title ? `Тариф: ${inv.plan_title}` : "без тарифа"}</span>
+          <span className="xs muted">{termsText(inv, rub)}</span>
         </span>
       </td>
       <td data-label="Статус">
@@ -226,17 +312,17 @@ export default function ClientInvites() {
     return inviteErrorText(e);
   };
 
-  async function create(v: { email: string; company: string; site: string; plan: string }): Promise<boolean> {
+  async function create(v: InviteFormValues): Promise<boolean> {
+    const body = inviteInput(v);
+    if (typeof body === "string") {
+      setFormError(body);
+      return false;
+    }
     setBusy(true);
     setFormError(null);
     setNotice(null);
     try {
-      const inv = await api.createClientInvite({
-        email: v.email,
-        ...(v.company ? { company: v.company } : {}),
-        ...(v.site ? { site_url: v.site } : {}),
-        ...(v.plan ? { plan_id: v.plan } : {}),
-      });
+      const inv = await api.createClientInvite(body);
       if (!alive.current) return false;
       setReauth(false);
       setOpen(false);

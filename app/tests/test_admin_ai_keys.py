@@ -171,6 +171,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
               ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
+              # выводы из замеров нейросетей, только чтение (Issue #972)
+              ("/api/admin/clients/{client_id}/ai-insights/gaps", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
+              ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
               # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
               ("/api/admin/clients/{client_id}/index-gate", "GET"),
               ("/api/admin/clients/{client_id}/index-gate", "PUT"),
@@ -236,6 +241,7 @@ PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/
             ("/api/admin/tariffs", "GET"), ("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH"),
             ("/api/admin/clients/{client_id}/package", "GET"), ("/api/admin/clients/{client_id}/package", "PUT"),
             ("/api/admin/clients/{client_id}/package/end", "POST"),
+            ("/api/admin/clients/{client_id}/package/activate", "POST"),
             # продление, история, приостановка и возобновление (решение 945): тоже «finance»
             ("/api/admin/clients/{client_id}/package/extend", "POST"),
             ("/api/admin/clients/{client_id}/package/history", "GET"),

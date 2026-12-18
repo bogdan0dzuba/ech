@@ -39,8 +39,54 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), " new@mail.ru ");
     await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
-    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", plan_id: "p1" });
+    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", plan_id: "p1", kind: "paid", start_mode: "signup" });
     expect(await screen.findByText(/Приглашение для new@mail.ru создано\. Письмо принято/)).toBeTruthy();
+  });
+
+  it("контакт, комментарий, пробный период и начало после активации (решение 945, п. 7)", async () => {
+    const api = mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.type(screen.getByLabelText("Контактное лицо (необязательно)"), "Анна");
+    await userEvent.type(screen.getByLabelText("Телефон (необязательно)"), "+7 999 123-45-67");
+    await userEvent.type(screen.getByLabelText("Внутренний комментарий (необязательно)"), "с вебинара");
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    await userEvent.selectOptions(screen.getByLabelText("Вид"), "trial");
+    await userEvent.clear(screen.getByLabelText("Дней пробного периода"));
+    await userEvent.type(screen.getByLabelText("Дней пробного периода"), "10");
+    await userEvent.selectOptions(screen.getByLabelText("Начало обслуживания"), "admin");
+    expect(screen.getByText(/В карточке клиента появится «Тариф ждет активации»/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).toHaveBeenCalledWith({
+      email: "new@mail.ru", contact_name: "Анна", contact_phone: "+7 999 123-45-67", note: "с вебинара", plan_id: "p1", kind: "trial",
+      trial_days: 10, start_mode: "admin",
+    });
+  });
+
+  it("платный с ценой, сроком и датой; без даты форма не отправляет", async () => {
+    const api = mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    await userEvent.type(screen.getByLabelText("Цена в месяц, ₽"), "12 300");
+    await userEvent.type(screen.getByLabelText("Срок, месяцев"), "6");
+    await userEvent.selectOptions(screen.getByLabelText("Начало обслуживания"), "date");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("Укажите дату начала обслуживания.");
+    await userEvent.type(screen.getByLabelText("Дата начала"), "2027-01-10");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).toHaveBeenCalledWith({
+      email: "new@mail.ru", plan_id: "p1", kind: "paid", price_minor: 1_230_000, months: 6, start_mode: "date", start_on: "2027-01-10",
+    });
+  });
+
+  it("строка показывает контакт, комментарий и условия; цену только при поле price_minor", async () => {
+    const withTerms = { plan_title: "Старт", kind: "paid", term_months: 6, start_mode: "date", start_on: "2027-01-10", contact_name: "Анна", note: "с вебинара" };
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv({ ...withTerms, price_minor: 1_230_000 }), inv({ ...withTerms, id: "i3", email: "b@mail.ru" })])) });
+    expect(await screen.findByText(/Тариф: Старт, платный, 12\s300 ₽ в месяц, 6 мес\., с 10\.01\.2027/)).toBeTruthy();
+    expect(screen.getByText("Тариф: Старт, платный, 6 мес., с 10.01.2027")).toBeTruthy();
+    expect(screen.getAllByText("Комментарий: с вебинара")).toHaveLength(2);
   });
 
   it("пустая почта не уходит на сервер; ошибка сервера показана словами", async () => {

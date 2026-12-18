@@ -190,6 +190,9 @@ import {
   type MetricChange,
   type MetricDaySource,
   type MetricPeriod,
+  type Insights,
+  type InsightAction,
+  type InsightChange,
   type MetricDay,
   type MetricPeriods,
   type MetricPoint,
@@ -197,6 +200,13 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticlesContribution,
+  type ContributionBlock,
+  type PageGroup,
+  type PageNumbers,
+  type SitePageGroupSum,
+  type SitePageRow,
+  type SitePages,
 } from "./types";
 import { emitProjectLost, emitUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
@@ -1292,6 +1302,44 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
   };
 }
 
+const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const system = (v: unknown): "yandex" | "google" => (v === "google" ? "google" : "yandex");
+const TRENDS = ["up", "down", "flat", "small_base"] as const;
+const CHANGE_CODES = ["volume", "leads", "position", "indexing"] as const;
+
+/** Выводы за период. Пункт без текста или без чисел отбрасывается: показывать нечего, «нет данных» не подменяем нулем. */
+export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights {
+  const r = asObj(raw);
+  if (!Array.isArray(r.changes) || !Array.isArray(r.actions)) throw new ApiRequestError("bad_response", 502);
+  const changes: InsightChange[] = r.changes.filter(isRec).flatMap((c) => {
+    const now = finite(c.now);
+    const before = finite(c.before);
+    const delta = finite(c.delta);
+    const trend = TRENDS.find((t) => t === c.trend);
+    const code = CHANGE_CODES.find((k) => k === c.code);
+    if (now === null || before === null || delta === null || !trend || !code || typeof c.text !== "string") return [];
+    return [{ code, source: str(c.source), system: system(c.system), metric: str(c.metric), label: str(c.label), now, before, delta,
+      pct: finite(c.pct), trend, text: c.text, from: strOrNull(c.from), to: strOrNull(c.to) }];
+  });
+  const actions: InsightAction[] = r.actions.filter(isRec).flatMap((a) =>
+    typeof a.text === "string" && (a.kind === "client" || a.kind === "check")
+      ? [{ code: str(a.code), kind: a.kind, system: system(a.system), text: a.text, link: strOrNull(a.link), link_text: strOrNull(a.link_text) }]
+      : []);
+  const ctx = isRec(r.context) ? { articles_published: finite(r.context.articles_published) ?? 0, text: strOrNull(r.context.text) } : null;
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    caption: str(r.caption),
+    status: r.status === "ok" ? "ok" : "no_data",
+    changes,
+    not_compared: (Array.isArray(r.not_compared) ? r.not_compared : []).filter(isRec).flatMap((m) =>
+      typeof m.text === "string" ? [{ source: str(m.source), system: system(m.system), title: str(m.title), reason: str(m.reason), status: m.status === "error" ? "error" as const : "no_data" as const, text: m.text }] : []),
+    context: ctx,
+    actions,
+    google_hidden: r.google_hidden === true,
+    nothing_to_do: r.nothing_to_do === true,
+  };
+}
+
 /**
  * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
  * (values null, state missing), а не ноль. Дни по порядку, без повторов.
@@ -1347,7 +1395,107 @@ function trafficLine(v: unknown): TrafficLine | null {
   return { key: str(v.key), label: str(v.label), visits: finiteOrNull(v.visits), leads: finiteOrNull(v.leads), previous: prev, change: ch };
 }
 
+const PAGE_GROUPS: PageGroup[] = ["echo", "blog", "pages"];
+const pageNumbers = (v: unknown): PageNumbers | null =>
+  isRec(v) ? { visits: finiteOrNull(v.visits), search: finiteOrNull(v.search), leads: finiteOrNull(v.leads) } : null;
+
+function sitePageRow(v: unknown): SitePageRow | null {
+  if (!isRec(v) || typeof v.key !== "string" || typeof v.path !== "string" || !PAGE_GROUPS.includes(v.group as PageGroup)) return null;
+  const n = pageNumbers(v)!;
+  // адрес только https: ссылка из ответа не должна вести на javascript: или чужую схему
+  const url = typeof v.url === "string" && v.url.startsWith("https://") ? v.url : "";
+  return { ...n, key: v.key, path: v.path, url, title: strOrNull(v.title), group: v.group as PageGroup, previous: pageNumbers(v.previous), published_on: strOrNull(v.published_on) };
+}
+
+/** Страницы и статьи сайта (решение 872). Битая строка пропускается; неизвестный статус = no_data без строк. */
+export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePages {
+  const r = asObj(raw);
+  if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
+  const known = HEALTH_STATUSES.includes(r.status as HealthStatus);
+  const groups: SitePageGroupSum[] = known && Array.isArray(r.groups)
+    ? r.groups.filter(isRec).filter((g) => PAGE_GROUPS.includes(g.key as PageGroup)).map((g) => ({ ...pageNumbers(g)!, key: g.key as PageGroup, label: str(g.label), pages: finiteOrNull(g.pages) ?? 0 }))
+    : [];
+  const total = known && isRec(r.total) ? { ...pageNumbers(r.total)!, previous: pageNumbers(r.total.previous) } : null;
+  const rest = known && isRec(r.rest) ? { ...pageNumbers(r.rest)!, pages: finiteOrNull(r.rest.pages) ?? 0 } : null;
+  return {
+    status: knownStatus(r.status),
+    reason: strOrNull(r.reason),
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    origin: str(r.origin) || "Яндекс Метрика",
+    range: dateRange(r.range),
+    previous_range: dateRange(r.previous_range),
+    previous_reason: strOrNull(r.previous_reason),
+    fetched_at: strOrNull(r.fetched_at),
+    leads: r.leads === "ok" || r.leads === "not_chosen" || r.leads === "no_data" ? r.leads : null,
+    leads_text: strOrNull(r.leads_text),
+    total,
+    groups,
+    rows: known ? r.rows.map(sitePageRow).filter((x): x is SitePageRow => x !== null) : [],
+    rest,
+    other: known ? pageNumbers(r.other) : null,
+    no_page: known ? pageNumbers(r.no_page) : null,
+    cut: known ? pageNumbers(r.cut) : null,
+    blog_url: strOrNull(r.blog_url),
+    blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
+    notes: stringList(r.notes),
+  };
+}
+
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
+const shareMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  // сервер отдает проценты с одним знаком (article_contribution._share): 0..100, остальное = нет данных
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 100 ? x : null;
+  return out;
+};
+const nonNegMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 ? x : null;
+  return out;
+};
+const isoDay = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+function contributionBlock(v: unknown): ContributionBlock | null {
+  if (!isRec(v)) return null;
+  const status = v.status === "ok" || v.status === "error" ? v.status : "no_data";
+  const ok = status === "ok";
+  return {
+    source: str(v.source),
+    status,
+    reason: strOrNull(v.reason),
+    from: isoDay(v.from),
+    to: isoDay(v.to),
+    fetched_at: strOrNull(v.fetched_at),
+    stale: v.stale === true ? true : v.stale === false ? false : null,
+    articles: nonNegOrNull(v.articles),
+    // числа только у ok: иначе «нет данных», а не ноль
+    values: ok ? nonNegMap(v.values) : {},
+    site: ok ? nonNegMap(v.site) : {},
+    share: ok ? shareMap(v.share) : {},
+    ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+  };
+}
+
+/** Вклад статей Echo AI (решение 864). Незнакомое значение = нет данных; строка «лучших статей» без адреса отбрасывается. */
+export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
+  const r = asObj(raw);
+  const num = (x: unknown) => { const n = finiteOrNull(x); return n !== null && n >= 0 ? n : null; };
+  const top = (Array.isArray(r.top) ? r.top.filter(isRec) : [])
+    .filter((t) => typeof t.url === "string" && t.url !== "" && typeof t.publication_id === "string")
+    .map((t) => ({
+      publication_id: str(t.publication_id), title: strOrNull(t.title), url: str(t.url), published_on: isoDay(t.published_on) ?? "",
+      impressions: num(t.impressions), clicks: num(t.clicks), visits: num(t.visits), leads: num(t.leads),
+    }));
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    google_search: contributionBlock(r.google_search),
+    metrika: contributionBlock(r.metrika),
+    top,
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -2272,9 +2420,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: MetricPeriod) =>
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?source=${encodeURIComponent(source)}&period=${encodeURIComponent(period)}`), period),
+    getInsights: async (period: MetricPeriod) =>
+      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getArticlesContribution: async (period: MetricPeriod) =>
+      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
+    getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),

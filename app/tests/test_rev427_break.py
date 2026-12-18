@@ -455,8 +455,9 @@ def test_only_get_and_only_metrika_host(db, gw, world):
     assert {m for m, _, _ in seen} == {"GET"} and {h for _, h, _ in seen} == {"api-metrika.yandex.net"}
     assert all(b is None for _, _, b in seen)
     # счетчик, цели, отчет (визиты и 19 целей одним запросом), визиты без роботов и два отчета по источнику визита
-    # (Issue #613, #759: основа и со ссылающейся страницей, оба пустые, по одной странице)
-    assert len(seen) == 6
+    # (Issue #613, #759: основа и со ссылающейся страницей, оба пустые, по одной странице), затем четыре отчета страниц
+    # сайта (решение 872: 28 и 90 дней с прежними окнами; «с начала работы» без даты начала не читается)
+    assert len(seen) == 10
 
 
 def test_logs_have_no_site_url_or_counter_name(db, gw, world, caplog):

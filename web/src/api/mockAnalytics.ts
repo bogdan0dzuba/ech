@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { Connection, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, Site, TrafficLine, TrafficSources } from "./types";
+import type { ArticlesContribution, ContributionBlock, Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -297,5 +297,148 @@ export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): Traff
     rows,
     ai: AI_ROWS.map(([key, label, v]) => line(key, label, v, key === "chatgpt" ? 1 : 0)),
     total: line("total", "Все источники", totalV, totalL),
+  };
+}
+
+/**
+ * Вклад статей Echo AI (решение 864): доля статей от сайта на той же основе. Google только при подключенном Search
+ * Console; режим поддержки маршрут не видит (403, как у сервера).
+ */
+export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): ArticlesContribution {
+  if (st.support) throw new ApiRequestError("support_forbidden", 403);
+  const body: ArticlesContribution = { period, status: "no_data", reason: null, google_search: null, metrika: null, top: [] };
+  if (!st.site) return { ...body, reason: "site_missing" };
+  if (st.scenario === "fresh" || st.scenario === "empty") return { ...body, reason: "no_articles" };
+  const last = lastDay();
+  const n = period === "90" ? 90 : period === "start" ? 120 : 28;
+  const from = iso(new Date(last.getTime() - (n - 1) * DAY_MS));
+  const to = iso(last);
+  const block = (source: "google_search" | "metrika", site: Record<string, number | null>, share: number): ContributionBlock => {
+    const values: Record<string, number | null> = {};
+    const sh: Record<string, number | null> = {};
+    for (const [k, v] of Object.entries(site)) {
+      values[k] = v === null ? null : Math.round(v * share);
+      sh[k] = v === null || v === 0 ? null : Math.round(((values[k] as number) * 1000) / v) / 10;
+    }
+    return {
+      source: source === "google_search" ? "Google Search Console" : "Яндекс Метрика", status: "ok", reason: null, from, to,
+      fetched_at: new Date(last.getTime() + DAY_MS).toISOString(), stale: false, articles: 6, values, site, share: sh,
+    };
+  };
+  const gm = windowSum("goals", START_BACK, n);
+  const metrika = st.scenario === "failing"
+    ? { source: "Яндекс Метрика", status: "error" as const, reason: "error", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} }
+    : block("metrika", { visits: Math.round((gm.visits_no_robots ?? 0) * 0.55), leads: gm.leads ?? null }, 0.14);
+  let google: ContributionBlock | null = null;
+  const g = st.google;
+  if (g && g.status === "connected" && g.scopes.includes(GSC_SCOPE)) {
+    const gs = windowSum("google_search", START_BACK, n);
+    google = block("google_search", { impressions: gs.impressions ?? null, clicks: gs.clicks ?? null }, 0.11);
+  } else {
+    google = { source: "Google Search Console", status: "no_data", reason: "not_connected", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} };
+  }
+  const titles = ["Сколько стоит ремонт кухни под ключ", "Как выбрать подрядчика: чек-лист", "Сроки ремонта ванной по этапам", "Смета на ремонт: образец", "Ошибки при приемке ремонта"];
+  const top = titles.map((title, i) => ({
+    publication_id: `demo-pub-${i + 1}`, title, url: `https://example.ru/blog/statya-${i + 1}`, published_on: iso(new Date(last.getTime() - (20 + i * 9) * DAY_MS)),
+    impressions: google.status === "ok" ? 900 - i * 140 : null, clicks: google.status === "ok" ? 41 - i * 7 : null,
+    visits: metrika.status === "ok" ? 38 - i * 6 : null, leads: metrika.status === "ok" ? Math.max(0, 3 - i) : null,
+  }));
+  return { ...body, status: metrika.status === "ok" || google.status === "ok" ? "ok" : "no_data", reason: null, google_search: google, metrika, top };
+}
+
+const INSIGHT_SOURCES: { source: MetricDaySource; system: "yandex" | "google"; metric: string; label: string }[] = [
+  { source: "search", system: "yandex", metric: "clicks", label: "Переходы из поиска Яндекса" },
+  { source: "goals", system: "yandex", metric: "visits_no_robots", label: "Визиты на сайт без роботов" },
+  { source: "google_search", system: "google", metric: "clicks", label: "Переходы из поиска Google" },
+];
+
+/** Демо «Что изменилось и что делать»: те же демо-числа периода, упрощенные правила сервера (порог 10%, база 20). */
+export function demoInsights(st: MockAnalyticsState, period: MetricPeriod): Insights {
+  const changes: InsightChange[] = [];
+  for (const s of INSIGHT_SOURCES) {
+    const p = demoPeriods(st, s.source, period);
+    const now = p.current?.values[s.metric];
+    const before = p.previous?.values[s.metric];
+    if (p.status !== "ok" || now == null || before == null) continue;
+    const pct = before >= 20 ? Math.round(((now - before) * 1000) / before) / 10 : null;
+    const trend = pct === null ? "small_base" : Math.abs(pct) < 10 ? "flat" : now > before ? "up" : "down";
+    const n = (v: number) => Math.round(v).toLocaleString("ru-RU");
+    const text = trend === "flat"
+      ? `${s.label}: без заметных изменений (было ${n(before)}, стало ${n(now)}).`
+      : trend === "small_base"
+        ? `${s.label}: было ${n(before)}, стало ${n(now)}. Для процента мало данных.`
+        : `${s.label} ${trend === "up" ? "выросли" : "снизились"} на ${Math.abs(pct!).toLocaleString("ru-RU")}%: было ${n(before)}, стало ${n(now)}.`;
+    changes.push({ code: "volume", source: s.source, system: s.system, metric: s.metric, label: s.label, now, before, delta: now - before, pct, trend, text, from: p.current?.from ?? null, to: p.current?.to ?? null });
+  }
+  const order = { down: 0, up: 1, small_base: 2, flat: 3 } as const;
+  changes.sort((a, b) => order[a.trend] - order[b.trend]);
+  const goals = demoPeriods(st, "goals", period);
+  // как у сервера: просим отметить цели-заявки, только если Метрика дает визиты, а заявок нет
+  const actions: Insights["actions"] = goals.status === "ok" && goals.current?.values.leads == null
+    ? [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и не сравниваются.", link: "/settings", link_text: "Выбрать цели-заявки" }]
+    : [];
+  return {
+    period,
+    caption: period === "start" ? "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения" : `за ${period} дней к прошлым ${period} дням`,
+    status: changes.length ? "ok" : "no_data",
+    changes,
+    not_compared: [],
+    context: period === "start" ? null : { articles_published: 2, text: "В эти даты: вышло статей Echo AI: 2. Совпадение по времени не доказывает причину." },
+    actions,
+    google_hidden: Boolean(st.support),
+    nothing_to_do: changes.length > 0 && actions.length === 0,
+  };
+}
+
+/** Страницы сайта в демо (решение 872): главная, услуги, статьи блога клиента и одна статья Echo AI. Визиты за 28 дней. */
+const PAGE_ROWS: [string, string | null, PageGroup, number, number, number][] = [
+  ["/", "Главная", "pages", 412, 236, 9],
+  ["/blog/kak-vybrat-crm", "Как выбрать CRM для отдела продаж", "blog", 188, 171, 3],
+  ["/ceny", "Цены", "pages", 96, 31, 4],
+  ["/blog/skripty-prodazh", "Скрипты продаж: 12 примеров", "blog", 74, 69, 1],
+  ["/blog/kpi-menedzhera", null, "blog", 41, 38, 0],
+  ["/blog/integraciya-s-telefoniej", "Интеграция CRM с телефонией: пошагово", "echo", 23, 21, 1],
+  ["/kontakty", "Контакты", "pages", 18, 2, 2],
+  ["/blog/otchety-v-crm", "Отчеты в CRM: что смотреть каждую неделю", "echo", 0, 0, 0],
+];
+
+export function demoSitePages(st: MockAnalyticsState, period: MetricPeriod): SitePages {
+  const body: SitePages = {
+    status: "no_data", reason: null, period, origin: "Яндекс Метрика", range: null, previous_range: null, previous_reason: null, fetched_at: null,
+    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, cut: null, blog_url: null, blog_by: null,
+    notes: ["Визит учтен один раз, на странице, с которой он начался (страница входа Метрики). Визиты без роботов."],
+  };
+  const closed = gate(st, "goals");
+  if (closed) return { ...body, ...closed };
+  if (period === "start") return { ...body, reason: "start_unknown" };
+  const k = period === "90" ? 3.1 : 1;
+  const host = (st.site?.url ?? "").replace(/^https?:\/\//, "").replace(/\/$/, "") || "example.ru";
+  const last = lastDay();
+  const days = period === "90" ? 90 : 28;
+  const first = new Date(last.getTime() - (days - 1) * DAY_MS);
+  const prevLast = new Date(first.getTime() - DAY_MS);
+  const rows: SitePageRow[] = PAGE_ROWS.map(([path, title, group, v, s, l]) => {
+    const visits = Math.round(v * k);
+    const search = Math.round(s * k);
+    const leads = Math.round(l * k);
+    const prev = group === "echo" && v === 0 ? { visits: 0, search: 0, leads: 0 } : { visits: Math.round(visits * 0.82), search: Math.round(search * 0.78), leads: Math.max(0, leads - 1) };
+    return { key: host + path, path, url: `https://${host}${path}`, title, group, visits, search, leads, previous: prev, published_on: group === "echo" ? iso(new Date(last.getTime() - 40 * DAY_MS)) : null };
+  });
+  const sum = (g: PageGroup | null, f: "visits" | "search" | "leads") => rows.filter((r) => g === null || r.group === g).reduce((a, r) => a + (r[f] ?? 0), 0);
+  const prevSum = (f: "visits" | "search" | "leads") => rows.reduce((a, r) => a + (r.previous?.[f] ?? 0), 0);
+  const labels: Record<PageGroup, string> = { echo: "Статьи Echo AI", blog: "Статьи блога", pages: "Страницы" };
+  return {
+    ...body,
+    status: "ok",
+    range: { from: iso(first), to: iso(last) },
+    previous_range: { from: iso(new Date(prevLast.getTime() - (days - 1) * DAY_MS)), to: iso(prevLast) },
+    fetched_at: `${iso(new Date(last.getTime() + DAY_MS))}T03:00:00Z`,
+    leads: "ok",
+    rows,
+    groups: (["echo", "blog", "pages"] as PageGroup[]).map((g) => ({ key: g, label: labels[g], pages: rows.filter((r) => r.group === g).length, visits: sum(g, "visits"), search: sum(g, "search"), leads: sum(g, "leads") })),
+    total: { visits: sum(null, "visits") + 7, search: sum(null, "search") + 2, leads: sum(null, "leads"), previous: { visits: prevSum("visits") + 6, search: prevSum("search") + 2, leads: prevSum("leads") } },
+    other: { visits: 7, search: 2, leads: 0 },
+    blog_url: `https://${host}/blog`,
+    blog_by: "site",
   };
 }

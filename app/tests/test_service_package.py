@@ -498,10 +498,13 @@ def test_strategy_month_cap_comes_from_package(web, db, gw, monkeypatch):
     assert inputs["month_articles"]["value"] == 12
 
 
-def test_package_tables_have_no_money_columns(db):
+def test_package_tables_money_only_price(db):
+    """Решение 945 (слова владельца 18.12.2026: «45 000 рублей в месяц») добавило цену в месяц; других денежных
+    колонок у тарифа и пакета нет: оплаты остаются в finance.client_payment."""
     cols = db.execute(text("SELECT column_name FROM information_schema.columns "
                            "WHERE table_name IN ('service_package', 'service_plan')"))
-    assert not {r[0] for r in cols if any(w in r[0] for w in ("price", "amount", "rub", "cost"))}
+    money = {r[0] for r in cols if any(w in r[0] for w in ("price", "amount", "rub", "cost"))}
+    assert money == {"price_minor"}
 
 
 def test_changes_need_fresh_totp_reads_do_not(web, db, gw, monkeypatch):

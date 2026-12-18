@@ -10,7 +10,7 @@ import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import { PlanCell, PublishBadge, Sources, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { agoText, domainOf, loginText, STAGE, STAGES } from "./view";
+import { activityText, domainOf, loginText, STAGE, STAGES, whenText } from "./view";
 
 import "../../styles/clients.css";
 
@@ -207,8 +207,9 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
       <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} /></td>
       <td data-label="Активность">
         <span className="stack cl-tight">
-          <span>{c.last_activity_at ? agoText(c.last_activity_at) : <span className="muted">Не входил</span>}</span>
-          <span className="xs muted">Регистрация: {fmtDate(c.created_at)}</span>
+          <span>{activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>
+          <span className="xs muted">Вход: {whenText(c.owner?.last_login_at ?? c.last_login_at) ?? "Еще не входил"}</span>
+          <span className="xs muted">Регистрация: {whenText(c.owner?.registered_at ?? c.created_at) ?? fmtDate(c.created_at)}</span>
         </span>
       </td>
     </tr>

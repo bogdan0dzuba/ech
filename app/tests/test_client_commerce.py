@@ -1,0 +1,163 @@
+"""Тариф клиента по решению 945: цена в тарифе и пакете, вид пакета (платный, пробный, бесплатный), срок месяцами или
+датой, продление, приостановка и возобновление, внутренний проект, история изменений; кабинет клиента цен не видит."""
+from datetime import date, timedelta
+
+import pytest
+from helpers import ORIGIN, sign_in
+from notify_support import make_client
+from sqlalchemy import select, text
+from test_service_package import boss_of, make_pkg, plan_of
+from test_strategy_api import client_of
+
+from echo_api import service_package as sp
+from echo_api.models import Client, PlatformAuditLog, ServicePackage, ServicePackageEvent
+
+H = {"Origin": ORIGIN}
+
+
+def test_last_day_and_months_covering():
+    assert sp.months_covering(date(2026, 12, 18), date(2026, 12, 31)) == 1
+    assert sp.months_covering(date(2026, 12, 18), date(2027, 1, 17)) == 1
+    assert sp.months_covering(date(2026, 12, 18), date(2027, 1, 18)) == 2
+    assert sp.months_covering(date(2026, 12, 18), date(2027, 3, 17)) == 3
+
+
+def test_assign_kinds_price_and_terms(db):
+    client, _ = make_client(db)
+    plan = plan_of(db, apm=30, term=1, title="Основной")
+    plan.price_minor = 1_230_000
+    db.commit()
+    start = sp.today()
+    pkg, _ = sp.assign(db, client.id, None, plan.id, start, months=3)  # оплачено три месяца вперед
+    db.commit()
+    assert (pkg.kind, pkg.price_minor, pkg.term_months, pkg.ends_on) == ("paid", 1_230_000, 3, None)
+    assert sp.last_day(pkg) == sp.add_months(start, 3) - timedelta(days=1)
+    # индивидуальная цена, затем бесплатно: цена у free запрещена
+    pkg, _ = sp.assign(db, client.id, None, plan.id, start, price_minor=3_000_000)
+    assert pkg.price_minor == 3_000_000
+    with pytest.raises(sp.PackageError) as e:
+        sp.assign(db, client.id, None, plan.id, start, kind="free", price_minor=1)
+    assert e.value.code == "bad_price"
+    db.rollback()
+    with pytest.raises(sp.PackageError) as e:
+        sp.assign(db, client.id, None, plan.id, start, kind="trial")
+    assert e.value.code == "trial_needs_end"
+    db.rollback()
+    pkg, _ = sp.assign(db, client.id, None, plan.id, start, kind="trial", ends_on=start + timedelta(days=13))
+    db.commit()
+    assert (pkg.kind, pkg.price_minor, pkg.term_months, pkg.ends_on) == ("trial", None, 1, start + timedelta(days=13))
+    with pytest.raises(sp.PackageError):
+        sp.assign(db, client.id, None, plan.id, start, kind="gift")
+    db.rollback()
+    with pytest.raises(sp.PackageError) as e:
+        sp.assign(db, client.id, None, plan.id, start, months=2, ends_on=start)
+    assert e.value.code == "bad_term"
+    db.rollback()
+
+
+def test_internal_client_gets_only_free(db):
+    client, _ = make_client(db)
+    client.internal = True
+    db.commit()
+    plan = plan_of(db, apm=30, term=1, title="Основной")
+    with pytest.raises(sp.PackageError) as e:
+        sp.assign(db, client.id, None, plan.id, sp.today())
+    assert e.value.code == "internal_free_only"
+    db.rollback()
+    pkg, _ = sp.assign(db, client.id, None, plan.id, sp.today(), kind="free", months=12)
+    db.commit()
+    assert pkg.kind == "free" and pkg.price_minor is None and pkg.term_months == 12
+
+
+def test_extend_by_months_days_and_date(db):
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=date(2026, 10, 1), apm=3, term=3)
+    assert sp.last_day(pkg) == date(2026, 12, 31)
+    sp.extend(db, client.id, None, months=1)
+    assert (pkg.term_months, pkg.ends_on, sp.last_day(pkg)) == (4, None, date(2027, 1, 31))
+    sp.extend(db, client.id, None, days=5)
+    assert (pkg.term_months, sp.last_day(pkg)) == (5, date(2027, 2, 5))
+    with pytest.raises(sp.PackageError) as e:
+        sp.extend(db, client.id, None, until=date(2027, 2, 1))
+    assert e.value.code == "extend_not_longer"
+    with pytest.raises(sp.PackageError):
+        sp.extend(db, client.id, None, months=1, days=1)
+    sp.extend(db, client.id, None, until=date(2027, 2, 28))
+    assert (pkg.term_months, pkg.ends_on) == (5, None)  # 28 февраля = конец пятого месяца
+    db.commit()
+    actions = [e.action for e in db.scalars(select(ServicePackageEvent).where(
+        ServicePackageEvent.client_id == client.id))]
+    assert actions.count("extend") == 3
+
+
+def test_admin_routes_price_suspend_internal_history(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    r = b.post("/api/admin/tariffs", json={"title": "Основной", "articles_per_month": 30, "term_months": 1,
+                                           "price_minor": 1_230_000}, headers=H)
+    assert r.status_code == 201, r.text
+    assert r.json()["plan"]["price_minor"] == 1_230_000
+    pid = r.json()["plan"]["id"]
+    assert b.post("/api/admin/tariffs", json={"title": "Ноль", "articles_per_month": 1, "term_months": 1,
+                                              "price_minor": 0}, headers=H).json() == {"error": "bad_price"}
+    url = "/api/admin/clients/%s" % cid
+    r = b.put(url + "/package", json={"plan_id": pid, "started_on": sp.today().isoformat(), "months": 3}, headers=H)
+    assert r.status_code == 201, r.text
+    pkg = r.json()["package"]
+    assert (pkg["price_minor"], pkg["term_months"], pkg["kind"]) == (1_230_000, 3, "paid")
+    # кабинет клиента: условия и даты, но не цена и не условия словами
+    mine = web.get("/api/package").json()["package"]
+    assert "price_minor" not in mine and "note" not in mine and mine["ends_on"] == pkg["ends_on"]
+    # продление
+    r = b.post(url + "/package/extend", json={"months": 1}, headers=H)
+    assert r.status_code == 200 and r.json()["package"]["term_months"] == 4
+    assert b.post(url + "/package/extend", json={}, headers=H).json() == {"error": "bad_extend"}
+    # приостановка и возобновление: причина обязательна, статус клиента suspended
+    assert b.post(url + "/service/suspend", json={"reason": " "}, headers=H).json() == {"error": "bad_reason"}
+    r = b.post(url + "/service/suspend", json={"reason": "клиент попросил паузу"}, headers=H)
+    assert r.status_code == 200 and r.json()["client"]["status"] == "suspended"
+    assert b.post(url + "/service/suspend", json={"reason": "еще"}, headers=H).status_code == 409
+    r = b.post(url + "/service/resume", json={"reason": "оплатил"}, headers=H)
+    assert r.status_code == 200 and r.json()["client"]["status"] is None and r.json()["paused_days"] == 0
+    # внутренний проект только при бесплатном пакете
+    assert b.post(url + "/internal", json={"internal": True}, headers=H).json() == {"error": "internal_needs_free"}
+    r = b.put(url + "/package", json={"plan_id": pid, "started_on": sp.today().isoformat(), "kind": "free"},
+              headers=H)
+    assert r.status_code == 201 and r.json()["package"]["price_minor"] is None
+    r = b.post(url + "/internal", json={"internal": True}, headers=H)
+    assert r.status_code == 200 and r.json()["client"]["internal"] is True
+    assert db.scalar(select(Client.internal).where(Client.id == cid)) is True
+    # история: новые выше, с ценой для раздела finance
+    ev = b.get(url + "/package/history").json()["events"]
+    assert [e["action"] for e in ev] == ["internal_on", "replace", "resume", "suspend", "extend", "assign"]
+    assert ev[-1]["detail"]["price_minor"] == 1_230_000 and ev[3]["reason"] == "клиент попросил паузу"
+    # клиент маршруты админа не видит
+    assert web.get(url + "/package/history").status_code in (401, 403)
+    # журнал платформы без сумм и причин
+    logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.in_(
+        ("package.assign", "package.extend", "client.status", "client.internal")))).all()
+    assert logs and all("1230000" not in str(x.detail) and "паузу" not in str(x.detail) for x in logs)
+
+
+def test_internal_toggle_is_super_admin_only(db):
+    # admin с разделом finance не может отметить внутренним: проверка зависимостью require_super (решение 945)
+    from echo_api import package_routes
+
+    route = next(r for r in package_routes.admin_router.routes if r.path.endswith("/internal"))
+    deps = {d.call.__name__ for d in route.dependant.dependencies}
+    assert "require_super" in deps
+
+
+def test_stale_session_cannot_change(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11)"))
+    db.commit()
+    url = "/api/admin/clients/%s" % cid
+    for path, body in (("/package/extend", {"months": 1}), ("/service/suspend", {"reason": "x"}),
+                       ("/service/resume", {"reason": "x"}), ("/internal", {"internal": True})):
+        r = b.post(url + path, json=body, headers=H)
+        assert r.status_code == 403 and r.json() in ({"detail": "reauth_required"}, {"error": "reauth_required"}), path
+    assert db.scalar(select(ServicePackage.id)) is None

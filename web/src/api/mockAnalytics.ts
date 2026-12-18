@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { ArticlesContribution, ContributionBlock, Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -298,6 +298,52 @@ export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): Traff
     ai: AI_ROWS.map(([key, label, v]) => line(key, label, v, key === "chatgpt" ? 1 : 0)),
     total: line("total", "Все источники", totalV, totalL),
   };
+}
+
+/**
+ * Вклад статей Echo AI (решение 864): доля статей от сайта на той же основе. Google только при подключенном Search
+ * Console; режим поддержки маршрут не видит (403, как у сервера).
+ */
+export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): ArticlesContribution {
+  if (st.support) throw new ApiRequestError("support_forbidden", 403);
+  const body: ArticlesContribution = { period, status: "no_data", reason: null, google_search: null, metrika: null, top: [] };
+  if (!st.site) return { ...body, reason: "site_missing" };
+  if (st.scenario === "fresh" || st.scenario === "empty") return { ...body, reason: "no_articles" };
+  const last = lastDay();
+  const n = period === "90" ? 90 : period === "start" ? 120 : 28;
+  const from = iso(new Date(last.getTime() - (n - 1) * DAY_MS));
+  const to = iso(last);
+  const block = (source: "google_search" | "metrika", site: Record<string, number | null>, share: number): ContributionBlock => {
+    const values: Record<string, number | null> = {};
+    const sh: Record<string, number | null> = {};
+    for (const [k, v] of Object.entries(site)) {
+      values[k] = v === null ? null : Math.round(v * share);
+      sh[k] = v === null || v === 0 ? null : Math.round(((values[k] as number) * 1000) / v) / 10;
+    }
+    return {
+      source: source === "google_search" ? "Google Search Console" : "Яндекс Метрика", status: "ok", reason: null, from, to,
+      fetched_at: new Date(last.getTime() + DAY_MS).toISOString(), stale: false, articles: 6, values, site, share: sh,
+    };
+  };
+  const gm = windowSum("goals", START_BACK, n);
+  const metrika = st.scenario === "failing"
+    ? { source: "Яндекс Метрика", status: "error" as const, reason: "error", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} }
+    : block("metrika", { visits: Math.round((gm.visits_no_robots ?? 0) * 0.55), leads: gm.leads ?? null }, 0.14);
+  let google: ContributionBlock | null = null;
+  const g = st.google;
+  if (g && g.status === "connected" && g.scopes.includes(GSC_SCOPE)) {
+    const gs = windowSum("google_search", START_BACK, n);
+    google = block("google_search", { impressions: gs.impressions ?? null, clicks: gs.clicks ?? null }, 0.11);
+  } else {
+    google = { source: "Google Search Console", status: "no_data", reason: "not_connected", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} };
+  }
+  const titles = ["Сколько стоит ремонт кухни под ключ", "Как выбрать подрядчика: чек-лист", "Сроки ремонта ванной по этапам", "Смета на ремонт: образец", "Ошибки при приемке ремонта"];
+  const top = titles.map((title, i) => ({
+    publication_id: `demo-pub-${i + 1}`, title, url: `https://example.ru/blog/statya-${i + 1}`, published_on: iso(new Date(last.getTime() - (20 + i * 9) * DAY_MS)),
+    impressions: google.status === "ok" ? 900 - i * 140 : null, clicks: google.status === "ok" ? 41 - i * 7 : null,
+    visits: metrika.status === "ok" ? 38 - i * 6 : null, leads: metrika.status === "ok" ? Math.max(0, 3 - i) : null,
+  }));
+  return { ...body, status: metrika.status === "ok" || google.status === "ok" ? "ok" : "no_data", reason: null, google_search: google, metrika, top };
 }
 
 const INSIGHT_SOURCES: { source: MetricDaySource; system: "yandex" | "google"; metric: string; label: string }[] = [

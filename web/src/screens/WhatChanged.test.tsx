@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeInsights } from "../api/client";
-import { demoPeriods, demoSeries, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoContribution, demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Api, InsightChange, Insights, MetricPeriod, Site } from "../api/types";
 import Analytics from "./Analytics";
 import { WhatChangedBody, forSystem } from "./WhatChanged";
@@ -134,6 +134,9 @@ describe("Что изменилось и что делать", () => {
     const api = {
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
+      getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
+      listPublished: vi.fn(async () => ({ site_host: null, items: [] })),
       getInsights,
     };
     render(<MemoryRouter initialEntries={["/analytics"]}><ApiProvider api={api as unknown as Api}><Analytics /></ApiProvider></MemoryRouter>);

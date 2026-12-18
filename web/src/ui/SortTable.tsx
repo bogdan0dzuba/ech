@@ -110,7 +110,7 @@ export function SortTable<T>({
                     {cell(c, r)}
                   </th>
                 ) : (
-                  <td key={c.key} className={c.numeric ? "num" : undefined}>
+                  <td key={c.key} className={c.numeric ? "num" : undefined} data-label={c.label}>
                     {cell(c, r)}
                   </td>
                 ),

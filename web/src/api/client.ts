@@ -200,6 +200,8 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticlesContribution,
+  type ContributionBlock,
   type PageGroup,
   type PageNumbers,
   type SitePageGroupSum,
@@ -1440,6 +1442,60 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
+const shareMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  // сервер отдает проценты с одним знаком (article_contribution._share): 0..100, остальное = нет данных
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 100 ? x : null;
+  return out;
+};
+const nonNegMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 ? x : null;
+  return out;
+};
+const isoDay = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+function contributionBlock(v: unknown): ContributionBlock | null {
+  if (!isRec(v)) return null;
+  const status = v.status === "ok" || v.status === "error" ? v.status : "no_data";
+  const ok = status === "ok";
+  return {
+    source: str(v.source),
+    status,
+    reason: strOrNull(v.reason),
+    from: isoDay(v.from),
+    to: isoDay(v.to),
+    fetched_at: strOrNull(v.fetched_at),
+    stale: v.stale === true ? true : v.stale === false ? false : null,
+    articles: nonNegOrNull(v.articles),
+    // числа только у ok: иначе «нет данных», а не ноль
+    values: ok ? nonNegMap(v.values) : {},
+    site: ok ? nonNegMap(v.site) : {},
+    share: ok ? shareMap(v.share) : {},
+    ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+  };
+}
+
+/** Вклад статей Echo AI (решение 864). Незнакомое значение = нет данных; строка «лучших статей» без адреса отбрасывается. */
+export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
+  const r = asObj(raw);
+  const num = (x: unknown) => { const n = finiteOrNull(x); return n !== null && n >= 0 ? n : null; };
+  const top = (Array.isArray(r.top) ? r.top.filter(isRec) : [])
+    .filter((t) => typeof t.url === "string" && t.url !== "" && typeof t.publication_id === "string")
+    .map((t) => ({
+      publication_id: str(t.publication_id), title: strOrNull(t.title), url: str(t.url), published_on: isoDay(t.published_on) ?? "",
+      impressions: num(t.impressions), clicks: num(t.clicks), visits: num(t.visits), leads: num(t.leads),
+    }));
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    google_search: contributionBlock(r.google_search),
+    metrika: contributionBlock(r.metrika),
+    top,
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -2369,6 +2425,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getArticlesContribution: async (period: MetricPeriod) =>
+      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),

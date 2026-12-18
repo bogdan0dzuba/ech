@@ -358,6 +358,22 @@ describe("автопредложение формата статьи (решен
     await waitFor(() => expect(d2).toHaveBeenCalledTimes(1));
   });
 
+  it("«Проверить доступ» без формата заново изучает репозиторий (решение 895 (4))", async () => {
+    const d3 = vi.fn().mockResolvedValue(withProposal({}));
+    const check = vi.fn().mockResolvedValue({ ...withProposal({}), problem: null });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), detectRepoFormat: d3, checkRepoAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    await waitFor(() => expect(d3).toHaveBeenCalledTimes(1));
+  });
+  it("«Проверить доступ» с ошибкой доступа не изучает репозиторий", async () => {
+    const d4 = vi.fn().mockResolvedValue(withProposal({}));
+    const check = vi.fn().mockResolvedValue({ ...withProposal({}), problem: "network" });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), detectRepoFormat: d4, checkRepoAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText(/GitHub не ответил/)).toBeTruthy();
+    expect(d4).not.toHaveBeenCalled();
+  });
+
   it("429: ждет Retry-After и повторяет один раз", async () => {
     const detect = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429, { retry_after: 1 })).mockResolvedValueOnce(withProposal({}));
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });

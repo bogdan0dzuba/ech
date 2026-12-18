@@ -127,8 +127,9 @@ def put_auto_merge(body: AutoMergeBody, cur: Current = Depends(owner), db: Sessi
 @router.post("/format/detect")
 def detect_format(cur: Current = Depends(owner), db: Session = Depends(get_db),
                   detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
-    """Изучить репозиторий и предложить формат (только чтение, пределы проверки доступа). Вызывает кабинет сам после
-    подключения и по «Проверить подключение», пока формата нет. Подтвержденный формат не меняется:
+    """Изучить репозиторий и предложить формат (только чтение, пределы проверки доступа). Вызывает кабинет сам, пока формата
+    нет: после подключения, один раз при открытии экрана, после «Проверить доступ» и по кнопке «Изучить репозиторий
+    заново» (решение 1018 (1)). Подтвержденный формат не меняется:
     409 format_confirmed."""
     row = ra.get(db, cur.client.id)
     if row is not None and row.status != "revoked" and row.format_confirmed_at is not None and row.format:

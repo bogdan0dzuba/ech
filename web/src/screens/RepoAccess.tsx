@@ -248,6 +248,9 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       if (p) setProblem(repoReasonText(p));
       else if (rest.status === "needs_action" && rest.reason === "forbidden") setNote(isApp(rest) ? "Проверили: репозиторий читается, но запись не подтверждена. Откройте страницу приложения на GitHub («Configure») и примите его права." : "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи.");
       else setNote("Проверили: доступ читается.");
+      // решение 895 (4): формата нет, значит «Проверить доступ» заново изучает репозиторий (кнопка «Изучить репозиторий
+      // заново» делает то же без проверки); сервер пускает одно обращение в 10 секунд, detect подождет и повторит
+      if (owner && !p && rest.status === "no_format") void detect(true);
     } catch (err) {
       if (alive.current) setError(repoErrorText(err));
     } finally {

@@ -1,0 +1,5 @@
+/* «Настройки → Аккаунт»: группы по смыслу, карточки в две колонки на широком экране вместо одной длинной ленты. */
+.scr-settings .grp-title { font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 10px 0 -6px; }
+.scr-settings .grp-title:first-of-type { margin-top: 0; }
+.scr-settings .grp { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 16px; align-items: start; }
+.scr-settings .grp > .card, .scr-settings .grp > * { min-width: 0; }

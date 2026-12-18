@@ -18,6 +18,8 @@ import {
   PURPOSE_LABEL,
   sameKinds,
 } from "./notify";
+import "../styles/flat.css";
+import "../styles/notify.css";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 const POLL_MS = 4000;
@@ -411,7 +413,7 @@ export default function Notify() {
   const botReady = data.configured && !!data.bot;
 
   return (
-    <>
+    <div className="scr scr-notify">
       {head}
       {!botReady && <Banner kind="warn">Telegram-бот сейчас не подключен: сводки не отправляются{data.chats.length === 0 ? ", привязать чат пока нельзя" : ", новый чат привязать нельзя"}. Мы сообщим, когда он заработает.</Banner>}
       {data.chats.length === 0 ? (
@@ -450,6 +452,6 @@ export default function Notify() {
         reload={fetchData}
       />
       )}
-    </>
+    </div>
   );
 }

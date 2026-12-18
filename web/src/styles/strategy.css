@@ -1,0 +1,3 @@
+/* «Стратегия»: секции с рамкой вместо серых карточек, таблицы тем без лишней подложки. */
+.scr-strategy .card .t th { background: none; border-bottom: 1px solid var(--line-strong); }
+.scr-strategy .table-wrap { border-radius: var(--r-sm); }

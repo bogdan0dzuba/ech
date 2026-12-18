@@ -1,0 +1,22 @@
+/* «Нейросети»: вопросы плоским списком с цветными метками вместо 20 вложенных карточек, таблицы без лишних рамок. */
+.scr-ai .ai-questions { gap: 0; padding-bottom: 6px; }
+.scr-ai .ai-questions > h3 { padding-bottom: 8px; }
+.scr-ai .ai-questions .help-q { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 0; background: none; }
+.scr-ai .ai-questions .help-q summary { min-height: 40px; padding: 6px 0; line-height: 1.4; }
+.scr-ai .ai-questions .help-q summary > span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.scr-ai .ai-questions .help-q[open] { padding-bottom: 10px; }
+.scr-ai .ai-questions .badge { height: 22px; font-size: 12px; }
+.scr-ai .health-grid { gap: 14px; }
+.scr-ai .card .t { font-size: 13.5px; }
+.scr-ai .card .t th { background: none; padding: 8px 10px; border-bottom: 1px solid var(--line-strong); }
+.scr-ai .card .t td { padding: 9px 10px; }
+.scr-ai .card .t th:first-child, .scr-ai .card .t td:first-child { padding-left: 0; }
+.scr-ai .card .t th:last-child, .scr-ai .card .t td:last-child { padding-right: 0; }
+.scr-ai .card details > summary { color: var(--muted); }
+.scr-ai .stack-lg { gap: 22px; }
+/* Телефон: ничего не выходит за ширину экрана */
+.scr-ai .card, .scr-ai .health-grid > * { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .scr-ai .card .t { display: block; overflow-x: auto; max-width: 100%; }
+  .scr-ai .health-grid { grid-template-columns: minmax(0, 1fr); }
+}

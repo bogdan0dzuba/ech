@@ -126,7 +126,8 @@ describe("экран «Подключения»", () => {
     expect(card("webmaster").classList.contains("is-open")).toBe(true);
     const bar = document.querySelector(".progress")!;
     expect(bar.getAttribute("aria-hidden")).toBe("true");
-    expect([...bar.children].map((c) => c.className)).toEqual(["ok", "ok", "ok", "on", ""]);
+    // сегментов столько же, сколько в счетчике «из 4»: указанный адрес сайта в полосу не входит, как и в счет (Issue 865)
+    expect([...bar.children].map((c) => c.className)).toEqual(["ok", "ok", "on", ""]);
     expect(primaries()).toHaveLength(1);
     const go = within(card("webmaster")).getByRole("link", { name: "Продолжить" });
     expect(go.className).toContain("primary");
@@ -170,7 +171,7 @@ describe("экран «Подключения»", () => {
     await userEvent.click(within(card("yandex")).getByRole("button", { name: "Подключить заново" }));
     await waitFor(() => expect(api.startConnect).toHaveBeenCalled());
     expect(within(card("metrika")).getByRole("link", { name: "Исправить" })).toBeTruthy();
-    expect([...document.querySelector(".progress")!.children].map((c) => c.className).slice(0, 4)).toEqual(["ok", "warn", "warn", "warn"]);
+    expect([...document.querySelector(".progress")!.children].map((c) => c.className).slice(0, 3)).toEqual(["warn", "warn", "warn"]);
   });
 
   it("права на сайт не подтверждены последним сбором: Вебмастер «Нужно действие» с понятным шагом, не «Подключено» (Issue #454)", async () => {

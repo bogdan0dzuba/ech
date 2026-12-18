@@ -8,6 +8,8 @@ import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "..
 import { BOTS_STATE_TEXT, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
 import { SourceCard } from "./SiteHealth";
 import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
+import "../styles/flat.css";
+import "../styles/ai.css";
 
 /**
  * Раздел «Нейросети» (Issue #610, B14.14, решение 159). Слои видимости в ИИ отдельно, ни один не складывается с другим
@@ -18,7 +20,7 @@ import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
 export default function AiVisibility() {
   const me = useMe();
   return (
-    <>
+    <div className="scr scr-ai">
       <PageHead title="Нейросети" sub="Каждый замер отдельно, со своей датой." />
       <div className="stack-lg">
         <GoogleGenai />
@@ -26,7 +28,7 @@ export default function AiVisibility() {
         <People support={!!me.support} />
         <Robots support={!!me.support} />
       </div>
-    </>
+    </div>
   );
 }
 
@@ -160,7 +162,7 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
 function QuestionList({ title, questions }: { title: string; questions: AiQuestionRow[] }) {
   if (questions.length === 0) return null;
   return (
-    <div className="card stack">
+    <div className="card stack ai-questions">
       <h3>{title}</h3>
       {questions.map((q) => (
         <Question key={q.key} q={q} />

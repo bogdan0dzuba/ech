@@ -2171,6 +2171,50 @@ export interface ArticlesContribution {
 }
 
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
+/**
+ * Оперативные числа (GET /api/site/health/fresh, решение 937): сегодня, вчера и последние 7 дней по каждому источнику,
+ * предварительные (сервис их еще дорабатывает), с датой обновления. Отдельно от чисел для анализа (MetricPeriods):
+ * те кончаются на settled_through. not_supported: источник свежих чисел не отдает (Вебмастер, reason webmaster_delay).
+ */
+export type FreshStatus = HealthStatus | "not_supported";
+export interface FreshWeek {
+  /** Сумма дней с числами (у пользователей GA4 null: не складываются); null = нет данных, не ноль. */
+  values: Record<string, number | null>;
+  days: number;
+  /** Сколько из days дней сервис прислал числа: сумма по ним, остальные дни без строк. */
+  days_with_data: number;
+  from_day: string | null;
+}
+export interface FreshSource {
+  source: string;
+  title: string;
+  origin: string;
+  status: FreshStatus;
+  /** fresh_loading, fresh_not_loaded, fresh_no_visits, fresh_no_rows, webmaster_delay, коды подключения и сбоя. */
+  reason: string | null;
+  preliminary: boolean;
+  /** Когда числа получены у сервиса (ISO); null: чисел нет. */
+  fetched_at: string | null;
+  lag_days: number;
+  /** Числа для анализа (28, 90 дней) идут по этот день включительно (YYYY-MM-DD). */
+  settled_through: string | null;
+  /** Последний день с числами среди чисел для анализа. */
+  latest_settled_day: string | null;
+  metrics: { key: string; label: string; unit: string }[];
+  today: MetricDay | null;
+  yesterday: MetricDay | null;
+  week: FreshWeek | null;
+  days: MetricDay[];
+  /** Код сбоя последней попытки обновления, если она не удалась (прежние числа остаются со своей датой). */
+  last_error: string | null;
+}
+export interface FreshNumbers {
+  today: string;
+  generated_at: string;
+  refreshing: boolean;
+  sources: FreshSource[];
+}
+
 export interface MetricDay {
   day: string;
   state: "ok" | "empty" | "missing";
@@ -2915,6 +2959,8 @@ export interface Api {
   /** GET /api/site/health/periods: числа источника за 28 или 90 дней или «с начала» и сравнение. 422 not_daily_source, bad_period. */
   /** range только у period custom; scope по умолчанию all (решение 879). */
   getMetricPeriods(source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }): Promise<MetricPeriods>;
+  /** Оперативные числа: сегодня, вчера, 7 дней (решение 937). */
+  getFreshNumbers(): Promise<FreshNumbers>;
   /** Отметки графика «Аналитики» за период (решение 879). */
   getChartMarkers(period: AnalyticsPeriod, range?: DateRange): Promise<ChartMarkers>;
   /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */

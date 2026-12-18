@@ -18,6 +18,7 @@ import FirstDiagnostics from "./FirstDiagnostics";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { SiteNow } from "./home/SiteNow";
+import { FreshNow } from "./FreshNow";
 import { TopOfPeriod, WorkAndResults } from "./home/Summary";
 import { Done, History, Next } from "./home/WorkLog";
 import { Hint, Section } from "../ui/Hint";
@@ -171,6 +172,8 @@ export default function Home() {
   // Плитки Google в сводке только у подключенного Google: Google по желанию (решение 110), а «не подключен» в трех рядах
   // повторял бы шаг запуска (аудит #865). Без подключения о нем говорят карточка запуска и «Подключения».
   const googleNums = googleOn && googleActive(googleConn(me));
+  // «Сейчас на сайте» (решение 937): строки Google по тому же правилу, что в «Аналитике» (поддержке не показываются)
+  const freshGoogle = !googleVisible(me) || support ? { gsc: false, ga4: false } : { gsc: googleAvailable(me).gsc, ga4: googleAvailable(me).ga4 && Boolean(me.site?.ga4_property_id) };
   // Один период на экран (Issue 865): сводка, весь сайт и выводы считаются за одни и те же 28, 90 дней или с начала работы.
   const [period, setPeriod] = useState<MetricPeriod>("28");
   const results = useBlock(() => api.getHomeResults(period), [api, period], Boolean(me.site));
@@ -313,6 +316,9 @@ export default function Home() {
         {!me.site && launchCard}
         {me.site ? (
           <>
+            <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
+              <FreshNow google={freshGoogle} />
+            </Section>
             <Section
               title="Работа и результаты"
               className="hm-main"

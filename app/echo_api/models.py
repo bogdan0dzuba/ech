@@ -981,7 +981,7 @@ class SiteMetricHistory(Base):
             ("source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics', "
             "'google_genai')"),
             name="ck_site_metric_history_source"),
-        CheckConstraint("grain IN ('window', 'day', 'snapshot')", name="ck_site_metric_history_grain"),
+        CheckConstraint("grain IN ('window', 'day', 'snapshot', 'fresh')", name="ck_site_metric_history_grain"),
         CheckConstraint("origin IN ('observed', 'backfilled')", name="ck_site_metric_history_origin"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -990,7 +990,9 @@ class SiteMetricHistory(Base):
     subject: Mapped[str] = mapped_column(String(300))
     day: Mapped[date] = mapped_column(Date)
     # что за число: window = сумма за окно сборщика, кончившееся в day (28 дней); day = число одного дня (для любых
-    # периодов: 28, 90 дней, с начала сотрудничества); snapshot = состояние на день (индексация, диагностика, скорость)
+    # периодов: 28, 90 дней, с начала сотрудничества); snapshot = состояние на день (индексация, диагностика, скорость);
+    # fresh = предварительное число одного из последних 7 дней (оперативные числа, echo_api.fresh_numbers, решение
+    # 937): заменяется целиком при каждом обновлении, в периоды для анализа и другие выборки не попадает
     grain: Mapped[str] = mapped_column(String(8))
     # observed = получено ежедневным сбором; backfilled = догружено задним числом из истории сервиса (решение владельца
     # 16.12: показывать «догружено», а не «наблюдалось»); наблюденное заменяет догруженное за тот же день, догрузка

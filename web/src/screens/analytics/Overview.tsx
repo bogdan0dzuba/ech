@@ -13,6 +13,7 @@ import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analytics";
 import { needsConnectLink } from "../siteHealth";
 import { WhatChanged } from "../WhatChanged";
+import { FreshNow } from "../FreshNow";
 import {
   BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
@@ -56,6 +57,12 @@ export function Overview({ period, range, system, scope, google, support, openTa
         <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
       ) : (
         <WhatChanged period={period} range={range} system={system} />
+      )}
+      {/* оперативные числа (решение 937): сегодня, вчера, 7 дней, предварительные; отдельно от чисел периода ниже */}
+      {scope === "site" && (
+        <Section title="Сейчас на сайте: сегодня, вчера, 7 дней" label="Сейчас на сайте">
+          <FreshNow system={system} google={google} />
+        </Section>
       )}
       {scope === "site" ? (
         <SiteOverview period={period} range={r ?? null} system={system} google={google} states={states} markers={markers} />

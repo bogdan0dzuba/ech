@@ -134,7 +134,7 @@ describe("экран «Подключения»", () => {
     expect(within(card("webmaster")).getByRole("button", { name: "Пропустить" })).toBeTruthy();
     // у раскрытого шага заметка в теле, а не в колонке; у закрытого есть полный текст в title
     expect(card("webmaster").querySelector("p.cx-note")).toBeNull();
-    expect(within(card("webmaster")).getByText(/Яндекс подключен, осталось выбрать/).className).toBe("now");
+    expect(within(card("webmaster")).getByText(/Осталось выбрать сайт в Вебмастере/).className).toBe("now");
     expect(card("access").querySelector("p.cx-note")!.getAttribute("title")).toBeTruthy();
   });
 

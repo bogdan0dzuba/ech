@@ -9,6 +9,7 @@ import { emitUnauthorized } from "../api/events";
 import type { Api, Me } from "../api/types";
 import Login from "../screens/Login";
 import { clearReturn } from "./returnTo";
+import { loadSectionDraft, saveSectionDraft } from "../briefDrafts";
 import { RequireAuth, SessionProvider, useSession } from "./session";
 
 const me: Me = {
@@ -150,5 +151,37 @@ describe("истекший сеанс (#575)", () => {
     setup("/", { me: vi.fn().mockResolvedValue(null) });
     await screen.findByRole("heading", { name: "Вход в кабинет" });
     expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
+  });
+});
+
+describe("истекший сеанс и несохраненные правки анкеты (#694)", () => {
+  it("правки анкеты есть: экран входа говорит, что они вернутся; после входа тем же человеком правки на месте", async () => {
+    let logged = true;
+    const meFn = vi.fn().mockImplementation(async () => (logged ? me : null));
+    setup("/brief", { me: meFn });
+    await screen.findByText("анкета");
+    saveSectionDraft("u|c", "rules", { tone: { base: "", value: "Спокойно" } });
+    logged = false;
+    emitUnauthorized();
+    expect(await screen.findByText(/Несохраненные правки анкеты остались в этой вкладке/)).toBeTruthy();
+    expect(screen.queryByText(/не успели сохранить, не сохранилось/)).toBeNull();
+    expect(loadSectionDraft("u|c", "rules")?.tone.value).toBe("Спокойно");
+  });
+
+  it("в той же вкладке вошел другой человек: правки прежнего стерты", async () => {
+    saveSectionDraft("u-old|c", "rules", { tone: { base: "", value: "чужое" } });
+    saveSectionDraft("u|c", "rules", { tone: { base: "", value: "свое" } });
+    setup("/brief", { me: vi.fn().mockResolvedValue(me) });
+    await screen.findByText("анкета");
+    expect(loadSectionDraft("u-old|c", "rules")).toBeNull();
+    expect(loadSectionDraft("u|c", "rules")?.tone.value).toBe("свое");
+  });
+
+  it("свой выход стирает правки анкеты", async () => {
+    saveSectionDraft("u|c", "rules", { tone: { base: "", value: "свое" } });
+    setup("/", { me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined) });
+    await userEvent.click(await screen.findByText("выйти"));
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(loadSectionDraft("u|c", "rules")).toBeNull();
   });
 });

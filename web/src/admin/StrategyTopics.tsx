@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
 import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
@@ -445,7 +445,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
         <summary>Технический раздел: диагностика и ручной обход</summary>
         <p className="small">
           Набор тем:{" "}
-          {v.topic_set ? `${v.topic_set.count} тем, ${v.topic_set.source === "model" ? "от модели" : "ручной"}${v.topic_set.generator ? ` (${v.topic_set.generator})` : ""}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
+          {v.topic_set ? `${plural(v.topic_set.count, "тема", "темы", "тем")}, ${v.topic_set.source === "model" ? "от модели" : "ручной"}${v.topic_set.generator ? ` (${v.topic_set.generator})` : ""}, загружен ${fmtDate(v.topic_set.imported_at)}` : "не загружен"}.
         </p>
         <p className="small">
           Текущий brief_sha облачного брифа (ставится в набор): <code data-testid="brief-sha">{v.brief_sha || "нет данных"}</code>

@@ -55,6 +55,10 @@ MAX_LINKS = 2000  # ссылок главной и адресов карты с�
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
 
+# Имя сайта не находится в DNS. Текст читает клиент на «Обзоре» и в мастере: простыми словами, без «разрешается» (Issue #696).
+DNS_MISSING = 'Сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)'
+
+
 class ProbeError(Exception):
     """Запрос не выполнен. code: короткий код причины, message: текст для человека."""
 
@@ -210,7 +214,7 @@ def resolve(host, port, timeout=None):
     if 'ips' not in box:
         if thread.is_alive():
             raise ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
-        raise ProbeError('dns', 'Имя сайта не разрешается')
+        raise ProbeError('dns', DNS_MISSING)
     return box['ips']
 
 
@@ -335,9 +339,9 @@ class Fetcher:
         except ProbeError:
             raise
         except OSError:
-            raise ProbeError('dns', 'Имя сайта не разрешается') from None
+            raise ProbeError('dns', DNS_MISSING) from None
         if not ips:
-            raise ProbeError('dns', 'Имя сайта не разрешается')
+            raise ProbeError('dns', DNS_MISSING)
         own_ok = None
         for ip in ips:
             try:

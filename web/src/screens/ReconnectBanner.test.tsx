@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,6 +85,23 @@ describe("плашка «Подключить заново» (Issue #111)", () =
     await show(withYa({ status: "action_required", reason: "refresh_rejected" }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?c=1"));
+  });
+
+  it("кнопка нажата на экране «Подключения»: после согласия вернемся туда же; с других экранов места не запоминаем (Issue #695)", async () => {
+    sessionStorage.clear();
+    Object.defineProperty(window, "location", { value: { ...window.location, pathname: "/connect", search: "", assign }, writable: true });
+    await show(withYa({ status: "action_required", reason: "refresh_rejected" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(JSON.parse(sessionStorage.getItem("echo.connect.return.v1")!)).toMatchObject({ provider: "yandex", path: "/connect" });
+
+    sessionStorage.clear();
+    cleanup();
+    Object.defineProperty(window, "location", { value: { ...window.location, pathname: "/articles", search: "", assign }, writable: true });
+    await show(withYa({ status: "action_required", reason: "refresh_rejected" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(sessionStorage.getItem("echo.connect.return.v1")).toBeNull();
   });
 
   it("при работающем подключении на экране плашки нет", async () => {

@@ -265,6 +265,14 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(reasonText({ key: "speed", status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
   });
 
+  it("первый сбор идет: «собираем первые числа», а не «чисел нет» и не сбой (first_collect)", () => {
+    for (const key of ["goals", "search", "google_search"]) {
+      const t = reasonText({ key, status: "pending", reason: "first_collect" });
+      expect(t).toMatch(/Собираем первые числа/);
+      expect(t).not.toMatch(/раз в сутки|не подключен|сбой/i);
+    }
+  });
+
   it("не обещает позиции и трафик", async () => {
     show(health([src(), gsc()]));
     await screen.findByRole("article", { name: "Показы и клики в Google" });

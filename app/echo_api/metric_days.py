@@ -317,7 +317,11 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         # дней еще нет: если сбор источника сам отказал (нет прав, сбой Яндекса или Google), причина его, а не
         # «не собирались» (у Лиды Вебмастер подключен, а Яндекс отказывал в чтении: карточка писала «сбор не подключен»)
         stored = sh._stored_source(db, client_id, key, site, conn, gconn)
-        if stored["status"] in ("error", "action_required") or (
+        if stored["status"] == "pending" or (stored["status"] in ("ok", "stale")
+                                             and key in sh._first_collect_keys(client_id)):
+            # первый сбор идет (first_collect): итоги или числа по дням появятся через несколько минут
+            body.update(status="pending", reason="first_collect")
+        elif stored["status"] in ("error", "action_required") or (
                 stored["status"] == "no_data" and key not in sh.GOOGLE_KEYS
                 and stored.get("reason") not in (None, "not_collected_yet", "no_numbers")):
             body.update(status=stored["status"], reason=stored.get("reason"))

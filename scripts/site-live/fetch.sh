@@ -5,11 +5,11 @@
 # удержанное заменено версией из выложенного блога. Текст статей здесь не разбирается: это делает задание сборки без секретов.
 # Использование: fetch.sh OUT
 # Окружение: SSH_OPTS (хост echo в ~/.ssh/config), BLOG_REPO (владелец/имя), BLOG_GIT_SSH (команда ssh с ключом чтения;
-# пусто: ключа нет), тестовые подмены SSH_BIN, BLOG_URL (адрес клона вместо git@github.com:BLOG_REPO.git).
+# пусто: ключа нет), BLOG_FREEZE=1 (стоп-кран: только выложенное), BLOG_KEY_DIR (каталог key-write.sh: разбор отказа ключа), тестовые подмены SSH_BIN, BLOG_URL (адрес клона вместо git@github.com:BLOG_REPO.git).
 # В OUT: tree/blog/*.md (дерево сборки), meta (строки key=value), held.txt (удержанное: «вид путь»).
 # Репозиторий не читается (ключа нет, отозван, GitHub недоступен) или история переписана (вершина не потомок последнего
 # прочитанного коммита): дерево строится из выложенного блога, решение сервера то же (mode=deployed), выкат не стоит.
-# Коды: 0 дерево готово; 1 сбой (нет связи с сервером, неверный ответ): сборка блога пропускается, страницы остаются прежними.
+# Коды: 0 дерево готово; 2 на сервере нет части 5а (прежний echo-ctl): блог не собирается; 1 сбой (нет связи с сервером, неверный ответ): сборка блога пропускается, страницы остаются прежними.
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 out=${1:?нужен каталог}
@@ -25,7 +25,15 @@ rm -rf "$out"; mkdir -p "$out/tree" "$out/deployed"
 w=$out/.work; mkdir -p "$w"
 
 # 1. Что выложено и какой релиз текущий
-st=$(remote "$CTL site-live-status") || fail "нет ответа site-live-status"
+rc=0; st=$(remote "$CTL site-live-status" 2>"$w/status.err") || rc=$?
+if (( rc != 0 )); then
+  # прежний echo-ctl (до системного обновления с частью 5а) не знает команду и перечисляет известные
+  if grep -q 'команды:' "$w/status.err" && ! grep -q 'site-live-status' "$w/status.err"; then
+    echo "::notice::блог echo-ai.tech: на сервере нет части 5а (echo-ctl без site-live-status, нужно системное обновление): блог не собирается"
+    exit 2
+  fi
+  fail "нет ответа site-live-status (код $rc)"
+fi
 live=$(sed -n 's/^blog=//p' <<< "$st" | head -n1); code=$(sed -n 's/^current=//p' <<< "$st" | head -n1)
 match=$(sed -n 's/^match=//p' <<< "$st" | head -n1)
 [[ "$live" == none || "$live" =~ ^[0-9a-f]{40}$ ]] || fail "неверный ответ site-live-status"
@@ -47,10 +55,17 @@ fi
 # 3. Вершина echo-ai-blog
 mode=head head="" gitdir=-
 url=${BLOG_URL:-git@github.com:${BLOG_REPO:?}.git}
-if [[ -z "${BLOG_GIT_SSH:-}" && -z "${BLOG_URL:-}" ]]; then
+if [[ "${BLOG_FREEZE:-0}" == 1 ]]; then
+  # стоп-кран блога (открытая Issue с меткой blog-freeze): новое не читается, выложенный перечень собирается под текущий код
+  mode=deployed; warn "открыта Issue с меткой blog-freeze: репозиторий статей не читается, блог собирается из выложенного"
+elif [[ -z "${BLOG_GIT_SSH:-}" && -z "${BLOG_URL:-}" ]]; then
   mode=deployed; warn "ключ чтения ECHO_BLOG_READ_KEY не задан: блог собирается из выложенного"
 elif ! GIT_SSH_COMMAND=${BLOG_GIT_SSH:-ssh} git clone --quiet --bare --no-tags --single-branch --branch main "$url" "$w/repo.git" 2>"$w/clone.err"; then
   mode=deployed; warn "репозиторий статей не прочитан: блог собирается из выложенного (тревога: проверьте ключ ECHO_BLOG_READ_KEY и доступ)"
+  # разбор отказа ключа только фиксированными словами (тот же, что у ech-content); текст ошибки git не печатается
+  if [[ -n "${BLOG_KEY_DIR:-}" && -f "$BLOG_KEY_DIR/key" ]]; then
+    bash "$here/../content-repo/key-diagnose.sh" "$BLOG_KEY_DIR/key" "$BLOG_KEY_DIR/known_hosts" "${BLOG_REPO:?}" "$BLOG_KEY_DIR/cleaned" || true
+  fi
 else
   gitdir=$w/repo.git
   head=$(git --git-dir "$gitdir" rev-parse --verify -q refs/heads/main) || head=""

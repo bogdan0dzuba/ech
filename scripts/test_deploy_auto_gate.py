@@ -719,9 +719,64 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("if", test)
         self.assertFalse(test.get("continue-on-error"))
         self.assertEqual(test["env"]["VITE_APP_VERSION"], "${{ github.sha }}")
-        self.assertEqual(self.jobs["build"]["needs"], "verify")
-        checkout = step(self.jobs, "build", lambda s: s.get("uses", "").startswith("actions/checkout@"))
+        self.assertIn("verify", self.jobs["build"]["needs"])
+        # основная выгрузка (без path): выкатываемый коммит; скрипты блога из main выгружаются отдельно в tools
+        checkout = step(self.jobs, "build", lambda s: s.get("uses", "").startswith("actions/checkout@")
+                        and "path" not in s.get("with", {}))
         self.assertEqual(checkout["with"]["ref"], "${{ needs.verify.outputs.sha }}")
+
+    def test_blog_never_blocks_product_deploy(self):
+        """Решение 895, часть 5б: шаги блога в выкате не валят выкат, deploy зависит от verify напрямую."""
+        bf = self.jobs["blog-fetch"]
+        self.assertEqual(bf["environment"], "production")
+        self.assertEqual(bf["needs"], "verify")
+        self.assertIn("needs.verify.outputs.go == 'true'", bf["if"])
+        for s in bf["steps"][1:]:
+            self.assertTrue(s.get("continue-on-error"), s.get("name"))
+        b = self.jobs["build"]
+        self.assertEqual(b["needs"], ["verify", "blog-fetch"])
+        self.assertIn("!cancelled()", b["if"])
+        self.assertIn("needs.verify.result == 'success'", b["if"])
+        blog_steps = [s for s in b["steps"] if (s.get("name") or "").startswith("Блог echo-ai.tech")]
+        self.assertEqual(len(blog_steps), 4)
+        for s in blog_steps:
+            self.assertTrue(s.get("continue-on-error"), s.get("name"))
+            self.assertIn("if", s)
+        names = [s.get("name") or s.get("uses") for s in b["steps"]]
+        # сборка блога после архива релиза: сбой блога не меняет release.tgz
+        self.assertLess(names.index("actions/upload-artifact@v4"), names.index(blog_steps[0]["name"]))
+        d = self.jobs["deploy"]
+        self.assertIn("verify", d["needs"])
+        self.assertIn("build", d["needs"])
+        ids = [s.get("id") or s.get("name") for s in d["steps"]]
+        deliver = "Блог echo-ai.tech: выкладка сборки под новый код"
+        follow = "Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)"
+        self.assertLess(ids.index("apihealth"), ids.index(deliver))
+        self.assertLess(ids.index(deliver), ids.index(follow))
+        self.assertLess(ids.index(follow), ids.index("Откат при сбое (по фактическому состоянию сервера)"))
+        st = {s.get("id") or s.get("name"): s for s in d["steps"]}
+        self.assertTrue(st[deliver].get("continue-on-error"))
+        self.assertIn("env.GO == '1'", st[deliver]["if"])
+        self.assertIn("env.GO == '1'", st[follow]["if"])
+        # follow сам не падает: любой код дает предупреждение (иначе откат после успешного выката)
+        self.assertNotIn("exit", st[follow]["run"])
+
+    def test_site_blog_sync_own_queue(self):
+        """site-blog-sync.yml: своя очередь (не deploy-production), разбор статей только в задании без секретов."""
+        wf = yaml.safe_load((DEPLOY.parent / "site-blog-sync.yml").read_text(encoding="utf-8"))
+        self.assertEqual(wf["concurrency"]["group"], "site-live")
+        self.assertFalse(wf["concurrency"]["cancel-in-progress"])
+        jobs = wf["jobs"]
+        self.assertEqual(jobs["fetch"]["environment"], "production")
+        self.assertEqual(jobs["deliver"]["environment"], "production")
+        self.assertNotIn("environment", jobs["build"])
+        self.assertNotIn("secrets.", yaml.safe_dump(jobs["build"], allow_unicode=True))
+        for j in jobs.values():
+            self.assertNotIn("deploy-production", yaml.safe_dump(j, allow_unicode=True))
+        self.assertIn("needs.fetch.outputs.go == 'true'", jobs["build"]["if"])
+        run = [s["run"] for s in jobs["build"]["steps"] if "build.sh" in s.get("run", "")]
+        self.assertEqual(len(run), 1)
+        self.assertIn('"$CODE"', run[0])
 
     def test_web_build_retests_only_on_manual_deploy(self):
         web = step(self.jobs, "build", lambda s: s.get("working-directory") == "web")

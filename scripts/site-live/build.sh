@@ -12,6 +12,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 site=${1:?} in=${2:?} code=${3:?} out=${4:?}
 fail() { echo "::error::сборка блога echo-ai.tech: $*"; exit 1; }
 [[ "$code" =~ ^[0-9a-f]{40}$ ]] || fail "неверный sha кода"
+# пути абсолютные: сборка идет из каталога site (cd), а BLOG_DIR и SITE_OUT читает build.mjs
+site=$(cd "$site" && pwd) && in=$(cd "$in" && pwd) || fail "нет каталога site или вывода fetch.sh"
+out=$(realpath -m -- "$out")
 meta() { sed -n "s/^$1=//p" "$in/meta" | head -n1; }
 manifest=$(meta manifest); live=$(meta live); commit=$(meta commit); decisions=$(meta decisions)
 [[ "$manifest" =~ ^[0-9a-f]{40}$ && ( "$live" == none || "$live" =~ ^[0-9a-f]{40}$ ) ]] || fail "meta без перечня"

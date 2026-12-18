@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка fetch.sh, build.sh и deliver.sh (решение 895, часть 5б) без сети: настоящий git-репозиторий статей во временном
+# Проверка fetch.sh, build.sh, deliver.sh и check-pr.sh (решение 895, часть 5б) без сети: настоящий git-репозиторий статей во временном
 # каталоге, «сервер» это каталог $T/opt, ssh и echo-ctl заменены заглушками (решение по файлам: наш blob или одобрение,
 # как echo_api.site_blog.decide; саму функцию проверяют app/tests/test_site_blog.py), curl читает site-version.txt с «сервера».
 # Нужны git, python3, node и npm ci в site/. Запуск: bash scripts/site-live/test-site-live.sh
@@ -18,6 +18,7 @@ cat > "$O/bin/echo-ctl" <<EOF
 set -Eeuo pipefail
 S=$T/state; O=$O
 live_hash() { local n; n=\$(basename "\$(readlink "\$O/site-live" 2>/dev/null)" 2>/dev/null || true); [[ "\$n" =~ ^[0-9a-f]{40}-[0-9a-f]{40}\$ ]] && echo "\${n#*-}" || echo none; }
+[[ ! -f \$S/old ]] || { echo "echo-ctl: команды: status | api-install SHA" >&2; exit 1; }
 case "\$1" in
   site-live-status)
     n=\$(basename "\$(readlink "\$O/site-live" 2>/dev/null)" 2>/dev/null || true)
@@ -130,6 +131,16 @@ BLOG_URL=$T/net-takogo run_all
 [[ $rf == 0 && $rd == 0 && "$(meta mode)" == deployed && "$(meta manifest)" == "$H2" ]] || { cat "$T/fetch.out"; fail "4: rf=$rf mode=$(meta mode)"; }
 [[ "$(meta commit)" == "$(git -C "$R" rev-parse HEAD)" ]] || fail "4: коммит потерян"
 
+# 4а. стоп-кран blog-freeze: новая статья в репозитории не читается, выложенный перечень остается
+article novaya FFFFF > "$R/blog/novaya.md"; git -C "$R" add -A; git -C "$R" commit -qm three
+blob blog/novaya.md >> "$T/state/ours"
+BLOG_FREEZE=1 run_all
+[[ $rf == 0 && $rd == 0 && "$(meta mode)" == deployed && "$(meta manifest)" == "$H2" ]] || { cat "$T/fetch.out"; fail "4а: freeze mode=$(meta mode)"; }
+grep -q 'blog-freeze' "$T/fetch.out" && [[ ! -e "$O/site-live/blog/novaya" ]] || fail "4а: при blog-freeze вышла новая статья"
+# сборка с относительными путями (build.mjs читает BLOG_DIR и SITE_OUT из каталога site)
+rc=0; (cd "$T" && bash "$here/build.sh" "$site" in "$CODE" brel) > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 && -f "$T/brel/site/index.html" && "$(cat "$T/brel/name")" == "$CODE-$H2" ]] || { cat "$T/o"; fail "4а: относительные пути rc=$rc"; }
+
 # 5. история переписана (вершина не потомок прочитанного коммита): вся вершина держится, ошибка в журнале
 git -C "$R" checkout -q --orphan new; git -C "$R" rm -rqf .; mkdir -p "$R/blog"
 article vzlom DDDDD > "$R/blog/vzlom.md"; blob_v=$(git -C "$R" hash-object blog/vzlom.md); echo "$blob_v" >> "$T/state/approved"
@@ -174,4 +185,37 @@ PY
 rc=0; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1 || rc=$?
 [[ $rc == 1 ]] && grep -q 'не совпал с перечнем' "$T/o" || { cat "$T/o"; fail "9: подмененный исходник принят (rc=$rc)"; }
 
-echo "site-live: fetch, build, deliver: все проверки прошли"
+# 9а. сервер без части 5а (прежний echo-ctl): код 2, не сбой; need-build.sh: сборка только при смене кода или перечня
+touch "$T/state/old"; rc=0; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1 || rc=$?; rm -f "$T/state/old"
+[[ $rc == 2 ]] && grep -q 'нет части 5а' "$T/o" || { cat "$T/o"; fail "9а: прежний echo-ctl rc=$rc"; }
+nb() {  # nb MATCH MANIFEST LIVE -> go
+  printf 'code=%s\nmanifest=%s\nlive=%s\nmatch=%s\n' "$CODE" "$2" "$3" "$1" > "$T/m"
+  : > "$T/go"; GITHUB_OUTPUT=$T/go bash "$here/need-build.sh" "$T/m" >/dev/null; sed -n 's/^go=//p' "$T/go"
+}
+[[ "$(nb yes "$H1" "$H1")" == false && "$(nb no "$H1" "$H1")" == true && "$(nb yes "$H2" "$H1")" == true \
+   && "$(nb no "$H1" none)" == true ]] || fail "9а: need-build"
+
+# 10. проверка PR репозитория статей (check-pr.sh): ровно один blog/<slug>.md, разбор кодом сайта
+P=$T/pr; git init -q -b main "$P"; git -C "$P" config user.email t@t; git -C "$P" config user.name t
+mkdir -p "$P/blog"; article odin AAAAA > "$P/blog/odin.md"; echo '{}' > "$P/.echo-ai.json"
+git -C "$P" add -A; git -C "$P" commit -qm base
+pr_case() {  # pr_case ОЖИДАЕМЫЙ_КОД ИМЯ ДЕЙСТВИЕ...: ветка от main с изменением, коммит слияния, проверка
+  local want=$1 name=$2; shift 2
+  git -C "$P" checkout -q -B "$name" main; (cd "$P" && eval "$*"); git -C "$P" add -A; git -C "$P" commit -qm "$name"
+  git -C "$P" checkout -q --detach main; git -C "$P" merge -q --no-ff --no-edit "$name"
+  local rc=0; bash "$here/check-pr.sh" "$P" "$site" > "$T/o" 2>&1 || rc=$?
+  git -C "$P" checkout -q main
+  [[ $rc == "$want" ]] || { cat "$T/o"; fail "10 $name: код $rc, ждали $want"; }
+}
+pr_case 0 new 'article dva BBBBB > blog/dva.md'
+pr_case 0 edit 'article odin CCCCC > blog/odin.md'
+pr_case 1 two 'article dva BBBBB > blog/dva.md; article tri BBBBB > blog/tri.md'
+pr_case 1 cfg 'article dva BBBBB > blog/dva.md; echo "{\"x\":1}" > .echo-ai.json'
+pr_case 1 del 'git rm -q blog/odin.md'
+pr_case 1 slug 'article drugoj BBBBB > blog/dva.md'
+pr_case 1 name 'article Dva BBBBB > blog/Dva.md'
+pr_case 1 link 'ln -s /etc/passwd blog/dva.md'
+pr_case 1 nested 'mkdir -p blog/x && article dva BBBBB > blog/x/dva.md'
+grep -q 'не blog/<slug>.md' "$T/o" || { cat "$T/o"; fail "10 nested: причина"; }
+
+echo "site-live: fetch, build, deliver, check-pr: все проверки прошли"

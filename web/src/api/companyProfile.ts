@@ -3,6 +3,7 @@
 // элемент с непонятным статусом считается «нужно уточнить» (его не подтвердить молча), а непонятное состояние
 // изучения «не запускали».
 import {
+  type AdminCompanyProfile,
   ApiRequestError,
   type CompanyAnalysisStatus,
   type CompanyChange,
@@ -51,6 +52,7 @@ function item(o: Record<string, unknown>): CompanyItem {
     sources: list(o.sources).filter(isObj).map((s) => ({ page_title: strOrNull(s.page_title) })),
     conflict: conflict(o.conflict),
     ...(typeof o.priority === "boolean" ? { priority: o.priority } : {}),
+    ...(typeof o.reason === "string" && o.reason !== "" ? { reason: o.reason } : {}),
   };
 }
 
@@ -67,9 +69,16 @@ function field(o: Record<string, unknown>): CompanyField {
 function question(o: Record<string, unknown>): CompanyQuestion {
   return {
     id: str(o.id),
+    ...(typeof o.field === "string" ? { field: o.field } : {}),
     text: str(o.text),
-    options: list(o.options).filter(isObj).map((x) => ({ id: str(x.id), label: str(x.label), preselected: x.preselected === true })),
+    options: list(o.options).filter(isObj).map((x) => ({
+      id: str(x.id),
+      label: str(x.label),
+      preselected: x.preselected === true,
+      ...(x.suggested === true ? { suggested: true } : {}),
+    })),
     multiple: o.multiple === true,
+    own: typeof o.own === "string" ? o.own : "",
   };
 }
 
@@ -116,7 +125,65 @@ export function normalizeCompanySource(raw: unknown): CompanySource {
   return { page_url: r.page_url, page_title: strOrNull(r.page_title), quotes: strings(r.quotes), captured_at: str(r.captured_at) };
 }
 
+/** Id элементов из new_items: строки или объекты {field, id} (решение 967). Не больше 200 по 64 знака. */
+export function itemIdList(v: unknown): string[] {
+  return list(v)
+    .map((x) => (typeof x === "string" ? x : isObj(x) && typeof x.id === "string" ? x.id : ""))
+    .filter((x) => x && x.length <= 64)
+    .slice(0, 200);
+}
+
 export function normalizeCompanyConfirm(raw: unknown): CompanyConfirmResult {
   const r = obj(raw);
-  return { confirmed_at: str(r.confirmed_at), fields: strings(r.fields), left: strings(r.left), unseen: strings(r.unseen) };
+  return {
+    confirmed_at: str(r.confirmed_at),
+    fields: strings(r.fields),
+    left: strings(r.left),
+    unseen: strings(r.unseen),
+    new_items: itemIdList(r.new_items),
+    ...(typeof r.version === "number" && Number.isInteger(r.version) ? { version: r.version } : {}),
+  };
+}
+
+/** Раздел «О компании» карточки клиента в админке. Ответ сервера (решение 967): поля GET /api/company-profile плюс
+ * admin {runs, facts, confirms, changes, brief_public}. Значения облачного брифа (brief_public) экран не повторяет. */
+export function normalizeAdminCompanyProfile(raw: unknown): AdminCompanyProfile {
+  const r = obj(raw);
+  const a = isObj(r.admin) ? r.admin : {};
+  const dropped: Record<string, number> = {};
+  if (isObj(a.dropped)) for (const [k, v] of Object.entries(a.dropped)) if (/^[a-z_]{1,40}$/.test(k)) dropped[k] = int(v);
+  const changes = list(a.changes).filter((o) => isObj(o) && (o.status === undefined || o.status === "pending"));
+  return {
+    profile: normalizeCompanyProfile(r),
+    runs: list(a.runs).filter(isObj).map((o) => ({
+      status: ANALYSIS.find((s) => s === o.status) ?? "not_started",
+      reason: strOrNull(o.reason),
+      reason_text: strOrNull(o.reason_text),
+      trigger: strOrNull(o.trigger),
+      pages_read: int(o.pages_read),
+      facts: int(o.facts),
+      extractor_version: strOrNull(o.extractor_version),
+      started_at: strOrNull(o.started_at),
+      finished_at: strOrNull(o.finished_at),
+      host: strOrNull(o.host),
+    })),
+    dropped,
+    confirms: list(a.confirms).filter(isObj).map((o) => ({
+      confirmed_at: str(o.confirmed_at),
+      fields: strings(o.fields),
+      brief_sha_before: strOrNull(o.brief_sha_before),
+      brief_sha_after: strOrNull(o.brief_sha_after),
+    })),
+    changes: normalizeCompanyChanges({ changes }),
+    facts: list(a.facts).filter(isObj).slice(0, 500).map((o) => ({
+      field: str(o.field),
+      kind: str(o.kind),
+      value: str(o.value),
+      quotes: strings(o.quotes).slice(0, 3),
+      page_path: str(o.page_path),
+      page_title: strOrNull(o.page_title),
+      rule: str(o.rule),
+      sensitive: o.sensitive === true,
+    })),
+  };
 }

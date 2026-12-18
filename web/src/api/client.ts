@@ -10,7 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
-import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
+import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
   ANALYSIS_STATES,
@@ -3003,7 +3003,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
@@ -3011,7 +3011,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
         if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
         if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
+        // «О компании» (решение 935): оба значения поля при field_changed и новые элементы при version_conflict подтверждения
+        if (typeof j.brief_value === "string" && j.brief_value.length <= 6000) data.brief_value = j.brief_value;
+        if (typeof j.draft_value === "string" && j.draft_value.length <= 6000) data.draft_value = j.draft_value;
+        if (Array.isArray(j.new_items)) data.new_items = itemIdList(j.new_items); // строки или {field, id} (решение 967)
         if (typeof j.limit === "number" && Number.isInteger(j.limit) && j.limit > 0) data.limit = j.limit;
+        if (typeof j.last_run_at === "string" && j.last_run_at.length <= 40 && Number.isFinite(Date.parse(j.last_run_at))) data.last_run_at = j.last_run_at;
       } catch {
         /* тело не JSON: остается код по статусу */
       }
@@ -3520,6 +3525,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
+    getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));

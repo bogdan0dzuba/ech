@@ -157,6 +157,81 @@ export const scenarios = {
     check(page.url().endsWith("/login"), "после выхода экран входа");
   },
 
+  // «О компании» с автозаполнением (решение 935, раздел 10.2, «путь предпринимателя»): сайт -> пропуск Яндекса и Google ->
+  // шаг «О компании» с предзаполненной формой -> пять вопросов нажатиями -> «Подтвердить и продолжить» -> «Блог».
+  // Без ввода текста на шаге, не больше 12 нажатий от адреса сайта до «Блога», одна основная кнопка на шаге.
+  async companyEntrepreneurPath({ page, check, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1&mock_company=ready");
+    let clicks = 0;
+    const click = async (loc) => {
+      clicks += 1;
+      await loc.click();
+    };
+    await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
+    await page.locator("#site-url").fill("ventprom.example");
+    await click(page.getByRole("button", { name: "Проверить сайт" }));
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await click(page.getByRole("button", { name: "Дальше" }));
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await click(page.getByRole("button", { name: "Пропустить, подключу позже" }).first());
+    await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
+    await click(page.getByRole("button", { name: "Пропустить, подключу позже" }).first());
+    const company = page.getByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    const google = page.getByRole("heading", { name: "Google: Search Console и GA4" });
+    await company.or(google).first().waitFor();
+    if (await google.isVisible()) await click(page.getByRole("button", { name: "Пропустить, подключу позже" }).first());
+    await company.waitFor();
+    check(await page.getByRole("button", { name: /О компании/ }).first().isVisible(), "в шагах мастера есть «О компании»");
+    await page.getByText(/Готово: нашли/).waitFor();
+    check((await page.locator(".cp textarea").first().inputValue()).length > 0, "форма открывается заполненной");
+    check((await page.locator(".cp .btn.primary").count()) === 1, "одна основная кнопка на шаге");
+    await noOverflow("шаг «О компании»");
+    await noYo("шаг «О компании»");
+    await shot("company-step");
+    const filledBefore = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
+    // пять вопросов нажатиями: варианты, а не текст
+    for (const name of ["Обслуживание вентиляции", "Частных клиентов", "Екатеринбург", "Больше заявок с сайта", "Не обещать сроки"]) {
+      await click(page.getByRole("button", { name, exact: true }).last());
+    }
+    check((await page.getByRole("button", { name: "Больше заявок с сайта" }).getAttribute("aria-pressed")) === "true", "ответ отмечен");
+    const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
+    check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
+    await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
+    await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
+    check(clicks <= 12, `не больше 12 нажатий от адреса сайта до «Блога» (было ${clicks})`);
+    await shot("company-after");
+  },
+
+  // Выключатель не включен (по умолчанию): шага «О компании» в мастере нет, в «Настройках» прежняя анкета с разделами.
+  async companyOff({ page, check, start }) {
+    await start("connected", "/brief?mock_company=off");
+    await page.getByRole("button", { name: "Сохранить раздел" }).first().waitFor();
+    check((await page.getByText("Проверьте информацию о вашей компании").count()) === 0, "нового экрана нет");
+    await page.goto(page.url().replace(/\/brief.*/, "/connect?step=google&guided=1"));
+    await page.locator(".wiz-steps").waitFor();
+    check((await page.getByRole("button", { name: /^О компании/ }).count()) === 0, "шага «О компании» нет");
+  },
+
+  // «Настройки -> О компании» с предложениями после повторного обхода; каналы в «Подключениях», контакт в «Аккаунте».
+  async companySettings({ page, check, noOverflow, noYo, shot, start }) {
+    await start("connected", "/brief?mock_company=changes");
+    await page.getByText(/На сайте нашли изменения: 2/).waitFor();
+    check(await page.getByRole("button", { name: "Подтвердить изменения" }).isDisabled(), "без изменений подтверждать нечего");
+    check((await page.getByRole("button", { name: "Сохранить раздел" }).count()) === 0, "кнопок «Сохранить раздел» нет");
+    await page.getByRole("button", { name: "Посмотреть" }).click();
+    await page.getByRole("button", { name: "Принять все" }).click();
+    await page.getByText("Новых изменений нет.").waitFor();
+    await noOverflow("О компании в настройках");
+    await noYo("О компании в настройках");
+    await shot("company-settings");
+    await page.getByRole("link", { name: "Аккаунт" }).click();
+    await page.getByRole("heading", { name: "Контактное лицо" }).waitFor();
+    check(await page.getByText(/в облако к ИИ-автору не уходит/).isVisible(), "контакт с прежней фразой");
+    await page.goto(page.url().replace(/\/settings.*/, "/connect"));
+    await page.getByRole("heading", { name: "Каналы публикации" }).waitFor();
+    check(true, "каналы публикации в «Подключениях»");
+  },
+
   async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/connect?step=site&guided=1");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();

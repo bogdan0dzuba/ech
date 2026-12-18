@@ -23,3 +23,23 @@ export function setActiveProject(id: string | null): void {
     /* память страницы уже обновлена */
   }
 }
+
+// Перед сменой проекта вкладки экраны с несохраненными правками (автосохранение «О компании») дописывают их со старым
+// заголовком: иначе запрос, ушедший после setActiveProject, попал бы в черновик другого проекта.
+const beforeSwitch = new Set<() => Promise<unknown>>();
+export const PROJECT_SWITCH_WAIT_MS = 3000;
+
+/** Подписка экрана; возвращает отписку (удобно отдать из useEffect). */
+export function onBeforeProjectSwitch(fn: () => Promise<unknown>): () => void {
+  beforeSwitch.add(fn);
+  return () => void beforeSwitch.delete(fn);
+}
+
+/** Дождаться подписчиков, но не дольше PROJECT_SWITCH_WAIT_MS: смена проекта не зависает из-за сети. */
+export async function settleBeforeProjectSwitch(): Promise<void> {
+  if (beforeSwitch.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const all = Promise.allSettled([...beforeSwitch].map((fn) => Promise.resolve().then(fn)));
+  await Promise.race([all, new Promise<void>((res) => (timer = setTimeout(res, PROJECT_SWITCH_WAIT_MS)))]);
+  clearTimeout(timer);
+}

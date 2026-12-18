@@ -1,0 +1,699 @@
+// «О компании» с автозаполнением с сайта (решение 935, docs/COMPANY-PROFILE.md, раздел 6, пакет П3): один компонент
+// для шага мастера и для «Настройки -> О компании». Черновик готовит система по сайту, клиент проверяет и подтверждает
+// одной кнопкой; вопросы закрываются нажатиями, ввод текста нигде не обязателен. Только при включенном выключателе для
+// клиента (GET /api/company-profile не 404 feature_off), иначе прежняя анкета (Brief.tsx).
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useApi } from "../api/context";
+import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
+import { useMe } from "../auth/session";
+import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, valueLimit } from "../companyForm";
+import { errorText } from "../errors";
+import { Section } from "../ui/Hint";
+import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import Brief from "./Brief";
+import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
+import "../styles/company.css";
+
+type Draft = ReturnType<typeof useCompanyDraft>;
+type Edit = Draft["edit"];
+
+/** Роли проекта с правом записи «О компании»: тот же список, что `EDITOR_ROLES` в app/echo_api/company_profile_routes.py
+ * (тест CompanyProfile.test.tsx сверяет). По решению 890 `member` это наблюдатель, а писать будет `editor`; пока роли
+ * editor в схеме нет, пишет любой член проекта, как PUT /api/brief. */
+export const COMPANY_EDITOR_ROLES: readonly MembershipRole[] = ["owner", "member"];
+// Растяжка решения 890: когда в MembershipRole придет "editor", проверка типов упадет здесь. Тогда заменить список выше
+// на owner и editor (как на сервере) и убрать эту строку.
+export const EDITOR_ROLE_PENDING: "editor" extends MembershipRole ? never : true = true;
+
+/** Писать может роль из COMPANY_EDITOR_ROLES и не в режиме поддержки (сервер решает сам: 403 editor_only). */
+export const canWriteCompany = (me: Me) => !me.support && COMPANY_EDITOR_ROLES.includes(me.membership_role);
+
+export const WIZARD_TITLE = "Проверьте информацию о вашей компании";
+export const LEAD =
+  "Мы изучили ваш сайт и подготовили информацию о бизнесе. Проверьте и дополните ее, чтобы Echo AI точнее подбирал темы, писал экспертные статьи и продвигал приоритетные для вас услуги";
+export const WHY = "По этим данным мы готовим стратегию и статьи. Без вашего подтверждения ничего из этого в статьи не попадет";
+
+const SAVE_TEXT: Record<SaveStatus, string> = { idle: "", saving: "Сохраняем…", saved: "Изменения сохранены", retrying: "Не сохранилось, повторяем" };
+
+/** «Откуда»: цитата, заголовок страницы и ссылка на нее (GET /api/company-profile/sources). */
+function SourceLink({ item, inlineQuote }: { item: CompanyItem; inlineQuote?: boolean }) {
+  const api = useApi();
+  const [open, setOpen] = useState(false);
+  const [src, setSrc] = useState<{ status: "loading" } | { status: "ready"; data: CompanySource } | { status: "error"; text: string } | null>(null);
+  const id = useId();
+  const load = () => {
+    if (src && src.status !== "error") return;
+    setSrc({ status: "loading" });
+    api.getCompanySource(item.id).then(
+      (data) => setSrc({ status: "ready", data }),
+      (e) => setSrc({ status: "error", text: e instanceof ApiRequestError && e.status === 404 ? "Источник этого значения больше не найден." : errorText(e) }),
+    );
+  };
+  // Чувствительное показывается строкой с цитатой сразу (раздел 6.1), остальное по нажатию «Откуда».
+  useEffect(() => {
+    if (inlineQuote) load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inlineQuote, item.id]);
+  const quote = src?.status === "ready" ? src.data.quotes[0] : null;
+  return (
+    <>
+      {inlineQuote && quote && <q className="cp-quote">{quote}</q>}
+      <button type="button" className="cp-link" aria-expanded={open} aria-controls={id} onClick={() => { setOpen((x) => !x); load(); }}>
+        Откуда
+      </button>
+      {open && (
+        <div className="cp-source" id={id}>
+          {src?.status === "loading" && <span className="muted">Загружаем источник…</span>}
+          {src?.status === "error" && <span className="muted">{src.text}</span>}
+          {src?.status === "ready" && (
+            <>
+              {src.data.quotes.map((q, n) => (
+                <q key={n} className="cp-quote">{q}</q>
+              ))}
+              <span className="small muted">
+                Страница: <a href={src.data.page_url} target="_blank" rel="noopener noreferrer nofollow">{src.data.page_title ?? src.data.page_url}</a>
+              </span>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function MarkLine({ item, fresh, inlineQuote }: { item: CompanyItem; fresh: boolean; inlineQuote?: boolean }) {
+  const m = markOf(item);
+  return (
+    <span className="cp-mark-line">
+      {fresh && <span className="cp-tag" data-kind="new">Новое</span>}
+      <span className="cp-tag" data-kind={m.kind}>{m.text}</span>
+      {m.reason && <span className="small muted">{m.reason}</span>}
+      {/* у противоречия цитаты каждого варианта уже в вопросе ниже */}
+      {hasSource(item) && !item.conflict && <SourceLink item={item} inlineQuote={inlineQuote} />}
+    </span>
+  );
+}
+
+/** Противоречие на сайте: «На сайте разные цены: ... Какую писать в статьях?» с вариантами нажатием. */
+function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: CompanyItem; edit: Edit; readOnly: boolean }) {
+  const q = conflictQuestion(field, item);
+  return (
+    <div className="cp-conflict" role="group" aria-label={q.text}>
+      <p>{q.text}</p>
+      {item.conflict && (
+        <ul className="cp-quotes">
+          {item.conflict.map((c, n) => (
+            <li key={n} className="small">
+              <q className="cp-quote">{c.quote}</q> {c.page_title && <span className="muted">страница «{c.page_title}»</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!readOnly && (
+        <div className="chips">
+          {q.options.map((o) => (
+            <button key={o.value} type="button" className="chip" onClick={() => edit({ op: "resolve", field, item_id: item.id, value: o.value })}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Пустое поле: «Не нашли на сайте» и «Дополнить» (поле ввода появляется по нажатию). */
+function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: CompanyField; edit: Edit; readOnly: boolean; empty: boolean; multiline?: boolean; label: string }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const inputId = useId();
+  if (readOnly) return empty ? <p className="small muted">{field.empty_text ?? "Не нашли на сайте"}</p> : null;
+  const add = () => {
+    if (!text.trim()) return;
+    edit({ op: "add", field: field.id, item_id: newItemId(), value: text.trim() });
+    setText("");
+    setOpen(false);
+  };
+  if (!open)
+    return (
+      <div className="row cp-empty">
+        {empty && <span className="small muted">{field.empty_text ?? "Не нашли на сайте"}</span>}
+        <button type="button" className="btn sm" onClick={() => setOpen(true)}>
+          {empty ? "Дополнить" : "Добавить свою"}
+        </button>
+      </div>
+    );
+  return (
+    <div className="cp-add">
+      <label className="sr-only" htmlFor={inputId}>{label}</label>
+      {multiline ? (
+        <textarea id={inputId} className="input" rows={3} maxLength={valueLimit(field.id)} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+      ) : (
+        <input id={inputId} className="input" maxLength={valueLimit(field.id)} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} autoFocus />
+      )}
+      <div className="row">
+        <button type="button" className="btn sm" onClick={add} disabled={!text.trim()}>
+          Добавить
+        </button>
+        <button type="button" className="btn ghost sm" onClick={() => { setOpen(false); setText(""); }}>
+          Отмена
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** «Чем занимается компания»: один текст, предзаполнен найденным, правка сразу в черновик (автосохранение). */
+function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
+  const id = useId();
+  const item = field.items[0];
+  if (!item) return <AddValue field={field} edit={edit} readOnly={readOnly} empty multiline label={fieldLabel(field.id)} />;
+  return (
+    <div className={`cp-item${fresh.has(item.id) ? " fresh" : ""}`}>
+      <label className="sr-only" htmlFor={id}>{fieldLabel(field.id)}</label>
+      <textarea id={id} className="input" rows={3} maxLength={valueLimit(field.id)} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
+      {!readOnly && item.text.length > valueLimit(field.id) * 0.9 && (
+        <span className="small muted">
+          {item.text.length} из {valueLimit(field.id)} знаков
+        </span>
+      )}
+      <MarkLine item={item} fresh={fresh.has(item.id)} />
+      {item.status === "needs_input" && item.conflict && <ConflictChoice field={field.id} item={item} edit={edit} readOnly={readOnly} />}
+    </div>
+  );
+}
+
+/** Услуги, регионы и другие списки: строки с «выше», «ниже», «убрать», отметка «в первую очередь», «добавить свою». */
+function ListField({ field, edit, readOnly, fresh, ordered }: { field: CompanyField; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string>; ordered: boolean }) {
+  const anyPriority = field.items.some((i) => typeof i.priority === "boolean");
+  const label = fieldLabel(field.id);
+  return (
+    <div className="stack">
+      {field.items.length > 0 && (
+        <ol className={`cp-list${ordered ? "" : " plain"}`} aria-label={label}>
+          {field.items.map((it, n) => {
+            const first = anyPriority ? it.priority === true : ordered && n < PRIORITY_TOP;
+            return (
+              <li key={it.id} className={`cp-item${fresh.has(it.id) ? " fresh" : ""}`}>
+                <div className="cp-row">
+                  <span className="cp-text">{it.text}</span>
+                  {ordered && first && <span className="cp-tag" data-kind="priority">в первую очередь</span>}
+                  {!readOnly && (
+                    <span className="cp-actions">
+                      {ordered && (
+                        <>
+                          <button type="button" className="btn ghost sm" disabled={n === 0} onClick={() => edit({ op: "move", field: field.id, item_id: it.id, value: String(n - 1) })} aria-label={`Выше: ${it.text}`}>
+                            выше
+                          </button>
+                          <button type="button" className="btn ghost sm" disabled={n === field.items.length - 1} onClick={() => edit({ op: "move", field: field.id, item_id: it.id, value: String(n + 1) })} aria-label={`Ниже: ${it.text}`}>
+                            ниже
+                          </button>
+                        </>
+                      )}
+                      <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: it.id })} aria-label={`Убрать: ${it.text}`}>
+                        убрать
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <MarkLine item={it} fresh={fresh.has(it.id)} />
+                {it.status === "needs_input" && it.conflict && <ConflictChoice field={field.id} item={it} edit={edit} readOnly={readOnly} />}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <AddValue field={field} edit={edit} readOnly={readOnly} empty={field.items.length === 0} label={`${label}: своя строка`} />
+    </div>
+  );
+}
+
+function FieldBlock({ field, edit, readOnly, fresh }: { field: CompanyField; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
+  const label = fieldLabel(field.id);
+  return (
+    <div className="cp-field">
+      <div className="cp-field-head">
+        <h3>{label}</h3>
+        <span className={field.required ? "cp-req" : "faint small"}>{field.required ? "обязательно" : "по желанию"}</span>
+      </div>
+      {field.id === "company" ? <TextField field={field} edit={edit} readOnly={readOnly} fresh={fresh} /> : <ListField field={field} edit={edit} readOnly={readOnly} fresh={fresh} ordered={isListField(field.id)} />}
+    </div>
+  );
+}
+
+/** Вопрос раздела 6.3 карточкой с вариантами: выбор нажатием, «Свой вариант» по желанию. */
+/** Весь выбор вопроса после нажатия на вариант (choose несет его целиком, решение 967). У вопроса 1 «в первую очередь»
+ * не больше трех (PRIORITY_TOP): четвертый не выбирается. */
+export function nextChoice(q: CompanyQuestion, optionId: string): string[] | null {
+  const now = q.options.filter((o) => o.preselected).map((o) => o.id);
+  if (now.includes(optionId)) return now.filter((x) => x !== optionId);
+  if (!q.multiple) return [optionId];
+  if (q.id === "q_services" && now.length >= PRIORITY_TOP) return null;
+  return [...now, optionId];
+}
+
+function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readOnly: boolean }) {
+  const [own, setOwn] = useState<string | null>(null);
+  const id = useId();
+  const full = q.id === "q_services" && q.options.filter((o) => o.preselected).length >= PRIORITY_TOP;
+  return (
+    <fieldset className="cp-q">
+      <legend>{q.text}</legend>
+      <div className="chips" role="group" aria-label={q.text}>
+        {q.options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            className="chip"
+            aria-pressed={o.preselected}
+            disabled={readOnly || (full && !o.preselected)}
+            onClick={() => {
+              const next = nextChoice(q, o.id);
+              if (next) edit({ op: "choose", field: q.id, value: next.join(",") });
+            }}
+          >
+            {o.label}
+            {o.suggested && <span className="cp-chip-note">предложено</span>}
+          </button>
+        ))}
+        {q.own ? (
+          <button type="button" className="chip" aria-pressed={true} disabled={readOnly} aria-label={`Убрать свой вариант: ${q.own}`} onClick={() => edit({ op: "set_text", field: q.id, value: "" })}>
+            {q.own}
+            <span className="cp-chip-note">ваше</span>
+          </button>
+        ) : (
+          !readOnly &&
+          own === null && (
+            <button type="button" className="chip cp-own" onClick={() => setOwn("")}>
+              Свой вариант
+            </button>
+          )
+        )}
+      </div>
+      {full ? <p className="small muted">В первую очередь можно отметить до {PRIORITY_TOP} услуг</p> : q.multiple ? <p className="small muted">Можно выбрать несколько</p> : null}
+      {own !== null && (
+        <div className="cp-add">
+          <label className="sr-only" htmlFor={id}>{`${q.text} Свой вариант`}</label>
+          <input id={id} className="input" maxLength={valueLimit(q.id)} value={own} onChange={(e) => setOwn(e.target.value)} autoFocus />
+          <div className="row">
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!own.trim()}
+              onClick={() => {
+                edit({ op: "set_text", field: q.id, value: own.trim() });
+                setOwn(null);
+              }}
+            >
+              Добавить
+            </button>
+            <button type="button" className="btn ghost sm" onClick={() => setOwn(null)}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+/** «Цены, цифры и обещания»: развернут всегда, каждое значение строкой с цитатой и «Откуда». */
+function SensitiveBlock({ groups, edit, readOnly, fresh }: { groups: ReturnType<typeof layout>["sensitive"]; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
+  return (
+    <Section title="Цены, цифры и обещания">
+      <p className="small muted">В статьях будут только цены, числа и обещания, которые вы подтвердите. Проверьте каждое: рядом цитата с вашего сайта.</p>
+      <div className="stack">
+        {groups.map(({ field, items }) => (
+          <div className="cp-field" key={field.id}>
+            <div className="cp-field-head">
+              <h3>{fieldLabel(field.id)}</h3>
+            </div>
+            {items.length > 0 && (
+              <ul className="cp-list plain" aria-label={fieldLabel(field.id)}>
+                {items.map((it) => (
+                  <li key={it.id} className={`cp-item${fresh.has(it.id) ? " fresh" : ""}`}>
+                    <div className="cp-row">
+                      <span className="cp-text">{it.text}</span>
+                      {!readOnly && it.status !== "needs_input" && (
+                        <span className="cp-actions">
+                          <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: it.id })} aria-label={`Убрать: ${it.text}`}>
+                            убрать
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                    <MarkLine item={it} fresh={fresh.has(it.id)} inlineQuote />
+                    {it.status === "needs_input" && it.conflict && <ConflictChoice field={field.id} item={it} edit={edit} readOnly={readOnly} />}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <AddValue field={field} edit={edit} readOnly={readOnly} empty={items.length === 0} label={`${fieldLabel(field.id)}: свое значение`} />
+          </div>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+/** Предложения после повторного обхода: «Добавить», «Заменить», «Убрать» с цитатами, «Принять», «Отклонить», «Принять все». */
+function ChangesList({ draft, readOnly, onClose }: { draft: Draft; readOnly: boolean; onClose: () => void }) {
+  const api = useApi();
+  const [list, setList] = useState<CompanyChange[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Карточка уходит с сервера, когда ее основание устарело (автосохранение, подтверждение, принятие другой; решение
+  // 967): список перечитывается после каждого сохранения, а число на плашке сверяется со списком.
+  const load = () =>
+    api.getCompanyChanges().then(
+      (l) => {
+        setList(l);
+        if (l.length !== draft.view?.changes_pending) void draft.reload(null).catch(() => undefined);
+      },
+      (e) => setError(errorText(e)),
+    );
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, draft.savedAt]);
+  async function decide(ids: string[], accept: boolean) {
+    setBusy(true);
+    setError(null);
+    const res = await draft.decide(ids, accept);
+    setBusy(false);
+    if (res) {
+      setError(res);
+      await load(); // устаревшее предложение уходит из списка
+    } else {
+      toast(accept ? "Принято: значение записано в сведения о компании" : "Отклонено");
+      await load();
+    }
+  }
+  const ACTION: Record<CompanyChange["action"], string> = { add: "Добавить", replace: "Заменить", remove: "Убрать" };
+  return (
+    <Section title="Изменения на сайте" aside={<button type="button" className="btn ghost sm" onClick={onClose}>Свернуть</button>}>
+      {error && <Banner kind="crit">{error}</Banner>}
+      {list === null && !error && <LoadingBlock rows={2} label="Загружаем изменения" />}
+      {list !== null && list.length === 0 && <p className="small muted">Новых изменений нет.</p>}
+      {list !== null && list.length > 0 && (
+        <>
+          <ul className="cp-list plain">
+            {list.map((c) => (
+              <li key={c.id} className="cp-item">
+                <div className="cp-row">
+                  <span className="cp-text">
+                    <b>{ACTION[c.action]}</b> · {fieldLabel(c.field)}:{" "}
+                    {c.action === "replace" ? (
+                      <>
+                        <s>{c.old_text}</s> на {c.new_text}
+                      </>
+                    ) : c.action === "remove" ? (
+                      c.old_text
+                    ) : (
+                      c.new_text
+                    )}
+                  </span>
+                  {!readOnly && (
+                    <span className="cp-actions">
+                      <button type="button" className="btn sm" disabled={busy} onClick={() => void decide([c.id], true)} aria-label={`Принять: ${c.new_text ?? c.old_text ?? ""}`}>
+                        Принять
+                      </button>
+                      <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void decide([c.id], false)} aria-label={`Отклонить: ${c.new_text ?? c.old_text ?? ""}`}>
+                        Отклонить
+                      </button>
+                    </span>
+                  )}
+                </div>
+                {c.sources.map((s, n) => (
+                  <span key={n} className="small muted">
+                    <q className="cp-quote">{s.quote}</q> {s.page_title && <>страница «{s.page_title}»</>}
+                  </span>
+                ))}
+                {c.action === "remove" && <span className="small muted">Этого больше нет на сайте.</span>}
+              </li>
+            ))}
+          </ul>
+          {!readOnly && list.length > 1 && (
+            <div className="row">
+              <button type="button" className="btn" disabled={busy} onClick={() => void decide(list.map((c) => c.id), true)}>
+                Принять все
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </Section>
+  );
+}
+
+/** Поле анкеты изменили в другом месте после построения черновика: показать оба значения и дать выбрать. */
+function FieldChanged({ c, onPick, busy }: { c: { field: string; brief_value: string; draft_value: string }; onPick: (keep: "draft" | "brief") => void; busy: boolean }) {
+  return (
+    <Banner kind="warn">
+      <span className="stack">
+        <span>
+          Поле «{fieldLabel(c.field)}» изменили в другом месте, пока вы проверяли сведения. Какое значение оставить?
+        </span>
+        <span className="small">
+          Ваше: <q>{c.draft_value || "пусто"}</q>
+        </span>
+        <span className="small">
+          Сохраненное: <q>{c.brief_value || "пусто"}</q>
+        </span>
+        <span className="row">
+          <button type="button" className="btn sm" disabled={busy} onClick={() => onPick("draft")}>
+            Оставить мое
+          </button>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => onPick("brief")}>
+            Взять сохраненное
+          </button>
+        </span>
+      </span>
+    </Banner>
+  );
+}
+
+export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: { draft: Draft; view: CompanyProfileState; mode: "wizard" | "settings"; onConfirmed?: () => void; onLater?: () => void }) {
+  const me = useMe();
+  const readOnly = !canWriteCompany(me);
+  const edit = draft.edit;
+  const lay = useMemo(() => layout(view.fields), [view.fields]);
+  const extraNames = useMemo(() => new Set(lay.extra.map((f) => f.id)), [lay.extra]);
+  const [extraOpen, setExtraOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const confirming = useRef(false);
+  const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string } | null>(null);
+  const [changed, setChanged] = useState<{ field: string; brief_value: string; draft_value: string } | null>(null);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const [showChanges, setShowChanges] = useState(false);
+  const status = analysisLine(view.analysis);
+  const extraUnseen = !extraOpen && extraHasItems(view);
+  const dirtyNow = draft.dirty() || draft.saveStatus === "saving";
+  const canConfirm = mode === "wizard" || view.needs_confirm || dirtyNow;
+  const outcomeRef = useRef<HTMLDivElement>(null);
+
+  async function doConfirm() {
+    // Двойное нажатие (и «Оставить мое» во время подтверждения): второй запрос не уходит. Ref, а не состояние: два нажатия
+    // в одном такте видят одно и то же состояние.
+    if (confirming.current) return;
+    confirming.current = true;
+    try {
+      await confirmOnce();
+    } finally {
+      confirming.current = false;
+    }
+  }
+
+  async function confirmOnce() {
+    setBusy(true);
+    setOutcome(null);
+    setChanged(null);
+    const res = await draft.confirm(seenFields(view, extraOpen));
+    setBusy(false);
+    if (res.kind === "ok") {
+      draft.clearFresh();
+      const left = confirmLeftText(res.result.left, res.result.unseen, extraNames);
+      if (mode === "wizard") {
+        toast(left ? `Подтверждено. ${left}` : "Подтверждено");
+        onConfirmed?.();
+        return;
+      }
+      setOutcome({ tone: left ? "warn" : "info", text: left ? `Подтверждено. ${left}.` : "Подтверждено. ИИ-автор получит эту версию после нашей проверки на личные данные." });
+    } else if (res.kind === "conflict") setOutcome({ tone: "warn", text: "С сайта пришли новые сведения: проверьте. Новое отмечено словом «Новое», затем подтвердите еще раз." });
+    else if (res.kind === "field_changed") setChanged(res);
+    else setOutcome({ tone: "crit", text: res.text });
+    requestAnimationFrame(() => outcomeRef.current?.focus());
+  }
+
+  async function pick(keep: "draft" | "brief") {
+    if (!changed || confirming.current) return;
+    confirming.current = true;
+    setBusy(true);
+    try {
+      edit({ op: "rebase", field: changed.field, keep });
+      await draft.flushAll();
+      setChanged(null);
+      await confirmOnce();
+    } finally {
+      confirming.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function refresh() {
+    setRefreshNote(null);
+    const res = await draft.refresh();
+    setRefreshNote(res);
+  }
+
+  return (
+    <div className="cp stack-lg">
+      <div className="stack">
+        {mode === "wizard" ? <h2 className="cp-title">{WIZARD_TITLE}</h2> : <PageHead title="О компании" />}
+        <p className="cp-lead">{LEAD}.</p>
+        <p className="small muted">{WHY}.</p>
+        <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
+          {status.running && <span className="cp-spin" aria-hidden="true" />}
+          <span>{status.text}.</span>
+          {mode === "settings" && !readOnly && !status.running && (
+            <button type="button" className="cp-link" onClick={() => void refresh()}>
+              Обновить информацию с сайта
+            </button>
+          )}
+        </div>
+        {refreshNote && <p className="small muted" role="status">{refreshNote}.</p>}
+        {draft.startNote && <Banner kind="warn">{draft.startNote}</Banner>}
+        {mode === "settings" && view.changes_pending > 0 && !showChanges && (
+          <Banner kind="info">
+            На сайте нашли изменения: {view.changes_pending}.{" "}
+            <button type="button" className="cp-link" onClick={() => setShowChanges(true)}>
+              Посмотреть
+            </button>
+          </Banner>
+        )}
+        {readOnly && <Banner kind="info">Только просмотр: менять сведения может владелец или редактор проекта.</Banner>}
+      </div>
+
+      {showChanges && <ChangesList draft={draft} readOnly={readOnly} onClose={() => setShowChanges(false)} />}
+
+      <Section title="Главное">
+        <div className="stack-lg">
+          {lay.main.map((f) => (
+            <FieldBlock key={f.id} field={f} edit={edit} readOnly={readOnly} fresh={draft.fresh} />
+          ))}
+        </div>
+      </Section>
+
+      {view.questions.length > 0 && (
+        <Section title={`Несколько вопросов (${view.questions.length})`}>
+          <p className="small muted">Выберите подходящее нажатием. Писать текст не обязательно.</p>
+          <div className="cp-qs">
+            {view.questions.map((q) => (
+              <Question key={q.id} q={q} edit={edit} readOnly={readOnly} />
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {lay.sensitive.length > 0 && <SensitiveBlock groups={lay.sensitive} edit={edit} readOnly={readOnly} fresh={draft.fresh} />}
+
+      {lay.extra.length > 0 && (
+        <section className="sec cp-extra" aria-label="Дополнительно">
+          <button type="button" className="cp-extra-toggle" aria-expanded={extraOpen} onClick={() => setExtraOpen((x) => !x)}>
+            <span className="sec-title">Дополнительно</span>
+            <span className="small muted">{extraOpen ? "Свернуть" : "Источники, тематика, стиль текстов, конкуренты, ограничения"}</span>
+          </button>
+          {extraOpen && (
+            <div className="stack-lg">
+              {lay.extra.map((f) => (
+                <FieldBlock key={f.id} field={f} edit={edit} readOnly={readOnly} fresh={draft.fresh} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="cp-foot" ref={outcomeRef} tabIndex={-1}>
+        {changed && <FieldChanged c={changed} busy={busy} onPick={(k) => void pick(k)} />}
+        {outcome && <Banner kind={outcome.tone}>{outcome.text}</Banner>}
+        {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
+        {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
+        {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
+        {mode === "settings" && <p className="small muted">ИИ-автор получит подтвержденную версию после нашей проверки на личные данные.</p>}
+        <div className="row cp-actions-row">
+          {!readOnly && (
+            <button type="button" className="btn primary" disabled={busy || !canConfirm} onClick={() => void doConfirm()}>
+              {busy ? "Подтверждаем…" : mode === "wizard" ? "Подтвердить и продолжить" : "Подтвердить изменения"}
+            </button>
+          )}
+          {mode === "wizard" && onLater && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy}
+              onClick={async () => {
+                await draft.flushAll();
+                onLater();
+              }}
+            >
+              Дополнить позже
+            </button>
+          )}
+          <span className="small muted cp-save" role="status" aria-live="polite">
+            {SAVE_TEXT[draft.saveStatus]}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Экран «Настройки -> О компании»: новый вид при включенном выключателе, иначе прежняя анкета. */
+export default function CompanyProfileScreen() {
+  const me = useMe();
+  const draft = useCompanyDraft({ canWrite: canWriteCompany(me) });
+  if (draft.load.status === "off") return <Brief />;
+  if (draft.load.status === "loading" || (draft.load.status === "ready" && !draft.view))
+    return (
+      <>
+        <PageHead title="О компании" />
+        <LoadingBlock rows={5} label="Загружаем сведения о компании" />
+      </>
+    );
+  // Сбой без знания «включено ли» (5xx, обрыв): прежняя анкета, как у useCompanyOn в «Аккаунте» и «Подключениях», иначе
+  // контакт и каналы были бы недоступны нигде. Анкета и PUT /api/brief работают и при включенном «О компании».
+  if (draft.load.status === "error")
+    return (
+      <>
+        <Banner kind="warn">
+          <span>
+            Сведения о компании открыты анкетой: сервер не ответил ({draftErrorText(draft.load.error).replace(/\.$/, "")}).{" "}
+            <button type="button" className="cp-link" onClick={draft.retryLoad}>
+              Повторить
+            </button>
+          </span>
+        </Banner>
+        <Brief />
+      </>
+    );
+  return <CompanyProfileForm draft={draft} view={draft.view!} mode="settings" />;
+}
+
+/** Шаг мастера «О компании» между «Google» и «Блогом». Выключатель выключен: шага нет, сюда не попадаем; на всякий случай идем дальше. */
+export function CompanyStep({ onNext, onLater }: { onNext: () => void; onLater: () => void }) {
+  const me = useMe();
+  const draft = useCompanyDraft({ canWrite: canWriteCompany(me) });
+  useEffect(() => {
+    if (draft.load.status === "off") onNext();
+  }, [draft.load.status, onNext]);
+  if (draft.load.status === "loading" || draft.load.status === "off" || !draft.view) {
+    if (draft.load.status === "error")
+      return <ErrorState title="Не удалось загрузить сведения о компании" hint={draftErrorText(draft.load.error)} onRetry={draft.retryLoad} />;
+    return <LoadingBlock rows={5} label="Загружаем сведения о компании" />;
+  }
+  return (
+    <section className="cp-step" aria-label="О компании">
+      <CompanyProfileForm draft={draft} view={draft.view} mode="wizard" onConfirmed={onNext} onLater={onLater} />
+    </section>
+  );
+}

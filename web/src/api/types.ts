@@ -2868,6 +2868,9 @@ export interface CompanyItem {
   conflict: CompanyConflictOption[] | null;
   /** Услуга или регион «в первую очередь» (пример: «В первую очередь: А, Б» в анкете). */
   priority?: boolean;
+  /** Причина одной фразой: у «предложено системой» почему предложено («по словам «для бизнеса» на 3 страницах»),
+   * у «нужно уточнить» что уточнить (пакет П3, раздел 6.1). Нет причины: null или поля нет. */
+  reason?: string | null;
 }
 export interface CompanyField {
   /** Поле анкеты (BriefField): company, services, price_note, experience, audience, regions и другие поля раздела «О компании». */
@@ -2879,11 +2882,26 @@ export interface CompanyField {
   /** Что показать, когда пусто («Не нашли на сайте»). */
   empty_text: string | null;
 }
-export interface CompanyQuestion {
+export interface CompanyQuestionOption {
   id: string;
+  label: string;
+  /** Выбран сейчас: ответ клиента, а пока ответа нет, предвыбор системы (раздел 6.3). */
+  preselected: boolean;
+  /** Вариант предложила система по признакам сайта (аудитория «Компании», найденные отрасли): пометка «Предложено системой». */
+  suggested?: boolean;
+}
+export interface CompanyQuestion {
+  /** Вопросы раздела 6.3: q_services, q_audience, q_regions, q_goal, q_avoid (решение 967). Ответ кабинет шлет операцией
+   * choose ({field: id вопроса, value: id выбранных вариантов через запятую, весь выбор целиком}), свой ответ операцией
+   * set_text ({field: id вопроса, value: текст, без item_id; пустой текст убирает}). */
+  id: string;
+  /** Поле анкеты, куда идет ответ (services, audience, regions, goal, banned_words). */
+  field?: string;
   text: string;
-  options: { id: string; label: string; preselected: boolean }[];
+  options: CompanyQuestionOption[];
   multiple: boolean;
+  /** Свой ответ клиента текстом или пусто. */
+  own?: string;
 }
 export interface CompanyProfileState {
   enabled: boolean;
@@ -2926,6 +2944,9 @@ export interface CompanyConfirmResult {
   /** Поля «нужно уточнить», оставшиеся неподтвержденными. */
   left: string[];
   unseen: string[];
+  /** Элементы новее показанной версии, оставшиеся неподтвержденными (решение 967). */
+  new_items?: string[];
+  version?: number;
 }
 export interface CompanyChange {
   id: string;
@@ -2941,6 +2962,58 @@ export interface CompanySource {
   page_title: string | null;
   quotes: string[];
   captured_at: string;
+}
+
+/** Карточка клиента в админке, раздел «О компании» (решение 935, раздел 6.6): все, что видит клиент, плюс запуски изучения
+ * с кодами причин и версией правил, отброшенное числом, журнал подтверждений (поля без значений) и предложения изменений.
+ * GET /api/admin/clients/{id}/company-profile, админ и поддержка, только чтение. Технические сведения облачного брифа
+ * (хеш, одобрение, выгрузки) по-прежнему в «Действиях» карточки (BriefPublicPanel). */
+export interface AdminCompanyRun {
+  status: CompanyAnalysisStatus;
+  /** Код причины (dns, server_error, robots_closed, script_site...) или null. */
+  reason: string | null;
+  reason_text: string | null;
+  trigger: string | null;
+  pages_read: number;
+  facts: number;
+  extractor_version: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  /** Хост сайта, для которого шел запуск (решение 967). */
+  host?: string | null;
+}
+export interface AdminCompanyConfirm {
+  confirmed_at: string;
+  fields: string[];
+  /** Короткий хеш облачного брифа до и после подтверждения (решение 967); кто подтвердил, сервер не отдает. */
+  brief_sha_before: string | null;
+  brief_sha_after: string | null;
+}
+/** Факт последнего законченного запуска изучения (таблица company_profile_fact, раздел 5.2): значение, дословная цитата,
+ * страница и правило, которое его нашло. Телефонов, почты и имен нет: они отброшены до записи (раздел 4.3). */
+export interface AdminCompanyFact {
+  field: string;
+  /** Вид факта: service, price, region, experience и т.п. (раздел 4.3). */
+  kind: string;
+  value: string;
+  /** Одна или две дословные цитаты. */
+  quotes: string[];
+  page_path: string;
+  page_title: string | null;
+  /** Имя правила извлечения (версия правил у запуска, extractor_version). */
+  rule: string;
+  sensitive: boolean;
+}
+export interface AdminCompanyProfile {
+  profile: CompanyProfileState;
+  runs: AdminCompanyRun[];
+  /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
+  dropped: Record<string, number>;
+  confirms: AdminCompanyConfirm[];
+  /** Предложения повторного обхода, ждущие решения клиента. */
+  changes: CompanyChange[];
+  /** Факты последнего запуска для текущего хоста (раздел 8.3а). */
+  facts: AdminCompanyFact[];
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -3470,6 +3543,8 @@ export interface Api {
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
+  getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
   setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
@@ -3629,6 +3704,13 @@ export interface ApiErrorData {
   field?: string;
   /** Предел в знаках при отказе too_long и too_large брифа. */
   limit?: number;
+  /** «О компании», 409 field_changed у подтверждения: значение поля в анкете и в черновике (решение 935, раздел 8.3). */
+  brief_value?: string;
+  draft_value?: string;
+  /** «О компании», 409 version_conflict у подтверждения: элементы черновика новее показанной версии (их подсветить). */
+  new_items?: string[];
+  /** «О компании», 429 у /start и /refresh: время прошлой проверки сайта (раздел 8.3а, решение 967), от него считается предел 10 минут. */
+  last_run_at?: string;
   /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
   detail?: string;
 }

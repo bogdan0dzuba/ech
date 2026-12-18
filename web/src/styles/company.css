@@ -1,0 +1,93 @@
+/* «О компании» с автозаполнением (решение 935, пакет П3): экран «Настройки -> О компании» и шаг мастера.
+   Общие классы (.sec, .chip, .btn, .banner) живут в styles.css, здесь только свое. Рамка одна: секция; внутри поля
+   разделены линиями, карточек в карточке нет (docs/DESIGN-SYSTEM.md). Пометки значений текстом, цвет только помогает. */
+
+.cp { min-width: 0; }
+.cp-title { font-size: 20px; line-height: 1.3; margin: 0; }
+.cp-lead { margin: 0; max-width: 72ch; }
+.cp-step { min-width: 0; }
+
+/* строка состояния изучения сайта: одна, без кодов */
+.cp-status { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 10px 14px; border-radius: var(--r-sm); background: var(--surface-2); font-size: 14px; }
+.cp-status.warn { background: var(--warn-soft); }
+.cp-status > span { min-width: 0; overflow-wrap: anywhere; }
+.cp-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: cp-spin 1s linear infinite; flex: none; }
+@keyframes cp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cp-spin { animation: none; } }
+
+/* ссылка-кнопка: «Откуда», «Обновить информацию с сайта», «Посмотреть» */
+.cp-link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; display: inline-block; min-height: 24px; line-height: 24px; vertical-align: middle; } /* цель нажатия не меньше 24 px, WCAG 2.5.8 */
+.cp-link:hover { text-decoration-thickness: 2px; }
+
+/* поле и его значения */
+.cp-field { display: grid; gap: 10px; min-width: 0; }
+.cp-field + .cp-field { border-top: 1px solid var(--line); padding-top: 16px; }
+.cp-field-head { display: flex; gap: 6px 12px; align-items: baseline; flex-wrap: wrap; }
+.cp-field-head h3 { font-size: 15px; margin: 0; }
+.cp-req { font-size: 12px; font-weight: 500; color: var(--warn); }
+
+.cp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; border: 1px solid var(--line); border-radius: var(--r-sm); counter-reset: cp; }
+.cp-list > li { counter-increment: cp; }
+.cp-list:not(.plain) > li .cp-text::before { content: counter(cp) ". "; color: var(--faint); font-variant-numeric: tabular-nums; }
+.cp-list > li + li { border-top: 1px solid var(--line); }
+.cp-item { display: grid; gap: 6px; padding: 10px 12px; min-width: 0; }
+.cp-field > .cp-item { padding: 0; }
+.cp-item.fresh { background: var(--accent-soft); border-radius: var(--r-sm); }
+.cp-row { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.cp-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.cp-actions { display: inline-flex; gap: 2px; flex-wrap: wrap; }
+.cp-actions .btn.sm { min-height: 32px; padding: 0 10px; }
+
+.cp-mark-line { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; font-size: 13px; min-width: 0; }
+.cp-mark-line > * { min-width: 0; overflow-wrap: anywhere; }
+.cp-tag { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: var(--pill); font-size: 12px; font-weight: 500; background: var(--hover); color: var(--muted); white-space: nowrap; }
+.cp-tag[data-kind="found"] { background: var(--ok-soft); color: var(--ok); }
+.cp-tag[data-kind="confirmed"] { background: var(--surface-2); color: var(--fg); }
+.cp-tag[data-kind="suggested"] { background: var(--accent-soft); color: var(--accent); }
+.cp-tag[data-kind="needs_input"] { background: var(--warn-soft); color: var(--warn); }
+.cp-tag[data-kind="client"] { background: var(--surface-2); color: var(--muted); }
+.cp-tag[data-kind="priority"] { background: var(--fg); color: var(--bg); }
+.cp-tag[data-kind="new"] { background: var(--accent); color: var(--accent-ink); }
+
+.cp-quote { font-style: italic; color: var(--muted); overflow-wrap: anywhere; }
+.cp-source { display: grid; gap: 4px; flex-basis: 100%; padding: 8px 12px; border-left: 2px solid var(--line-strong); }
+.cp-source a { overflow-wrap: anywhere; }
+.cp-quotes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+
+.cp-conflict { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--warn-soft); }
+.cp-conflict p { margin: 0; overflow-wrap: anywhere; }
+
+.cp-empty { gap: 8px 12px; }
+.cp-add { display: grid; gap: 8px; max-width: 560px; }
+
+/* вопросы карточками с вариантами (внутри секции без второй рамки: линии между вопросами) */
+.cp-qs { display: grid; gap: 0; }
+.cp-q { border: 0; margin: 0; padding: 14px 0; display: grid; gap: 10px; min-width: 0; }
+.cp-q + .cp-q { border-top: 1px solid var(--line); }
+.cp-q:first-child { padding-top: 4px; }
+.cp-q legend { float: left; width: 100%; padding: 0; font-weight: 500; font-size: 15px; }
+.cp-q legend + * { clear: both; }
+.cp-q .chip { min-height: 40px; white-space: normal; text-align: left; }
+.cp-q .chip:disabled { cursor: default; }
+.cp-chip-note { font-size: 11px; opacity: .8; }
+.chip.cp-own { border-style: dashed; color: var(--muted); }
+
+/* свернутое «Дополнительно» */
+.cp-extra { display: grid; gap: 16px; }
+.cp-extra-toggle { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.cp-extra-toggle .sec-title::after { content: " ▾"; font-size: 12px; color: var(--muted); }
+.cp-extra-toggle[aria-expanded="true"] .sec-title::after { content: " ▴"; }
+
+/* низ: итог, тихий статус, одна основная кнопка */
+.cp-foot { display: grid; gap: 10px; outline: none; }
+.cp-actions-row { gap: 10px 16px; }
+.cp-save { min-height: 1em; }
+
+@media (max-width: 520px) {
+  .cp-actions-row .btn.primary { width: 100%; }
+  .cp-row .cp-actions { width: 100%; justify-content: flex-start; }
+  .cp-item { padding: 10px; }
+}
+
+/* подпись текущего шага мастера на телефоне одной строкой: «О компании», а не «О / компании» */
+.wiz-steps li.cur .wiz-step-btn span { white-space: nowrap; }

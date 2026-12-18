@@ -11,6 +11,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogConnect } from "./BlogConnect";
+import { BriefPartIfMoved } from "./BriefPart";
 import { DeletionCard } from "./DeletionCard";
 import { EmailNudge } from "./EmailNudge";
 import { GoogleCard } from "./GoogleAccess";
@@ -110,6 +111,8 @@ export default function Settings() {
         </dl>
       </section>
       <EmailNudge />
+      {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
+      <BriefPartIfMoved section="contact" />
       <LoginMethodsCard />
       <PublishingCard />
       {me.site && <BlogConnect />}

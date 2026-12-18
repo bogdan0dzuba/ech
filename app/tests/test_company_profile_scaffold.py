@@ -331,6 +331,21 @@ def test_editor_roles_follow_membership_roles():
         assert set(routes.EDITOR_ROLES) == {"owner", "member"}  # временно, до кода ролей решения 890
 
 
+def test_cabinet_editor_roles_match_server():
+    """Кабинет решает, показывать ли форму правки «О компании», по COMPANY_EDITOR_ROLES
+    (web/src/screens/CompanyProfile.tsx). Список обязан совпадать с EDITOR_ROLES сервера, иначе наблюдатель увидит
+    форму и получит 403 или редактор ее не увидит."""
+    import re
+    from pathlib import Path
+
+    from echo_api import company_profile_routes as routes
+
+    src = (Path(__file__).resolve().parents[2] / "web/src/screens/CompanyProfile.tsx").read_text(encoding="utf-8")
+    m = re.search(r"COMPANY_EDITOR_ROLES: readonly MembershipRole\[\] = \[([^\]]*)\]", src)
+    assert m, "COMPANY_EDITOR_ROLES не найден в CompanyProfile.tsx"
+    assert sorted(re.findall(r'"([a-z_]+)"', m.group(1))) == sorted(routes.EDITOR_ROLES)
+
+
 def test_write_routes_all_depend_on_editor():
     """Контроль полноты (docs/TEAM.md, 2.1): каждая изменяющая ручка этого раздела требует editor, а чтение reader."""
     from echo_api import company_profile_routes as routes

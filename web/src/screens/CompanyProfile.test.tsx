@@ -1,0 +1,280 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createMockApi } from "../api/mock";
+import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type Me, type MembershipRole } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import CompanyProfileScreen, { canWriteCompany, CompanyStep } from "./CompanyProfile";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+
+type Spy = Api & { patches: { version: number; ops: CompanyDraftOp[] }[]; confirms: CompanyConfirmBody[] };
+
+function setup(kind: string, opts: { wizard?: boolean; scenario?: string; wrap?: (api: Api) => Partial<Api> } = {}) {
+  const base = createMockApi(memoryStorage(), `?mock=${opts.scenario ?? "connected"}&mock_login=1&mock_company=${kind}`);
+  const patches: Spy["patches"] = [];
+  const confirms: CompanyConfirmBody[] = [];
+  const api = {
+    ...base,
+    patchCompanyDraft: (version: number, ops: CompanyDraftOp[]) => {
+      patches.push({ version, ops: [...ops] });
+      return base.patchCompanyDraft(version, ops);
+    },
+    confirmCompanyProfile: (body: CompanyConfirmBody) => {
+      confirms.push(body);
+      return base.confirmCompanyProfile(body);
+    },
+  } as Api;
+  const final = { ...api, ...(opts.wrap ? opts.wrap(api) : {}) } as Api;
+  const onNext = vi.fn();
+  const onLater = vi.fn();
+  render(
+    <ApiProvider api={final}>
+      <SessionProvider>
+        <Ready>
+          <MemoryRouter>{opts.wizard ? <CompanyStep onNext={onNext} onLater={onLater} /> : <CompanyProfileScreen />}</MemoryRouter>
+        </Ready>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return { patches, confirms, onNext, onLater, base };
+}
+
+const SLOW = { timeout: 4000 };
+
+describe("«О компании»: экран и шаг мастера (решение 935, пакет П3)", () => {
+  it("выключатель не включен для клиента: прежняя анкета с разделами", async () => {
+    setup("off");
+    expect(await screen.findByRole("heading", { name: "О компании", level: 2 }, SLOW)).toBeTruthy();
+    expect(await screen.findAllByRole("button", { name: "Сохранить раздел" })).not.toHaveLength(0);
+  });
+
+  it("шаг мастера: тексты раздела 6.1, состояние изучения, одна основная кнопка и «Дополнить позже»", async () => {
+    const { onLater } = setup("ready", { wizard: true });
+    expect(await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" })).toBeTruthy();
+    expect(screen.getByText(/Мы изучили ваш сайт и подготовили информацию о бизнесе/)).toBeTruthy();
+    expect(screen.getByText(/Без вашего подтверждения ничего из этого в статьи не попадет/)).toBeTruthy();
+    expect(screen.getByText("Готово: нашли 31 сведение на 14 страницах.")).toBeTruthy();
+    expect(document.querySelectorAll(".btn.primary")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Подтвердить и продолжить" })).toBeTruthy();
+    // чувствительное развернуто с цитатой, «Дополнительно» свернуто
+    expect(screen.getByRole("region", { name: "Цены, цифры и обещания" })).toBeTruthy();
+    expect(await screen.findByText("монтаж от 7 500 руб за точку")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Дополнительно/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText(/Не просмотрено: Дополнительно/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Дополнить позже" }));
+    expect(onLater).toHaveBeenCalled();
+  });
+
+  it("ответы нажатиями копятся и уходят одним автосохранением через 800 мс; статус тихий", async () => {
+    const { patches } = setup("ready", { wizard: true });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await userEvent.click(screen.getByRole("button", { name: "Не обещать сроки" }));
+    expect(screen.getByRole("button", { name: "Больше заявок с сайта" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Сохраняем…")).toBeTruthy();
+    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).toEqual({
+      version: 3,
+      ops: [
+        { op: "choose", field: "q_goal", value: "leads" },
+        { op: "choose", field: "q_avoid", value: "no_terms" },
+      ],
+    });
+  });
+
+  it("подтверждение: несохраненные правки в том же запросе, seen без свернутого, после раскрытия со свернутым", async () => {
+    const { confirms, patches, onNext } = setup("ready", { wizard: true });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить и продолжить" }));
+    await waitFor(() => expect(onNext).toHaveBeenCalled());
+    expect(patches).toHaveLength(0);
+    expect(confirms[0].ops).toEqual([{ op: "remove", field: "services", item_id: "i4" }]);
+    expect(confirms[0]).toMatchObject({ version: 3, seen_version: 3 });
+    expect(confirms[0].seen).toContain("company");
+    expect(confirms[0].seen).toContain("q_goal");
+    expect(confirms[0].seen).not.toContain("topic");
+  });
+
+  it("раскрытое «Дополнительно» входит в подтверждение", async () => {
+    const { confirms } = setup("ready");
+    await screen.findByRole("button", { name: "Подтвердить изменения" });
+    await userEvent.click(screen.getByRole("button", { name: /Дополнительно/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await waitFor(() => expect(confirms).toHaveLength(1));
+    expect(confirms[0].seen).toContain("topic");
+    expect(await screen.findByText("Подтверждено. ИИ-автор получит эту версию после нашей проверки на личные данные.")).toBeTruthy();
+  });
+
+  it("409 у автосохранения: черновик перечитан, свои операции наложены и отправлены снова, клиент конфликта не видит", async () => {
+    let first = true;
+    const { patches, base } = setup("ready", {
+      wizard: true,
+      wrap: (api) => ({
+        patchCompanyDraft: async (v: number, ops: CompanyDraftOp[]) => {
+          if (first) {
+            first = false;
+            // фоновое наложение фактов подняло версию черновика
+            await base.patchCompanyDraft(3, []);
+            await api.patchCompanyDraft(v, ops).catch(() => undefined);
+            throw new ApiRequestError("version_conflict", 409);
+          }
+          return api.patchCompanyDraft(v, ops);
+        },
+      }),
+    });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    expect(patches.at(-1)).toEqual({ version: 4, ops: [{ op: "choose", field: "q_goal", value: "brand" }] });
+    expect(screen.getByRole("button", { name: "Узнаваемость компании" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText(/С сайта пришли новые сведения/)).toBeNull();
+  });
+
+  it("409 у подтверждения не повторяется: «С сайта пришли новые сведения: проверьте», новое подсвечено", async () => {
+    let calls = 0;
+    setup("ready", {
+      wizard: true,
+      wrap: () => ({
+        confirmCompanyProfile: async () => {
+          calls += 1;
+          throw new ApiRequestError("version_conflict", 409, { new_items: ["i4"] });
+        },
+      }),
+    });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить и продолжить" }));
+    expect(await screen.findByText(/С сайта пришли новые сведения: проверьте/)).toBeTruthy();
+    expect(calls).toBe(1);
+    expect(screen.getAllByText("Новое")).toHaveLength(1);
+  });
+
+  it("field_changed: оба значения, «Оставить мое» шлет rebase и повторяет подтверждение", async () => {
+    let n = 0;
+    const { patches } = setup("ready", {
+      wizard: true,
+      wrap: (api) => ({
+        confirmCompanyProfile: async (b: CompanyConfirmBody) => {
+          n += 1;
+          if (n === 1) throw new ApiRequestError("field_changed", 409, { field: "company", brief_value: "Старое описание", draft_value: "Новое описание" });
+          return api.confirmCompanyProfile(b);
+        },
+      }),
+    });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить и продолжить" }));
+    expect(await screen.findByText(/Поле «Чем занимается компания» изменили в другом месте/)).toBeTruthy();
+    expect(screen.getByText("Старое описание")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Оставить мое" }));
+    await waitFor(() => expect(n).toBe(2));
+    expect(patches[0].ops).toEqual([{ op: "rebase", field: "company", keep: "draft" }]);
+  });
+
+  it("противоречие цен решается нажатием, без ввода текста", async () => {
+    const { patches } = setup("price_conflict", { wizard: true });
+    expect(await screen.findByText(/На сайте разные цены: 7 500 руб за точку \(страница «Цены»\) и 8 000 руб за точку/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Не писать цену" }));
+    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    expect(patches[0].ops).toEqual([{ op: "resolve", field: "price_note", item_id: "i7", value: "none" }]);
+  });
+
+  it("настройки: «Подтвердить изменения» неактивна без изменений, предложения с сайта принимаются", async () => {
+    setup("changes");
+    const btn = await screen.findByRole("button", { name: "Подтвердить изменения" });
+    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/На сайте нашли изменения: 2/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Посмотреть" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Принять: Монтаж от 8 000 руб за точку" })).toBeTruthy();
+  });
+
+  it("устаревшее предложение (409 change_stale, решение 967): текст словами, список перечитан", async () => {
+    let gets = 0;
+    setup("changes", {
+      wrap: (api) => ({
+        decideCompanyChanges: async () => {
+          throw new ApiRequestError("change_stale", 409);
+        },
+        getCompanyChanges: async () => {
+          gets += 1;
+          return api.getCompanyChanges();
+        },
+      }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Посмотреть" }, SLOW));
+    await userEvent.click(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" }));
+    expect(await screen.findByText("Это предложение устарело: значение уже изменили. Список обновлен.")).toBeTruthy();
+    await waitFor(() => expect(gets).toBe(2));
+  });
+
+  it("карточка ушла после автосохранения (основание устарело, решение 967): список и число перечитаны", async () => {
+    let saved = false;
+    setup("changes", {
+      wrap: (api) => ({
+        patchCompanyDraft: async (v, ops) => {
+          saved = true;
+          return api.patchCompanyDraft(v, ops);
+        },
+        getCompanyChanges: async () => {
+          const l = await api.getCompanyChanges();
+          return saved ? l.filter((c) => c.id !== "c1") : l;
+        },
+        getCompanyProfile: async () => {
+          const s = await api.getCompanyProfile();
+          return saved ? { ...s, changes_pending: 1 } : s;
+        },
+      }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Посмотреть" }, SLOW));
+    expect(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeNull(), SLOW);
+    expect(screen.getByRole("button", { name: "Принять: Монтаж от 8 000 руб за точку" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Свернуть" }));
+    expect(await screen.findByText(/На сайте нашли изменения: 1/)).toBeTruthy();
+  });
+
+  it("сайт недоступен: причина словами, вопросы работают, «Не нашли на сайте» с «Дополнить»", async () => {
+    setup("unavailable", { wizard: true });
+    expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы, а сайт мы проверим еще раз позже.")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Дополнить" }).length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByRole("button", { name: "Больше звонков" })).toBeTruthy();
+  });
+
+  it("режим поддержки: только просмотр, кнопок записи нет, изучение не запускается", async () => {
+    const start = vi.fn();
+    setup("ready", { wrap: (api) => ({ me: async () => {
+        const m = await api.me();
+        return m ? { ...m, support: { expires_at: "2026-12-19T00:00:00Z" } } : m;
+      }, startCompanyProfile: start }) });
+    expect(await screen.findByText(/Только просмотр/, undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+// Совпадение COMPANY_EDITOR_ROLES с EDITOR_ROLES сервера сверяет app/tests/test_company_profile_scaffold.py.
+describe("«О компании»: право записи по роли (решение 890)", () => {
+  const base = { support: null } as unknown as Me;
+  it("пишут роли из списка, поддержка нет", () => {
+    expect(canWriteCompany({ ...base, membership_role: "owner" })).toBe(true);
+    expect(canWriteCompany({ ...base, membership_role: "member" })).toBe(true);
+    expect(canWriteCompany({ ...base, membership_role: "owner", support: { expires_at: "2026-12-19T00:00:00Z" } } as Me)).toBe(false);
+    expect(canWriteCompany({ ...base, membership_role: "observer" as MembershipRole })).toBe(false);
+  });
+});

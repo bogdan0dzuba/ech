@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { onProjectLost, onUnauthorized } from "../api/events";
 import { expectedAccount, onAccountChanged, onOtherTabAccountChange, setExpectedAccount } from "../api/account";
 import { leaveAccount, pageNav } from "./accountSwitch";
-import { setActiveProject } from "../api/project";
+import { setActiveProject, settleBeforeProjectSwitch } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
@@ -107,6 +107,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const switchProject = useCallback(
     async (id: string) => {
+      await settleBeforeProjectSwitch(); // несохраненные правки уходят в прежний проект
       await api.selectProject(id);
       setActiveProject(id);
       await refresh();
@@ -116,6 +117,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const addProject = useCallback(
     async (input: ProjectInput) => {
       const project = await api.createProject(input);
+      await settleBeforeProjectSwitch();
       setActiveProject(project.id);
       await refresh();
       return project;

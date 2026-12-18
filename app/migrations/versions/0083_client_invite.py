@@ -33,6 +33,8 @@ def upgrade() -> None:
     op.add_column('access_grant', sa.Column('mail_count', sa.SmallInteger(), server_default='0', nullable=False))
     op.create_foreign_key('fk_access_grant_plan', 'access_grant', 'service_plan', ['plan_id'], ['id'],
                           ondelete='SET NULL')
+    # destructive-ok: только расширение списка допустимых видов в ck_access_grant_kind (client_invite); существующие
+    # строки остаются допустимыми, прежний код (откат релиза) этот вид не читает и не пишет (как 0012 и 0064).
     op.drop_constraint('ck_access_grant_kind', 'access_grant', type_='check')
     op.create_check_constraint('ck_access_grant_kind', 'access_grant',
                                "kind IN ('signup', 'admin_invite', 'client_invite')")

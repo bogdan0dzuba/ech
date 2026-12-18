@@ -17,6 +17,7 @@
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
+import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
@@ -2935,6 +2936,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(100);
       return demoWebmasterQueries;
+    },
+    async getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples> {
+      needAdmin();
+      await delay(80);
+      return JSON.parse(JSON.stringify(DEMO_ARTICLE_EXAMPLES)) as ArticleOpportunityExamples;
     },
     async getClientBaseline(clientId: string): Promise<AdminBaseline> {
       needAdmin();

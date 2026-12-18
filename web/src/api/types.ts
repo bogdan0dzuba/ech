@@ -1,3 +1,5 @@
+import type { ArticleOpportunityExamples } from "./articleOpportunities";
+
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
 // ее нужно подтвердить в PR с серверной частью (см. web/docs/CONTRACT.md).
@@ -2423,6 +2425,8 @@ export interface Api {
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
+  /** GET /api/admin/article-opportunities/examples (раздел «Клиенты», Issue #859): правила улучшения статей на вымышленных примерах, данных клиентов нет. */
+  getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples>;
   /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
   getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */

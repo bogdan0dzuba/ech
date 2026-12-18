@@ -87,6 +87,8 @@ const WORK_TITLE = "Работа по сайту · для команды";
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
+  // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
+  { to: "/admin/article-rules", label: "Улучшение статей", icon: ICONS.log, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },

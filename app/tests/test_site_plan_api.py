@@ -360,3 +360,34 @@ def test_real_fetcher_refuses_internal_addresses(monkeypatch):
 
 def test_html_helper_is_importable():
     assert "<h1>" in html()
+
+
+class ProfileTools(FakeTools):
+    """Обход с признаком «О компании» (решение 935): запоминает, с каким profile его позвали."""
+
+    def __init__(self):
+        super().__init__()
+        self.profiles = []
+
+    def crawl(self, result, profile=False):
+        self.profiles.append(profile)
+        extra = {"order": svc.company_extract.profile_order, "capture": "profile"} if profile else {}
+        return ac.crawl(result, fetch=self.site, sleep=lambda s: None, detail=True, **extra)
+
+
+@pytest.mark.parametrize("mode,expect", [("off", False), ("all", True), ("bad value", False)])
+def test_company_profile_switch_controls_crawl_capture(web, db, gw, monkeypatch, mode, expect):
+    """Порядок обхода и захват текста только у клиента под выключателем; план строится и хранится как прежде,
+    текста захвата в плане нет."""
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", mode)
+    t = ProfileTools()
+    app.dependency_overrides[svc.get_tools] = lambda: t
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web)
+    assert run(web).status_code == 202
+    assert t.profiles == [expect]
+    body = web.get("/api/site/plan").json()
+    assert body["plan"]["status"] == "ok"
+    stored = db.scalar(select(SitePlan.result))
+    assert "captures" not in str(stored)

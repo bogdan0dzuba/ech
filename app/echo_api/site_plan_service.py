@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session
 from echo_api import (
     audit_crawl,
     audit_service,
+    company_extract,
+    config,
     site_edit,
     site_health,
     site_index,
@@ -53,8 +55,11 @@ class Tools:
         return site_probe.probe(url, same_site_only=True)
 
     @staticmethod
-    def crawl(result: dict) -> dict:
-        return audit_crawl.crawl(result, detail=True)
+    def crawl(result: dict, profile: bool = False) -> dict:
+        """profile=True (клиент под выключателем «О компании», решение 935): порядок обхода company_extract.profile_order
+        и захват текста страниц в crawl["captures"] (план docs/COMPANY-PROFILE.md, раздел 4.1)."""
+        extra = {"order": company_extract.profile_order, "capture": "profile"} if profile else {}
+        return audit_crawl.crawl(result, detail=True, **extra)
 
     @staticmethod
     def reader(home_host: str, scheme: str):
@@ -64,6 +69,14 @@ class Tools:
     @staticmethod
     def index_runner():
         return site_index_service.get_runner()
+
+
+def _profile_on(client_id) -> bool:
+    """Выключатель «О компании» для клиента; сбой чтения настроек значит «выключено»: план строится по-прежнему."""
+    try:
+        return config.enabled_for(client_id)
+    except Exception:  # noqa: BLE001 - выключатель необязателен для плана
+        return False
 
 
 def get_tools() -> Tools:
@@ -165,7 +178,8 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
                 lock = audit_service._domain_lock(host)
                 if lock.acquire(timeout=audit_service.CRAWL_LOCK_WAIT):
                     try:
-                        crawl = tools.crawl(probe)
+                        # «О компании» (решение 935): порядок и захват только для клиентов под выключателем
+                        crawl = tools.crawl(probe, profile=True) if _profile_on(client_id) else tools.crawl(probe)
                     finally:
                         lock.release()
                 else:

@@ -14,6 +14,14 @@
 свой сайт, число переадресаций, адрес до переадресации, список адресов карты сайта и проверка вариантов адреса (www, слеш).
 Пределы, пауза, robots.txt и защита адресов те же, что в обычном обходе; лишних страниц режим не запрашивает, сверх
 обхода идет не больше MAX_VARIANT_REQUESTS запросов вариантов адреса.
+
+Параметры «О компании» (план docs/COMPANY-PROFILE.md, раздел 4.1, решение 935; без них поведение прежнее):
+- order(urls, probe) -> urls: порядок очереди (company_extract.profile_order). Применяется к адресам карты сайта до
+  первого запроса и к непрочитанным адресам после главной (ссылки главной). Только перестановка: результат, который
+  добавляет или теряет адреса, или сбой функции оставляют прежний порядок. Новых запросов порядок не добавляет;
+- capture="profile": по каждой прочитанной HTML-странице с кодом ниже 400 захват видимого текста (page_capture,
+  PageCapture раздела 8.1) в result["captures"] по порядку чтения; не больше MAX_CAPTURE_RUN знаков текста на запуск,
+  дальше страницы обходятся без захвата.
 """
 import html.parser
 import json
@@ -22,7 +30,7 @@ import ssl
 import time
 import urllib.parse
 
-from echo_api import site_probe
+from echo_api import page_capture, site_probe
 from echo_api.site_probe import ProbeError
 
 MAX_PAGES = 100
@@ -43,6 +51,7 @@ MAX_ERRORS_IN_ROW = 5
 # поэтому серия таких ссылок (/tg, /vk, /wa в подвале) не останавливает обход (стратегия, Issue #452)
 OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address", "bad_redirect", "too_many_redirects",
                             "bad_url", "bad_host", "bad_port", "bad_scheme"})
+MAX_CAPTURE_RUN = 300_000  # знаков захваченного текста на запуск (capture="profile", раздел 4.1 плана «О компании»)
 MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
 MAX_DETAIL_LINKS = 300
 LIMIT_SITEMAP = 1024 * 1024
@@ -482,11 +491,19 @@ def _no_data(reason, stop=None):
 
 
 def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, progress=None, budget=BUDGET,
-          max_pages=MAX_PAGES, detail=False):
+          max_pages=MAX_PAGES, detail=False, order=None, capture=None):
     """Обойти до max_pages страниц. Не бросает исключений. Результат:
     {status: ok|no_data, reason, pages[], found (сколько страниц известно), stop (почему остановились или None), robots}.
     progress(checked, total) вызывается по ходу (запись прогресса для опроса).
-    detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса)."""
+    detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса).
+    order, capture="profile": см. docstring модуля («О компании»); с capture в результате всегда есть captures."""
+    result = _crawl_guarded(probe_result, fetch, clock, sleep, progress, budget, max_pages, detail, order, capture)
+    if capture == "profile":
+        result.setdefault("captures", [])
+    return result
+
+
+def _crawl_guarded(probe_result, fetch, clock, sleep, progress, budget, max_pages, detail, order, capture):
     if not isinstance(probe_result, dict) or probe_result.get("status") != "ok":
         return _no_data("главная сайта не открылась, страницы не проверялись")
     response = probe_result.get("response") or {}
@@ -504,7 +521,7 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
     home = "%s://%s/" % (scheme, home_host)
     try:
         return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages,
-                      detail)
+                      detail, order, capture == "profile")
     except ProbeError as error:
         return _no_data(error.message, "error")
     except Exception:  # noqa: BLE001 - последняя страховка: обход не роняет отчет
@@ -536,7 +553,21 @@ def read_robots(fetch, scheme, home_host):
     return rules, robots, unavailable
 
 
-def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False):
+def _reorder(order, urls, probe_result):
+    """Порядок очереди от order (company_extract.profile_order): только перестановка тех же адресов, иначе прежний."""
+    if order is None or len(urls) < 2:
+        return urls
+    try:
+        result = list(order(list(urls), probe_result))
+    except Exception:  # noqa: BLE001 - порядок необязателен: сбой оставляет прежний порядок, обход идет дальше
+        return urls
+    if len(result) != len(urls) or set(result) != set(urls):
+        return urls
+    return result
+
+
+def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False,
+           order=None, profile=False):
     rules, robots, unavailable = read_robots(fetch, home.split("://")[0], home_host)
     if unavailable:
         # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
@@ -554,6 +585,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             if u not in known:
                 known.append(u)
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
+    known = _reorder(order, known, probe_result)
+    captures, captured_chars = [], 0
     queued = set(known)
     pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
     files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
@@ -602,6 +635,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
             continue
         page = parse_page(response.url, response)
+        if profile and response.status < 400 and captured_chars < MAX_CAPTURE_RUN:
+            item = page_capture.capture(response.url, response.status, response.text)
+            captured_chars += sum(len(b["text"]) for b in item["blocks"]) + sum(len(h["text"]) for h in item["headings"])
+            captures.append(item)
         links = page.pop("links")
         link_base = page.pop("links_base")
         try:
@@ -640,6 +677,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                     known.append(n)
         elif response.status < 400:
             dropped += sum(1 for n in targets if n not in queued)  # список адресов полон: эти ссылки не проверены
+        if order is not None and len(pages) == 1 and i < len(known):
+            known[i:] = _reorder(order, known[i:], probe_result)  # ссылки главной с адресами о компании, ценах и т. д.
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
             progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
     if stop is None and i < len(known) and len(pages) >= max_pages:
@@ -654,6 +693,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                                                   else "страницы не открылись"),
               "pages": pages, "found": found, "stop": stop, "robots": robots,
               "skipped_by_robots": skipped_robots}
+    if profile:
+        result["captures"] = captures
     if detail:
         result["sitemap_urls"] = sitemap_list
         result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)

@@ -1,0 +1,1108 @@
+"""Извлечение сведений о компании с сайта правилами, без моделей (пакет П1 плана docs/COMPANY-PROFILE.md, решение 935).
+
+Чистые функции без сети и базы (контракт 8.1 плана):
+- profile_order(urls, probe, index_hints) -> urls: порядок обхода первой диагностики, когда для клиента включено
+  «О компании» (страницы о компании, услуги, цены, контакты и т. д. раньше товаров и статей, раздел 4.1);
+- extract(pages, probe) -> {"facts", "page_kinds", "dropped", "script_site"}: факты по полям анкеты из захватов страниц
+  (page_capture, crawl["captures"]) по таблице 4.2.
+
+Границы (разделы 4.3, 7.3, 7.4):
+- каждая захваченная строка (блок, заголовок страницы, h1-h3, ссылка меню, описания, строковые значения JSON-LD по
+  белому списку page_capture) проверяется pii.kinds(names=True): строка с находкой отбрасывается целиком до любого
+  правила, заголовок страницы с находкой заменяется путем; блок с признаками обращения к модели
+  (company_extract_data.INJECTION_MARKERS) или строкой настройки облачного брифа отбрасывается; блок длиннее 600 знаков
+  отбрасывается. Счетчики в dropped (pii, injection, long; строка настройки брифа считается в injection);
+- цитата факта это подстрока нормализованного текста захваченной строки страницы page_path (тест на каждом правиле);
+- чувствительный факт (цены и условия, опыт и числа о компании, гарантии, лицензии, достижения, ограничения): каждое
+  число и значимое слово значения есть в цитатах, иначе status = needs_input; чувствительное никогда не suggested;
+- частые вопросы фактами не пишутся: страница вопросов дает только свой адрес в sources;
+- текст сайта это данные: правила ничего не исполняют, значения только короткие строки по видам таблицы 4.2.
+
+Статусы факта: found (дословно со страницы), suggested (вывод правила: тематика, аудитория, стиль; цитаты это
+признаки), needs_input (противоречие цен, тематика, которую проверяет специалист, или чувствительное значение, не
+собранное из слов цитат). Противоречие цен: факты одной позиции (group_key) с разными числами получают needs_input
+все, каждый со своей страницей и цитатами; черновик (П2) показывает их вариантами.
+"""
+from __future__ import annotations
+
+import re
+import urllib.parse
+
+from echo_api import company_extract_data as data
+from echo_api import page_capture, pii, query_norm, site_pages
+
+EXTRACTOR_VERSION = 1
+
+MAX_FACTS = 300
+MAX_SERVICES = 30
+MAX_VALUE = 500
+MAX_QUOTE = 300
+MAX_PAGE_TITLE = 200
+MAX_BLOCK = page_capture.MAX_BLOCK
+PRIORITY_PAGES = 30  # страниц приоритета в начале очереди обхода (раздел 4.1)
+SCRIPT_SITE_WORDS = 50  # меньше слов на главной при скриптах: сайт собирается в браузере
+PAGE_KINDS = data.PAGE_KINDS
+INJECTION_MARKERS = data.INJECTION_MARKERS
+
+SENSITIVE_FIELDS = frozenset({"price_note", "experience", "facts"})
+# виды страниц, с которых не берутся факты (кроме адреса страницы вопросов в sources)
+NO_FACT_KINDS = frozenset({"faq", "blog", "cases", "reviews", "legal"})
+SOURCE_KINDS = ("about", "prices", "faq", "documents", "guarantee", "delivery", "payment", "branches", "cases")
+REGION_KINDS = frozenset({"home", "contacts", "branches", "delivery", "about"})
+PRICE_KINDS = frozenset({"home", "prices", "services", "catalog", "about", "delivery", "payment", "branches", None})
+
+
+# ---------------------------------------------------------------- нормализация и слова
+
+def clean(text) -> str:
+    """Нормализация строки (раздел 4.2): невидимые знаки и теги Юникода сняты, пробелы сведены."""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(pii.strip_invisible(text).split())
+
+
+def _low(text: str) -> str:
+    return text.lower().replace("ё", "е")
+
+
+def _words(text: str) -> list[str]:
+    return [t for t in query_norm.tokens(text) if not t.isdigit()]
+
+
+def stem_key(text: str) -> frozenset:
+    """Основы значимых слов (как strategy.stemset, но без отбрасывания коммерческих и географических слов)."""
+    toks = [t for t in _words(text) if t not in query_norm.STOP_WORDS]
+    return frozenset(query_norm.stems(toks))
+
+
+_NUM_RE = re.compile(r"\d+")
+
+
+def numbers(text: str) -> list[str]:
+    return _NUM_RE.findall(text or "")
+
+
+def covered(value: str, quotes: list[str]) -> bool:
+    """Каждое число и каждое значимое слово значения (по основе) есть в цитатах (инвариант 4.3)."""
+    joined = " ".join(quotes)
+    have_nums = set(numbers(joined))
+    if any(n not in have_nums for n in numbers(value)):
+        return False
+    have = set(query_norm.stems(_words(joined)))
+    need = [t for t in _words(value) if t not in query_norm.STOP_WORDS]
+    return all(s in have for s in query_norm.stems(need))
+
+
+_SENT_RE = re.compile(r"(?<=[.!?])\s+(?=[«\"(A-ZА-ЯЁ0-9])")
+
+
+def sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENT_RE.split(text) if s.strip()]
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    space = cut.rfind(" ")
+    return cut[:space] if space > limit // 2 else cut
+
+
+def _bare(text: str) -> str:
+    """Значение без точки и пробелов на концах."""
+    return text.strip().rstrip(".").strip()
+
+
+# ---------------------------------------------------------------- виды страниц и порядок обхода
+
+def _segments(path: str) -> list[str]:
+    return [s.lower() for s in (path or "/").split("/") if s]
+
+
+def _kind_of_segment(seg: str) -> str | None:
+    for kind, (paths, _texts) in PAGE_KINDS.items():
+        if seg in paths:
+            return kind
+    parts = seg.split("-")
+    if len(parts) > 1:
+        for kind, (paths, _texts) in PAGE_KINDS.items():
+            if any(p in paths for p in parts if "-" not in p and len(p) > 3):
+                return kind
+    return None
+
+
+def _kind_of_text(text: str) -> str | None:
+    t = _low(clean(text)).strip(" .:!")
+    for kind, (_paths, texts) in PAGE_KINDS.items():
+        if t in texts:
+            return kind
+    for kind in ("prices", "faq", "about", "contacts", "guarantee", "documents", "delivery", "payment", "branches"):
+        if any(t.startswith(w + " ") for w in PAGE_KINDS[kind][1] if " " not in w or kind in ("about", "faq")):
+            return kind
+    return None
+
+
+def path_kind(path: str) -> tuple[str | None, int]:
+    """(вид страницы по пути, глубина пути). Вид только у страниц глубиной до 2: глубже товары и статьи."""
+    segs = _segments(path)
+    if not segs:
+        return "home", 0
+    if len(segs) > 2:
+        return None, len(segs)
+    kind = _kind_of_segment(segs[0])
+    if kind is None and len(segs) == 2:
+        kind = _kind_of_segment(segs[1])
+    return kind, len(segs)
+
+
+def _url_path(url: str) -> str:
+    try:
+        return urllib.parse.urlsplit(url).path or "/"
+    except ValueError:
+        return "/"
+
+
+def profile_order(urls: list[str], probe: dict | None = None, index_hints=()) -> list[str]:
+    """Порядок очереди обхода (раздел 4.1): главная, затем до PRIORITY_PAGES адресов страниц о компании, услугах,
+    каталоге (разделы, не товары: глубина пути до 2), ценах, контактах, филиалах, доставке, оплате, кейсах, вопросах,
+    гарантиях, документах и блоге по порядку видов (KIND_RANK), затем остальное в прежнем порядке. Адреса из
+    index_hints (индекс страниц сайта) при равенстве вида и глубины идут раньше. Возвращает перестановку urls: новых
+    адресов не добавляет, ничего не убирает."""
+    urls = list(urls)
+    hints = {_url_path(u) for u in index_hints or () if isinstance(u, str)}
+    home = [u for u in urls[:1] if _url_path(u) == "/"]
+    ranked = []
+    for idx, url in enumerate(urls):
+        if home and idx == 0:
+            continue
+        kind, depth = path_kind(_url_path(url))
+        if kind in data.KIND_RANK:
+            ranked.append((data.KIND_RANK.index(kind), depth, 0 if _url_path(url) in hints else 1, idx, url))
+    ranked.sort()
+    first = [r[-1] for r in ranked[:PRIORITY_PAGES]]
+    chosen = set(first) | set(home)
+    return home + first + [u for u in urls if u not in chosen]
+
+
+# ---------------------------------------------------------------- подготовка страниц: отбор строк
+
+class Line:
+    __slots__ = ("source", "text", "tag", "pos", "row", "level", "boiler", "faq")
+
+    def __init__(self, source, text, tag=None, pos=0, row=None, level=None):
+        self.source, self.text, self.tag, self.pos, self.row, self.level = source, text, tag, pos, row, level
+        self.boiler = False
+        self.faq = False  # строка раздела частых вопросов на странице: фактом не становится (раздел 4.2)
+
+
+class Page:
+    def __init__(self, path):
+        self.path = path
+        self.title = None  # заголовок страницы для факта (с ПДн: путь)
+        self.kind = None
+        self.kinds: set[str] = set()
+        self.depth = 0
+        self.lines: list[Line] = []  # блоки и заголовки по порядку на странице
+        self.meta = None
+        self.og = None
+        self.title_text = None
+        self.nav: list[dict] = []
+        self.ld: list[dict] = []
+        self.words = 0
+        self.scripts = 0
+        self.lang = None
+        self.product = False
+
+    @property
+    def home(self):
+        return self.path == "/"
+
+    def blocks(self):
+        return [ln for ln in self.lines if ln.source == "block"]
+
+    def headings(self, level=None):
+        return [ln for ln in self.lines if ln.source == "heading" and (level is None or ln.level == level)]
+
+    def h1(self):
+        h = self.headings(1)
+        return h[0].text if h else None
+
+
+def injection(text: str) -> bool:
+    return any(rx.search(text) for _kind, rx in INJECTION_MARKERS)
+
+
+def _admit(text, dropped: dict, block=False) -> str | None:
+    """Строка после отбора: ПДн, обращение к модели, строка настройки брифа, длина. None: отброшена."""
+    text = clean(text)
+    if not text:
+        return None
+    if block and len(text) > MAX_BLOCK:
+        dropped["long"] += 1
+        return None
+    if pii.kinds(text, names=True):
+        dropped["pii"] += 1
+        return None
+    if injection(text) or data.CONFIG_LINE.search(text):
+        dropped["injection"] += 1
+        return None
+    return text
+
+
+def _clean_ld(obj: dict, dropped: dict) -> dict:
+    out = {"type": obj.get("type"), "group": obj.get("group")}
+    for key, value in obj.items():
+        if key in ("type", "group", "questions"):
+            if key == "questions":
+                out[key] = value
+            continue
+        if isinstance(value, str):
+            v = _admit(value, dropped)
+            if v:
+                out[key] = v
+        elif isinstance(value, list):
+            vals = [v for v in (_admit(x, dropped) for x in value if isinstance(x, str)) if v]
+            if vals:
+                out[key] = vals
+        elif isinstance(value, dict):
+            sub = {k: v for k, v in ((k, _admit(x, dropped)) for k, x in value.items() if isinstance(x, str)) if v}
+            if sub:
+                out[key] = sub
+    return out
+
+
+def _prepare(capture: dict, dropped: dict) -> Page | None:
+    if not isinstance(capture, dict):
+        return None
+    status = capture.get("status")
+    if isinstance(status, int) and status >= 400:
+        return None
+    path = capture.get("path") or _url_path(capture.get("url") or "")
+    if not isinstance(path, str) or any(site_pages._secret(seg) for seg in path.split("/")):
+        return None  # путь похож на данные посетителя: страница не используется (раздел 4.3)
+    page = Page(path)
+    title = capture.get("title")
+    if isinstance(title, str) and clean(title):
+        t = clean(title)
+        if pii.kinds(t, names=True):
+            dropped["pii"] += 1
+            page.title = path
+        elif injection(t):
+            dropped["injection"] += 1
+            page.title = path
+        else:
+            page.title = _clip(t, MAX_PAGE_TITLE)
+            page.title_text = t
+    else:
+        page.title = path
+    meta = capture.get("meta") or {}
+    page.meta = _admit(meta.get("description"), dropped) if meta.get("description") else None
+    page.og = _admit(meta.get("og_description"), dropped) if meta.get("og_description") else None
+    items = []
+    for h in capture.get("headings") or ():
+        if isinstance(h, dict) and isinstance(h.get("text"), str):
+            items.append((h.get("pos") or 0, "heading", h))
+    for b in capture.get("blocks") or ():
+        if isinstance(b, dict) and isinstance(b.get("text"), str):
+            items.append((b.get("pos") or 0, "block", b))
+    items.sort(key=lambda x: x[0])
+    for pos, source, item in items:
+        if source == "block" and item.get("long"):
+            dropped["long"] += 1
+            continue
+        text = _admit(item["text"], dropped, block=source == "block")
+        if text is None:
+            continue
+        if source == "heading":
+            page.lines.append(Line("heading", text, "h%d" % item.get("level", 2), pos, level=item.get("level")))
+        else:
+            page.lines.append(Line("block", text, item.get("tag"), pos, row=item.get("row")))
+    for n in capture.get("nav") or ():
+        if isinstance(n, dict) and isinstance(n.get("text"), str):
+            text = _admit(n["text"], dropped)
+            if text:
+                parent = clean(n.get("parent")) if isinstance(n.get("parent"), str) else None
+                page.nav.append({"text": text, "href": n.get("href") or "", "parent": parent})
+    page.ld = [_clean_ld(o, dropped) for o in capture.get("ld") or () if isinstance(o, dict)]
+    page.words = capture.get("words") if isinstance(capture.get("words"), int) else 0
+    page.scripts = capture.get("scripts") if isinstance(capture.get("scripts"), int) else 0
+    page.lang = (capture.get("lang") or "").lower()[:2] or None
+    kind, depth = path_kind(path)
+    page.kind, page.depth = kind, depth
+    if kind:
+        page.kinds.add(kind)
+    h1 = page.h1()
+    if h1:
+        text_kind = _kind_of_text(h1)
+        if text_kind:
+            page.kinds.add(text_kind)
+            if page.kind is None and depth <= 1:
+                page.kind = text_kind
+    if any(o.get("group") == "faq" for o in page.ld):
+        page.kinds.add("faq")
+    faq_level = None
+    for ln in page.lines:  # раздел «Частые вопросы» внутри страницы: до заголовка того же или старшего уровня
+        if ln.source == "heading":
+            if faq_level is not None and ln.level <= faq_level:
+                faq_level = None
+            if faq_level is None and _kind_of_text(ln.text) == "faq":
+                faq_level = ln.level
+                page.kinds.add("faq")
+                continue
+        ln.faq = faq_level is not None
+    page.product = (not page.home and any(o.get("group") == "product" and o.get("price") for o in page.ld)) or depth > 2
+    return page
+
+
+def _mark_boilerplate(pages: list[Page]):
+    """Блок текста, повторенный на трех и больше страницах и не меньше чем на 40% прочитанных (подвал, шапка), это не
+    факт страницы: из него берутся только регионы. Заголовки не считаются (раздел каталога в списках и в h1)."""
+    if len(pages) < 3:
+        return
+    seen: dict[str, set] = {}
+    for p in pages:
+        for ln in p.lines:
+            if ln.source == "block":
+                seen.setdefault(ln.text, set()).add(p.path)
+    need = max(3, int(len(pages) * 0.4 + 0.999))
+    common = {t for t, paths in seen.items() if len(paths) >= need}
+    for p in pages:
+        for ln in p.lines:
+            ln.boiler = ln.source == "block" and ln.text in common
+
+
+def _nav_kinds(pages: list[Page]):
+    """Вид страницы по тексту ссылки меню на нее (пункт «Цены» ведет на /prajs/)."""
+    by_path = {p.path: p for p in pages}
+    for p in pages:
+        for n in p.nav:
+            kind = _kind_of_text(n["text"])
+            if not kind:
+                continue
+            target = by_path.get(_url_path(n["href"]))
+            if target is not None and target.depth <= 1 and not target.home:
+                target.kinds.add(kind)
+                if target.kind is None:
+                    target.kind = kind
+
+
+# ---------------------------------------------------------------- факты
+
+class Facts:
+    def __init__(self):
+        self.items: list[dict] = []
+        self.keys: dict[tuple, dict] = {}
+
+    def add(self, field, kind, value, quotes, page: Page, rule, *, key=None, status="found", group_key=None):
+        value = _clip(clean(value), MAX_VALUE)
+        quotes = [q for q in (_clip(clean(q), MAX_QUOTE) for q in quotes) if q][:2]
+        if not value or not quotes:
+            return None
+        sensitive = field in SENSITIVE_FIELDS
+        if sensitive and status == "suggested":
+            status = "needs_input"  # чувствительное не предлагается системой никогда (раздел 2, п. 4)
+        if sensitive and status == "found" and not covered(value, quotes):
+            status = "needs_input"
+        dedupe = (field, key if key is not None else " ".join(sorted(stem_key(value))) or _low(value))
+        if dedupe in self.keys:
+            return None
+        fact = {"field": field, "kind": kind, "value": value, "quotes": quotes, "page_path": page.path,
+                "page_title": page.title, "rule": rule, "sensitive": sensitive, "status": status,
+                "group_key": group_key or "%s|%s" % (field, dedupe[1])}
+        self.keys[dedupe] = fact
+        self.items.append(fact)
+        return fact
+
+    def similar(self, field, value) -> bool:
+        """Такое же значение поля уже есть: основы слов одного входят в основы другого."""
+        k = stem_key(value)
+        if not k:
+            return True
+        for f in self.items:
+            if f["field"] != field:
+                continue
+            other = stem_key(f["value"])
+            if k <= other or other <= k:
+                return True
+        return False
+
+
+def _sentence_with(line: str, start: int) -> str:
+    """Предложение строки, в котором стоит позиция start (подстрока строки, до MAX_QUOTE знаков)."""
+    pos = 0
+    for s in sentences(line):
+        at = line.find(s, pos)
+        if at <= start < at + len(s) + 1:
+            return s if len(s) <= MAX_QUOTE else _window(s, start - at)
+        pos = at + len(s)
+    return _window(line, start)
+
+
+def _window(text: str, start: int) -> str:
+    if len(text) <= MAX_QUOTE:
+        return text
+    lo = max(0, min(start - 100, len(text) - MAX_QUOTE))
+    return text[lo:lo + MAX_QUOTE]
+
+
+def _content_lines(page: Page, *, headings=True, boiler=False):
+    """Строки для правил фактов: без раздела вопросов; повторяемые строки (подвал) только на главной."""
+    for ln in page.lines:
+        if ln.faq or (ln.boiler and not boiler and not page.home):
+            continue
+        if ln.source == "heading" and not headings:
+            continue
+        yield ln
+
+
+def _fact_lines(page: Page):
+    """Строки для правил опыта и фактов: содержимое страницы и, у главной, мета-описание последним (факт, который
+    есть только в описании главной, тоже находится; повтор текста страницы сводится ключом)."""
+    yield from _content_lines(page)
+    if page.home and page.meta:
+        yield Line("meta", page.meta)
+
+
+def _usable(page: Page) -> bool:
+    """С этой страницы берутся факты: не вопросы, блог, кейсы, отзывы, правовые страницы и не товар. Вид берется по
+    пути и h1; раздел вопросов внутри обычной страницы (главная с блоком вопросов) отсекается по строкам (Line.faq)."""
+    return page.kind not in NO_FACT_KINDS and not page.product
+
+
+# ---- описание компании
+
+def _describes(ln: Line) -> bool:
+    """Абзац годится в описание: не вопрос, не подвал, не чувствительный факт (цена, год, гарантия, срок, число)."""
+    t = ln.text
+    return (ln.tag == "p" and not ln.boiler and len(_words(t)) >= 3 and "?" not in t and not PRICE_RE.search(t)
+            and not _SINCE_RE.search(t) and not _GUARANTEE_RE.search(t) and not _RESTRICTION_RE.search(t)
+            and not _COUNT_RE.search(t) and not _ACHIEVEMENT_RE.search(t) and not _LICENSE_RE.search(t))
+
+
+def _rule_company(pages: list[Page], home: Page | None, out: Facts):
+    cands: list[tuple[str, str, Page, str]] = []  # (значение, цитата, страница, правило)
+    if home is not None:
+        for obj in home.ld:
+            if obj.get("group") == "org" and obj.get("description"):
+                cands.append((obj["description"], obj["description"], home, "ld_description"))
+                break
+        if home.meta:
+            cands.append((home.meta, home.meta, home, "meta_description"))
+    if home is not None:
+        for ln in home.blocks():
+            if _describes(ln):
+                cands.append((ln.text, ln.text, home, "home_paragraph"))
+                break
+    for page in pages:
+        if "about" in page.kinds and not page.home:
+            for ln in page.blocks():
+                if _describes(ln) and len(_words(ln.text)) >= 5:
+                    cands.append((ln.text, ln.text, page, "about_paragraph"))
+                    break
+            break
+    if home is not None:
+        if home.og:
+            cands.append((home.og, home.og, home, "og_description"))
+        h1 = home.h1()
+        if h1:
+            cands.append((h1, h1, home, "home_h1"))
+    taken = 0
+    for value, quote, page, rule in cands:
+        if taken >= 3:
+            break
+        if out.similar("company", value):
+            continue
+        if out.add("company", "description", value, [_window(quote, 0)], page, rule):
+            taken += 1
+
+
+# ---- услуги
+
+_PRICE_NUM = r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+_CURRENCY = r"(?:₽|руб(?:\.|лей|ля|ль|\b)|р\.|rub\b|usd\b|eur\b|€|евро\b|долл\w*)"
+PRICE_RE = re.compile(
+    r"(?i)(?:(?:от|до|from|up\s+to|starting\s+at)\s+)?"
+    r"(?:\$\s?(?:" + _PRICE_NUM + r")|(?:" + _PRICE_NUM + r")\s*(?:тыс\.?\s*)?"
+    + _CURRENCY + r")(?:\s*(?:/|за|per)\s*(?:\d+\s*)?[^\s,.;:()]{1,12}(?:[²³])?)?")
+FREE_RE = re.compile(r"(?i)^(?:бесплатно|free)$")
+
+
+def _is_service_heading(text: str) -> bool:
+    t = _low(text).strip(" .:!")
+    return (t not in data.GENERIC_HEADINGS and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
+            and not PRICE_RE.search(text) and not numbers(text) and _kind_of_text(text) is None)
+
+
+def _service_parent(text) -> bool:
+    return isinstance(text, str) and _low(text).strip(" .:") in data.SERVICE_PARENTS
+
+
+def _rule_services(pages: list[Page], home: Page | None, out: Facts):
+    cands: list[tuple[str, Page, str]] = []
+    for page in pages:  # заголовки страниц услуг и каталога
+        if not (page.kinds & {"services", "catalog"}) or not _usable(page):
+            continue
+        if page.depth == 1:
+            for ln in page.headings():
+                if ln.level in (2, 3) and _is_service_heading(ln.text):
+                    cands.append((ln.text, page, "services_heading"))
+    for page in pages:  # страница одной услуги или раздела каталога: ее h1
+        if page.depth == 2 and (page.kinds & {"services", "catalog"}) and not page.product:
+            h1 = page.h1()
+            if h1 and _is_service_heading(h1):
+                cands.append((h1, page, "service_page_h1"))
+    for page in pages:  # подпункты меню «Услуги», «Каталог», «Продукция»
+        for n in page.nav:
+            if _service_parent(n["parent"]) and _is_service_heading(n["text"]):
+                cands.append((n["text"], page, "nav_services"))
+    for page in pages:  # списки на главной и странице услуг под заголовком об услугах или без заголовка
+        if not (page.home or "services" in page.kinds) or page.product:
+            continue
+        heading = None
+        for ln in page.lines:
+            if ln.source == "heading":
+                heading = ln.text
+                continue
+            if ln.tag != "li" or ln.boiler:
+                continue
+            if heading is not None and not _service_parent(heading):
+                # под h1 только на одностраничном сайте без подзаголовков (список услуг сразу под названием)
+                if not (heading == page.h1() and not page.headings(2)):
+                    continue
+            if len(_words(ln.text)) <= 8 and _is_service_heading(ln.text):
+                cands.append((ln.text, page, "services_list"))
+    for page in pages:  # JSON-LD: услуги и позиции каталога (не товары на страницах товаров)
+        if not _usable(page):
+            continue
+        for obj in page.ld:
+            if obj.get("group") in ("service", "catalog") and obj.get("name") and _is_service_heading(obj["name"]):
+                cands.append((obj["name"], page, "ld_service"))
+    count = 0
+    for value, page, rule in cands:
+        if count >= MAX_SERVICES:
+            break
+        if out.similar("services", value):
+            continue
+        if out.add("services", "service", value, [value], page, rule):
+            count += 1
+
+
+# ---- регионы
+
+class _Places:
+    def __init__(self):
+        self.entries = []  # (основы слов, каноническое имя)
+        names = [n for n in data.CITIES if n not in data.AMBIGUOUS] + list(data.REGIONS)
+        seen = set()
+        for name in names:
+            if name not in seen:
+                seen.add(name)
+                self.entries.append((self._bases(name), name))
+        for alias, canon in data.ALIASES.items():
+            if canon:
+                self.entries.append((self._bases(alias), canon))
+        self.entries.sort(key=lambda e: -len(e[0]))
+        self.states = [(tuple(s.lower().split()), s) for s in data.US_STATES]
+
+    @staticmethod
+    def _tokens(text):
+        return re.findall(r"[а-яa-z0-9]+", _low(text))
+
+    @classmethod
+    def _bases(cls, name):
+        out = []
+        for tok in cls._tokens(name):
+            base = tok
+            for end in data.NAME_STRIP:
+                if tok.endswith(end) and len(tok) - len(end) >= 3:
+                    base = tok[: -len(end)]
+                    break
+            out.append((base, tok))
+        return tuple(out)
+
+    def find(self, text: str) -> list[str]:
+        toks = self._tokens(text)
+        found, i = [], 0
+        while i < len(toks):
+            hit = None
+            for bases, name in self.entries:
+                n = len(bases)
+                if i + n > len(toks):
+                    continue
+                ok = True
+                for (base, full), tok in zip(bases, toks[i:i + n]):
+                    if tok == full:
+                        continue
+                    if not (tok.startswith(base) and tok[len(base):] in data.CASE_ENDINGS):
+                        ok = False
+                        break
+                if ok:
+                    hit = (n, name)
+                    break
+            if hit:
+                if hit[1] not in found:
+                    found.append(hit[1])
+                i += hit[0]
+            else:
+                i += 1
+        return found
+
+    def find_states(self, text: str) -> list[str]:
+        words = re.findall(r"[A-Za-z]+", text)
+        low = [w.lower() for w in words]
+        out = []
+        for parts, name in self.states:
+            n = len(parts)
+            for i in range(len(low) - n + 1):
+                if tuple(low[i:i + n]) == parts and words[i][0].isupper():
+                    if name not in out:
+                        out.append(name)
+                    break
+        return out
+
+
+_PLACES = None
+
+
+def places() -> _Places:
+    global _PLACES
+    if _PLACES is None:
+        _PLACES = _Places()
+    return _PLACES
+
+
+def regions_in(text: str) -> list[str]:
+    return places().find(text)
+
+
+def _rule_regions(pages: list[Page], home: Page | None, out: Facts):
+    pl = places()
+    for page in pages:  # JSON-LD организации: зона обслуживания, город и регион адреса
+        for obj in page.ld:
+            if obj.get("group") != "org":
+                continue
+            values = list(obj.get("areaServed") or [])
+            addr = obj.get("address") or {}
+            values += [addr.get("addressLocality"), addr.get("addressRegion")]
+            for v in values:
+                if not isinstance(v, str) or len(v) <= 3 or v.isupper():
+                    continue  # коды страны и штата (RU, OR) не регион словами
+                value = data.WHOLE_COUNTRY_VALUE if _low(v) in ("россия", "рф", "вся россия") else v
+                out.add("regions", "region", value, [v], page, "ld_area", key=_low(value))
+    for page in pages:
+        if not ({page.kind} | page.kinds) & REGION_KINDS or not _usable(page):
+            continue
+        texts = [ln.text for ln in page.lines if "?" not in ln.text and not ln.faq]
+        if page.home and page.title_text:
+            texts.insert(0, page.title_text)
+        for text in texts:
+            for m in data.WHOLE_COUNTRY.finditer(text):
+                out.add("regions", "region", data.WHOLE_COUNTRY_VALUE, [_sentence_with(text, m.start())], page,
+                        "text_country", key=_low(data.WHOLE_COUNTRY_VALUE))
+            found = pl.find(text)
+            if page.lang == "en" or not found:
+                found += pl.find_states(text)
+            for name in found:
+                out.add("regions", "region", name, [_sentence_with(text, max(0, _find_name(text, name)))], page,
+                        "text_region", key=_low(name))
+
+
+def _find_name(text: str, name: str) -> int:
+    low = _low(text)
+    base = _low(name).split()[0][:4]
+    at = low.find(base)
+    return at if at >= 0 else 0
+
+
+# ---- цены и условия
+
+_CONDITION_RE = re.compile(
+    r"(?i)оплат\w*|предоплат\w*|аванс\w*|рассрочк\w*|доставк\w*|самовывоз\w*|курьер\w*|выезд\w*|замерщик\w*|"
+    r"оплачива\w+\s+отдельно|рассчитыва\w+\s+отдельно|возврат\w*|минимальн\w+\s+заказ|отсрочк\w*|безналичн\w*|"
+    r"\bвходит\b|в\s+стоимость|стоимость\s+зависит|цены\s+указаны|\bpickup\b|\bdelivery\b|\bshipping\b|\brefund|"
+    r"\bpayment|\bprepay")
+_FREE_WORD = re.compile(r"(?i)бесплатн\w*|\bfree\b")
+_GUARANTEE_RE = re.compile(
+    r"(?i)гарант\w*|\bwarrant\w*|\bguarantee\w*|застрахован\w*|страхован\w+\s+ответственност\w*|"
+    r"фиксированн\w+\s+смет\w*|переделаем|вернем\s+деньги|money[- ]back")
+_LICENSE_RE = re.compile(
+    r"(?i)лиценз\w*|(?<![а-яё])СРО(?![а-яё])|саморегулируем\w*|\bISO\s*\d+|ГОСТ|сертифи\w*|аккредит\w*|"
+    r"допуск\w*\s+(?:к|на|сро)|\blicen[cs]\w*|\bcertified|\baccredited")
+# строка перечня документов («Выписка из реестра СРО», «Полис страхования») это название файла, а не факт
+_DOC_LISTING = re.compile(r"(?i)^(?:выписка|образец|образцы|полис|скачать|копия|копии|бланк|download|sample)\b")
+_ACHIEVEMENT_RE = re.compile(
+    r"(?i)собственн\w+\s+(?:производств\w*|цех\w*|склад\w*|лаборатор\w*|автопарк\w*)|"
+    r"аттестованн\w*|наград\w*|награжден\w*|лауреат\w*|победител\w*|"
+    r"официальн\w+\s+(?:дилер\w*|партнер\w*|представител\w*)|член\w*\s+ассоциаци\w*|"
+    r"профессиональн\w+\s+(?:техник\w*|оборудован\w*)|\bown\s+(?:production|workshop|factory)|\baward")
+_RESTRICTION_RE = re.compile(
+    r"(?i)не\s+(?:работаем|беремся|берем|оказываем|выезжаем|обслуживаем|обещаем|гарантируем)|"
+    r"работаем\s+только|только\s+(?:с\s+юридическ\w*|по\s+предоплат\w*)|\bwe\s+(?:do\s+not|don't|only)\b|"
+    r"срочн\w+|(?<![а-яёa-z])за\s+(?:\d+\s*(?:час\w*|минут\w*)|(?:[1-9]|1[0-4])\s*(?:дн\w*|день|дня))(?![а-яё])|"
+    r"в\s+день\s+обращени\w*|без\s+выходных|"
+    r"круглосуточн\w*|24/7|same[- ]day|стади\w*\s+запуск\w*|только\s+чтени\w*|read[- ]only")
+_SINCE_RE = re.compile(
+    r"(?i)(?<![а-яёa-z])(?:с|since|founded\s+in|основан\w*\s+в)\s+((?:18|19|20)\d{2})(?:\s*(?:года|году|г\.|г\b))?")
+_SINCE_CONTEXT = re.compile(
+    r"(?i)работа\w*|на\s+рынке|основан\w*|существ\w*|открыл\w*|since|founded|компани\w*|магазин\w*|завод\w*|"
+    r"мастерск\w*|студи\w*|фирм\w*|школ\w*|салон\w*|клиник\w*")
+_YEARS_RE = re.compile(
+    r"(?i)\d+\+?\s*(?:лет|года|год)\s+(?:на\s+рынке|опыта|работы|в\s+отрасли|в\s+профессии)|"
+    r"опыт\w*[^.;]{0,40}?\d+\+?\s*(?:лет|года|год)|\d+\+?\s+years?\s+(?:of\s+experience|in\s+business)")
+_COUNT_RE = re.compile(
+    r"(?i)(?<![а-яёa-z])(?:более|свыше|больше|over|more\s+than)\s+(\d{1,3}(?:[ \u00a0,]\d{3})+|\d+)\s+"
+    r"(?!(?:м|км|кг|г|см|мм|м²|м2|минут\w*|час\w*|дн\w*|лет|года|год|недел\w*|месяц\w*|%|руб\w*|₽|раз|miles?|"
+    r"minutes?|hours?|days?|years?|percent)(?![а-яёa-z]))[а-яёa-z]")
+_STAFF_RE = re.compile(
+    r"(?i)(?:в\s+штате|штат\w*\s+из|команд\w+\s+из)\s+\d+\s+[а-яё]+|\d+\s+(?:сотрудник\w*|специалист\w*|"
+    r"инженер\w*|employees|specialists|mechanics)")
+_CAPACITY_RE = re.compile(r"(?i)(?:площад\w*|мощност\w*|производительност\w*|capacity)[^.;]{0,40}?\d")
+
+
+def _clause_end(text: str, start: int) -> int:
+    """Конец части предложения: точка, точка с запятой, двоеточие, вопрос и восклицание, запятая не между цифрами."""
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if ch in ".;:!?":
+            if ch == "." and 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit():
+                i += 1
+                continue
+            return i
+        if ch == ",":
+            if 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit():
+                i += 1
+                continue
+            return i
+        i += 1
+    return len(text)
+
+
+def _price_only(text: str):
+    """Строка это только цена («от 5 500 руб./м²», «Цены от 320 ₽ за 50 г», «$65»): (цена, есть ли слово «цены»)."""
+    m = PRICE_RE.search(text)
+    if not m:
+        return None
+    rest = (text[:m.start()] + " " + text[m.end():]).strip(" .,:;—–-")
+    rest_words = [w for w in _words(rest) if w not in ("цены", "цена", "стоимость", "price", "prices", "от", "from")]
+    return m.group(0).strip() if not rest_words else None
+
+
+def _item_before(text: str, m) -> str:
+    return text[:m.start()].strip(" —–-:,").strip()
+
+
+def _rule_prices(pages: list[Page], out: Facts):
+    order = sorted(pages, key=lambda p: (0 if "prices" in p.kinds else 1 if "services" in p.kinds else 2))
+    for page in order:
+        if not _usable(page) or page.kind not in PRICE_KINDS:
+            continue
+        rows: dict[int, list[Line]] = {}
+        for ln in page.lines:
+            if ln.source == "block" and ln.row is not None:
+                rows.setdefault(ln.row, []).append(ln)
+        prev: Line | None = None
+        heading: Line | None = None
+        for ln in page.lines:
+            if ln.faq or (ln.boiler and not page.home):
+                continue
+            if ln.source == "heading":
+                heading = ln
+                prev = None
+                continue
+            text = ln.text
+            if "?" in text or _GUARANTEE_RE.search(text) or _CONDITION_RE.search(text):
+                prev = ln
+                continue
+            only = _price_only(text)
+            if only is None and FREE_RE.match(text) and (ln.row is not None or prev is not None):
+                only = text  # «Аудит | Бесплатно»: цена словом в ячейке или строкой под названием
+            if only is not None:
+                item_line = None
+                if ln.row is not None:
+                    cells = [c for c in rows.get(ln.row, []) if c is not ln and _price_only(c.text) is None]
+                    item_line = cells[0] if cells else None
+                elif prev is not None and prev.source == "block" and _price_only(prev.text) is None \
+                        and len(_words(prev.text)) <= 12 and not prev.row:
+                    item_line = prev
+                elif heading is not None and _is_service_heading(heading.text):
+                    item_line = heading
+                if item_line is not None and _words(item_line.text):
+                    item = _bare(item_line.text)
+                    _add_price(out, page, item, only, "%s: %s" % (item, only), [item_line.text, text],
+                               "price_pair")
+                prev = ln
+                continue
+            for sent in sentences(text):
+                m = PRICE_RE.search(sent)
+                if not m:
+                    continue
+                item = _item_before(sent, m)
+                if not _words(item):
+                    continue
+                if len(sent) > MAX_QUOTE:
+                    continue
+                _add_price(out, page, item, m.group(0), _bare(sent), [sent], "price_line")
+            prev = ln
+        # Строки «позиция — цена» внутри строки таблицы, где обе части в одной ячейке, разобраны выше.
+
+
+def _price_sig(text: str) -> tuple:
+    return tuple(re.sub(r"\s", "", n) for n in re.findall(_PRICE_NUM, text))
+
+
+def _add_price(out: Facts, page: Page, item: str, price: str, value: str, quotes: list[str], rule: str):
+    regs = regions_in(item)
+    item_key = stem_key(item) - set(query_norm.stems(_words(" ".join(regs))))
+    reg_stems = set()
+    for r in regs:
+        reg_stems |= {b for b, _f in places()._bases(r)}
+    item_key = frozenset(s for s in item_key if not any(s.startswith(b) for b in reg_stems))
+    nums_in_item = " ".join(numbers(item))
+    group = "price|%s|%s|%s" % (" ".join(sorted(item_key)), nums_in_item, ",".join(sorted(regs)))
+    sig = _price_sig(price) or (_low(price),)
+    key = group + "|" + " ".join(sig)
+    fact = out.add("price_note", "price", value, quotes, page, rule, key=key, group_key=group)
+    if fact is not None:
+        fact["_sig"] = sig
+
+
+def _rule_conditions(pages: list[Page], out: Facts):
+    for page in pages:
+        if not _usable(page) or page.kind not in PRICE_KINDS:
+            continue
+        money_page = bool(page.kinds & {"prices", "payment", "delivery"})
+        for ln in _content_lines(page, headings=False):
+            for sent in sentences(ln.text):
+                if "?" in sent or len(_words(sent)) < 3 or len(sent) > MAX_QUOTE or _GUARANTEE_RE.search(sent):
+                    continue
+                if _CONDITION_RE.search(sent) or (money_page and _FREE_WORD.search(sent)):
+                    out.add("price_note", "condition", _bare(sent), [sent], page, "condition")
+
+
+def _rule_experience(pages: list[Page], home: Page | None, out: Facts):
+    used: set[str] = set()
+    years_found = set()
+    for page in pages:
+        if not _usable(page) or "contacts" in page.kinds:
+            continue
+        for ln in _fact_lines(page):
+            for sent in sentences(ln.text):
+                if "?" in sent or len(sent) > MAX_QUOTE:
+                    continue
+                m = _SINCE_RE.search(sent)
+                if m and (_SINCE_CONTEXT.search(sent) or ln.source == "heading" or ln.tag == "li"):
+                    year = m.group(1)
+                    value = _bare(m.group(0))
+                    if out.add("experience", "experience", value, [sent], page, "since_year", key="since:" + year):
+                        years_found.add(year)
+                    used.add(sent)
+                m = _YEARS_RE.search(sent)
+                if m:
+                    out.add("experience", "experience", _bare(sent), [sent], page, "years_experience",
+                            key="years:" + " ".join(numbers(m.group(0))))
+                    used.add(sent)
+                for m in _COUNT_RE.finditer(sent):
+                    end = _clause_end(sent, m.end())
+                    start = m.start()
+                    value = sent[start:end].strip()
+                    if ln.tag == "li" and _bare(sent).lower().startswith(m.group(0)[:5].lower()):
+                        value = _bare(sent)
+                    out.add("experience", "experience", value, [sent], page, "count",
+                            key="count:" + re.sub(r"\D", "", m.group(1)))
+                    used.add(sent)
+                m = _STAFF_RE.search(sent)
+                if m:
+                    end = _clause_end(sent, m.end())
+                    out.add("experience", "experience", sent[:end].strip(), [sent], page, "staff",
+                            key="staff:" + " ".join(numbers(m.group(0))))
+                    used.add(sent)
+                if _CAPACITY_RE.search(sent) and not re.search(r"(?i)(?<![а-яё])не\s", sent):
+                    out.add("experience", "experience", _bare(sent), [sent], page, "capacity",
+                            key="capacity:" + " ".join(numbers(sent)))
+                    used.add(sent)
+    for page in pages:  # дата основания из JSON-LD, если в тексте того же года нет
+        for obj in page.ld:
+            founded = obj.get("foundingDate") if obj.get("group") == "org" else None
+            m = re.match(r"((?:18|19|20)\d{2})", founded or "")
+            if m and m.group(1) not in years_found:
+                out.add("experience", "experience", m.group(1), [founded], page, "ld_founding",
+                        key="since:" + m.group(1))
+    return used
+
+
+def _guarantee_parts(sent: str) -> list[str]:
+    """«Гарантия на все работы 3 года, на электромонтаж 5 лет»: две гарантии, если каждая часть со своим сроком."""
+    parts = [p.strip() for p in re.split(r",\s+(?=на\s|for\s)", _bare(sent)) if p.strip()]
+    dur = re.compile(r"(?i)\d+\s*(?:лет|года|год|месяц\w*|мес|years?|months?|days?)")
+    if len(parts) > 1 and all(dur.search(p) for p in parts):
+        return parts
+    return [_bare(sent)]
+
+
+def _rule_facts(pages: list[Page], used: set[str], out: Facts):
+    pref = {"guarantee": 0, "documents": 1, "about": 2}
+    order = sorted(pages, key=lambda p: min([pref.get(k, 3) for k in p.kinds] or [3]))
+    for page in order:
+        if not _usable(page) or "contacts" in page.kinds:
+            continue
+        guarantee_page = "guarantee" in page.kinds
+        for ln in _fact_lines(page):
+            if ln.source == "heading" and len(_words(ln.text)) <= 3:
+                continue
+            for sent in sentences(ln.text):
+                if "?" in sent or len(sent) > MAX_QUOTE or len(_words(sent)) < 2 or _DOC_LISTING.search(sent):
+                    continue
+                if _RESTRICTION_RE.search(sent):
+                    out.add("facts", "condition", _bare(sent), [sent], page, "restriction")
+                    continue
+                if _GUARANTEE_RE.search(sent) or (guarantee_page and ln.source == "block" and len(_words(sent)) >= 4):
+                    for part in _guarantee_parts(sent):
+                        out.add("facts", "guarantee", part, [sent], page, "guarantee",
+                                key="guarantee|" + " ".join(sorted(stem_key(part))) + "|" + " ".join(numbers(part)))
+                    continue
+                m = _LICENSE_RE.search(sent)
+                if m:
+                    ident = re.search(r"(?i)(ГОСТ\s*[\d.\-]+|ISO\s*[\d:]+|СРО)", sent)
+                    key = "license|" + (re.sub(r"\s", "", ident.group(1)).upper() if ident else
+                                        " ".join(sorted(stem_key(sent))))
+                    out.add("facts", "license", _bare(sent), [sent], page, "license", key=key)
+                    continue
+                m = _ACHIEVEMENT_RE.search(sent)
+                if m and sent not in used:
+                    clause = _bare(sent)
+                    parts = [p.strip() for p in re.split(r",\s+", clause)]
+                    if len(parts) > 1:
+                        for p in parts:
+                            if _ACHIEVEMENT_RE.search(p):
+                                clause = p
+                                break
+                    out.add("facts", "achievement", clause, [sent], page, "achievement")
+
+
+# ---- адреса страниц-источников
+
+def _rule_sources(pages: list[Page], out: Facts):
+    paths = {p.path for p in pages}
+    for page in pages:
+        kinds = [k for k in SOURCE_KINDS if k in page.kinds]
+        if not kinds or page.product or not page.blocks():
+            continue  # пустая страница (сайт в браузере) не источник
+        if page.depth > 1:
+            parent = "/" + page.path.strip("/").split("/")[0] + "/"
+            if parent in paths or parent.rstrip("/") in paths:
+                continue
+        quote = page.h1() or (page.title_text if page.title_text else None)
+        if "faq" in kinds and page.home:
+            quote = next((h.text for h in page.headings() if _kind_of_text(h.text) == "faq"), quote)
+        if quote:
+            out.add("sources", "source_page", page.path, [quote], page, "page_kind:" + kinds[0], key=page.path)
+
+
+# ---- предложено системой: тематика, аудитория, стиль
+
+def _rule_topic(home: Page | None, out: Facts, services: list[dict]):
+    if home is None:
+        return
+    h1 = home.h1() or (re.split(r"\s+[|—–-]\s+", home.title_text)[0] if home.title_text else None)
+    if h1:
+        value = h1
+        regs = regions_in(h1)
+        if regs:
+            m = re.search(r"(?i)\s+(?:в|по|in)\s+\S", h1)
+            if m and m.start() > 3:
+                value = h1[:m.start()]
+        out.add("topic", "topic", value, [h1], home, "home_h1", status="suggested")
+    texts = [(t, home) for t in (h1, home.meta) if t] + [(f["value"], None) for f in services]
+    for area, patterns in data.YMYL.items():
+        rx = re.compile("(?i)" + "|".join(patterns))
+        for text, _p in texts:
+            if rx.search(text):
+                out.add("topic", "topic", area, [text], home, "ymyl", status="needs_input", key="ymyl:" + area)
+                break
+
+
+def _rule_audience(pages: list[Page], out: Facts):
+    for label, patterns in data.AUDIENCE.items():
+        rx = re.compile("(?i)" + "|".join(patterns))
+        for page in pages:
+            if not _usable(page) and not page.home:
+                continue
+            hits = [ln.text for ln in _content_lines(page) if rx.search(ln.text)]
+            if page.home and page.meta and rx.search(page.meta) and not hits:
+                hits = [page.meta]
+            if hits:
+                out.add("audience", "audience", label, hits[:2], page, "audience_markers", status="suggested",
+                        key="audience:" + label)
+                break
+
+
+_PRON_FRIENDLY = re.compile(r"(?i)(?<![а-яё])(?:ты|тебя|тебе|твой|твоя|твои)(?![а-яё])")
+_PRON_ANY = re.compile(r"(?i)(?<![а-яёa-z])(?:мы|нас|нам|наш\w*|вы|вас|вам|ваш\w*|we|our|us|you|your)(?![а-яёa-z])")
+_YOU = re.compile(r"(?i)\b(?:you|your)\b")
+
+
+def _rule_tone(home: Page | None, out: Facts):
+    if home is None:
+        return
+    lines = [ln.text for ln in _content_lines(home)]
+    if not lines:
+        return
+    joined = " ".join(lines)
+    you = [t for t in lines if _YOU.search(t)]
+    friendly = [t for t in lines if _PRON_FRIENDLY.search(t)]
+    if friendly or (home.lang == "en" and len(you) >= 2) or joined.count("!") >= 2:
+        quote = (friendly or you or [t for t in lines if "!" in t] or lines)[-1]
+        out.add("tone", "tone", data.TONE_FRIENDLY, [quote], home, "tone_friendly", status="suggested", key="tone")
+    elif not _PRON_ANY.search(joined):
+        quote = next((t for t in lines if len(_words(t)) >= 5), lines[0])
+        out.add("tone", "tone", data.TONE_OFFICIAL, [quote], home, "tone_official", status="suggested", key="tone")
+    else:
+        quote = next((t for t in lines if _PRON_ANY.search(t)), lines[0])
+        out.add("tone", "tone", data.TONE_CALM, [quote], home, "tone_calm", status="suggested", key="tone")
+
+
+# ---------------------------------------------------------------- противоречия цен и итог
+
+def _conflicts(facts: list[dict]):
+    groups: dict[str, list[dict]] = {}
+    for f in facts:
+        if f["field"] == "price_note" and f["kind"] == "price":
+            groups.setdefault(f["group_key"], []).append(f)
+    for items in groups.values():
+        if len({f.get("_sig") for f in items}) > 1:
+            for f in items:
+                f["status"] = "needs_input"
+    for f in facts:
+        f.pop("_sig", None)
+
+
+def extract(pages: list[dict], probe: dict | None = None) -> dict:
+    """Факты о компании из захватов страниц (контракт 8.1 плана). Не бросает исключений на данных сайта."""
+    dropped = {"pii": 0, "injection": 0, "long": 0}
+    prepared = [p for p in (_prepare(c, dropped) for c in (pages or ())) if p is not None]
+    _mark_boilerplate(prepared)
+    _nav_kinds(prepared)
+    home = next((p for p in prepared if p.home), None)
+    out = Facts()
+    _rule_company(prepared, home, out)
+    _rule_services(prepared, home, out)
+    _rule_regions(prepared, home, out)
+    _rule_prices(prepared, out)
+    _rule_conditions(prepared, out)
+    used = _rule_experience(prepared, home, out)
+    _rule_facts(prepared, used, out)
+    _rule_sources(prepared, out)
+    _rule_topic(home, out, [f for f in out.items if f["field"] == "services"])
+    _rule_audience(prepared, out)
+    _rule_tone(home, out)
+    _conflicts(out.items)
+    kinds: dict[str, list[str]] = {}
+    for p in prepared:
+        for k in sorted(p.kinds | ({"home"} if p.home else set())):
+            kinds.setdefault(k, []).append(p.path)
+    script_site = bool(home is not None and home.words < SCRIPT_SITE_WORDS and home.scripts > 0)
+    if home is None and prepared:
+        first = prepared[0]
+        script_site = first.words < SCRIPT_SITE_WORDS and first.scripts > 0
+    return {"facts": out.items[:MAX_FACTS], "page_kinds": kinds, "dropped": dropped, "script_site": script_site}

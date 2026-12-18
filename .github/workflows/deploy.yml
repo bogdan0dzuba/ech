@@ -152,6 +152,9 @@ jobs:
           npm run build
       - name: Тесты и сборка кабинета (web/, боевой клиент без демо-API)
         working-directory: web
+        # коммит сборки: кабинет сверяет его с /version.txt релиза и после выката загружается заново (решение 938)
+        env:
+          VITE_APP_VERSION: ${{ steps.rev.outputs.sha }}
         run: |
           npm ci
           npm test
@@ -174,6 +177,8 @@ jobs:
       - name: Версия релиза (по ней проверка здоровья узнает, что отдается именно он)
         run: |
           echo "${{ steps.rev.outputs.sha }}" > site/dist/version.txt
+          echo "${{ steps.rev.outputs.sha }}" > web/dist/version.txt
+          grep -qF "${{ steps.rev.outputs.sha }}" web/dist/assets/index-*.js
           test -s site/dist/index.html
           test -s web/dist/index.html
       - name: Собрать релиз (site/ для echo-ai.tech, web/ для app.echo-ai.tech)

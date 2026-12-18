@@ -81,6 +81,18 @@ export const BOTS_STATE_TEXT: Record<Exclude<AiBotsState, "ok">, string> = {
   unknown: "Нет данных. Ответ сервера не удалось прочитать.",
 };
 
+/**
+ * «Нет данных» блока роботов. Статьи выходят в разделе сайта клиента (blog_place = path, решение 768): поддомена у нас
+ * нет и не будет, поэтому «блог на нашем поддомене еще не запущен» сбивал с толку (Лида, 18.12). Говорим, почему чисел
+ * нет и что их не будет без журнала хостинга клиента, а не обещаем запуск поддомена.
+ */
+export function botsEmptyText(state: Exclude<AiBotsState, "ok">, blogPlace: string | null, blogUrl: string | null): string {
+  if ((state === "no_blog" || state === "blog_not_live") && blogPlace === "path") {
+    return `Нет данных. Статьи выходят в разделе вашего сайта${blogUrl ? ` (${blogUrl})` : ""}: эти страницы раздает ваш хостинг, а заходы роботов мы видим только на своем сервере. От вас ничего не нужно, но и чисел здесь не будет.`;
+  }
+  return BOTS_STATE_TEXT[state];
+}
+
 /** Заходы роботов нейросетей отдельно от поисковых роботов: Googlebot и подобные не нейросеть. */
 export function botsTotals(b: Pick<AiBots, "classes">): { ai: number; search: number } {
   let ai = 0;

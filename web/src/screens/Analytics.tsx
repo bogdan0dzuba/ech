@@ -15,7 +15,7 @@ import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analyti
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
-  blockedText, PERIOD_LABEL, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, lineChangeText, periodRange, trafficBlocked, trafficNotes,
+  blockedText, PERIOD_LABEL, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, periodRange, trafficBlocked, trafficNotes,
   type System,
 } from "./analytics";
 
@@ -172,11 +172,13 @@ function Indexing() {
   const src = health.status === "ready" ? health.data.sources.find((s) => s.key === "indexing") : undefined;
   const lines = hist.status === "ready" ? indexingLines(hist.data) : [];
   const shown = lines.some(hasNumbers);
+  const notes = indexingNotes(src, lines, fmtDate);
   return (
     <div className="stack-lg">
       {health.status === "loading" && <LoadingBlock rows={4} label="Загружаем индексацию" />}
       {health.status === "error" && <ErrorState title="Не удалось загрузить индексацию" hint={errorText(health.error)} onRetry={health.retry} />}
       {health.status === "ready" && (src ? <SourceCard s={src} /> : <EmptyState title="Нет данных об индексации">Источник индексации пока не передал данных.</EmptyState>)}
+      {health.status === "ready" && notes.card && <p className="small" data-role="indexing-note">{notes.card}</p>}
       <section className="card stack" aria-label="График индексации">
         <h2 className="an-h">Сколько страниц и статей в поиске</h2>
         {hist.status === "loading" && <LoadingBlock rows={3} label="Загружаем график" />}
@@ -188,6 +190,7 @@ function Indexing() {
         {shown && (
           <>
             <LineChart series={lines} ariaLabel="Страницы сайта и статьи в поиске Яндекса по дням" height={220} />
+            {notes.chart && <p className="small" data-role="indexing-chart-note">{notes.chart}</p>}
             <p className="small muted">Точка ряда это состояние на этот день (не сумма за период). День без сбора оставлен пропуском. Источник: Яндекс Вебмастер.</p>
           </>
         )}

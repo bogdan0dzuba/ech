@@ -602,7 +602,7 @@ def days_from_search_history(got: dict, first: date, last: date, all_days: bool 
 
 def _google_days(api, source: str, token: str, subject: str, first: date, last: date,
                  known: frozenset = frozenset(), fresh: bool = False) -> dict:
-    """fresh: оперативные числа (решение 933): Search Console вместе с неокончательными данными (dataState=all)."""
+    """fresh: оперативные числа (решение 937): Search Console вместе с неокончательными данными (dataState=all)."""
     a, b = first.isoformat(), last.isoformat()
     if source == "google_traffic":
         got = api.ga4_daily(token, subject, a, b)
@@ -785,7 +785,7 @@ def _webmaster_hold(factory, client_id, subject: str, seconds) -> None:
 
 def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget,
            known: frozenset = frozenset(), preliminary: bool = False) -> dict:
-    """Числа источника по дням first..last. preliminary: оперативные числа (echo_api.fresh_numbers, решение 933)."""
+    """Числа источника по дням first..last. preliminary: оперативные числа (echo_api.fresh_numbers, решение 937)."""
     is_google = source in GOOGLE_DAY
     provider = conns.GOOGLE if is_google else conns.PROVIDER
     gateway, api = google if is_google else yandex

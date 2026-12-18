@@ -617,9 +617,40 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     days_bad = _collect_days(session_factory, started, counts)
     # вклад статей (Issue #604) после чисел дня: снимки периодов читают те же сервисы, важнее числа сайта
     contribution_bad = _collect_contribution(session_factory, started, counts)
+    # оперативные числа (решение 937): сегодня, вчера и 7 дней всех клиентов, предварительные; кабинет обновляет
+    # их и сам при открытии, суточный прогон дает свежие числа тем, кто кабинет не открывал
+    fresh_bad = _collect_fresh(session_factory, counts)
     # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
-    return _collect_reading(session_factory, started, counts) or contribution_bad or days_bad or bad
+    return (_collect_reading(session_factory, started, counts) or contribution_bad or days_bad or bad
+            or fresh_bad)
+
+
+def _collect_fresh(session_factory, counts: Counter) -> bool:
+    """Задание fresh_numbers (решение 937). True = сбой (ключ шифрования, наша ошибка). Отказы сервисов не сбой:
+    числа обновятся при открытии кабинета. Выключено ECHO_FRESH_NUMBERS=off: шага нет."""
+    from echo_api import fresh_numbers
+    from echo_api.gateway import YandexGateway
+    from echo_api.google_api import GoogleApi
+    from echo_api.yandex_api import YandexApi
+
+    if not fresh_numbers.enabled():
+        return False
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
+                                                                                          GoogleApi())
+    if yandex is None and google is None:
+        return False
+    try:
+        fcounts = fresh_numbers.run(session_factory(), yandex, google)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Оперативные числа упали: %s", type(e).__name__)
+        return True
+    print("итог оперативных чисел: " + (", ".join("%s=%d" % kv for kv in sorted(fcounts.items())) or "клиентов нет"))
+    if fresh_numbers.failed(fcounts):
+        alerts.send("Echo AI, оперативные числа: %s, смотрите журнал echo-token-health." % _numbers_problem(fcounts))
+        return True
+    return False
 
 
 def _collect_days(session_factory, started: float, counts: Counter) -> bool:

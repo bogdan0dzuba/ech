@@ -1,4 +1,4 @@
-"""Оперативные числа: сегодня, вчера и 7 дней отдельно от чисел для анализа (решение 933, просьба владельца 18.12).
+"""Оперативные числа: сегодня, вчера и 7 дней отдельно от чисел для анализа (решение 937, просьба владельца 18.12).
 Внешние сервисы не вызываются: API Яндекса и Google подменены."""
 import json
 import uuid
@@ -373,3 +373,39 @@ def test_migration_check_allows_fresh_grain(db, client):
                     "fetched_at) VALUES (:c, 'goals', '1', current_date, 'fresh', 'observed', '{}', now())"),
                {"c": client})
     db.commit()
+
+
+def test_daily_run_refreshes_active_clients_only_when_switched_on(web, db, client, gw, monkeypatch):
+    api = FakeYandex(days={today().isoformat(): 5})
+    assert fn.run(session_factory(), (gw, api), None) == Counter(disabled=1) and api.calls == []
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    counts = fn.run(session_factory(), (gw, api), None)
+    assert counts["ok"] == 1 and not fn.failed(counts)
+    assert fresh_rows(db, client)[today()].data["visits"] == 5
+    api.fail = ya.ApiError("unavailable")
+    fn._attempted.clear()
+    counts = fn.run(session_factory(), (gw, api), None)
+    assert counts["error_unavailable"] == 1 and not fn.failed(counts)  # отказ сервиса не сбой: прежние числа остаются
+
+
+def test_token_health_runs_fresh_step_and_reports_our_failure(web, db, client, gw, monkeypatch):
+    from echo_api import token_health as th
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    monkeypatch.setattr(fn, "run", lambda *a, **k: Counter(ok=1))
+    sent = []
+    monkeypatch.setattr(th.alerts, "send", lambda text: sent.append(text))
+    assert th._collect_fresh(session_factory, Counter()) is False and sent == []
+    monkeypatch.setattr(fn, "run", lambda *a, **k: Counter(client_failed=1))
+    assert th._collect_fresh(session_factory, Counter()) is True and len(sent) == 1
+    assert th._collect_fresh(session_factory, Counter(key_unavailable=1, google_key_unavailable=1)) is False
+
+
+def test_numbers_summary_fresh_line_has_no_values(web, db, client, gw):
+    from echo_api import numbers_summary as ns
+    collect(client, gw, FakeYandex(days={today().isoformat(): 4441}))
+    got = ns._fresh(db, client)
+    goals = next(f for f in got if f["key"] == "goals")
+    assert (goals["status"], goals["days"], goals["today"], goals["last_error"]) == ("ok", "1/7", "yes", "-")
+    assert goals["fetched"] != "-"
+    assert "4441" not in json.dumps(got)
+    assert {f["key"] for f in got} == {"goals", "google_search", "google_traffic"}

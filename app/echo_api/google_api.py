@@ -441,7 +441,7 @@ class GoogleApi:
         if not valid_site_url(site_url):
             raise ApiError("bad_id")
         url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
-        # fresh: dataState=all, свежие неокончательные данные последних дней (оперативные числа, решение 933); для
+        # fresh: dataState=all, свежие неокончательные данные последних дней (оперативные числа, решение 937); для
         # периодов анализа только final
         body = {"startDate": start, "endDate": end, "dataState": "all" if fresh else "final", "dimensions": ["date"],
                 "rowLimit": DAILY_MAX_ROWS}
@@ -467,7 +467,7 @@ class GoogleApi:
         searchAnalytics.query с разрезом dimensions=["date"] (догрузка и числа одного дня, Issue #643). Возвращает
         {"YYYY-MM-DD": {...}}; дня, за который Google строки не прислал, в ответе нет (так Google отдает и день без
         показов, и день без данных: вызывающий их не различает и нулем не считает). fresh: вместе с неокончательными
-        данными последних дней (dataState=all, оперативные числа, решение 933)."""
+        данными последних дней (dataState=all, оперативные числа, решение 937)."""
         return self._gsc_daily(token, site_url, start, end, generative=False, fresh=fresh)
 
     def gsc_generative_daily(self, token, site_url, start, end):

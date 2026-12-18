@@ -1,4 +1,4 @@
-"""Оперативные числа: сегодня, вчера и последние 7 дней (решение 933, просьба владельца 18.12.2026).
+"""Оперативные числа: сегодня, вчера и последние 7 дней (решение 937, просьба владельца 18.12.2026).
 
 Зачем: числа для анализа (периоды 28, 90 дней, «с начала», окно «Здоровья сайта») кончаются за несколько дней до
 сегодня (metric_days.DAY_SOURCES, metrika_collect.PERIOD_GAP_DAYS: последние дни сервисы еще дорабатывают). Клиент,
@@ -20,6 +20,8 @@
 
 Когда обновляется (не усилитель запросов, AGENTS.md):
 - сразу при первом подключении источника (first_collect, первым шагом задания, решение 840);
+- раз в сутки по всем клиентам с активным подключением (token_health, после чисел дня; так же `echo-ctl
+  token-health-run`);
 - при открытии кабинета (GET /api/site/health/fresh), если числа старше STALE: в фоне, один поток на процесс, очередь
   не длиннее MAX_PENDING клиентов, попытка клиента не чаще RETRY (и удачная, и неудачная);
 - режим «поддержка» обновления не ставит (только чтение), полная остановка обслуживания (service_hold) тоже.
@@ -329,6 +331,50 @@ def collect_safely(factory, client_id, yandex, google, budget: Budget) -> Counte
     except Exception as e:  # noqa: BLE001
         log.error("первый сбор клиента %s, оперативные числа: ошибка %s", client_id, type(e).__name__)
         return Counter(fresh_error=1)
+
+
+RUN_DEADLINE = 5 * 60  # секунд на суточный прогон по клиентам
+
+
+def run(factory, yandex=None, google=None, deadline: float | None = None) -> Counter:
+    """Суточный прогон (token_health, после чисел дня): оперативные числа всех клиентов с активным подключением, чтобы
+    «вчера» и «7 дней» были утром и у тех, кто кабинет не открывал, и чтобы проверка на сервере (`echo-ctl
+    token-health-run`) могла их обновить. Сбой клиента не останавливает остальных; недоступный ключ останавливает."""
+    counts = Counter()
+    if not enabled():
+        counts["disabled"] = 1
+        return counts
+    from echo_api import google_oauth as go
+
+    if google is not None and not go.configured():
+        google = None
+    ids = md.due_clients(factory)
+    stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
+    for n, client_id in enumerate(ids):
+        if time.monotonic() > stop_at:
+            counts["not_collected"] = len(ids) - n
+            break
+        try:
+            with _lock:
+                _attempted[client_id] = time.monotonic()
+            counts.update(collect_client(factory, client_id, yandex, google,
+                                         Budget(JOB_LIMIT, time.monotonic() + JOB_LIMIT)))
+        except crypto.KeyUnavailable:
+            counts["key_unavailable"] += 1
+            log.error("ключ шифрования токенов недоступен: оперативные числа не читались")
+            break
+        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
+            counts["client_failed"] += 1
+            log.error("оперативные числа: клиент %s (%s)", client_id, type(e).__name__)
+        finally:
+            if yandex is not None:
+                getattr(yandex[1], "forget_tokens", lambda: None)()
+    return counts
+
+
+def failed(counts: Counter) -> bool:
+    """Сбой, о котором нужно знать: ключ шифрования или наша ошибка. Отказ сервиса повторится при открытии кабинета."""
+    return bool(counts["key_unavailable"] or counts["client_failed"] or counts["error"])
 
 
 # ---------- ответ кабинету ----------

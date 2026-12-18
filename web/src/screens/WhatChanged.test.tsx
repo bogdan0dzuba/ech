@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeInsights } from "../api/client";
-import { demoContribution, demoMarkers, demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoContribution, demoMarkers, demoFresh, demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Api, InsightChange, Insights, MetricPeriod, Site } from "../api/types";
 import Analytics from "./Analytics";
 import { WhatChangedBody, forSystem } from "./WhatChanged";
@@ -158,6 +158,7 @@ describe("Что изменилось и что делать", () => {
     const getInsights = vi.fn(async (p: MetricPeriod) => body({ period: p }));
     const api = {
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
       getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),

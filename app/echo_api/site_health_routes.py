@@ -9,7 +9,7 @@ GET /api/site/health/history: ряд одного источника по дня
 GET /api/site/health/insights: блок «Что изменилось и что делать» по тем же числам периода (docs/WHAT-CHANGED.md,
 insights), без внешних вызовов; у поддержки выводов по Google нет (решение 110).
 GET /api/site/health/fresh: оперативные числа (сегодня, вчера, 7 дней) с пометкой «предварительные» и датой обновления
-(решение 933, fresh_numbers). Сам маршрут сервисы не вызывает: если числа старше 15 минут, ставит обновление в фоне
+(решение 937, fresh_numbers). Сам маршрут сервисы не вызывает: если числа старше 15 минут, ставит обновление в фоне
 (не в режиме «поддержка»); у поддержки чисел Google нет (решение 110).
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -92,7 +92,7 @@ def get_site_health_markers(period: str = "28", date_from: str | None = Query(No
 @router.get("/health/fresh")
 def get_site_health_fresh(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Оперативные числа: сегодня, вчера, последние 7 дней (предварительные), по каждому источнику дата обновления,
-    дата, до которой идут числа для анализа, и причина, если чисел нет (решение 933)."""
+    дата, до которой идут числа для анализа, и причина, если чисел нет (решение 937)."""
     if cur.support is None:
         try:
             due = fresh_numbers.needs_refresh(db, cur.client.id)

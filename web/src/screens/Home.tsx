@@ -18,6 +18,7 @@ import FirstDiagnostics from "./FirstDiagnostics";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { SiteNow } from "./home/SiteNow";
+import { FreshNow } from "./FreshNow";
 import { TopOfPeriod, WorkAndResults } from "./home/Summary";
 import { Done, History, Next } from "./home/WorkLog";
 import { Hint, Section } from "../ui/Hint";
@@ -256,6 +257,9 @@ export default function Home() {
         {!me.site && launchCard}
         {me.site ? (
           <>
+            <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
+              <FreshNow />
+            </Section>
             <Section
               title="Работа и результаты"
               className="hm-main"

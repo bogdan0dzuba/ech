@@ -16,6 +16,8 @@ export function homeStubs() {
     getStrategy: vi.fn().mockResolvedValue({ site: null, strategy: null, versions: [], topic_set: null, vetoes: [], stale: [], builds_left: 30 }),
     getAiResults: vi.fn().mockResolvedValue({ panel_version: null, next_planned: null, systems: [], questions: [] }),
     getHomeResults: vi.fn((period: MetricPeriod) => Promise.resolve(emptyHomeResults(period))),
+    // оперативные числа (решение 937): по умолчанию источников нет, блок «Сейчас на сайте» пуст
+    getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [] }),
     getInsights: vi.fn((period: MetricPeriod) =>
       Promise.resolve({ period, caption: "", status: "no_data", changes: [], not_compared: [], context: null, actions: [], google_hidden: false, nothing_to_do: false }),
     ),

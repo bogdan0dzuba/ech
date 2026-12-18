@@ -48,7 +48,8 @@ def every_day(days, rows_of_day):
 
 
 def table_calls(world):
-    return [c for c in world.calls if "dimensions" in c[2]]
+    """Отчеты разреза по источнику; отчеты страниц сайта (решение 872) идут своим видом и сюда не входят."""
+    return [c for c in world.calls if "dimensions" in c[2] and not c[2]["dimensions"].startswith("ym:s:startURL")]
 
 
 def report(db, cid, days=28):

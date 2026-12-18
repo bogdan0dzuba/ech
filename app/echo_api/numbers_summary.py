@@ -32,10 +32,21 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
+from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
-from echo_api.models import Client, Connection, Site, SiteMetric, SiteTrafficDay, SiteTrafficState, WmSync, now
+from echo_api.models import (
+    Client,
+    Connection,
+    Site,
+    SiteMetric,
+    SitePageWindow,
+    SiteTrafficDay,
+    SiteTrafficState,
+    WmSync,
+    now,
+)
 
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
@@ -134,6 +145,47 @@ def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | 
     return ("ok" if days[1] == humans else "differ"), unknown, ai_ads
 
 
+def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> dict:
+    """Признаки страниц сайта (решение 872) без значений и адресов, для живой сверки на счетчике Лиды, по окну 28 дней:
+    pages= ok, error:<код> (основной код или подробность отчета), skipped:<причина>, - (не собирались для нынешнего
+    счетчика); pagesum= ok (визиты всех страниц окна равны визитам без роботов источника goals за то же окно: страница
+    входа не теряет визитов), differ, nocmp (окна разные или числа нет), -; pageown= all (не меньше 99 процентов
+    визитов на сайте клиента), most (от половины), some (меньше половины), none, -; pageblog= yes или no (есть
+    страницы группы «Статьи блога»: внутри site.blog_url или, без него, раздела с обычным именем), -."""
+    out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-"}
+    subject = sh.subject_of("goals", site) if site is not None else None
+    win = db.get(SitePageWindow, (client_id, "28"))
+    if win is None or subject is None or win.subject != subject:
+        return out
+    if win.status == "error":
+        code, _, detail = (win.error or "error").partition(":")
+        word = detail or code
+        out["pages"] = "error:" + (word if re.fullmatch(r"[a-z_]{1,40}", word) else "other")
+        return out
+    if win.status == "skipped":
+        out["pages"] = "skipped:" + (win.error if win.error in ("start_unknown", "too_early") else "other")
+        return out
+    out["pages"] = "ok"
+    cur = (win.data or {}).get("cur") or {}
+    total = (cur.get("total") or [None])[0]
+    data = (row.data if row is not None and row.subject == subject else None) or {}
+    humans = data.get("visits_no_robots") if isinstance(data, dict) else None
+    same = (row is not None and row.period_from is not None and row.period_to is not None
+            and row.period_from.astimezone(sh.MSK).date() == win.first_day
+            and row.period_to.astimezone(sh.MSK).date() == win.last_day)
+    out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
+        "ok" if humans == total else "differ")
+    # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
+    own = (sum(r[1] for r in cur.get("rows") or []) + ((cur.get("rest") or [0, 0])[1])
+           + ((cur.get("cut") or [0])[0] or 0))
+    if total:
+        share = own / total
+        out["pageown"] = "all" if share >= 0.99 else "most" if share >= 0.5 else "some" if own else "none"
+    blog = sp._blog_prefix(site)
+    out["pageblog"] = "yes" if any(sp._group(r[0], {}, blog) == "blog" for r in cur.get("rows") or []) else "no"
+    return out
+
+
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
     """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются.
 
@@ -213,6 +265,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["report"] = _report(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
+    goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     return out
 
@@ -321,6 +374,13 @@ def _line(group: str, s: dict) -> str:
     return head + tail
 
 
+def _pages_line(s: dict) -> str:
+    """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
+    echo-ctl (300 знаков) при длинных кодах сбоя."""
+    return "  metrika/pages: pages=%s pagesum=%s pageown=%s pageblog=%s" % (
+        s.get("pages", "-"), s.get("pagesum", "-"), s.get("pageown", "-"), s.get("pageblog", "-"))
+
+
 def render(views: list[dict], moment: datetime) -> list[str]:
     lines = ["numbers: schema=%d generated=%s clients=%d" % (SCHEMA, moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
                                                               len(views))]
@@ -344,6 +404,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))
+                if group == "metrika" and s["key"] == "goals":
+                    lines.append(_pages_line(s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
         for d in v.get("days", []):
             extra = "" if "empty" not in d else " empty90=%s since=%s chart90=%s" % (d["empty"], d["since"],

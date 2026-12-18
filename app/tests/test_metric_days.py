@@ -840,6 +840,43 @@ def test_period_days_keep_gaps_as_null_not_zero(web, db, client):
     assert by_day[end.isoformat()]["values"]["visits"] == 15
 
 
+def test_safe_periods_error_body_keeps_the_same_keys(db, client, monkeypatch):
+    """Issue 865: при внутреннем сбое ответ того же вида, что и обычный: пустые days и previous_days, без значений."""
+    def boom(*_a, **_k):
+        raise RuntimeError("сбой")
+    monkeypatch.setattr(md, "periods", boom)
+    body = md.safe_periods(db, client, "search", "28")
+    assert body["status"] == "error" and body["reason"] == "internal"
+    assert body["days"] == [] and body["previous_days"] == []
+
+
+def test_previous_days_are_the_previous_period_of_the_same_length(web, db, client):
+    """Issue 865: пунктир прошлого периода на графике. previous_days это те же n дней до начала периода, что и числа
+    previous; пропуск прошлого периода тоже null, не ноль; у «с начала» прошлого ряда нет (там исходный срез)."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=179), end, lambda i: {"visits": i % 7, "visits_no_robots": i % 7})
+    gap = end - timedelta(days=40)
+    db.query(SiteMetricHistory).filter(SiteMetricHistory.client_id == client, SiteMetricHistory.day == gap).delete()
+    db.commit()
+    for period, n in (("28", 28), ("90", 90)):
+        body = periods(web, period=period)
+        prev = body["previous_days"]
+        assert len(prev) == n == body["previous"]["days"]
+        assert (prev[0]["day"], prev[-1]["day"]) == (body["previous"]["from"], body["previous"]["to"])
+        assert (date.fromisoformat(body["days"][0]["day"]) - date.fromisoformat(prev[-1]["day"])).days == 1
+        if period == "28":
+            assert {p["day"]: p for p in prev}[gap.isoformat()] == {"day": gap.isoformat(), "state": "missing",
+                                                                     "values": None}
+        else:
+            assert sum(p["values"]["visits"] for p in prev) == body["previous"]["values"]["visits"]
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=29))
+    assert got["previous_days"] == []
+    gbody = {"source": "google_search", "status": "ok", "previous_days": [{"day": "2026-10-01", "state": "ok",
+                                                                           "values": {"clicks": 3}}]}
+    assert md.hide_google(gbody)["previous_days"] == []  # поддержке прошлые дни Google тоже не видны (решение 110)
+    assert md.hide_google(dict(gbody, status="no_data"))["previous_days"] == []
+
+
 def test_history_short_period_still_has_days_with_numbers(web, db, client):
     """Лида 18.12: у Метрики за 90 дней числа только с середины периода (history_short), итога нет, а дни с числами
     график показывает; дни до начала данных это пропуск, не ноль."""

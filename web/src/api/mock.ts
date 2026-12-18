@@ -18,7 +18,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
-import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
+import { demoContribution, demoInsights, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -55,7 +55,10 @@ import {
   type ManualRow,
   type ManualState,
   type ManualText,
+  type ArticleCard,
+  type ArticleCardBlock,
   type PublishedList,
+  type YandexWindow,
   type PublishedResultItem,
   type PublishedResults,
   type ResultSpan,
@@ -467,6 +470,47 @@ function mockAuditReport(unlocked: boolean): AuditReportDetail {
     full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
   };
 }
+/** Карточка статьи для демо (GET /api/articles/{id}/card). Числа демонстрационные: в боевой сборке mock не подключается. */
+function buildArticleCard(a: ArticleDetail, item: PublishedResultItem | null, scenario: string): ArticleCard {
+  const published = a.status === "published" && item !== null;
+  const block = (source: string, values: Record<string, number | null>, site: Record<string, number | null>, from: string, to: string): ArticleCardBlock => ({
+    source, status: "ok", reason: null, from, to, fetched_at: `${to}T06:00:00Z`, stale: false, values, site,
+    share: Object.fromEntries(Object.keys(values).map((k) => [k, values[k] !== null && site[k] ? Math.round(((values[k] as number) * 1000) / (site[k] as number)) / 10 : null])), last_error: null,
+  });
+  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+  const noData = (reason: string) => ({ status: "no_data" as const, reason });
+  const periods: ArticleCard["periods"] = {};
+  if (published && item) {
+    const days: Record<"28" | "90", number> = { "28": 28, "90": 90 };
+    for (const p of ["28", "90"] as const) {
+      const from = day(days[p] + 4), to = day(5);
+      const late = item.published_on > to;
+      periods[p] = {
+        period: p, from, to, reason: null,
+        google: late ? noData("published_after_period") : block("Google Search Console", { impressions: p === "28" ? 640 : 1810, clicks: p === "28" ? 31 : 96 }, { impressions: 9800, clicks: 410 }, from, to),
+        metrika: late ? noData("published_after_period") : { ...block("Яндекс Метрика", { visits: p === "28" ? 22 : 70, leads: scenario === "connected" ? null : 2 }, { visits: 380, leads: null }, from, to), ...(scenario === "connected" ? { leads_reason: "not_chosen" as const } : {}) },
+      };
+    }
+    periods.start = { period: "start", from: day(60), to: day(5), reason: null, google: noData("start_unknown"), metrika: noData("start_unknown") };
+  }
+  const history: ArticleCard["history"] = [{ at: `${a.updated_at.slice(0, 10)}T09:00:00Z`, kind: "article_imported", by: "echo", text: "Статья подготовлена и передана вам на согласование" }];
+  if (a.status === "approved" || published) history.unshift({ at: `${a.updated_at.slice(0, 10)}T12:00:00Z`, kind: "article_approved", by: "client", text: "Статья утверждена" });
+  if (published && item) history.unshift({ at: `${item.published_on}T09:00:00Z`, kind: "published", by: "echo", text: "Вышла: Сайт" });
+  const age = item?.age_days ?? null;
+  const status = a.status === "withdrawn" ? "out_of_scope" : age === null || age < 28 ? "observe" : "no_data";
+  const reason = a.status === "withdrawn" ? { code: "withdrawn", text: "статья снята с публикации" } : age === null ? { code: "age_unknown", text: "дата выхода статьи неизвестна или неверна" } : age < 28 ? { code: "too_young", text: "статья младше 28 дней: рано судить" } : { code: "not_collected", text: "источник еще не собирается" };
+  return {
+    article_id: a.id, title: a.title, status: a.status, withdrawn: a.status === "withdrawn",
+    published: published && item ? [{ channel: "site", title: "Сайт", url: item.url, published_at: `${item.published_on}T09:00:00Z`, status: "published" }] : [],
+    published_on: item?.published_on ?? null, age_days: age, url: published && item ? item.url : null,
+    results: { google: "ok", yandex: "ok", min_age_days: 14, reason: published ? (item ? null : "not_in_collection") : "not_published", item: published ? item : null },
+    periods, history,
+    recommendation: { inputs: "age_only", rules_version: 1, status, status_text: { out_of_scope: "Вне охвата", observe: "Наблюдение продолжается", no_data: "Нет данных" }[status], reason, action: null, competing: null, limitations: [] },
+    optimizations: { status: "none_recorded", items: [] },
+    reading: { status: "not_collected" },
+  };
+}
+
 const auditSummary = ({ error: _e, full, preview, summary, pages: _pg, progress: _pr, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null, scores: summary?.scores ?? null });
 
 function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
@@ -1460,7 +1504,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const last = live[live.length - 1];
     if (!last) return { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null };
     const days = Math.round((Date.parse(last.period_to) - Date.parse(DEMO_TODAY)) / 86_400_000);
-    return {
+  
+  return {
       state: days < 0 ? "expired" : days <= 14 ? "expiring" : "paid",
       period_from: last.period_from,
       period_to: last.period_to,
@@ -1626,6 +1671,54 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     save();
     return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0, waiting: false };
   }
+
+  /** Результаты по вышедшим статьям (общие для списка «Вышли» и карточки статьи). Числа демонстрационные. */
+  const buildPublishedResults = (): PublishedResults => {
+    const DAY = 86_400_000;
+    const yandexWindows = (day: number, today: number, early: boolean): NonNullable<PublishedResultItem["yandex_windows"]> => {
+      const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+      const make = (len: number): YandexWindow => {
+        const base = { from: iso(day), to: iso(day + (len - 1) * DAY), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Яндекс Вебмастер" };
+        if (early) return { ...base, status: "too_early" };
+        if (day + (len + 3) * DAY > today) return { ...base, status: "pending", ready_on: iso(day + (len + 3) * DAY) };
+        return { ...base, status: "ok", impressions: len === 7 ? 96 : 310, clicks: len === 7 ? 4 : 12, ctr: 3.9, position: 9.6, fetched_at: new Date(today).toISOString() };
+      };
+      return { after7: make(7), after28: make(28) };
+    };
+    const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+    const today = Date.parse(iso(Date.now()));
+    const items: PublishedResultItem[] = [];
+    for (const a of state.articles) {
+      if (a.status !== "published") continue;
+      const m = state.manual[a.id];
+      const at = m?.at ?? a.publish_at;
+      if (!at) continue;
+      const day = Date.parse(at.slice(0, 10));
+      const age = Math.round((today - day) / DAY);
+      const early = age < 14;
+      const range: Record<ResultSpan, [number, number]> = {
+        after7: [day, day + 6 * DAY], after28: [day, day + 27 * DAY],
+        before7: [day - 7 * DAY, day - DAY], before28: [day - 28 * DAY, day - DAY],
+      };
+      const windows = {} as Record<ResultSpan, ResultWindow>;
+      for (const span of ["before7", "after7", "before28", "after28"] as ResultSpan[]) {
+        const [from, to] = range[span];
+        const base = { from: iso(from), to: iso(to), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console" };
+        const readyOn = to + 4 * DAY;
+        if (early) windows[span] = { ...base, status: "too_early" };
+        else if (readyOn > today) windows[span] = { ...base, status: "pending", ready_on: iso(readyOn) };
+        else if (span.startsWith("before")) windows[span] = { ...base, status: "no_rows", fetched_at: new Date(readyOn).toISOString() }; // страницы до выхода не было
+        else windows[span] = { ...base, status: "ok", impressions: 420, clicks: 18, ctr: 4.29, position: 12.4, fetched_at: new Date(readyOn).toISOString() };
+      }
+      items.push({
+        publication_id: `p-${a.id}`, article_id: a.id, url: m?.url ?? `https://ventprom.example/${a.slug}/`, published_on: iso(day), age_days: age, too_early: early,
+        indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: new Date(today).toISOString() },
+        windows,
+        yandex_windows: yandexWindows(day, today, early),
+      });
+    }
+    return { google: "ok", yandex: "ok", min_age_days: 14, items };
+  };
 
   return {
     ...ledger,
@@ -2123,6 +2216,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period);
     },
+    async getInsights(period) {
+      need();
+      await delay(120);
+      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+    },
     async getMetricHistory(source, weeks = 13) {
       need();
       await delay(150);
@@ -2132,6 +2230,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
+    },
+    async getArticlesContribution(period) {
+      need();
+      await delay(120);
+      return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+    },
+    async getSitePages(period) {
+      need();
+      await delay(120);
+      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
     },
     async getAiResults(): Promise<AiResults> {
       need();
@@ -2639,39 +2747,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listPublishedResults(): Promise<PublishedResults> {
       need();
       await delay(150);
-      const DAY = 86_400_000;
-      const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
-      const today = Date.parse(iso(Date.now()));
-      const items: PublishedResultItem[] = [];
-      for (const a of state.articles) {
-        if (a.status !== "published") continue;
-        const m = state.manual[a.id];
-        const at = m?.at ?? a.publish_at;
-        if (!at) continue;
-        const day = Date.parse(at.slice(0, 10));
-        const age = Math.round((today - day) / DAY);
-        const early = age < 14;
-        const range: Record<ResultSpan, [number, number]> = {
-          after7: [day, day + 6 * DAY], after28: [day, day + 27 * DAY],
-          before7: [day - 7 * DAY, day - DAY], before28: [day - 28 * DAY, day - DAY],
-        };
-        const windows = {} as Record<ResultSpan, ResultWindow>;
-        for (const span of ["before7", "after7", "before28", "after28"] as ResultSpan[]) {
-          const [from, to] = range[span];
-          const base = { from: iso(from), to: iso(to), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console" };
-          const readyOn = to + 4 * DAY;
-          if (early) windows[span] = { ...base, status: "too_early" };
-          else if (readyOn > today) windows[span] = { ...base, status: "pending", ready_on: iso(readyOn) };
-          else if (span.startsWith("before")) windows[span] = { ...base, status: "no_rows", fetched_at: new Date(readyOn).toISOString() }; // страницы до выхода не было
-          else windows[span] = { ...base, status: "ok", impressions: 420, clicks: 18, ctr: 4.29, position: 12.4, fetched_at: new Date(readyOn).toISOString() };
-        }
-        items.push({
-          publication_id: `p-${a.id}`, article_id: a.id, url: m?.url ?? `https://ventprom.example/${a.slug}/`, published_on: iso(day), age_days: age, too_early: early,
-          indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: new Date(today).toISOString() },
-          windows,
-        });
-      }
-      return { google: "ok", min_age_days: 14, items };
+      return buildPublishedResults();
+    },
+    async getArticleCard(id: string): Promise<ArticleCard> {
+      need();
+      await delay(200);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      return buildArticleCard(a, buildPublishedResults().items.find((i) => i.article_id === id) ?? null, state.scenario);
     },
     async listAuditReports() {
       need();

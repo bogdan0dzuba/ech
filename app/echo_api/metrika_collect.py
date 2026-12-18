@@ -10,7 +10,10 @@
 3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error;
 4. после удачной записи итогов тем же токеном собираются визиты и заявки по источнику визита по дням
    (echo_api.traffic_sources, Issue #613); их сбой пишется отдельно и итоги не меняет, наша ошибка в них дает исход
-   sources_error.
+   sources_error;
+5. тем же токеном собираются страницы сайта за периоды 28, 90 дней и «с начала работы» (echo_api.site_pages,
+   решение 872): сбой пишется в site_page_window, итоги и разрезы не меняет, наша ошибка дает исход pages_error, иной
+   сбой виден счетчиком pages_<код>.
 
 Правила (решения 6, 78 и 115; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
 номеру до слияния PR 308; AGENTS.md «Честность»):
@@ -56,6 +59,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import crypto, lead_goals, service_hold
 from echo_api import site_health as sh
+from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
@@ -255,15 +259,22 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                     return "superseded"
             # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
             # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
-            sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(),
-                                           picked if numbers["leads"] is not None else (), started, budget)
+            leads_ids = picked if numbers["leads"] is not None else ()
+            sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(), leads_ids, started,
+                                                budget)
+            # страницы сайта (решение 872): тот же токен, блокировка и предел времени; сбой итоги и разрезы не меняет,
+            # и разрезы его не отменяют (у них отдельная запись сбоя)
+            paged = sp.refresh(db, api, token, client_id, counter, last.date(), leads_ids, started, budget)
+            if notes is not None and paged != "ok" and (paged != "error" or sliced != "ok"):
+                # иной сбой страниц это пометка; наша ошибка при удачных разрезах это исход клиента pages_error ниже
+                notes["pages_" + (paged if paged in sh.ERROR_CODES else "error")] += 1
             if sliced == "ok":
                 if notes is not None:
                     for source in rest:  # источники, где визиты «без страницы» взяты остатком основы (Issue #759)
                         notes["rest_" + source] += 1
                     for source in big:  # остаток не меньше половины визитов источника за окно
                         notes["rest_big_" + source] += 1
-                return done
+                return "pages_error" if paged == "error" else done
             # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
             # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)
             return "sources_error" if sliced == "error" else "sources_" + (why or sliced)
@@ -301,7 +312,8 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     пишется как error) или client_timeout (не уложился в предел времени, в базе timeout), или sources_error (итоги
     записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или sources_<код> (итоги записаны,
     разрез не собран по иной причине: подробность из traffic_sources.DETAILS или код сбоя, например
-    sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
+    sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`), или pages_error (итоги и разрезы записаны,
+    а страницы сайта упали нашей ошибкой, решение 872; иной сбой страниц это пометка pages_<код>).
     notes: счетчик, в который сбор добавляет служебные пометки (rest_<источник>: у клиента визиты без ссылающейся
     страницы взяты остатком основы этого источника), не исходы клиента.
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
@@ -359,7 +371,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
 # оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
-                 "bad_filter", "client_timeout", "sources_error")
+                 "bad_filter", "client_timeout", "sources_error", "pages_error")
 
 
 def failed(counts: Counter) -> bool:

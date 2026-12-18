@@ -65,7 +65,8 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 
 /* Выбор тарифа прямо в строке списка (решение 945) */
 .cl-assign { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
-.cl-assign select { min-width: 0; max-width: 100%; }
+.cl-assign select { min-width: 0; width: 100%; max-width: 100%; }
+.cl-assign-terms { flex-basis: 100%; }
 .cl-assign-err { color: var(--crit, #b3261e); flex-basis: 100%; }
 
 /* Справочник тарифов: ровная таблица и форма одной сеткой */

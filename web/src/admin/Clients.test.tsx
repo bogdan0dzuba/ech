@@ -210,14 +210,16 @@ describe("Клиенты: список", () => {
       const assignClientPackage = vi.fn().mockResolvedValue(view);
       mountFinance({ assignClientPackage, getClientPackage: vi.fn().mockResolvedValue({ package: null }) });
       const select = await screen.findByLabelText("Тариф для клиента Клиент 1");
-      expect(within(select).getByRole("option", { name: /Старт, 30 статей в месяц, 1 мес\./ })).toBeTruthy();
-      expect(within(select).getByRole("option", { name: /3 месяца.*цена не задана/ })).toBeTruthy();
+      expect(within(select).getByRole("option", { name: "Старт" })).toBeTruthy();
+      fireEvent.change(select, { target: { value: "p2" } });
+      expect(screen.getByText(/30 статей в месяц, 3 мес\., цена не задана/)).toBeTruthy(); // условия под выбором, цена только у «Финансы»
+      fireEvent.change(select, { target: { value: "" } });
       const go = screen.getAllByRole("button", { name: "Назначить" })[0] as HTMLButtonElement;
       expect(go.disabled).toBe(true); // тариф не выбран
       fireEvent.change(select, { target: { value: "p1" } });
       fireEvent.click(go);
       await waitFor(() => expect(assignClientPackage).toHaveBeenCalledTimes(1));
-      expect(assignClientPackage).toHaveBeenCalledWith("1", expect.objectContaining({ plan_id: "p1", kind: "paid", carry_over: true, started_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }));
+      expect(assignClientPackage).toHaveBeenCalledWith("1", expect.objectContaining({ plan_id: "p1", kind: "paid", carry_over: false, started_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }));
       expect((assignClientPackage.mock.calls[0][1] as Record<string, unknown>).price_minor).toBeUndefined(); // цена из тарифа
       expect(await screen.findByText(/Тариф назначен\./)).toBeTruthy();
     });
@@ -238,6 +240,15 @@ describe("Клиенты: список", () => {
       fireEvent.change(await screen.findByLabelText("Тариф для клиента Клиент 1"), { target: { value: "p1" } });
       fireEvent.click(screen.getAllByRole("button", { name: "Назначить" })[0]);
       expect(await screen.findByText(/У клиента уже есть тариф «Пробный месяц»/)).toBeTruthy();
+      expect(assignClientPackage).not.toHaveBeenCalled();
+    });
+
+    it("клиент из приглашения «после активации»: условия приглашения не стираются", async () => {
+      const assignClientPackage = vi.fn();
+      mountFinance({ assignClientPackage, getClientPackage: vi.fn().mockResolvedValue({ package: null, pending_activation: { plan_title: "Пробный", kind: "trial" } }) });
+      fireEvent.change(await screen.findByLabelText("Тариф для клиента Клиент 1"), { target: { value: "p1" } });
+      fireEvent.click(screen.getAllByRole("button", { name: "Назначить" })[0]);
+      expect(await screen.findByText(/ждет активации/)).toBeTruthy();
       expect(assignClientPackage).not.toHaveBeenCalled();
     });
 

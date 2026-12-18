@@ -171,6 +171,7 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
   const options = tariffs.plans;
   if (options.length === 0) return <span className="xs muted">Нет включенных тарифов: создайте в «Финансы» → «Тарифы»</span>;
   const kind = c.internal ? "free" : "paid";
+  const chosen = options.find((p) => p.id === planId);
   async function assign() {
     const plan = options.find((p) => p.id === planId);
     if (!plan) return;
@@ -180,11 +181,16 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
       // список мог устареть: тариф уже назначили в другой вкладке, в карточке или при регистрации по приглашению.
       // Назначение без подтверждения только клиенту без пакета; иначе оно молча заменило бы чужой пакет
       const now = await api.getClientPackage(c.id);
+      if (now.pending_activation) {
+        // клиент из приглашения с началом «после активации»: пакета еще нет, но условия приглашения есть; назначение из строки их стерло бы
+        setError("Тариф из приглашения ждет активации: активируйте или измените его в карточке клиента.");
+        return;
+      }
       if (now.package) {
         setError(`У клиента уже есть тариф «${now.package.title}». Обновите страницу или измените его в карточке клиента.`);
         return;
       }
-      const v = await api.assignClientPackage(c.id, { plan_id: plan.id, started_on: todayMsk(), carry_over: true, kind });
+      const v = await api.assignClientPackage(c.id, { plan_id: plan.id, started_on: todayMsk(), carry_over: false, kind }); // у клиента без пакета переносить нечего; в гонке двух админов объем не удвоится
       const pkg = v.package;
       onAssigned({ title: pkg?.title ?? plan.title, kind: pkg?.kind ?? kind, started_on: pkg?.started_on, ends_on: pkg?.ends_on ?? v.ends_on ?? undefined }, kind === "paid" && plan.price_minor === null);
     } catch (e) {
@@ -199,10 +205,15 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
         <option value="">Выберите тариф</option>
         {options.map((p) => (
           <option key={p.id} value={p.id}>
-            {p.title}, {p.articles_per_month} статей в месяц, {p.term_months} мес., {c.internal ? "бесплатно" : p.price_minor === null ? "цена не задана" : `${rub(p.price_minor)} в месяц`}
+            {p.title}
           </option>
         ))}
       </select>
+      {chosen && (
+        <span className="xs muted cl-assign-terms">
+          {chosen.articles_per_month} статей в месяц, {chosen.term_months} мес., {c.internal ? "бесплатно" : chosen.price_minor === null ? "цена не задана" : `${rub(chosen.price_minor)} в месяц`}
+        </span>
+      )}
       <button type="button" className="btn primary sm" disabled={busy || !planId} onClick={() => void assign()}>
         {busy ? "Назначаем…" : "Назначить"}
       </button>

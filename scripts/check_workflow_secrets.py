@@ -6,7 +6,13 @@
    (имя строкой, без выражений) и не выключает развертывание (`deployment: false` обходит правило допуска);
 2. такое задание выполняется только на main (`if:` содержит github.ref == 'refs/heads/main');
 3. секреты не передаются на уровне всего workflow (`env:` верхнего уровня) и не наследуются (`secrets: inherit`);
-4. нет запуска `pull_request_target` (код PR с секретами основной ветки).
+4. нет запуска `pull_request_target` (код PR с секретами основной ветки);
+5. в workflow с запуском `workflow_run` (решение 932 (2)): для этого события GITHUB_REF всегда main, даже у исходного CI
+   из форка с веткой main, поэтому условие п. 2 и правило окружения его не различают. Задание с секретами или окружением
+   либо само проверяет событие (`workflow_run.event == 'push'`, `head_branch == 'main'`,
+   `head_repository.full_name == github.repository`), либо запускается только ручным событием
+   (`github.event_name == 'workflow_dispatch'` без `||`), либо зависит (`needs`, цепочкой) от такого задания и не
+   снимает зависимость функциями `always()`, `failure()`, `cancelled()`.
 Запуск: python3 -I scripts/check_workflow_secrets.py [каталог workflow]. Код 0: нарушений нет, 1: есть.
 """
 from __future__ import annotations
@@ -23,6 +29,14 @@ EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 # выражения GitHub к регистру нечувствительны; любое упоминание контекста secrets (toJSON(secrets), secrets[...]) считается
 SECRET_REF = re.compile(r"(?<![\w.])secrets\b(?:\s*\.\s*([A-Za-z_][A-Za-z0-9_]*))?", re.IGNORECASE)
 ALLOWED_SECRETS = {"GITHUB_TOKEN"}
+# решение 932 (2): условие события workflow_run, без которого задание с секретами не запускается
+WR_CONDS = (
+    re.compile(r"github\.event\.workflow_run\.event\s*==\s*'push'"),
+    re.compile(r"github\.event\.workflow_run\.head_branch\s*==\s*'main'"),
+    re.compile(r"github\.event\.workflow_run\.head_repository\.full_name\s*==\s*github\.repository"),
+)
+DISPATCH_ONLY = re.compile(r"(?<![!\w.])github\.event_name\s*==\s*'workflow_dispatch'")
+STATUS_FN = re.compile(r"\b(always|failure|cancelled)\s*\(", re.IGNORECASE)
 
 
 def _triggers(doc: dict) -> set[str]:
@@ -69,6 +83,25 @@ def _main_only(cond) -> bool:
     return bool(MAIN_ONLY.search(c)) and "||" not in c and not re.search(r"!\s*\(", c)
 
 
+def _wr_guarded(job_id, jobs, seen=None) -> bool:
+    """Задание не запустится от чужого workflow_run: свое условие события, только ручной запуск или зависимость от такого."""
+    seen = set() if seen is None else seen
+    if job_id in seen or job_id not in jobs or not isinstance(jobs[job_id], dict):
+        return False
+    seen.add(job_id)
+    job = jobs[job_id]
+    cond = job.get("if") if isinstance(job.get("if"), str) else ""
+    if all(rx.search(cond) for rx in WR_CONDS):
+        return True
+    if DISPATCH_ONLY.search(cond) and "||" not in cond and not re.search(r"!\s*\(", cond):
+        return True
+    if STATUS_FN.search(cond):
+        return False  # always()/failure()/cancelled() запускают задание и без успеха зависимостей
+    needs = job.get("needs")
+    needs = [needs] if isinstance(needs, str) else (needs if isinstance(needs, list) else [])
+    return any(_wr_guarded(n, jobs, seen) for n in needs)
+
+
 def check_workflow(path: Path) -> list[str]:
     errors: list[str] = []
     name = path.name
@@ -108,6 +141,9 @@ def check_workflow(path: Path) -> list[str]:
             continue
         if not _main_only(job.get("if")):
             errors.append(f"{where}: окружение {env_name} без условия if: github.ref == 'refs/heads/main'")
+        if "workflow_run" in _triggers(doc) and not _wr_guarded(job_id, jobs):
+            errors.append(f"{where}: workflow_run: задание с окружением {env_name} не проверяет событие (push в main "
+                          f"этого репозитория) и не зависит от задания, которое проверяет (решение 932 (2))")
     return errors
 
 

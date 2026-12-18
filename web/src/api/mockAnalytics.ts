@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { ArticlesContribution, ContributionBlock, Connection, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { ArticlesContribution, ContributionBlock, Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -344,6 +344,50 @@ export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): 
     visits: metrika.status === "ok" ? 38 - i * 6 : null, leads: metrika.status === "ok" ? Math.max(0, 3 - i) : null,
   }));
   return { ...body, status: metrika.status === "ok" || google.status === "ok" ? "ok" : "no_data", reason: null, google_search: google, metrika, top };
+}
+
+const INSIGHT_SOURCES: { source: MetricDaySource; system: "yandex" | "google"; metric: string; label: string }[] = [
+  { source: "search", system: "yandex", metric: "clicks", label: "Переходы из поиска Яндекса" },
+  { source: "goals", system: "yandex", metric: "visits_no_robots", label: "Визиты на сайт без роботов" },
+  { source: "google_search", system: "google", metric: "clicks", label: "Переходы из поиска Google" },
+];
+
+/** Демо «Что изменилось и что делать»: те же демо-числа периода, упрощенные правила сервера (порог 10%, база 20). */
+export function demoInsights(st: MockAnalyticsState, period: MetricPeriod): Insights {
+  const changes: InsightChange[] = [];
+  for (const s of INSIGHT_SOURCES) {
+    const p = demoPeriods(st, s.source, period);
+    const now = p.current?.values[s.metric];
+    const before = p.previous?.values[s.metric];
+    if (p.status !== "ok" || now == null || before == null) continue;
+    const pct = before >= 20 ? Math.round(((now - before) * 1000) / before) / 10 : null;
+    const trend = pct === null ? "small_base" : Math.abs(pct) < 10 ? "flat" : now > before ? "up" : "down";
+    const n = (v: number) => Math.round(v).toLocaleString("ru-RU");
+    const text = trend === "flat"
+      ? `${s.label}: без заметных изменений (было ${n(before)}, стало ${n(now)}).`
+      : trend === "small_base"
+        ? `${s.label}: было ${n(before)}, стало ${n(now)}. Для процента мало данных.`
+        : `${s.label} ${trend === "up" ? "выросли" : "снизились"} на ${Math.abs(pct!).toLocaleString("ru-RU")}%: было ${n(before)}, стало ${n(now)}.`;
+    changes.push({ code: "volume", source: s.source, system: s.system, metric: s.metric, label: s.label, now, before, delta: now - before, pct, trend, text, from: p.current?.from ?? null, to: p.current?.to ?? null });
+  }
+  const order = { down: 0, up: 1, small_base: 2, flat: 3 } as const;
+  changes.sort((a, b) => order[a.trend] - order[b.trend]);
+  const goals = demoPeriods(st, "goals", period);
+  // как у сервера: просим отметить цели-заявки, только если Метрика дает визиты, а заявок нет
+  const actions: Insights["actions"] = goals.status === "ok" && goals.current?.values.leads == null
+    ? [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и не сравниваются.", link: "/settings", link_text: "Выбрать цели-заявки" }]
+    : [];
+  return {
+    period,
+    caption: period === "start" ? "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения" : `за ${period} дней к прошлым ${period} дням`,
+    status: changes.length ? "ok" : "no_data",
+    changes,
+    not_compared: [],
+    context: period === "start" ? null : { articles_published: 2, text: "В эти даты: вышло статей Echo AI: 2. Совпадение по времени не доказывает причину." },
+    actions,
+    google_hidden: Boolean(st.support),
+    nothing_to_do: changes.length > 0 && actions.length === 0,
+  };
 }
 
 /** Страницы сайта в демо (решение 872): главная, услуги, статьи блога клиента и одна статья Echo AI. Визиты за 28 дней. */

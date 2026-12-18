@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { demoContribution, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoContribution, demoInsights, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
@@ -14,6 +14,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
   const state = opts.state ?? st();
   const api = {
     getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+    getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
     getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
@@ -390,6 +391,18 @@ describe("Аналитика", () => {
     expect(screen.getByText(/Только визиты из поиска Google по Метрике/)).toBeTruthy();
   });
 
+  it("«Что изменилось» первым блоком «Обзора», перед плитками; при «Материалы Echo AI» его нет (числа всего сайта)", async () => {
+    show();
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    const panel = document.getElementById("an-panel")!;
+    const first = panel.querySelector(".stack-lg")!.firstElementChild as HTMLElement;
+    await waitFor(() => expect(first.textContent).toMatch(/Что изменилось/));
+    const tiles = panel.querySelector('[data-source="search"]')!;
+    expect(first.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(panel.textContent).not.toMatch(/Что изменилось/));
+  });
+
   it("вкладка из ?tab= открывается", async () => {
     show({ path: "/analytics?tab=sources" });
     expect(screen.getByRole("tab", { name: "Источники и заявки" }).getAttribute("aria-selected")).toBe("true");
@@ -526,6 +539,7 @@ describe("Аналитика в режиме поддержки", () => {
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     };
     render(
@@ -560,6 +574,7 @@ describe("Аналитика: сервер Google не предлагает", ()
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
@@ -605,6 +620,7 @@ describe("Аналитика: GA4 только при выбранном рес�
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),

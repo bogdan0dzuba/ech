@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync, type Async } f
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, periodNotes, periodRange, PERIOD_LABEL, trafficBlocked, type System } from "../analytics";
 import { needsConnectLink } from "../siteHealth";
+import { WhatChanged } from "../WhatChanged";
 import {
   compareLine, contribReason, ENGINE_ROW, publicationMarkers, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
@@ -39,6 +40,8 @@ export function Overview({ period, system, scope, google, support, openTab }: { 
   const states: Record<SiteSource, Load<MetricPeriods | null>> = { search, goals, google_search: gsearch, google_traffic: gtraffic };
   return (
     <div className="stack-lg">
+      {/* «Что изменилось и что делать» (решение 871) первым: числа всего сайта, поэтому только при «Весь сайт» */}
+      {scope === "site" && <WhatChanged period={period} system={system} />}
       {scope === "site" ? (
         <SiteOverview period={period} system={system} google={google} states={states} published={published.status === "ready" ? published.data : null} />
       ) : (

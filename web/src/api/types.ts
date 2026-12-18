@@ -1653,11 +1653,12 @@ export interface Insights {
   status: "ok" | "no_data";
   changes: InsightChange[];
   /** Источник подключен, но период не сравнить: причина словами (не «без изменений» и не ноль). */
-  not_compared: { source: string; system: "yandex" | "google"; title: string; reason: string; text: string }[];
+  /** status error: источник не читается (сбой или отказ сбора); тогда «ничего делать не нужно» не пишется. */
+  not_compared: { source: string; system: "yandex" | "google"; title: string; reason: string; status: "error" | "no_data"; text: string }[];
   /** В эти даты: наши статьи и обновления поиска; text говорит, что совпадение по времени не причина. У start null. */
   context: { articles_published: number; text: string | null } | null;
+  /** Все пункты каталога; экран показывает до трех по выбранной системе и пишет «и еще N». */
   actions: InsightAction[];
-  actions_more: number;
   google_hidden: boolean;
   nothing_to_do: boolean;
 }

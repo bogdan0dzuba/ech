@@ -325,7 +325,6 @@ export function demoInsights(st: MockAnalyticsState, period: MetricPeriod): Insi
     not_compared: [],
     context: period === "start" ? null : { articles_published: 2, text: "В эти даты: вышло статей Echo AI: 2. Совпадение по времени не доказывает причину." },
     actions,
-    actions_more: 0,
     google_hidden: Boolean(st.support),
     nothing_to_do: changes.length > 0 && actions.length === 0,
   };

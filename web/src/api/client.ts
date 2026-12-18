@@ -1319,10 +1319,9 @@ export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights 
     status: r.status === "ok" ? "ok" : "no_data",
     changes,
     not_compared: (Array.isArray(r.not_compared) ? r.not_compared : []).filter(isRec).flatMap((m) =>
-      typeof m.text === "string" ? [{ source: str(m.source), system: system(m.system), title: str(m.title), reason: str(m.reason), text: m.text }] : []),
+      typeof m.text === "string" ? [{ source: str(m.source), system: system(m.system), title: str(m.title), reason: str(m.reason), status: m.status === "error" ? "error" as const : "no_data" as const, text: m.text }] : []),
     context: ctx,
     actions,
-    actions_more: finite(r.actions_more) ?? 0,
     google_hidden: r.google_hidden === true,
     nothing_to_do: r.nothing_to_do === true,
   };

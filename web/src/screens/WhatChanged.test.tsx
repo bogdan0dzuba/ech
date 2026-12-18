@@ -19,13 +19,13 @@ const body = (over: Partial<Insights> = {}): Insights => ({
     change({}),
     change({ source: "google_search", system: "google", label: "Переходы из поиска Google", trend: "flat", pct: 2.5, text: "Переходы из поиска Google: без заметных изменений (+2,5%, было 400, стало 410)." }),
   ],
-  not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", reason: "history_short", text: "числа есть только с 10.10.2026: для периода истории мало" }],
+  not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", reason: "history_short", status: "no_data", text: "числа есть только с 10.10.2026: для периода истории мало" }],
   context: { articles_published: 2, text: "В эти даты: вышло статей Echo AI: 2. Совпадение по времени не доказывает причину." },
   actions: [
     { code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings", link_text: "Выбрать цели-заявки" },
     { code: "drop_check", kind: "check", system: "yandex", text: "Переходы из поиска Яндекса снизились на 50%. Причину по собранным данным определить нельзя.", link: "/analytics?tab=indexing", link_text: "Открыть «Индексацию»" },
   ],
-  actions_more: 0, google_hidden: false, nothing_to_do: false, ...over,
+  google_hidden: false, nothing_to_do: false, ...over,
 });
 
 const draw = (data: Insights) => render(<MemoryRouter><WhatChangedBody data={data} /></MemoryRouter>);
@@ -56,14 +56,46 @@ describe("Что изменилось и что делать", () => {
     expect(g.not_compared).toEqual([]);
   });
 
+  it("одна система: «ничего делать не нужно» и «пока нечего» считаются по ней, не по общему ответу (З2)", () => {
+    // Google сравнен, пункты только у Яндекса: для Google поводов нет, а не «нужны числа за полный период»
+    const g = forSystem(body(), "google");
+    expect(g.nothing_to_do).toBe(true);
+    // у Яндекса поводов нет, а Google только «не сравнивали»: для Google «ничего делать не нужно» не пишем
+    const onlyMiss = body({
+      actions: [], nothing_to_do: true,
+      not_compared: [{ source: "google_search", system: "google", title: "Поиск Google", reason: "history_short", status: "no_data", text: "мало" }],
+      changes: [change({ trend: "flat", pct: 2 })],
+    });
+    expect(forSystem(onlyMiss, "google").nothing_to_do).toBe(false);
+    expect(forSystem(onlyMiss, "yandex").nothing_to_do).toBe(true);
+  });
+
+  it("источник в сбое: не «ничего делать не нужно», а «часть чисел не читается»", () => {
+    const b = forSystem(body({
+      actions: [], changes: [change({ trend: "flat", pct: 2 })],
+      not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", reason: "forbidden", status: "error", text: "числа не прочитаны" }],
+    }), "all");
+    expect(b.nothing_to_do).toBe(false);
+    draw(b);
+    expect(screen.getByText(/часть чисел сейчас не читается/)).toBeTruthy();
+  });
+
+  it("пунктов больше трех: на экране три и «и еще N» по выбранной системе", () => {
+    const a = body().actions[1];
+    const many = body({ actions: [a, { ...a, code: "x1" }, { ...a, code: "x2" }, { ...a, code: "x3" }, { ...a, code: "g", system: "google" }] });
+    draw(forSystem(many, "yandex"));
+    expect(document.querySelectorAll(".wc-actions > li")).toHaveLength(3);
+    expect(screen.getByText("И еще 1.")).toBeTruthy();
+  });
+
   it("нет поводов: прямо пишем, что делать ничего не нужно", () => {
-    draw(body({ actions: [], nothing_to_do: true, changes: [change({ trend: "flat", pct: 2, text: "без заметных изменений" })] }));
+    draw(forSystem(body({ actions: [], nothing_to_do: true, changes: [change({ trend: "flat", pct: 2, text: "без заметных изменений" })] }), "all"));
     expect(screen.getByText("Заметных изменений нет.")).toBeTruthy();
     expect(screen.getByText(/Ничего делать не нужно/)).toBeTruthy();
   });
 
   it("чисел нет: не «без изменений», а «сравнивать нечего»", () => {
-    draw(body({ changes: [], actions: [], status: "no_data", nothing_to_do: false }));
+    draw(forSystem(body({ changes: [], actions: [], not_compared: [], status: "no_data", nothing_to_do: false }), "all"));
     expect(screen.getByText(/Сравнивать пока нечего/)).toBeTruthy();
     expect(screen.getByText(/сначала нужны числа за полный период/)).toBeTruthy();
   });
@@ -75,7 +107,7 @@ describe("Что изменилось и что делать", () => {
       not_compared: [{ source: "goals", system: "yandex", title: "t", reason: "r", text: "x" }, { source: "goals" }],
       context: null,
       actions: [{ code: "a", kind: "client", system: "yandex", text: "t", link: null, link_text: null }, { code: "b", kind: "other", text: "t" }],
-      actions_more: 1, google_hidden: true, nothing_to_do: false,
+      google_hidden: true, nothing_to_do: false,
     };
     const n = normalizeInsights(raw, "28");
     expect(n.period).toBe("90");

@@ -258,3 +258,46 @@ def test_support_mode_sees_no_google_insights(web, db, gw, monkeypatch):
     assert seen["google_hidden"] is True
     assert all(c["system"] != "google" for c in seen["changes"] + seen["actions"])
     assert str(70 * 28) not in json.dumps(seen) and str(30 * 28) not in json.dumps(seen)
+
+
+def test_source_with_read_error_is_named_not_silent(web, db, client):
+    """З1 приемки PR 871: сбор отказал (дней нет, строка источника error): «Не сравнивали» с причиной, и «ничего делать
+    не нужно» не пишется, пока источник не читается."""
+    search_days(db, client, prev=40, cur=41)  # Яндекс сравнен, поводов нет
+    sh.record_error(db, client, "goals", str(COUNTER), "forbidden")
+    db.commit()
+    body = insights(web)
+    miss = [m for m in body["not_compared"] if m["source"] == "goals"]
+    assert miss and miss[0]["status"] == "error" and "не прочитаны" in miss[0]["text"]
+    assert body["actions"] == [] and body["nothing_to_do"] is False
+
+
+def test_internal_read_failure_is_named(web, db, client, monkeypatch):
+    from echo_api import metric_days as md
+    search_days(db, client, prev=40, cur=41)
+    real = md.periods
+
+    def broken(db_, cid, key, period, **kw):
+        if key == "goals":
+            raise RuntimeError("boom")
+        return real(db_, cid, key, period, **kw)
+    monkeypatch.setattr(md, "periods", broken)
+    body = insights(web)
+    miss = [m for m in body["not_compared"] if m["source"] == "goals"]
+    assert miss and (miss[0]["reason"], miss[0]["status"]) == ("internal", "error")
+    assert miss[0]["text"] == "числа не прочитаны из-за сбоя сервиса"
+    assert "boom" not in json.dumps(body) and body["nothing_to_do"] is False
+
+
+def test_leads_drop_check_text(web, db, client):
+    site = db.scalar(select(Site))
+    site.lead_goal_ids, site.lead_goals_counter = [11], COUNTER
+    db.commit()
+    fp = lead_goals.fingerprint([11])
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"visits": 100, "visits_no_robots": 90, "leads": 2, "leads_set": fp})
+    put(db, client, "goals", end - timedelta(days=27), end,
+        lambda i: {"visits": 100, "visits_no_robots": 90, "leads": 1, "leads_set": fp})
+    drop = [a for a in insights(web)["actions"] if a["code"] == "drop_check" and a["source"] == "goals"]
+    assert drop and drop[0]["text"].startswith("Число заявок снизилось на 50%. Причину")

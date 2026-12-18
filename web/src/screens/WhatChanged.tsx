@@ -18,14 +18,24 @@ const MARK: Record<InsightChange["trend"], { sign: string; cls: string; label: s
 
 const notable = (c: InsightChange) => c.trend === "up" || c.trend === "down";
 
-/** Что показать при выбранной системе: Яндекс и Google не смешиваем, «Все системы» показывает оба. */
+/** Пунктов «Что делать» на экране; остальные «и еще N». */
+const MAX_ACTIONS = 3;
+
+/**
+ * Что показать при выбранной системе: Яндекс и Google не смешиваем, «Все системы» показывает оба. «Ничего делать не нужно»
+ * считается по той же системе: есть ее сравнение, нет ее пунктов и ни один ее источник не в сбое (приемка PR 871, З2).
+ */
 export function forSystem(body: Insights, system: System): Insights {
-  if (system === "all") return body;
+  const pick = <T extends { system: string }>(xs: T[]) => (system === "all" ? xs : xs.filter((x) => x.system === system));
+  const changes = pick(body.changes);
+  const notCompared = pick(body.not_compared);
+  const actions = pick(body.actions);
   return {
     ...body,
-    changes: body.changes.filter((c) => c.system === system),
-    not_compared: body.not_compared.filter((m) => m.system === system),
-    actions: body.actions.filter((a) => a.system === system),
+    changes,
+    not_compared: notCompared,
+    actions,
+    nothing_to_do: changes.length > 0 && actions.length === 0 && !notCompared.some((m) => m.status === "error"),
   };
 }
 
@@ -69,7 +79,7 @@ export function WhatChangedBody({ data }: { data: Insights }) {
         <h3 className="wc-h">Что делать</h3>
         {data.actions.length > 0 ? (
           <ol className="wc-list wc-actions">
-            {data.actions.map((a) => (
+            {data.actions.slice(0, MAX_ACTIONS).map((a) => (
               <li key={`${a.code}-${a.system}`} data-kind={a.kind}>
                 <span className="wc-kind">{a.kind === "client" ? "Нужно от вас" : "Проверить"}</span>
                 <span>{a.text}{a.link && a.link_text && <> <Link to={a.link}>{a.link_text}</Link></>}</span>
@@ -77,9 +87,15 @@ export function WhatChangedBody({ data }: { data: Insights }) {
             ))}
           </ol>
         ) : (
-          <p className="small">{data.nothing_to_do ? "Ничего делать не нужно: по собранным числам поводов нет." : "Пока нечего предложить: сначала нужны числа за полный период."}</p>
+          <p className="small">
+            {data.nothing_to_do
+              ? "Ничего делать не нужно: по собранным числам поводов нет."
+              : data.not_compared.some((m) => m.status === "error")
+                ? "Пока нечего предложить: часть чисел сейчас не читается (см. «Не сравнивали»)."
+                : "Пока нечего предложить: сначала нужны числа за полный период."}
+          </p>
         )}
-        {data.actions_more > 0 && <p className="small muted">И еще {data.actions_more}.</p>}
+        {data.actions.length > MAX_ACTIONS && <p className="small muted">И еще {data.actions.length - MAX_ACTIONS}.</p>}
       </div>
     </div>
   );

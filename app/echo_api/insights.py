@@ -1,8 +1,8 @@
-"""Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): короткие выводы по числам, которые уже собраны.
+"""Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): короткие выводы по уже собранным числам.
 
-GET /api/site/insights?period=28|90|start. Только чтение: внешние сервисы и модели не вызываются, новых расходов нет,
-данные клиента никуда не уходят. Числа те же, что в плитках «Аналитики»: metric_days.periods по тому же периоду, поэтому
-блок и плитки не расходятся при смене периода.
+GET /api/site/health/insights?period=28|90|start. Только чтение: внешние сервисы и модели не вызываются, новых
+расходов нет, данные клиента никуда не уходят. Числа те же, что в плитках «Аналитики»: metric_days.periods по тому же
+периоду, поэтому блок и плитки не расходятся при смене периода.
 
 Правила честности (AGENTS.md, «Честность» и «Отчеты клиентам»; решения 110, 148, 163, 805):
 - изменение это наблюдение, а не причина: блок не называет причин, которых нет в данных. События периода (наши статьи,
@@ -37,7 +37,6 @@ POSITION_STEP = 1.0  # изменение средней позиции мень
 POSITION_SHOWS = 50  # показов в обоих периодах для сравнения позиции (решение 163, п. 3)
 INDEX_MIN_DELTA = 3  # страниц в поиске: изменение меньше 3 страниц и меньше NOTABLE_PCT не называем
 INDEX_EDGE_DAYS = 7  # точка индексации у края периода: не дальше 7 дней от края
-MAX_ACTIONS = 3
 MAX_EVENTS = 2
 # прошлое значение не меньше порога, иначе «было N, стало M» без процента (weekly_report.MIN_BASE, web/src/change.ts)
 MIN_BASE = {"clicks": 20, "impressions": 100, "visits_no_robots": 20, "sessions": 20, "leads": 5}
@@ -81,6 +80,8 @@ NOT_COMPARED_TEXT = {
     "first_collect": "идет первый сбор чисел",
     "internal": "числа не прочитаны из-за сбоя сервиса",
 }
+# сбой чтения или сбора у подключенного источника: в «Не сравнивали», не молча (решение 871, п. (3))
+ERROR_TEXT = "числа не прочитаны: сервис отказал в чтении или сбор не прошел, состояние видно в «Подключениях»"
 SOURCES_TAB = ("/analytics?tab=sources", "Открыть «Источники и заявки»")
 INDEXING_TAB = ("/analytics?tab=indexing", "Открыть «Индексацию»")
 # где смотреть при падении: вкладка с разрезом этого источника, а не догадка о причине
@@ -206,8 +207,12 @@ def _position(source: str, system: str, origin: str, cur: dict, prev: dict, body
 def _not_compared(source: str, system: str, body: dict) -> dict | None:
     """Источник подключен, но период не сравнить: причина словами. Закрытый (не подключен, по желанию) молчит."""
     status, reason = body.get("status"), body.get("reason") or body.get("compare_reason")
-    if status in ("action_required", "error") or reason in SILENT_REASONS:
-        return None  # сбой и переподключение ведут пункты «что делать» (_actions), закрытый источник молчит
+    if status == "action_required" or reason in SILENT_REASONS:
+        return None  # переподключение ведет пункт DO-1 (_actions), закрытый источник молчит
+    if status == "error":
+        text = NOT_COMPARED_TEXT["internal"] if reason == "internal" else ERROR_TEXT
+        return {"source": source, "system": system, "title": SOURCE_TITLE[source], "reason": reason or "error",
+                "status": "error", "text": text}
     if status == "ok" and body.get("changes") is not None:
         return None
     if status == "ok":
@@ -216,7 +221,8 @@ def _not_compared(source: str, system: str, body: dict) -> dict | None:
     if template is None:
         return None
     text = template.format(data_from=_d(body["data_from"]) if body.get("data_from") else "недавнего времени")
-    return {"source": source, "system": system, "title": SOURCE_TITLE[source], "reason": reason, "text": text}
+    return {"source": source, "system": system, "title": SOURCE_TITLE[source], "reason": reason, "status": "no_data",
+            "text": text}
 
 
 # ---------- индексация ----------
@@ -290,7 +296,7 @@ def context(db: Session, client_id, first: date, last: date, today: date) -> dic
 # ---------- что делать ----------
 
 def _actions(changes: list, health: dict, site: Site | None, hide_google: bool) -> list:
-    """Пункты «что делать» по каталогу (docs/WHAT-CHANGED.md, раздел 5), по важности: сначала то, что нужно от клиента,
+    """Пункты «что делать» по каталогу (docs/WHAT-CHANGED.md, раздел 4), по важности: сначала то, что нужно от клиента,
     чтобы числа этого блока появились, затем что проверить. Причин не называем."""
     out = []
     by_key = {s["key"]: s for s in health.get("sources", [])}
@@ -323,9 +329,10 @@ def _actions(changes: list, health: dict, site: Site | None, hide_google: bool) 
         hint, link, link_text = DROP_HINT[ch["source"]]
         if ch["source"] == "search" and index_down:
             hint = "страниц в поиске Яндекса за эти даты стало меньше, начните с вкладки «Индексация»"
+        subject = "Число заявок снизилось" if ch["code"] == "leads" else "%s снизились" % ch["label"]
         out.append({"code": "drop_check", "kind": "check", "system": ch["system"], "source": ch["source"],
-                    "text": "%s %s на %s%%. Причину по собранным данным определить нельзя: %s." % (
-                        ch["label"], "снизилось" if ch["code"] == "leads" else "снизились", _n(abs(ch["pct"])), hint),
+                    "text": "%s на %s%%. Причину по собранным данным определить нельзя: %s." % (
+                        subject, _n(abs(ch["pct"])), hint),
                     "link": link, "link_text": link_text})
     # DO-4: наши статьи не в поиске Яндекса дольше 14 дней
     idx = by_key.get("indexing")
@@ -386,8 +393,9 @@ def build(db: Session, client_id, period: str, hide_google: bool = False, today:
     order = {"down": 0, "up": 1, "small_base": 2, "flat": 3}
     changes.sort(key=lambda c: (order[c["trend"]], -abs(c["pct"] or 0)))
     status = "ok" if changes else "no_data"
+    failed = any(m["status"] == "error" for m in not_compared)
+    # все пункты каталога (их мало): экран показывает до трех по выбранной системе и считает остаток сам
     return {"period": period, "caption": PERIOD_CAPTION[period], "rules_version": RULES_VERSION,
             "generated_at": now().isoformat(), "status": status, "changes": changes,
-            "not_compared": not_compared, "context": ctx, "actions": actions[:MAX_ACTIONS],
-            "actions_more": max(0, len(actions) - MAX_ACTIONS), "google_hidden": hide_google,
-            "nothing_to_do": status == "ok" and not actions}
+            "not_compared": not_compared, "context": ctx, "actions": actions,
+            "google_hidden": hide_google, "nothing_to_do": status == "ok" and not actions and not failed}

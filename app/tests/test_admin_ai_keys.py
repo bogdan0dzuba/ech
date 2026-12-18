@@ -133,6 +133,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
+              ("/api/admin/clients/{client_id}/company-profile", "GET"),  # «О компании», вкладка (решение 967)
               ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
               ("/api/admin/clients/{client_id}/brief-exports", "GET"),  # журнал выгрузки брифа (Issue #371)
               ("/api/admin/brief-exports", "GET"),  # тот же журнал по client_ref (после удаления клиента)

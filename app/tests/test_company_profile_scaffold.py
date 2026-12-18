@@ -249,7 +249,7 @@ def test_sources_requires_a_short_item(owner):
 
 
 def test_write_bodies_are_strict(owner):
-    """Тела записи строгие (пакет П2 подключил службу: здесь только форма запросов, логика в test_company_profile.py)."""
+    """Тела записи строгие (логика службы П2 в test_company_profile.py)."""
     for method, path, body in WRITES:
         if body is not None:
             assert call(owner, method, path, {**body, "extra": 1}).status_code == 422, path  # лишние поля запрещены
@@ -268,7 +268,7 @@ def test_write_bodies_are_strict(owner):
     assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
         {"op": "set_text", "field": "f" * 65}]}).status_code == 422
     assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
-        {"op": "set_text", "field": "services", "value": "я" * 6000}]}).status_code != 422  # форма верна: дальше служба
+        {"op": "set_text", "field": "services", "value": "я" * 6000}]}).status_code != 422  # форма верна
 
 
 def test_anonymous_gets_401_before_the_switch(web, monkeypatch):

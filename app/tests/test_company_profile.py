@@ -117,8 +117,9 @@ def test_site_save_runs_extraction_and_get_has_no_side_effects(owner, db, tools)
     assert (run.status, run.trigger, run.pages_planned) == ("done", "site_saved", 5) and run.facts_count == 10
     assert count(db, CompanyProfileFact) == 10
     assert db.scalar(select(SitePlan.result))["status"] == "ok"  # план оптимизации тот же
-    before = {m: count(db, m) for m in (CompanyProfileRun, CompanyProfileFact, CompanyProfileDraft, CompanyProfileChange,
-                                        CompanyProfileConfirm, Brief)}
+    models = (CompanyProfileRun, CompanyProfileFact, CompanyProfileDraft, CompanyProfileChange, CompanyProfileConfirm,
+              Brief)
+    before = {m: count(db, m) for m in models}
     state = get(owner)
     assert state["analysis"]["status"] == "done" and state["analysis"]["facts"] == 10
     assert [i["text"] for i in items(state, "services")] == ["Монтаж приточной вентиляции", "Обслуживание вентиляции"]
@@ -252,8 +253,8 @@ def test_reconfirmed_draft_gets_only_proposals_and_decide(owner, db, tools):
     brief_before = brief_data(db)
     tools.facts = [f for f in tools.facts if f["value"] != "Обслуживание вентиляции"] + [
         fact("services", "Чистка воздуховодов", path="/uslugi")]
-    tools.facts = [f if f["field"] != "price_note" else fact(
-        "price_note", "Монтаж: от 8 000 руб за точку", path="/ceny", sensitive=True, group="монтаж") for f in tools.facts]
+    new_price = fact("price_note", "Монтаж: от 8 000 руб за точку", path="/ceny", sensitive=True, group="монтаж")
+    tools.facts = [f if f["field"] != "price_note" else new_price for f in tools.facts]
     refresh(owner, db)
     assert brief_data(db) == brief_before  # повторный обход анкету не меняет
     changes = owner.get("/api/company-profile/changes", headers=H).json()["changes"]

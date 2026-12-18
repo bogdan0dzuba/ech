@@ -300,7 +300,8 @@ DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic"
 PERIOD_REASONS = frozenset({"not_collected_yet", "days_not_collected_yet", "incomplete_period", "history_short",
                             "support_hidden", "site_missing", "host_not_selected", "counter_not_selected",
                             "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected",
-                            "subject_changed", "data_unreadable", "internal", *(sh.ERROR_CODES - {"no_rows"})})
+                            "subject_changed", "data_unreadable", "internal", "metrika_no_visits",
+                            *(sh.ERROR_CODES - {"no_rows"})})
 
 
 def _days(db: Session, client_id) -> list[dict]:

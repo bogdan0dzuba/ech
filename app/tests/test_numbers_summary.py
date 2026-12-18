@@ -451,3 +451,16 @@ def test_day_period_reason_is_the_collection_refusal_not_never_collected(db):
     assert (got["status"], got["reason"]) == ("error", "forbidden")
     got = md.periods(db, client.id, "goals", "90")  # Метрику еще не собирали вовсе
     assert (got["status"], got["reason"]) == ("no_data", "not_collected_yet")
+
+
+def test_days_line_names_metrika_without_visits_not_other(db):
+    """Решение 876: окно Метрики без визитов печатается своей причиной (по ней проверяют выкат), а не other."""
+    client = full_lida(db)
+    db.execute(text("DELETE FROM site_metric WHERE client_id = :c AND source = 'goals'"), {"c": client.id})
+    db.commit()
+    sh.record_error(db, client.id, "goals", str(COUNTER), "no_rows", started_at=now())
+    db.commit()
+    out = summary(db)
+    goals = lines_of(out, "days goals:")[0]
+    assert "p28=no_data/metrika_no_visits p90=no_data/metrika_no_visits" in goals, goals
+    assert "reason=metrika_no_visits" in lines_of(out, "metrika/goals:")[0]

@@ -12,6 +12,7 @@ from echo_api import generation_input as gen
 from echo_api import service_package as sp
 from echo_api import strategy as st
 from echo_api import strategy_plan as plan_mod
+from echo_api import strategy_service as svc
 from echo_api.models import (
     AuditLog,
     Client,
@@ -278,6 +279,22 @@ def test_pins_are_ignored_when_topic_is_not_admitted_and_slot_is_clamped():
 @pytest.mark.parametrize("n", [1, 2])
 def test_old_versions_do_not_become_stale_without_pins(web, db, gw, monkeypatch, n):
     """Хеш отклонений без закреплений прежний: версии, собранные до миграции, не устаревают."""
-    from echo_api import strategy_service as svc
     assert svc._veto_sha({"a": 1, "b": 2}) == st.sha(["a", "b"]) == svc._veto_sha({"a": 1, "b": 2}, {})
     assert svc._veto_sha({"a": 1}, {"x": {"slot": n}}) != svc._veto_sha({"a": 1}, {"x": {"slot": n + 1}})
+
+
+def test_team_sees_client_note_next_to_plan_topic_and_generation_does_not(web, db, gw, monkeypatch):
+    """Комментарий клиента виден команде в шагах «Стратегии»; в карточку версии, план для генерации и plan.tsv он не идет."""
+    from test_strategy_generation_input import export, files_of, ready
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    key = v["plan_topics"][0]["key"]
+    assert v["plan_topics"][0]["client_note"] is None
+    assert web.post("/api/strategy/topics/note", json={"key": key, "text": "Упомяните рассрочку"}, headers=H).status_code == 200
+    v = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    assert {x["key"]: x["client_note"] for x in v["plan_topics"]}[key] == "Упомяните рассрочку"
+    assert "рассрочк" not in str(svc.approved_plan(db, cid))  # план для генерации комментария не несет
+    for x in v["plan_topics"]:
+        assert boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": x["key"], "ymyl": "нет"}, headers=H).status_code == 200
+    files = files_of(export(boss, cid))
+    assert files and all("рассрочк".encode() not in data for data in files.values())

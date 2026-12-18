@@ -129,6 +129,7 @@ import {
   type ServicePlan,
   type GenerationInputPreview,
   type TopicsInputPreview,
+  type StrategyPlanView,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -784,11 +785,12 @@ function demoPlan(url: string): OptimizationPlan {
 }
 
 /** Демо-стратегия (Issue #452): в памяти, как доступ WordPress; темы набора заданы заранее, сборка считает только отклонения. */
-let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string } = {
+let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
   version: 0,
   approvedVersion: null,
   vetoes: {},
   builtVetoes: "",
+  notes: {},
 };
 
 // демо: выдуманные запросы, не данные клиента (Issue #679)
@@ -896,13 +898,25 @@ function demoTopics(): StrategyTopic[] {
   ];
 }
 
+/** Демо плана месяца: даты не раньше чем через 7 дней, по одной в 7 дней (4 статьи в месяц); резерва нет. */
+function demoPlanView(keys: string[], approved: boolean): StrategyPlanView {
+  const first = new Date(Date.now() + 7 * 86400000);
+  const day = (i: number) => new Date(first.getTime() + i * 7 * 86400000).toISOString().slice(0, 10);
+  return {
+    schedule: { status: "ok", reason: null, basis: approved ? "approved" : "preview", from: day(0), per_month: 4, window_days: 31, lead_days: 7 },
+    items: keys.map((key, i) => ({ key, stage: approved ? "queued" : "topic", date: day(i), date_kind: "plan", late: false, article_id: null, url: null })),
+    reserve: [],
+    swap: false,
+  };
+}
+
 function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
     return { site, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
   }
-  const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null }));
+  const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
   const admitted = topics.filter((t) => (t.decision === "new" || t.decision === "update") && !(t.key in built));
   const versions = Array.from({ length: d.version }, (_, i) => ({ version: d.version - i, built_at: NOW, approved_at: d.approvedVersion === d.version - i ? NOW : null }));
@@ -915,6 +929,7 @@ function demoStrategy(site: string | null): StrategyState {
       approved: d.approvedVersion === d.version,
       approved_at: d.approvedVersion === d.version ? NOW : null,
       generation: d.approvedVersion === d.version ? { state: "waiting", handed_at: null } : null,
+      plan: demoPlanView(admitted.map((t) => t.key), d.approvedVersion === d.version),
       result: {
         built_at: NOW,
         site_url: site,
@@ -2645,6 +2660,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       delete vetoes[key];
       strategyDemo = { ...strategyDemo, vetoes };
       return demoStrategy(state.site?.url ?? null);
+    },
+    async noteStrategyTopic(key: string, text: string): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (text.length > 1000) throw new ApiRequestError("too_long", 422);
+      await delay(120);
+      const notes = { ...strategyDemo.notes };
+      if (text.trim()) notes[key] = text.trim();
+      else delete notes[key];
+      strategyDemo = { ...strategyDemo, notes };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async swapStrategyTopic(): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      throw new ApiRequestError("not_in_reserve", 409); // в демо все допущенные темы уже в плане: резерва нет
     },
     async approveStrategy(version: number): Promise<StrategyState> {
       need();

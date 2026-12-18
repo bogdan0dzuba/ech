@@ -7,6 +7,7 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
+import PlanMonth from "./PlanMonth";
 import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -140,7 +141,7 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
   );
 }
 
-function Body({ data, owner, team, act }: { data: StrategyState; owner: boolean; team: boolean; act: Act }) {
+function Body({ data, owner, team, act, busy }: { data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean }) {
   const api = useApi();
   const s = data.strategy;
   if (!s) return null;
@@ -227,9 +228,9 @@ function Body({ data, owner, team, act }: { data: StrategyState; owner: boolean;
               {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
             <p className="small muted">
-              Лишнюю тему уберите кнопкой «Отклонить», остальное согласуйте кнопкой под таблицей. Каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
+              Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. Согласуйте план кнопкой под таблицей, каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
             </p>
-            <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" compact />
+            <PlanMonth data={data} owner={owner} act={act} busy={busy} />
           </>
         )}
         {s.approved ? (
@@ -348,7 +349,7 @@ export default function Strategy() {
           {data.site !== null && !data.strategy && (
             <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
           )}
-          <Body data={data} owner={owner} team={team} act={act} />
+          <Body data={data} owner={owner} team={team} act={act} busy={busy} />
         </div>
       )}
     </>

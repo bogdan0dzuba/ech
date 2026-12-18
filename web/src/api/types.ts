@@ -2602,6 +2602,44 @@ export interface StrategyTopic {
   vetoed_now: { reason: string | null; at: string | null } | null;
   page_check: string;
   pages_checked: number;
+  /** Комментарий клиента к теме без отклонения (приоритет 3 владельца 18.12.2026). Нет комментария или версия старая: null. */
+  note?: { text: string; at: string | null } | null;
+  /** Тема выбрана клиентом из резерва на место другой (replaces: запрос замененной темы). */
+  pinned?: { replaces: string | null } | null;
+}
+/** Где тема плана сейчас на пути от темы до опубликованной страницы (сервер: strategy_plan.py). */
+export type PlanStage =
+  | "topic"
+  | "queued"
+  | "preparing"
+  | "review"
+  | "revision"
+  | "approved"
+  | "awaiting"
+  | "problem"
+  | "published"
+  | "rejected"
+  | "withdrawn"
+  | "page_update";
+export interface StrategyPlanItem {
+  key: string;
+  stage: PlanStage;
+  /** Дата ГГГГ-ММ-ДД по Москве: плановая (plan), у подготовленной статьи ее дата (article), у вышедшей день выхода (published). */
+  date: string | null;
+  date_kind: "plan" | "article" | "published" | null;
+  /** Срок по графику прошел, а статья еще не вышла. */
+  late: boolean;
+  article_id: string | null;
+  url: string | null;
+}
+export interface StrategyPlanView {
+  /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
+  schedule: { status: string; reason: string | null; basis: "approved" | "preview" | null; from: string | null; per_month: number | null; window_days: number | null; lead_days: number | null };
+  items: StrategyPlanItem[];
+  /** Ключи допущенных тем, которые не вошли в план: из них можно выбрать замену. */
+  reserve: string[];
+  /** Замену можно сделать сейчас: план не согласован и версия актуальна. */
+  swap: boolean;
 }
 export interface StrategyReview {
   decision: "new" | "refuse";
@@ -2649,7 +2687,9 @@ export interface StrategyState {
   site: string | null;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
     /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
-    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null } | null;
+    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
+    /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
+    plan?: StrategyPlanView | null } | null;
   versions: { version: number; built_at: string | null; approved_at: string | null }[];
   topic_set: { source: string; count: number; imported_at: string | null } | null;
   vetoes: { key: string; query: string; reason: string | null; rejected_at: string | null }[];
@@ -3182,6 +3222,10 @@ export interface Api {
   /** POST /api/strategy/topics/reject и restore (только владелец): отклонить или вернуть тему. */
   rejectStrategyTopic(key: string, reason: string): Promise<StrategyState>;
   restoreStrategyTopic(key: string): Promise<StrategyState>;
+  /** POST /api/strategy/topics/note (только владелец): комментарий к теме без отклонения; пустой текст удаляет. 422 too_long. */
+  noteStrategyTopic(key: string, text: string): Promise<StrategyState>;
+  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва, пока план не согласован. 409 stale, already_approved, already_in_plan, not_in_reserve. */
+  swapStrategyTopic(key: string, withKey: string): Promise<StrategyState>;
   /** POST /api/strategy/approve (только владелец): согласовать план месяца версии. 409 stale, empty_plan, already_approved. */
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;
   revokeYandex(): Promise<void>;
@@ -3648,7 +3692,7 @@ export interface AdminStrategyTopics {
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
   /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null }[];
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {

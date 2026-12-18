@@ -87,7 +87,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
 
   const v: DiagView | null = data ? diagView(data, owner, tries.current, failed) : null;
   return (
-    <section className="card stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
+    <section className="sec stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
       <div className="panel-title">
         <h2 id="diag-h">Первая диагностика сайта</h2>
       </div>

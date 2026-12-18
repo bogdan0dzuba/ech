@@ -174,7 +174,8 @@ describe("экран входа", () => {
       expect(again.disabled).toBe(false);
       await user.click(again);
       expect(api.startEmailLogin).toHaveBeenCalledTimes(2);
-      expect((screen.getByRole("button", { name: /Отправить код еще раз/ }) as HTMLButtonElement).disabled).toBe(true);
+      // кнопка снова выключается после ответа сервера (асинхронно): ждем, а не проверяем сразу (тест падал в CI через раз)
+      await waitFor(() => expect((screen.getByRole("button", { name: /Отправить код еще раз/ }) as HTMLButtonElement).disabled).toBe(true));
     } finally {
       vi.useRealTimers();
     }

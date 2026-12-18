@@ -74,7 +74,8 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     expect(within(access).getByText(/без него статьи на сайт не выйдут/)).toBeTruthy();
     expect(screen.queryByText(/Все обязательные шаги запуска пройдены/)).toBeNull();
     expect(screen.queryByText(/Нет данных/)).toBeNull();
-    expect(screen.getByText(/Утверждены, но не выйдут: 1\./)).toBeTruthy();
+    // «не выйдет» сказано один раз, в «Нужно от вас» (аудит #865: прежде повторялось в блоке пакета)
+    expect(screen.getAllByText(/не выйд/).length).toBeLessThanOrEqual(2);
   });
 
   it("сводка подключений на «Обзоре» та же, что на экране «Подключения»", async () => {

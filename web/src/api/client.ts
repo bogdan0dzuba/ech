@@ -191,6 +191,9 @@ import {
   type MetricDaySource,
   type MetricPeriod,
   type Insights,
+  type HomeResults,
+  type HomeDone,
+  type HomeStatus,
   type InsightAction,
   type InsightChange,
   type AnalyticsPeriod,
@@ -1412,6 +1415,71 @@ export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights 
   };
 }
 
+const homeStatus = (v: unknown): HomeStatus => (v === "ok" || v === "partial" ? v : "no_data");
+const nonNeg = (v: unknown): number | null => {
+  const n = finite(v);
+  return n === null || n < 0 ? null : n;
+};
+
+const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
+
+/** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */
+export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeResults {
+  const r = asObj(raw);
+  if (!isRec(r.work) || !isRec(r.results)) throw new ApiRequestError("bad_response", 502);
+  const w = r.work;
+  const pub = asObj(w.published);
+  const ins = asObj(w.in_search);
+  const ya = asObj(ins.yandex);
+  const g = asObj(ins.google);
+  const imp = asObj(w.improved);
+  const res = r.results;
+  const yr = asObj(res.yandex);
+  const pl = asObj(r.planned);
+  const month = isRec(pl.month) && typeof pl.month.from === "string" && typeof pl.month.to === "string"
+    ? { from: pl.month.from, to: pl.month.to, due: nonNeg(pl.month.due), published: nonNeg(pl.month.published), remaining: nonNeg(pl.month.remaining) }
+    : null;
+  const done: HomeDone[] = (Array.isArray(r.done) ? r.done : []).filter(isRec).flatMap((d): HomeDone[] => {
+    if (typeof d.day !== "string") return [];
+    if (d.kind === "published" && typeof d.title === "string") return [{ kind: "published", day: d.day, title: d.title, url: strOrNull(d.url), channels: stringList(d.channels) }];
+    if (d.kind === "improved") return [{ kind: "improved", day: d.day, title: strOrNull(d.title), field: str(d.field) }];
+    if (d.kind === "plan_approved" && finite(d.version) !== null) return [{ kind: "plan_approved", day: d.day, version: finite(d.version) as number }];
+    return [];
+  });
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    from: strOrNull(r.from), to: strOrNull(r.to), reason: strOrNull(r.reason), started_on: strOrNull(r.started_on), today: str(r.today),
+    work: {
+      published: { period: nonNeg(pub.period), site: nonNeg(pub.site), total: nonNeg(pub.total) ?? 0 },
+      in_search: {
+        yandex: { status: homeStatus(ya.status), reason: strOrNull(ya.reason), in_search: nonNeg(ya.in_search), checked: nonNeg(ya.checked), total: nonNeg(ya.total) ?? 0, checked_at: strOrNull(ya.checked_at), source: str(ya.source, "Яндекс Вебмастер") },
+        google: { status: homeStatus(g.status), reason: strOrNull(g.reason), shown: nonNeg(g.shown), checked: nonNeg(g.checked), total: nonNeg(g.total) ?? 0, source: str(g.source, "Google Search Console") },
+      },
+      improved: { status: homeStatus(imp.status), reason: strOrNull(imp.reason), period: nonNeg(imp.period), total: nonNeg(imp.total) },
+    },
+    results: {
+      articles: normalizeArticlesContribution(res.articles, period),
+      yandex: { status: homeStatus(yr.status), reason: strOrNull(yr.reason), impressions: nonNeg(yr.impressions), clicks: nonNeg(yr.clicks), days: nonNeg(yr.days), days_total: nonNeg(yr.days_total), from: strOrNull(yr.from), to: strOrNull(yr.to), source: str(yr.source, "Яндекс Вебмастер") },
+    },
+    history: (Array.isArray(r.history) ? r.history : []).filter(isRec).flatMap((m) =>
+      typeof m.month === "string" && nonNeg(m.published) !== null && nonNeg(m.cumulative) !== null
+        ? [{ month: m.month, published: nonNeg(m.published) as number, cumulative: nonNeg(m.cumulative) as number, before: nonNeg(m.before) }]
+        : []),
+    done,
+    done_total: nonNeg(r.done_total) ?? done.length,
+    planned: {
+      month,
+      package: pl.package === true,
+      queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after) }] : []),
+      queue_total: nonNeg(pl.queue_total) ?? 0,
+      revising: nonNeg(pl.revising) ?? 0,
+      edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
+    },
+    google_hidden: r.google_hidden === true,
+  };
+}
+
 /**
  * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
  * (values null, state missing), а не ноль. Дни по порядку, без повторов.
@@ -2497,6 +2565,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
     getInsights: async (period: MetricPeriod) =>
       normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
+    getHomeResults: async (period: MetricPeriod) =>
+      normalizeHomeResults(await must<unknown>("GET", `/api/home/results?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }) => {

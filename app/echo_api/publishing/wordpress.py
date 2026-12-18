@@ -29,6 +29,7 @@
 import concurrent.futures
 import hashlib
 import hmac
+import html as htmllib
 import ipaddress
 import json
 import re
@@ -42,6 +43,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import media
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -56,6 +58,7 @@ from .base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    UnknownNeedsHuman,
 )
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
@@ -329,12 +332,13 @@ class WordPressAdapter:
     # --- транспорт -------------------------------------------------------------------------------------------------
 
     def _request(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
-                 abs_path=None, max_body=MAX_BODY):
+                 abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
         порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел).
         auth=False: без заголовка Authorization (поиск страницы «Разрешить», пароля еще нет). abs_path: полный путь
         от корня хоста (переход по перенаправлению на тот же хост), подкаталог установки не добавляется. max_body: предел
-        ответа в байтах (до и после распаковки), превышение это _TooLarge без накопления лишнего."""
+        ответа в байтах (до и после распаковки), превышение это _TooLarge без накопления лишнего. content и extra_headers:
+        тело файла и его заголовки (загрузка картинки в медиатеку, Content-Type и Content-Disposition), вместе с payload нет."""
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
         urls, headers, ext = self._target(with_path=abs_path is None)
         last = None
@@ -345,8 +349,8 @@ class WordPressAdapter:
             timeout = httpx.Timeout(connect=min(10.0, left), read=min(60.0, left), write=min(30.0, left), pool=5.0)
             try:
                 path = abs_path if abs_path is not None else api + route
-                with self._client.stream(method, base + path, params=params, json=payload,
-                                         headers=headers, extensions=ext, timeout=timeout,
+                with self._client.stream(method, base + path, params=params, json=payload, content=content,
+                                         headers={**headers, **(extra_headers or {})}, extensions=ext, timeout=timeout,
                                          auth=self._auth if auth else None) as r:
                     return r.status_code, r.headers, _read_limited(r, max_body, deadline, self._clock)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -359,7 +363,24 @@ class WordPressAdapter:
 
     def publish(self, article):
         marker = _marker(self._token(article.key))
-        body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + article.html}
+        html, featured, urls = article.html, None, {}
+        if article.images:
+            # картинки грузятся до записи: любой сбой здесь это NotSent (записи еще нет, повтор находит загруженное по
+            # метке в описании), а MediaUnresolved публикатор переводит в failed до создания записи (docs/ARTICLE-MEDIA.md)
+            deadline = self._clock() + TOTAL_DEADLINE
+            files = {}
+            # обложка первой: если одно имя и обложка, и картинка текста, в медиатеку уходит подпись обложки (явно, а не по порядку строк)
+            for img in sorted(article.images, key=lambda i: i.role != media.COVER):
+                if img.name not in files:
+                    files[img.name] = self._ensure_media(article, img, deadline)
+            urls = {name: url for name, (_id, url) in files.items()}
+            inline = media.names_in(article.html)  # те же ссылки, что заменяет substitute (src), а не любое упоминание имени в тексте
+            html = media.substitute(article.html, {n: urls[n] for n in inline if n in urls})
+            cover = next((i for i in article.images if i.role == media.COVER), None)
+            featured = files[cover.name][0] if cover is not None else None
+        body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
+        if featured is not None:
+            body["featured_media"] = featured
         if article.excerpt:
             body["excerpt"] = article.excerpt
         err = None
@@ -369,7 +390,86 @@ class WordPressAdapter:
             err = _publish_error(e)  # не цепляем e: в нем запрос с заголовком Authorization (пароль приложения)
         if err is not None:
             raise err
-        return _post_result(status, headers, raw)
+        post = _post_result(status, headers, raw)
+        if article.images:
+            self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
+        return post
+
+    # --- картинки в медиатеке --------------------------------------------------------------------------------------
+
+    def _media_token(self, key, img):
+        """Метка файла: HMAC от ключа статьи, имени, хеша байтов и подписи (замена картинки или исправленная подпись это новая метка, иначе остался бы файл со старым alt). Лежит в описании файла
+        в медиатеке тем же комментарием, что метка записи: по ней повтор находит уже загруженный файл (без дубля)."""
+        alt = hashlib.sha256(img.alt.encode("utf-8")).hexdigest()[:16]
+        return self._token("media:%s:%s:%s:%s" % (key, img.name, img.sha256, alt))
+
+    def _media_call(self, method, route, deadline, **kw):
+        """Вызов до создания записи: любой сбой связи или ответа 5xx это NotSent (записи нет), постоянные отказы Rejected."""
+        err = None
+        try:
+            return self._request(method, route, deadline=deadline, **kw)
+        except Exception as e:
+            err = _publish_error(e)
+            if isinstance(err, Unknown):
+                err = NotSent("картинка: ответ площадки не получен (%s), записи еще нет" % type(e).__name__)
+        raise err
+
+    def _ensure_media(self, article, img, deadline):
+        """(id, адрес) файла в медиатеке: найденный по метке или только что загруженный."""
+        token = self._media_token(article.key, img)
+        found = self._find_media(token, deadline)
+        if found is not None:
+            return found
+        filename = "%s-%s" % (article.slug, img.name)
+        status, headers, raw = self._media_call(
+            "POST", "/media", deadline, content=img.data,
+            params={"alt_text": img.alt, "description": _marker(token)},
+            extra_headers={"Content-Type": img.mime, "Content-Disposition": 'attachment; filename="%s"' % filename})
+        if status in (200, 201):
+            found = _media_item(_safe_json(raw))
+            if found is None:
+                raise NotSent("картинка: площадка ответила успехом, но файл в ответе не разобран, записи еще нет")
+            return found
+        _media_status_error(status, headers, raw)
+
+    def _find_media(self, token, deadline):
+        status, headers, raw = self._media_call("GET", "/media", deadline,
+                                                params={"search": token, "context": "edit", "per_page": 100})
+        if status == 200:
+            items = _safe_json(raw)
+            if not isinstance(items, list):
+                raise NotSent("картинка: ответ поиска в медиатеке не разобран, записи еще нет")
+            for it in items:
+                desc = it.get("description") if isinstance(it, dict) else None
+                text = desc.get("raw") if isinstance(desc, dict) else None
+                if isinstance(text, str) and _marker(token) in text:
+                    found = _media_item(it)
+                    if found is not None:
+                        return found
+            return None
+        if status in (401, 403):
+            _media_status_error(status, headers, raw)
+        return None  # поиск недоступен или пуст: загрузим заново, лишний файл в медиатеке не ломает статью
+
+    def _verify_images(self, post, featured, inline_urls):
+        """Запись создана; читаем ее обратно: статус publish, обложка и адреса картинок текста на месте. Расхождение это
+        Unknown: запись уже есть, повтор дал бы дубль, решает человек. Чтение не удалось: ничего не утверждаем."""
+        try:
+            status, _h, raw = self._request("GET", "/posts/%s" % post.external_id, params={"context": "edit"})
+        except Exception:  # noqa: BLE001 - сеть: запись от этого не меняется
+            return
+        d = _safe_json(raw) if status == 200 else None
+        if not isinstance(d, dict):
+            return
+        content = d.get("content")
+        text = content.get("raw") if isinstance(content, dict) else None
+        wrong = d.get("status") != "publish" or (featured is not None and d.get("featured_media") != featured)
+        # в тело адрес подставлен экранированным (media.substitute): адрес с & (CDN-плагин) лежит там как &amp;
+        wrong = wrong or (isinstance(text, str) and any(htmllib.escape(u, quote=True) not in text for u in inline_urls))
+        if wrong:
+            # запись есть, а сверка по метке нашла бы ее и поставила «вышла» с тем же расхождением: сразу человеку (решение 823)
+            raise UnknownNeedsHuman("запись создана, но на площадке отличается от отправленной (статус, обложка или картинки)",
+                                    external_id=str(post.external_id), url=post.url or "")
 
     # --- сверка ----------------------------------------------------------------------------------------------------
 
@@ -668,6 +768,39 @@ def _publish_error(e):
     if isinstance(e, (httpx.UnsupportedProtocol, httpx.InvalidURL)):
         return Rejected("адрес сайта недопустим")
     return Unknown("ответ площадки не получен (%s)" % type(e).__name__)  # таймаут, обрыв, любой сбой после отправки
+
+
+def _safe_json(raw):
+    try:
+        return _loads(raw)
+    except ValueError:
+        return None
+
+
+def _media_item(d):
+    """(id, адрес файла) из ответа медиатеки или None: адрес http или https, без пробелов, до 500 знаков."""
+    if not isinstance(d, dict) or not isinstance(d.get("id"), int) or isinstance(d.get("id"), bool):
+        return None
+    url = d.get("source_url")
+    if not isinstance(url, str) or not re.fullmatch(r"https?://[\x21-\x7e]{1,490}", url):
+        return None
+    return d["id"], url
+
+
+def _media_status_error(status, headers, raw):
+    """Ответ на загрузку файла без успеха: постоянный отказ Rejected, временный NotSent (записи еще нет)."""
+    if status == 429:
+        try:
+            wait = max(0, min(int(headers.get("Retry-After", "")), 3600))
+        except ValueError:
+            wait = None
+        raise NotSent("площадка просит подождать (429)", retry_after=wait)
+    if status >= 500 or status in (408, 425):
+        raise NotSent("картинка: ответ площадки HTTP %d, записи еще нет" % status)
+    code = _code(raw)
+    if status == 413:
+        raise Rejected("картинка слишком велика для сайта (HTTP 413)")
+    raise Rejected("картинку площадка не приняла (HTTP %d%s)" % (status, ", " + code if code else ""))
 
 
 def _marker(token):

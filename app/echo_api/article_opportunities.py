@@ -3,8 +3,8 @@
 Что решает. По числам одной вышедшей статьи выбрать одно: одна правка с основанием и конкурирующим объяснением,
 «оставить как есть» с причиной, «наблюдение продолжается», «нет данных» или «вне охвата». Детерминированные правила без
 внешней модели и без сетевых вызовов: функция decide получает готовые числа (ArticleInput) и ничего не читает сама.
-Числа подаст сборщик после #717 (входы из поиска и визиты с целью) и #858 (чтение статей); до этого правила проверены на
-синтетике (EXAMPLES и тесты), реальные данные клиентов модуль не читает.
+Входы из поиска и визиты с целью собирает вклад статей (#864, решение 864), адаптера к нему еще нет; чтение статей ждет
+#858. До адаптера правила проверены на синтетике (EXAMPLES и тесты), реальные данные клиентов модуль не читает.
 
 Правила честности (AGENTS.md, «Отчеты клиентам», решения 110 и 805, перечень #856):
 - нет данных не ноль: отсутствующий источник это «нет данных» с причиной, а не нулевая строка;
@@ -40,7 +40,7 @@ DROP_PCT = 30  # падение кликов статьи в системе, п�
 DROP_MIN_CLICKS = 50  # кликов в прошлом окне: меньше это малая выборка, падение не считается
 GROUP_DROP_PCT = 30  # падение кликов остального сайта (без статьи) в той же системе: падает вся группа
 CONTROL_MAX_SHARE = 50  # доля статьи в кликах сайта прошлого окна, процентов: выше контроля «остальной сайт» нет
-SEGMENT_MIN_IMPRESSIONS = 50  # показов сегмента в каждом окне: меньше, и сегменты сводятся в один («all»)
+SEGMENT_MIN_IMPRESSIONS = 50  # показов сегмента в каждом окне: меньше, и сегмент в разрыве доли кликов не учитывается
 SETTLE_DAYS = 7  # после конца обновления поиска ждать еще полную неделю
 READ_MIN_VIEWS = 100  # просмотров материала за окно: меньше это малая выборка для чтения
 READ_LOW = 15.0  # дочтений от всех просмотров, процентов: ниже это «дочитывают редко»
@@ -138,7 +138,7 @@ LIMITATIONS = {
     "no_segments": "разбивки по устройствам нет: поправки на состав аудитории нет",
     "updates_unknown": "справочник обновлений поиска недоступен",
     "update_in_window": "в окнах сравнения было обновление поиска этой системы",
-    "segments_merged": "у части сегментов мало показов: мелкие сведены в один или не учтены, крупные считаются "
+    "segments_merged": "у части сегментов меньше 50 показов в одном из окон: они не учтены, крупные считаются "
                        "раздельно",
     "other_system_no_data": "по другой системе поиска нет данных: решение только по одной",
 }
@@ -164,8 +164,9 @@ class Segment:
 
 @dataclass(frozen=True)
 class Window:
-    """Окно сравнения: даты включительно; complete: каждый день окна прочитан целиком и окончательно; сегменты не
-    пересекаются, при отсутствии разбивки один сегмент «all»."""
+    """Окно сравнения: даты включительно; complete: каждый день окна прочитан целиком и окончательно (по дню, не по
+    наличию строки сегмента: только тогда сегмент без строки это ноль показов); сегменты не пересекаются, при
+    отсутствии разбивки один сегмент «all»."""
     first: date
     last: date
     complete: bool
@@ -196,7 +197,7 @@ class Search:
 
 @dataclass(frozen=True)
 class Goals:
-    """Целевые действия через статью за окно (после #717). entries: входы из поиска; goal_visits: визиты с целью
+    """Целевые действия через статью за окно (вклад статей #864). entries: входы из поиска; goal_visits: визиты с целью
     среди этих входов; goal_reaches: срабатывания целей; accepted: подтвержденные клиентом обращения (обычно нет
     данных)."""
     entries: int | None
@@ -318,9 +319,11 @@ def _search_state(s: Search) -> dict:
         out["reason"] = "window_incomplete"
         return out
     # сегмент без строки в полном окне это ноль показов (API систем нулевых строк не отдают); несравнимы только
-    # пустое окно и смесь «all» с разбивкой (разбивку в одном окне нельзя сравнить с суммой в другом)
+    # пустое окно, смесь «all» с разбивкой и разбивка без общего сегмента (устройства в одном окне, регионы в другом)
     names = {x.name for w in (b, a) for x in w.segments if x.impressions > 0}
-    if not b.segments or not a.segments or not names or ("all" in names and len(names) > 1):
+    common = {x.name for x in b.segments if x.impressions > 0} & {x.name for x in a.segments if x.impressions > 0}
+    if not b.segments or not a.segments or not names or ("all" in names and len(names) > 1) or (
+            len(names) > 1 and not common):  # ни один сегмент не встречается в обоих окнах: другая разбивка
         out["reason"] = "segments_mismatch"
         return out
     out["ok"] = True
@@ -413,20 +416,15 @@ def _ctr(s: Search) -> dict:
     before = {k: before.get(k, Segment(k, 0, 0, None)) for k in names}
     after = {k: after.get(k, Segment(k, 0, 0, None)) for k in names}
     merged = False
-    small = [k for k in names if min(before[k].impressions, after[k].impressions) < SEGMENT_MIN_IMPRESSIONS]
-    if len(names) > 1 and small:
-        # Мелкий сегмент дает сравнение на малой базе. Крупные сегменты считаются раздельно (иначе смена доли
-        # устройств при той же доле кликов в каждом выглядела бы падением, парадокс Симпсона); мелкие сводятся в
-        # один «other», а если и он мелкий, не учитываются. Все сегменты мелкие: один сегмент «all».
+    large = [k for k in names if min(before[k].impressions, after[k].impressions) >= SEGMENT_MIN_IMPRESSIONS]
+    if len(names) > 1 and len(large) < len(names):
+        # Разрыв считается только по крупным сегментам (от SEGMENT_MIN_IMPRESSIONS показов в обоих окнах), каждый
+        # отдельно; мелкие не учитываются. Любое сведение сегментов в один («прочие», «все») превращает смену их доли
+        # при той же доле кликов в каждом в ложный разрыв (парадокс Симпсона) и усредняет сдвиг позиции.
         merged = True
-        large = [k for k in names if k not in small]
         if not large:
-            before, after = {"all": _merge(before.values())}, {"all": _merge(after.values())}
-        else:
-            rest_b, rest_a = _merge(before[k] for k in small), _merge(after[k] for k in small)
-            before, after = {k: before[k] for k in large}, {k: after[k] for k in large}
-            if min(rest_b.impressions, rest_a.impressions) >= SEGMENT_MIN_IMPRESSIONS:
-                before["other"], after["other"] = rest_b, rest_a
+            return {"hit": False, "reason": "small_sample", "merged": merged}
+        before, after = {k: before[k] for k in large}, {k: after[k] for k in large}
     if any(before[k].impressions <= 0 or after[k].impressions <= 0 for k in before):
         return {"hit": False, "reason": "small_sample", "merged": merged}
     total_before = sum(x.impressions for x in before.values())
@@ -447,15 +445,6 @@ def _ctr(s: Search) -> dict:
         return {"hit": False, "reason": "gap_not_proven", "gap": gap, "conservative": conservative, "merged": merged}
     return {"hit": True, "reason": None, "gap": gap, "conservative": conservative, "segments": sorted(before),
             "merged": merged}
-
-
-def _merge(segments) -> Segment:
-    segments = list(segments)
-    shows = sum(x.impressions for x in segments)
-    known = all(x.position is not None for x in segments if x.impressions > 0)
-    pos = (sum(x.impressions * x.position for x in segments if x.impressions > 0) / shows
-           if shows > 0 and known else None)
-    return Segment("all", shows, sum(x.clicks for x in segments), pos)
 
 
 def _overlapping(s: Search) -> list:

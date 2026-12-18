@@ -478,14 +478,38 @@ def test_device_mix_shift_with_tiny_segment_is_not_a_retitle():
     assert "segments_merged" in [x["code"] for x in with_tablet["limitations"]]
 
 
-def test_small_segments_merge_into_other_and_large_stay_separate():
-    """Два мелких сегмента вместе набирают порог: считаются одним «other», крупный отдельно."""
-    s = seg_pair("yandex", (Segment("desktop", 1000, 100, 3.0), Segment("tablet", 40, 30, 3.0),
-                            Segment("tv", 40, 30, 3.0)),
-                 (Segment("desktop", 1000, 100, 3.0), Segment("tablet", 40, 0, 3.0), Segment("tv", 40, 0, 3.0)))
+def test_shrunk_segment_is_not_pooled_with_small_ones():
+    """Замечание З6: компьютер сжался до 40 показов, планшет вырос; доля кликов в каждом сегменте прежняя. Мелкие
+    сегменты не сводятся в «прочие» (иначе смена состава внутри корзины дает ложный разрыв), разрыв только по
+    крупным."""
+    s = seg_pair("yandex", (Segment("desktop", 1000, 200, 3.0), Segment("tablet", 10, 0, 3.0),
+                            Segment("mobile", 1000, 20, 3.0)),
+                 (Segment("desktop", 40, 8, 3.0), Segment("tablet", 200, 0, 3.0), Segment("mobile", 1000, 20, 3.0)))
     res = ao._ctr(s)
-    assert res["merged"] and res["hit"] and res["segments"] == ["desktop", "other"]
-    assert res["gap"] == 60.0
+    assert res["merged"] and not res["hit"] and res["gap"] == 0.0
+    assert decide(search=(s,))["status"] != "recommendation"
+
+
+def test_only_large_segments_count_and_all_small_gives_no_retitle():
+    big = seg_pair("yandex", (Segment("desktop", 1000, 100, 3.0), Segment("tablet", 40, 30, 3.0)),
+                   (Segment("desktop", 1000, 30, 3.0), Segment("tablet", 40, 0, 3.0)))
+    res = ao._ctr(big)
+    assert res["hit"] and res["segments"] == ["desktop"] and res["gap"] == 70.0
+    # наблюдение Н11: все сегменты мелкие, смена состава при той же доле в каждом не дает правки
+    regions_b = tuple(Segment("r%d" % i, 45, 18, 3.0) for i in range(5)) + tuple(
+        Segment("q%d" % i, 5, 0, 3.0) for i in range(5))
+    regions_a = tuple(Segment("r%d" % i, 5, 2, 3.0) for i in range(5)) + tuple(
+        Segment("q%d" % i, 45, 0, 3.0) for i in range(5))
+    small = seg_pair("yandex", regions_b, regions_a)
+    assert ao._ctr(small)["reason"] == "small_sample"
+    assert decide(search=(small,))["status"] != "recommendation"
+
+
+def test_breakdown_without_common_segment_is_no_data():
+    """Наблюдение Н12: устройства в одном окне, регионы в другом: разбивки несравнимы."""
+    s = seg_pair("yandex", (Segment("desktop", 1000, 100, 3.0), Segment("mobile", 1000, 100, 3.0)),
+                 (Segment("moscow", 1000, 30, 3.0), Segment("spb", 1000, 30, 3.0)))
+    assert key(decide(search=(s,))) == ("no_data", None, "segments_mismatch", None)
 
 
 @pytest.mark.parametrize("position", [float("nan"), float("inf"), "3"])
@@ -504,7 +528,7 @@ def test_goal_visits_beyond_entries_or_reaches_are_a_measurement_task(goals):
 
 
 def test_tiny_segment_is_merged_not_trusted():
-    """Сегмент из 5 показов не дает правки на разрыве в 200 кликов: сегменты сводятся в один (наблюдение Н1)."""
+    """Сегмент из 5 показов не дает правки на разрыве в 200 кликов: мелкий сегмент не учитывается (Н1, З6)."""
     s = seg_pair("yandex", (Segment("mobile", 5, 5, 3.0), Segment("desktop", 1000, 100, 3.0)),
                  (Segment("mobile", 200, 0, 3.0), Segment("desktop", 1000, 100, 3.0)))
     card = decide(search=(s,))

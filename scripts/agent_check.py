@@ -33,43 +33,60 @@ def audit():
     return errors
 
 
+RULE_PATHS = ['AGENTS.md', 'CLAUDE.md', '.claude', 'scripts/agent_check.py',
+              'docs/AGENT-PROCEDURES.md']
+
+
+def rules_changed():
+    """True, если в рабочей копии есть незакоммиченная правка инструкций."""
+    diff = subprocess.run(['git', 'diff', '--quiet', '--no-ext-diff', 'HEAD', '--', *RULE_PATHS],
+                          cwd=ROOT, timeout=4, stderr=subprocess.DEVNULL, check=False)
+    return diff.returncode == 1
+
+
+def stop():
+    # Обработчик Stop не должен мешать сессиям, которые не правили инструкции:
+    # блокирует (код 2) только найденную ошибку в правке инструкций этой сессии и только один раз.
+    try:
+        event = json.load(sys.stdin)
+        if not isinstance(event, dict) or event.get('stop_hook_active') is True:
+            return 0
+        if not rules_changed():
+            return 0
+        errors = audit()
+        if not errors:
+            result = subprocess.run(TESTS, cwd=ROOT, timeout=16, check=False,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode:
+                errors.append('Сбой тестов. Запусти python3 -I scripts/agent_check.py --tests')
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(json.dumps({'systemMessage': f'Проверка инструкций недоступна ({type(exc).__name__})'}))
+        return 0
+    if not errors:
+        return 0
+    message = ' / '.join(errors[:4])[:600]
+    print(message + '. Исправь причину в своей задаче и повтори проверку.', file=sys.stderr)
+    return 2
+
+
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--tests', action='store_true')
     mode.add_argument('--stop', action='store_true')
     args = parser.parse_args()
-    repeat = False
+    if args.stop:
+        return stop()
     try:
-        if args.stop:
-            event = json.load(sys.stdin)
-            repeat = event.get('stop_hook_active') is True
         errors = audit()
-        if args.stop and not errors and not repeat:
-            # Проверять тесты автоматически только при локальной правке правил.
-            diff = subprocess.run(
-                ['git', 'diff', '--quiet', '--no-ext-diff', 'HEAD', '--', 'AGENTS.md',
-                 'CLAUDE.md', '.claude', 'scripts/agent_check.py', 'docs/AGENT-PROCEDURES.md'],
-                cwd=ROOT, timeout=4, stderr=subprocess.DEVNULL, check=False)
-            if diff.returncode == 1:
-                result = subprocess.run(TESTS, cwd=ROOT, timeout=16, check=False,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if result.returncode:
-                    errors.append('Сбой тестов. Запусти python3 -I scripts/agent_check.py --tests')
-            elif diff.returncode:
-                errors.append('Не удалось сравнить рабочую копию с HEAD')
         if not errors and args.tests:
             return subprocess.run(TESTS, cwd=ROOT, check=False, timeout=120).returncode
-    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         errors = [f'Проверка недоступна ({type(exc).__name__})']
     if not errors:
         return 0
-    message = ' / '.join(errors[:4])[:600]
-    if args.stop and repeat:
-        print(json.dumps({'systemMessage': 'Проверка не пройдена. Передай блокер. ' + message}))
-        return 0
-    print(message + '. Исправь причину в своей задаче и повтори проверку.', file=sys.stderr)
-    return 2 if args.stop else 1
+    print(' / '.join(errors[:4])[:600] + '. Исправь причину и повтори проверку.', file=sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':

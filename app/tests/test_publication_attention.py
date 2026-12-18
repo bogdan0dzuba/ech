@@ -211,7 +211,7 @@ def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
     assert 'filename="revisions-kuhni.md"' in r.headers["content-disposition"]
     md = r.text
     assert "## pravki" in md and "> добавьте таблицу размеров" in md and "## otkaz" in md and "> Тема не наша" in md
-    assert "+7 916" not in md and "123-45-67" not in md and "Комментарий не выгружен" in md  # не «916»: цифры бывают в UUID
+    assert "+7 916" not in md and "123-45-67" not in md and "Комментарий не выгружен" in md  # не «916»: бывает в UUID
     db.expire_all()
     det = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "publication.revisions_export"))
     assert det == {"articles": 3, "withheld": 1}

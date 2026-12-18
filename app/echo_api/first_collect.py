@@ -11,6 +11,8 @@
 - Яндекс или Google подключен или переподключен (возврат OAuth): собирается то, что уже выбрано.
 
 Что делает задание клиента (по порядку, каждый шаг своим try, сбой одного не отменяет остальных):
+0) оперативные числа последних 7 дней (`fresh_numbers.collect_client`, решение 933): Метрика, Search Console с
+   неокончательными данными, GA4; так сегодняшние визиты видны сразу, хотя окно для анализа кончается раньше;
 1) Метрика: `metrika_collect.collect_client` (итоги окна и разрезы по источникам визитов);
 2) Вебмастер: `webmaster_collect.ClientRun` (права, индексация, поиск, диагностика) без шага карты сайта
    (карту с сайта клиента читает только суточный сбор; отправка карты в Вебмастер запрещена решением 838);
@@ -45,7 +47,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from echo_api import crypto, google_metrics, metric_days, metrika_collect, service_hold
+from echo_api import crypto, fresh_numbers, google_metrics, metric_days, metrika_collect, service_hold
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_collect as wc
@@ -209,6 +211,16 @@ def run_client(client_id, names, deps, clock=time.monotonic) -> Counter:
         return counts
     yandex = deps.yandex() if any(n in YANDEX for n in names) else None
     google = deps.google() if "google" in names else None
+    # оперативные числа первыми (решение 933): сегодняшние визиты и показы видны через секунды, даже когда окно чисел
+    # для анализа (оно кончается за несколько дней до сегодня) еще пустое
+    if clock() < hard_stop and fresh_numbers.enabled():
+        try:
+            counts.update(fresh_numbers.collect_safely(factory, client_id, yandex, google,
+                                                       Budget(CLIENT_LIMIT, hard_stop, clock=clock)))
+        except crypto.KeyUnavailable:
+            counts["key_unavailable"] += 1
+            log.error("первый сбор: ключ шифрования токенов недоступен (TOKEN_ENC_KEY)")
+            return counts
     for name in ORDER:
         if name not in names:
             continue

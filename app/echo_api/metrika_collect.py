@@ -185,6 +185,9 @@ def _ever_counted(db: Session, client_id, subject: str) -> bool:
         return db.scalar(select(SiteMetricHistory.day).where(
             SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == SOURCE,
             SiteMetricHistory.subject == subject, func.jsonb_typeof(visits) == "number",
+            # оперативные числа (grain fresh, решение 933) не в счет: визиты сегодняшнего дня не делают пустое окно
+            # анализа измеренным нулем у счетчика, поставленного сегодня
+            SiteMetricHistory.grain.in_(("window", "day")),
             visits.as_float() > 0).limit(1)) is not None
     finally:
         db.rollback()

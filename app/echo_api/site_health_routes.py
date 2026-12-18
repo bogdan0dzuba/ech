@@ -8,11 +8,22 @@ GET /api/site/health/history: ряд одного источника по дня
 правила видимости; поддержке он открыт тем же префиксом /api/site/health, ряд Google ей не виден (решение 110).
 GET /api/site/health/insights: блок «Что изменилось и что делать» по тем же числам периода (docs/WHAT-CHANGED.md,
 insights), без внешних вызовов; у поддержки выводов по Google нет (решение 110).
+GET /api/site/health/fresh: оперативные числа (сегодня, вчера, 7 дней) с пометкой «предварительные» и датой обновления
+(решение 933, fresh_numbers). Сам маршрут сервисы не вызывает: если числа старше 15 минут, ставит обновление в фоне
+(не в режиме «поддержка»); у поддержки чисел Google нет (решение 110).
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from echo_api import analytics_markers, analytics_scope, insights, metric_days, metric_history, site_health
+from echo_api import (
+    analytics_markers,
+    analytics_scope,
+    fresh_numbers,
+    insights,
+    metric_days,
+    metric_history,
+    site_health,
+)
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 
@@ -76,3 +87,21 @@ def get_site_health_markers(period: str = "28", date_from: str | None = Query(No
         return analytics_markers.view(db, cur.client.id, period, date_from, date_to)
     except (metric_days.DaysError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/health/fresh")
+def get_site_health_fresh(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Оперативные числа: сегодня, вчера, последние 7 дней (предварительные), по каждому источнику дата обновления,
+    дата, до которой идут числа для анализа, и причина, если чисел нет (решение 933)."""
+    if cur.support is None:
+        try:
+            due = fresh_numbers.needs_refresh(db, cur.client.id)
+            db.rollback()
+            if due:
+                fresh_numbers.schedule(cur.client.id)
+        except Exception:  # noqa: BLE001 - постановка обновления не должна ронять ответ
+            db.rollback()
+    body = fresh_numbers.view(db, cur.client.id)
+    if cur.support is not None:
+        body = fresh_numbers.hide_google(body)  # режим «поддержка»: чисел Google админ не видит (решение 110)
+    return body

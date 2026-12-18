@@ -45,7 +45,7 @@ export const AUTO_MERGE_RISKS: readonly string[] = [
 export const AUTO_MERGE_LABEL = "Разрешаю Echo AI сливать свои запросы со статьями в основную ветку этого репозитория не раньше чем через час после открытия запроса и после включения.";
 // auto-merge-text:end
 
-// app-consent-text:begin (хеш этого блока закреплен в app/tests/test_repo_routes.py: правка текста требует новой APP_CONSENT_VERSION)
+// app-consent-text:begin (хеш этого блока закреплен в app/tests/test_github_app.py: правка текста требует новой APP_CONSENT_VERSION)
 /** Версия текста согласия на подключение через приложение GitHub: кабинет отправляет ее (сервер сверяет с APP_CONSENT_VERSION в app/echo_api/repo_access.py). */
 export const APP_CONSENT_VERSION = "2026-12-17.1";
 
@@ -62,7 +62,7 @@ export const APP_CONSENT_RISKS: readonly string[] = [
 export const APP_CONSENT_LABEL = "Разрешаю приложению Echo AI читать файлы выбранного мной репозитория, создавать в нем ветки echo/… и открывать запросы на слияние со статьями. В основную ветку Echo AI не пишет. Сливать запросы буду я, если не включу отдельно автоматическое слияние.";
 // app-consent-text:end
 
-// app-auto-merge-text:begin (хеш этого блока закреплен в app/tests/test_repo_routes.py: правка текста требует новой APP_AUTO_MERGE_VERSION)
+// app-auto-merge-text:begin (хеш этого блока закреплен в app/tests/test_github_app.py: правка текста требует новой APP_AUTO_MERGE_VERSION)
 /** Версия текста согласия на автослияние при подключении через приложение: кабинет отправляет ее (сервер сверяет с APP_AUTO_MERGE_VERSION в app/echo_api/repo_access.py). */
 export const APP_AUTO_MERGE_VERSION = "2026-12-18.1";
 

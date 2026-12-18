@@ -79,6 +79,14 @@ def test_app_that_can_bypass_or_unknown_answer_is_protected(bypass):
     {"type": "required_status_checks", "ruleset_id": True},
     {"type": "required_status_checks", "ruleset_id": "11"},
     "required_status_checks",
+    {**PR0, "parameters": {**PR0["parameters"], "required_reviewers": [{"file_patterns": ["*"], "minimum_approvals": 1,
+                                                                         "reviewer": {"id": 5, "type": "Team"}}]}},
+    {**PR0, "parameters": {**PR0["parameters"], "require_extra_approval_for_unattributed_changes": True}},
+    {**PR0, "parameters": {**PR0["parameters"], "brand_new_param": False}},
+    {**PR0, "parameters": {**PR0["parameters"], "allowed_merge_methods": ["merge", "fast_forward"]}},
+    {**PR0, "parameters": {**PR0["parameters"], "allowed_merge_methods": []}},
+    {**CHECKS, "parameters": None},
+    {**CHECKS, "parameters": {**CHECKS["parameters"], "brand_new_param": 1}},
 ])
 def test_other_rules_stay_protected_without_reading_rulesets(rule):
     gh = FakeGitHub()
@@ -172,3 +180,110 @@ def test_live_source_passes_app_rules_only_for_app(monkeypatch):
         src = live.LiveSource(b"s" * 32, github_transport=FakeGitHub().transport(), live_check=Live())
         assert src._repo(DB(), 1) is not None
         assert built[-1] is want
+
+
+# ---------- приемка «документы» PR 1024: Д1, Д2 ----------
+
+# ответ настоящего GitHub (GET branches/main и rules/branches/main публичного репозитория продукта, 18.12.2026, только
+# чтение): ветка только с набором правил отдает protected true, классическую защиту отличает protection.enabled;
+# require_extra_approval_for_unattributed_changes там true, здесь false (true проверяет следующий тест)
+REAL_BRANCH = {"name": "main", "protected": True,
+               "protection": {"enabled": False, "required_status_checks": {"checks": [], "contexts": [],
+                                                                           "enforcement_level": "off"}}}
+REAL_RULES = [
+    {"parameters": None, "ruleset_id": 29195878, "type": "deletion"},
+    {"parameters": None, "ruleset_id": 29195878, "type": "non_fast_forward"},
+    {"parameters": {"allowed_merge_methods": ["merge", "squash", "rebase"], "dismiss_stale_reviews_on_push": False,
+                    "require_code_owner_review": False, "require_extra_approval_for_unattributed_changes": False,
+                    "require_last_push_approval": False, "required_approving_review_count": 0,
+                    "required_review_thread_resolution": True, "required_reviewers": []},
+     "ruleset_id": 29195878, "type": "pull_request"},
+    {"parameters": {"do_not_enforce_on_create": False, "required_status_checks": [{"context": "backend",
+                                                                                   "integration_id": 15368}],
+                    "strict_required_status_checks_policy": False},
+     "ruleset_id": 29195878, "type": "required_status_checks"},
+]
+
+
+def real_shape(gh, branch=REAL_BRANCH):
+    gh.branch_json = branch
+
+
+def test_real_github_shape_rules_only_branch_is_merged():
+    """Д1: на настоящем GitHub ветка только с наборами отдает protected true и protection.enabled false."""
+    gh = FakeGitHub()
+    gh.rules = REAL_RULES
+    gh.rulesets = {29195878: "never"}
+    ch, it, blob = opened(gh)
+    real_shape(gh)
+    res = ch.merge(it, "1", blob)
+    assert res.merged and len(rulesets_read(gh)) == 1
+
+
+@pytest.mark.parametrize("branch", [
+    {**REAL_BRANCH, "protection": {**REAL_BRANCH["protection"], "enabled": True}},  # классическая защита
+    {"name": "main", "protected": True},  # нет поля protection
+    {**REAL_BRANCH, "protection": {"enabled": None}},
+    {**REAL_BRANCH, "protection": "off"},
+])
+def test_classic_or_unclear_protection_stays_protected(branch):
+    gh = FakeGitHub()
+    gh.rules = REAL_RULES
+    gh.rulesets = {29195878: "never"}
+    ch, it, blob = opened(gh)
+    real_shape(gh, branch)
+    assert ch.merge(it, "1", blob).code == "protected" and rulesets_read(gh) == [] and gh.merges == []
+
+
+def test_extra_approval_in_real_ruleset_is_protected():
+    """Д2: в наборе продукта require_extra_approval_for_unattributed_changes true: одобрение возможно, не сливаем."""
+    gh = FakeGitHub()
+    rules = [dict(r) for r in REAL_RULES]
+    rules[2] = {**rules[2], "parameters": {**rules[2]["parameters"],
+                                           "require_extra_approval_for_unattributed_changes": True}}
+    gh.rules = rules
+    gh.rulesets = {29195878: "never"}
+    ch, it, blob = opened(gh)
+    assert ch.merge(it, "1", blob).code == "protected"
+
+
+def test_allowed_merge_methods_narrow_the_method():
+    gh = FakeGitHub()
+    gh.rules = [{**PR0, "parameters": {**PR0["parameters"], "allowed_merge_methods": ["squash", "rebase"]}},
+                {**CHECKS, "ruleset_id": 12}]
+    gh.rulesets = {11: "never", 12: "never"}
+    ch, it, blob = opened(gh)
+    assert ch.merge(it, "1", blob).merged and gh.merges[0][1] == "squash"
+
+
+def test_token_access_with_harmless_ruleset_only_is_merged():
+    """784: безвредные правила наборов не мешают и ключу клиента (раньше protected true их останавливал)."""
+    gh = FakeGitHub()
+    gh.rules = REAL_RULES[:2]
+    ch, it, blob = opened(gh, app_rules=False)
+    assert ch.merge(it, "1", blob).merged
+
+
+# ---------- приемка «сломай» PR 1024: С1 ----------
+
+def test_bypassable_ruleset_on_second_page_is_not_skipped():
+    """С1: правила постраничные; полная страница или ссылка на следующую: прочитано не все, защита."""
+    rules = []
+    for n in range(1, 11):  # 10 наборов по 10 правил = 100 правил, набор с обходом 101-м
+        rules += [{"type": "deletion", "ruleset_id": n}] * 7 + [{**CHECKS, "ruleset_id": n}, {**PR0, "ruleset_id": n},
+                                                                  {"type": "creation", "ruleset_id": n}]
+    gh = FakeGitHub()
+    gh.rules = rules + [{**CHECKS, "ruleset_id": 99}]
+    gh.rulesets = {**{n: "never" for n in range(1, 11)}, 99: "always"}
+    ch, it, blob = opened(gh)
+    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == [] and rulesets_read(gh) == []
+    assert any(p.endswith("/rules/branches/main") for m, p in gh.calls)
+
+
+@pytest.mark.parametrize("count,merged", [(31, True), (99, True), (100, False)])
+def test_full_rules_page_means_protected(count, merged):
+    gh = FakeGitHub()
+    gh.rules = [{"type": "deletion", "ruleset_id": 3}] * count
+    ch, it, blob = opened(gh, app_rules=False)
+    res = ch.merge(it, "1", blob)
+    assert res.merged is merged and (merged or res.code == "protected")

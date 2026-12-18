@@ -37,9 +37,9 @@ export function briefPublicErrorText(e: unknown): string {
 
 /** Облачный бриф клиента для владельца (Issue #96, решение 20): просмотр, отметка «просмотрено», выгрузка текста файла
  * content/<клиент>/brief-public.md. Просмотр и выгрузка только у super_admin, остальным сервер ответит 403. */
-/** Папка клиента со случайным slug (c-xxxxxxxx, client_slug.RANDOM_RE): файл, выгруженный до переименования, окажется не в той
- * папке, генерация (generation_input, slug_random) такой клиент не принимает (Issue #696). С решением 825 slug сам берется из
- * адреса сайта при сохранении сайта, поэтому случайный здесь значит: сайта нет или имя из адреса занято. */
+/** Папка клиента со случайным slug (c-xxxxxxxx, client_slug.RANDOM_RE). Выгрузку не закрываем: сервер в начале выгрузки сам
+ * заменяет случайный slug именем из адреса сайта (решение 825, client_slug.auto_assign), а slug с привязками не меняется вовсе.
+ * Панель только предупреждает, под каким именем может лечь файл (Issue #696). */
 export const RANDOM_SLUG_PATH = /^content\/c-[0-9a-f]{8}\//;
 
 export default function BriefPublicPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
@@ -100,8 +100,8 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
         </Banner>
       )}
       {randomSlug && (
-        <Banner kind="warn">
-          У клиента случайное имя папки (c-xxxxxxxx): сайт клиента не сохранен или имя из адреса сайта занято. Сохраните сайт клиента (имя возьмется из адреса) или переименуйте клиента в списке клиентов, потом выгружайте: файл, выгруженный сейчас, окажется не в той папке, а «Выгрузить для генерации» такого клиента не примет.
+        <Banner kind="info">
+          Имя папки клиента пока случайное (c-xxxxxxxx). При выгрузке оно само заменится именем из адреса сайта, если сайт клиента сохранен и имя свободно; иначе файл ляжет в папку со случайным именем. Нужно другое имя: переименуйте клиента в списке клиентов до выгрузки.
         </Banner>
       )}
       <p className="small">
@@ -125,7 +125,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
         <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready || v.approved} onClick={() => void run("approve")}>
           Просмотрено
         </button>
-        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient || randomSlug} onClick={() => void run("export")}>
+        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient} onClick={() => void run("export")}>
           Выгрузить файл
         </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>

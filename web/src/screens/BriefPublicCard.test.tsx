@@ -160,17 +160,17 @@ describe("панель владельца: просмотр и выгрузка"
     expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"), "ech-content");
   });
 
-  it("случайный slug: просит сохранить сайт или переименовать, «Выгрузить файл» закрыта; читаемый slug выгрузку не закрывает (Issue #696)", async () => {
+  it("случайный slug: предупреждение, что имя заменится из адреса сайта, «Выгрузить файл» открыта (решение 825: имя назначает сервер при выгрузке); у читаемого slug предупреждения нет (Issue #696)", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
     const { unmount } = open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/c-7f3a9b21/brief-public.md" }) });
-    expect(await screen.findByText(/случайное имя папки \(c-xxxxxxxx\): сайт клиента не сохранен/)).toBeTruthy();
+    expect(await screen.findByText(/Имя папки клиента пока случайное \(c-xxxxxxxx\)\. При выгрузке оно само заменится именем из адреса сайта/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/ech-content/));
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
     unmount();
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/ventprom/brief-public.md" }) });
     fireEvent.click(await screen.findByLabelText(/ech-content/));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/случайное имя папки/)).toBeNull();
+    expect(screen.queryByText(/Имя папки клиента пока случайное/)).toBeNull();
   });
 
   it("журнал выгрузки: копии вне России и отметка «Копия удалена»", async () => {

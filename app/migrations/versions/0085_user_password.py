@@ -5,13 +5,12 @@ app_user: при слиянии и удалении пароль не перен
 пределов перебора (строки старше суток удаляет приложение). user_session.method и device: способ входа и грубое
 название устройства для списка сеансов; у прежних сеансов null.
 
-Номер 0084, родитель 0083 (голова main на 18.12.2026 12:55 UTC после PR #894). Номер 0084 заявляет и PR #886: по порядку
-координатора он сливается раньше, тогда эта миграция становится 0085 с родителем 0084.
+Номер 0085, родитель 0084 (PR #886, голова main на 18.12.2026 13:14 UTC; порядок координатора: 886, 900, 917).
 Перед слиянием родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблицы и колонки удаляются; пароли пропадут, люди войдут по коду из письма или Яндекс ID и зададут их заново.
 
-Revision ID: 0084
-Revises: 0083
+Revision ID: 0085
+Revises: 0084
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -19,8 +18,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0084'
-down_revision: Union[str, Sequence[str], None] = '0083'
+revision: str = '0085'
+down_revision: Union[str, Sequence[str], None] = '0084'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

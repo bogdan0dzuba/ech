@@ -148,7 +148,7 @@ class UserSession(Base):
     # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
     mfa_at: Mapped[datetime | None] = _ts(nullable=True)
     # способ, которым открыт сеанс, и грубое название устройства из User-Agent («Chrome, Windows»): только для списка
-    # сеансов в настройках (Issue #889, миграция 0084). Сам User-Agent и IP не храним. null: сеанс открыт до 0084
+    # сеансов в настройках (Issue #889, миграция 0085). Сам User-Agent и IP не храним. null: сеанс открыт до 0084
     method: Mapped[str | None] = mapped_column(String(16), nullable=True)
     device: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
@@ -184,7 +184,7 @@ class UserTotp(Base):
 
 
 class UserPassword(Base):
-    """Постоянный пароль для входа по почте (Issue #889, миграция 0084). Одна строка на человека, только при
+    """Постоянный пароль для входа по почте (Issue #889, миграция 0085). Одна строка на человека, только при
     подтвержденной почте. hash_enc: строка argon2id (PHC) зашифрована TOKEN_ENC_KEY (AAD: id человека): утекшая база
     без ключа не дает перебирать пароли. Строка уходит вместе с человеком (слияние, удаление): пароль не переносится."""
 

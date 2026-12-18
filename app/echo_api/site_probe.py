@@ -918,7 +918,24 @@ def _probe(url, result, fetcher, discovery=None):
                     result['engine'] = _blog_engine(fetcher, blog.get('url'), page.url) or engine
                 except Exception:  # noqa: BLE001 - сбой проверки раздела не роняет пробу: остается прежний unknown (#870)
                     result['engine'] = engine
+    _own_static_engine(result, page.url)
     return result
+
+
+def _own_static_engine(result, final_url):
+    """Сайт, который наш сервер сам отдает статикой (echo-ai.tech, www): страницы собирает свой сборщик без признаков
+    генератора, и проба писала «движок не определен» (Issue #898). Имя сайта это факт хостинга (OWN_STATIC_SITES, сверка
+    с ops/Caddyfile держит test_own_sites), поэтому движок `static`, генератор не назван. Только вместо `unknown` без
+    признаков: спор признаков и найденный движок не перекрываются."""
+    engine = result.get('engine') or {}
+    if result.get('status') != 'ok' or engine.get('value') != 'unknown' or engine.get('evidence'):
+        return
+    try:
+        host = parse_url(final_url)[1]
+    except ProbeError:
+        return
+    if host in OWN_STATIC_SITES:
+        result['engine'] = {'value': 'static', 'evidence': ['сайт отдается нашим сервером как набор файлов'], 'generator': None}
 
 
 def _blog_engine(fetcher, blog_url, home_url):

@@ -19,7 +19,9 @@
 - в `site_metric` хранится только последнее значение источника, поэтому «число точек за 30 дней» из задачи заменено
   числом непустых показателей последней записи и датой периода; история по дням теперь в `site_metric_history`
   (Issue #602): строки `days <источник>` дают итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
-  число несобранных дней (решение 805), без значений.
+  число несобранных дней (решение 805), без значений;
+- строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
+  статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только закрытые списки.
 """
 import re
 import sys
@@ -31,6 +33,8 @@ from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
 from echo_api import google_oauth as go
+from echo_api import publish_connection as pc
+from echo_api import repo_access
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
@@ -51,6 +55,11 @@ from echo_api.models import (
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
 INTERNAL_SITES = {"lida-ai.ru": "lida", "echo-ai.tech": "echo-ai"}
+# движки сайта, ответы «где выходят статьи» и доступы к репозиторию (закрытые списки: в вывод идут только они)
+PUBLISH_ENGINES = frozenset({"wordpress", "tilda", "bitrix", "other", "unknown", "static"})
+PUBLISH_PLACES = frozenset({"path", "subdomain", "none"})
+PUBLISH_KINDS = frozenset({"wordpress", "repo", "tilda", "blog"})
+REPO_METHODS = frozenset({"token", "app"})
 # источники чисел по группам и ключи site_health, из которых они собираются
 GROUPS = (
     ("metrika", ("goals",)),
@@ -263,11 +272,33 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
     out["report"] = _report(db, client.id)
+    out["publish"] = _publish(db, client.id, site)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     return out
+
+
+def _publish(db: Session, client_id, site) -> dict:
+    """Подключение автоматической публикации, как его видит клиент (publish_connection.status, решение 849): движок
+    сайта, ответ «где выходят статьи», состояние, вид канала, причина, чего ждем, кому передано, доступ к репозиторию
+    и подтвержден ли формат статьи. Только коды из закрытых списков и своих списков причин; адресов нет."""
+    if site is None:
+        return {"engine": "-", "place": "-", "state": "-", "kind": "-", "reason": "-", "fix": "-", "handoff": "-",
+                "repo": "-", "format": "-"}
+    got = pc.status(db, client_id)
+    row = repo_access.get(db, client_id)
+    repo = "-"
+    if row is not None and row.status != "revoked":
+        repo = "%s/%s" % (_code(row.status, CONN_STATUSES), _code(row.method, REPO_METHODS))
+    return {
+        "engine": _code(site.engine, PUBLISH_ENGINES), "place": _code(site.blog_place, PUBLISH_PLACES),
+        "state": _code(got.get("state"), frozenset(pc.STATES) | {"action_required"}),
+        "kind": _code(got.get("kind"), PUBLISH_KINDS), "reason": _code(got.get("reason")),
+        "fix": _code(got.get("fix")), "handoff": _code(got.get("handoff"), frozenset(pc.HANDOFFS)),
+        "repo": repo, "format": _yes(row is not None and row.format_confirmed_at is not None) if repo != "-" else "-",
+    }
 
 
 DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic")
@@ -397,6 +428,10 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             y["status"], y["reason"], y["check"], y["checked"]))
         lines.append("  connection google: status=%s reason=%s check=%s checked=%s scope_gsc=%s scope_ga4=%s" % (
             g["status"], g["reason"], g["check"], g["checked"], g["gsc"], g["ga4"]))
+        p = v["publish"]
+        lines.append("  publish: engine=%s place=%s state=%s kind=%s reason=%s fix=%s handoff=%s repo=%s format=%s" % (
+            p["engine"], p["place"], p["state"], p["kind"], p["reason"], p["fix"], p["handoff"], p["repo"],
+            p["format"]))
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))

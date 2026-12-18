@@ -391,3 +391,29 @@ def test_goals_without_robot_filter_uses_all_visits(web, db, client):
     ch = [c for c in body["changes"] if c["source"] == "goals"]
     assert ch and ch[0]["metric"] == "visits" and ch[0]["label"] == "Все визиты на сайт (без фильтра роботов)"
     assert not [m for m in body["not_compared"] if m["source"] == "goals"]
+
+
+def test_small_human_visits_not_replaced_by_robot_visits(web, db, client):
+    """С6 «сломай»: визитов людей мало (малая база), все визиты с роботами падают на 60%: блок говорит о людях
+    «было N, стало M», без процента и без «Проверить»."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"visits": 100, "visits_no_robots": 0})
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 40, "visits_no_robots": 0})
+    body = insights(web)
+    ch = [c for c in body["changes"] if c["source"] == "goals" and c["code"] == "volume"]
+    assert len(ch) == 1 and (ch[0]["metric"], ch[0]["trend"]) == ("visits_no_robots", "small_base")
+    assert not [a for a in body["actions"] if a["code"] == "drop_check"]
+
+
+def test_site_health_failure_keeps_changes(web, db, client, monkeypatch):
+    """Ж1 «сломай»: сбой чтения статусов источников не роняет блок, изменения по числам остаются."""
+    search_days(db, client, prev=40, cur=20)
+
+    def broken(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sh, "build", broken)
+    body = insights(web)
+    assert [c for c in body["changes"] if c["source"] == "search" and c["trend"] == "down"]
+    assert not [a for a in body["actions"] if a["code"] in ("reconnect", "lead_goals", "articles_not_in_search")]

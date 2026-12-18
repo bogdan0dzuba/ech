@@ -48,6 +48,9 @@ VOLUME = (
     ("google_search", "google", "Google Search Console", "clicks", "impressions"),
     ("google_traffic", "google", "Google Analytics 4", "sessions", None),
 )
+# источники, где запасной показатель заменяет главный и при малой базе (переходы -> показы); у остальных только
+# при отсутствии числа главного показателя
+SPARE_ON_SMALL_BASE = ("search", "google_search")
 METRIC_LABEL = {
     ("search", "clicks"): "Переходы из поиска Яндекса",
     ("search", "impressions"): "Показы в поиске Яндекса",
@@ -165,10 +168,12 @@ def _volume(source: str, system: str, origin: str, main: str, spare: str | None,
     cur = (body.get("current") or {}).get("values") or {}
     prev = (body.get("previous") or {}).get("values") or {}
     picked = classify(main, cur.get(main), prev.get(main))
-    if spare is not None and (picked is None or picked["trend"] == "small_base"):
+    # мало переходов для процента, а показов хватает: говорим о показах (поиск). У Метрики все визиты (с роботами)
+    # только когда числа без роботов нет совсем: при малой базе людей колебание роботов не должно подменять
+    # «было N, стало M» по людям и давать «Проверить» (С6 приемки «сломай»)
+    on_small = source in SPARE_ON_SMALL_BASE
+    if spare is not None and (picked is None or (on_small and picked["trend"] == "small_base")):
         other = classify(spare, cur.get(spare), prev.get(spare))
-        # мало переходов для процента, а показов хватает: говорим о показах; визитов без роботов нет (фильтр роботов
-        # Метрика не дала), а все визиты есть: говорим о всех визитах с подписью
         if other is not None and (picked is None or other["trend"] != "small_base"):
             picked = other
     out = []

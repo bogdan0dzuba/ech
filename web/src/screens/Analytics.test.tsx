@@ -96,6 +96,42 @@ describe("Аналитика", () => {
     expect(tile("search").textContent).toBe(shown);
   });
 
+  it("график по дням выбранного периода (Issue #808): 28 и 90 дней дают разные ряды, карточки и график из одного ответа", async () => {
+    const api = show();
+    const chart = () => screen.getByRole("region", { name: "График" });
+    const rows = () => chart().querySelectorAll("tbody tr").length;
+    await waitFor(() => expect(rows()).toBe(28));
+    expect(within(chart()).getByRole("heading").textContent).toBe("Переходы по дням");
+    expect(within(chart()).getByText(/каждый день периода 28 дней, те же дни, что у чисел выше/)).toBeTruthy();
+    const cur28 = (await api.getMetricPeriods.mock.results[0].value as MetricPeriods).current!;
+    expect(chart().querySelector("tbody tr th")!.textContent).toBe(cur28.from);
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(rows()).toBe(90));
+    // один запрос на источник и период: карточки и график читают один ответ; ряд окна сборщика Обзор не запрашивает
+    const calls = api.getMetricPeriods.mock.calls.map((c) => `${c[0]}:${c[1]}`);
+    expect(calls.filter((c) => c === "search:90")).toHaveLength(1);
+    expect(calls.filter((c) => c === "search:28")).toHaveLength(1);
+    expect(api.getMetricHistory).not.toHaveBeenCalled();
+  });
+
+  it("неполный период: итога нет (причина словами), а дни с числами на графике; пропуск не ноль", async () => {
+    const state = st();
+    const short = (p: MetricPeriod): MetricPeriods => {
+      const base = demoPeriods(state, "goals", p);
+      const days = (base.days ?? []).map((d, i) => (i < 10 ? { day: d.day, state: "empty" as const, values: null } : d));
+      return { ...base, status: "no_data", reason: "history_short", data_from: days[10].day, current: null, previous: null, changes: null, days };
+    };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => (s === "goals" ? short(p) : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(tile("goals").textContent).toMatch(/Сервис присылает числа только с/));
+    fireEvent.click(screen.getByRole("button", { name: "Посещения" }));
+    const chart = screen.getByRole("region", { name: "График" });
+    await waitFor(() => expect(chart.querySelectorAll("tbody tr")).toHaveLength(28));
+    const cells = [...chart.querySelectorAll("tbody tr td")].map((td) => td.textContent);
+    expect(cells.slice(0, 10).every((c) => c === "нет данных")).toBe(true);
+    expect(cells.slice(10).every((c) => c !== "нет данных")).toBe(true);
+    expect(cells).not.toContain("0");
+  });
+
   it("сбой источника не роняет соседей", async () => {
     const state = st();
     show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => { if (s === "search") throw new ApiRequestError("boom", 500); return demoPeriods(state, s, p); }) } });

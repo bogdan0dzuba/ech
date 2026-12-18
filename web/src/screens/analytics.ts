@@ -1,5 +1,5 @@
 import type { ChartSeries } from "../ui/LineChart";
-import type { HealthStatus, MetricChange, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
+import type { HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
 import { reasonByCode, reasonText } from "./siteHealth";
 import { pctAllowed, smallBase, smallBaseText } from "../change";
 
@@ -153,50 +153,61 @@ export function periodNotes(p: MetricPeriods): SourceNote {
   return { blocked, compare };
 }
 
-/** Окно 28 дней в ряде: точка это сумма за 28 дней на дату сбора, а не число одного дня. */
-export const WINDOW_NOTE = "Сумма за 28 дней на каждую дату сбора (точка ряда это окно 28 дней, не один день); пропуск рвет линию";
+/**
+ * Подпись графика Обзора (Issue #808): точка это число одного дня того же периода, что и числа выше; пропуск не ноль.
+ * Для «с начала»: дни с даты начала работы.
+ */
+export function dayNote(period: MetricPeriod): string {
+  const span = period === "start" ? "каждый день с начала работы" : `каждый день периода ${PERIOD_LABEL[period]}`;
+  return `Точка: число за ${span}, те же дни, что у чисел выше. День, за который данных нет, рвет линию и нулем не считается`;
+}
 
 // цвета как на Главной: Яндекс красный, Google синий
 const COLORS = { yandex: "var(--yandex-dot)", google: "var(--accent)", visits: "var(--ok)" };
 
-/** Все даты рядов по порядку без повторов: чтобы линии разных источников делили одну ось. */
-export function unionDays(list: (MetricSeries | null | undefined)[]): string[] {
-  return [...new Set(list.flatMap((s) => (s ? s.points.map((p) => p.day) : [])))].sort();
+/** Дни ряда периода, если в нем есть хоть одно число; иначе пусто (закрытый источник или дней нет). */
+const usableDays = (p: MetricPeriods | null | undefined): MetricDay[] => (p?.days?.some((d) => d.state === "ok") ? p.days : []);
+
+/** Все дни рядов по порядку без повторов: чтобы линии разных источников делили одну ось. */
+export function unionDays(list: (MetricPeriods | null | undefined)[]): string[] {
+  return [...new Set(list.flatMap((p) => usableDays(p).map((d) => d.day)))].sort();
 }
 
-/** Линия ряда по ключу показателя на общей оси дней. День без точки или без числа = null (пропуск), не ноль. */
-export function lineFor(series: MetricSeries | null | undefined, key: string, days: string[], label: string, color: string, k: string): ChartSeries {
-  const byDay = new Map((series?.points ?? []).map((p) => [p.day, p.values?.[key] ?? null] as const));
+/** Линия по ключу показателя на общей оси дней. День без точки, пустой или без числа = null (пропуск), не ноль. */
+export function lineFor(p: MetricPeriods | null | undefined, key: string, days: string[], label: string, color: string, k: string): ChartSeries {
+  const byDay = new Map(usableDays(p).map((d) => [d.day, d.values?.[key] ?? null] as const));
   return { key: k, label, color, points: days.map((d) => ({ x: d, y: byDay.get(d) ?? null })) };
 }
 
 /** Есть ли в линии хоть одно число. */
 export const hasNumbers = (s: ChartSeries): boolean => s.points.some((p) => p.y !== null);
 
+/** Числа периода трех источников графика (тот же ответ, что у карточек: /api/site/health/periods). */
 export interface ChartInput {
-  search: MetricSeries | null;
-  google: MetricSeries | null;
-  goals: MetricSeries | null;
+  search: MetricPeriods | null;
+  google: MetricPeriods | null;
+  goals: MetricPeriods | null;
 }
 
 /**
- * Линии графика Обзора. Переходы и Показы: Яндекс и Google отдельными линиями (при выбранной системе одна).
- * Посещения: только Метрика (visits_no_robots), у Google такого показателя в ряде нет.
- * Источник, который не открыт (status не ok), линией не рисуется: причина идет подписью, ноль не подставляется.
+ * Линии графика Обзора из дней выбранного периода (Issue #808). Переходы и Показы: Яндекс и Google отдельными линиями
+ * (при выбранной системе одна). Посещения: только Метрика (visits_no_robots). Источник без чисел за дни периода линией не
+ * рисуется: причина идет подписью, ноль не подставляется. Итога периода может не быть (не все дни есть), а линия есть.
  */
 export function chartLines(metric: ChartMetric, system: System, input: ChartInput): ChartSeries[] {
-  const open = (s: MetricSeries | null) => (s && s.status === "ok" ? s : null);
-  const days = unionDays([open(input.search), open(input.google), open(input.goals)]);
+  const days = unionDays([input.search, input.google, input.goals]);
   const out: ChartSeries[] = [];
   if (metric === "visits") {
-    const g = open(input.goals);
-    if (g && system !== "google") out.push(lineFor(g, "visits_no_robots", days, "Визиты без роботов (Метрика)", COLORS.visits, "goals"));
-    return out;
+    if (system !== "google") out.push(lineFor(input.goals, "visits_no_robots", days, "Визиты без роботов (Метрика)", COLORS.visits, "goals"));
+    return out.filter((l) => l.points.length > 0);
   }
-  if (system !== "google") out.push(lineFor(open(input.search), metric, days, "Яндекс", COLORS.yandex, "yandex"));
-  if (system !== "yandex") out.push(lineFor(open(input.google), metric, days, "Google", COLORS.google, "google"));
+  if (system !== "google") out.push(lineFor(input.search, metric, days, "Яндекс", COLORS.yandex, "yandex"));
+  if (system !== "yandex") out.push(lineFor(input.google, metric, days, "Google", COLORS.google, "google"));
   return out.filter((l) => l.points.length > 0);
 }
+
+/** Есть ли у источника дни с числами за период (иначе график пишет причину). */
+export const hasDays = (p: MetricPeriods | null | undefined): boolean => usableDays(p).length > 0;
 
 /** Какие ряды нужны для выбора (для подписей о закрытых источниках). */
 export function chartSources(metric: ChartMetric, system: System): ("search" | "google_search" | "goals")[] {
@@ -207,10 +218,14 @@ export function chartSources(metric: ChartMetric, system: System): ("search" | "
 /** Ряд индексации (snapshot): точка это состояние на день. */
 export function indexingLines(series: MetricSeries | null | undefined): ChartSeries[] {
   if (!series || series.status !== "ok") return [];
-  const days = unionDays([series]);
+  const days = [...new Set(series.points.map((p) => p.day))].sort();
+  const line = (key: string, label: string, color: string, k: string): ChartSeries => {
+    const byDay = new Map(series.points.map((p) => [p.day, p.values?.[key] ?? null] as const));
+    return { key: k, label, color, points: days.map((d) => ({ x: d, y: byDay.get(d) ?? null })) };
+  };
   return [
-    lineFor(series, "pages_in_search", days, "Страниц сайта в поиске Яндекса", COLORS.yandex, "pages"),
-    lineFor(series, "articles_in_search", days, "Наших статей в поиске", COLORS.visits, "articles"),
+    line("pages_in_search", "Страниц сайта в поиске Яндекса", COLORS.yandex, "pages"),
+    line("articles_in_search", "Наших статей в поиске", COLORS.visits, "articles"),
   ];
 }
 

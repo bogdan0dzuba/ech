@@ -67,7 +67,7 @@ function ResultsBody({ google }: { google: boolean }) {
           <Tile key={t.id} def={t} block={bySource[t.source]!} />
         ))}
       </div>
-      <SearchChart google={google} />
+      <SearchChart google={google} period={period} search={search} gsearch={gsearch} />
     </section>
   );
 }

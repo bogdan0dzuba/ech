@@ -3,17 +3,17 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
-import type { MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, TrafficLine } from "../api/types";
+import type { MetricChange, MetricPeriod, MetricPeriods, TrafficLine } from "../api/types";
 import { MIN_POSITION_IMPRESSIONS, positionComparable } from "../change";
 import { errorText } from "../errors";
-import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync, type Async } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
 import { PublishedList } from "./Published";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
-  CHART_METRIC_LABEL, blockedText, PERIOD_LABEL, SYSTEM_LABEL, WINDOW_NOTE, chartLines, chartSources, compareCaption, fmtChange, fmtValue, gapsText,
-  hasNumbers, indexingLines, lineChangeText, periodNotes, periodRange, tilesFor, trafficBlocked, trafficNotes, windowValue,
+  CHART_METRIC_LABEL, blockedText, PERIOD_LABEL, SYSTEM_LABEL, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText,
+  hasDays, hasNumbers, indexingLines, lineChangeText, periodNotes, periodRange, tilesFor, trafficBlocked, trafficNotes, windowValue,
   type ChartMetric, type MetricKind, type System, type TileSource,
 } from "./analytics";
 
@@ -41,9 +41,10 @@ function Seg<T extends string>({ label, value, options, onChange }: { label: str
 const PERIOD_OPTIONS = (["28", "90", "start"] as MetricPeriod[]).map((id) => ({ id, label: PERIOD_LABEL[id] }));
 const SYSTEM_OPTIONS = (["all", "yandex", "google"] as System[]).map((id) => ({ id, label: SYSTEM_LABEL[id] }));
 
-function SourceTiles({ t, period }: { t: TileSource; period: MetricPeriod }) {
-  const api = useApi();
-  const q = useAsync(() => api.getMetricPeriods(t.source as MetricDaySource, period), [api, t.source, period]);
+/** Числа периода одного источника: общий ответ для карточек и графика (Issue #808), повтор при сбое. null: не запрашивается. */
+type PeriodState = Async<MetricPeriods | null> & { retry: () => void };
+
+function SourceTiles({ t, q }: { t: TileSource; q: PeriodState }) {
   const head = (
     <div className="panel-title" style={{ marginBottom: 0 }}>
       <h2 className="an-h">{t.title}</h2>
@@ -52,6 +53,7 @@ function SourceTiles({ t, period }: { t: TileSource; period: MetricPeriod }) {
   );
   if (q.status === "loading") return <section className="card stack" aria-busy="true" aria-label={`${t.title}: загрузка`}>{head}<LoadingBlock rows={2} label={`Загружаем: ${t.title}`} /></section>;
   if (q.status === "error") return <section className="card stack">{head}<ErrorState title="Не удалось загрузить числа" hint={errorText(q.error)} onRetry={q.retry} /></section>;
+  if (!q.data) return null;
   return <TilesBody t={t} p={q.data} head={head} />;
 }
 
@@ -112,63 +114,75 @@ function TilesBody({ t, p, head }: { t: TileSource; p: MetricPeriods; head: Reac
   );
 }
 
-function OverviewChart({ system, google: googleOn }: { system: System; google: boolean }) {
-  const api = useApi();
+const SOURCE_WORD = { search: "Яндекс", google_search: "Google", goals: "Метрика" } as const;
+
+/**
+ * График Обзора по дням выбранного периода (Issue #808): те же ответы /api/site/health/periods, что у карточек, значит те
+ * же дни и тот же период. Итога периода может не быть (не все дни есть), а дни с числами видны; пропуск не ноль.
+ */
+function OverviewChart({ system, google: googleOn, period, states }: { system: System; google: boolean; period: MetricPeriod; states: Record<"search" | "google_search" | "goals", PeriodState> }) {
   const [metric, setMetric] = useState<ChartMetric>("clicks");
-  const search = useAsync<MetricSeries | null>(() => api.getMetricHistory("search", 13), [api]);
-  // Google сервер не предлагает: ряд не запрашиваем и линии нет (иначе тупик «подключите» без кнопки подключения).
-  const google = useAsync<MetricSeries | null>(() => (googleOn ? api.getMetricHistory("google_search", 13) : Promise.resolve(null)), [api, googleOn]);
-  const goals = useAsync<MetricSeries | null>(() => api.getMetricHistory("goals", 13), [api]);
-  const states = { search, google_search: google, goals } as const;
   const need = chartSources(metric, system).filter((k) => googleOn || k !== "google_search");
-  const data = (a: typeof search) => (a.status === "ready" ? a.data : null);
-  const lines = chartLines(metric, system, { search: data(search), google: data(google), goals: data(goals) });
+  const data = (k: keyof typeof states) => (states[k].status === "ready" ? states[k].data : null);
+  const lines = chartLines(metric, system, { search: data("search"), google: googleOn ? data("google_search") : null, goals: data("goals") });
   const loading = need.some((k) => states[k].status === "loading");
   const failed = need.filter((k) => states[k].status === "error");
   const closed = need.filter((k) => {
-    const s = data(states[k]);
-    return s && s.status !== "ok";
+    const p = data(k);
+    return p && !hasDays(p);
   });
   const shown = lines.filter(hasNumbers);
+  const from = shown.length ? shown[0].points[0]?.x : null;
+  const to = shown.length ? shown[0].points[shown[0].points.length - 1]?.x : null;
   return (
     <section className="card stack" aria-label="График">
       <div className="row row-between" style={{ flexWrap: "wrap", gap: 8 }}>
-        <h2 className="an-h">{CHART_METRIC_LABEL[metric]} по датам сбора</h2>
+        <h2 className="an-h">{CHART_METRIC_LABEL[metric]} по дням</h2>
         <Seg label="Показатель графика" value={metric} options={(["clicks", "impressions", "visits"] as ChartMetric[]).map((id) => ({ id, label: CHART_METRIC_LABEL[id] }))} onChange={setMetric} />
       </div>
       {need.length === 0 && (
         <p className="small">
-          {metric === "visits" ? "Посещения считает Метрика, у Google такого показателя в ряде нет." : "Ряда Google нет: Search Console сейчас не подключаем."} Выберите «Все системы» или «Яндекс».
+          {metric === "visits" ? "Посещения считает Метрика, у Google такого показателя нет." : "Ряда Google нет: Search Console сейчас не подключаем."} Выберите «Все системы» или «Яндекс».
         </p>
       )}
       {loading && <LoadingBlock rows={3} label="Загружаем график" />}
       {!loading && failed.length > 0 && (
-        <ErrorState title="Не удалось загрузить часть ряда" hint={`Не загрузилось: ${failed.map((k) => (k === "search" ? "Яндекс" : k === "google_search" ? "Google" : "Метрика")).join(", ")}.`} onRetry={() => failed.forEach((k) => states[k].retry())} />
+        <ErrorState title="Не удалось загрузить часть графика" hint={`Не загрузилось: ${failed.map((k) => SOURCE_WORD[k]).join(", ")}.`} onRetry={() => failed.forEach((k) => states[k].retry())} />
       )}
       {!loading && closed.map((k) => {
-        const s = data(states[k])!;
-        const text = blockedText(s.status, s.reason, s.source);
-        return <p key={k} className="small" data-role="series-closed"><strong>{s.title}:</strong> {text}</p>;
+        const p = data(k)!;
+        const text = p.status === "ok" ? "Чисел по дням за этот период нет." : blockedText(p.status, p.reason, p.source);
+        return <p key={k} className="small" data-role="series-closed"><strong>{p.title || SOURCE_WORD[k]}:</strong> {text}</p>;
       })}
       {!loading && need.length > 0 && shown.length > 0 && (
         <>
-          <LineChart series={shown} ariaLabel={`${CHART_METRIC_LABEL[metric]}: ряд по датам сбора`} height={220} />
-          <p className="small muted">{metric === "visits" ? "Визиты без роботов по данным Метрики. " : ""}{WINDOW_NOTE}. Источник: {metric === "visits" ? "Яндекс Метрика" : shown.map((l) => (l.key === "yandex" ? "Яндекс Вебмастер" : "Google Search Console")).join(" и ")}{shown.length > 1 ? ", отдельными линиями" : ""}.</p>
+          <LineChart series={shown} ariaLabel={`${CHART_METRIC_LABEL[metric]} по дням${from && to ? `, ${fmtDate(from)} - ${fmtDate(to)}` : ""}`} height={220} />
+          <p className="small muted" data-role="chart-note">
+            {from && to ? `${fmtDate(from)} - ${fmtDate(to)}. ` : ""}{dayNote(period)}. {metric === "visits" ? "Визиты без роботов. " : ""}Источник: {metric === "visits" ? "Яндекс Метрика" : shown.map((l) => (l.key === "yandex" ? "Яндекс Вебмастер" : "Google Search Console")).join(" и ")}{shown.length > 1 ? ", отдельными линиями" : ""}.
+          </p>
         </>
       )}
-      {!loading && need.length > 0 && shown.length === 0 && failed.length === 0 && closed.length === 0 && <p className="small">Нет данных за этот период: сбор еще не дал ни одной точки.</p>}
+      {!loading && need.length > 0 && shown.length === 0 && failed.length === 0 && closed.length === 0 && <p className="small">Нет данных за этот период: чисел по дням пока нет.</p>}
     </section>
   );
 }
 
 function Overview({ period, system, google }: { period: MetricPeriod; system: System; google: GoogleShown }) {
+  const api = useApi();
+  // Каждый источник запрашивается один раз на период: карточки и график читают один ответ (Issue #808). Google и GA4
+  // без показа не запрашиваются вовсе (режим поддержки, решение 110; GA4 по согласию, решение 802).
+  const search = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("search", period), [api, period]);
+  const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period), [api, period]);
+  const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period) : Promise.resolve(null)), [api, period, google.gsc]);
+  const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period) : Promise.resolve(null)), [api, period, google.ga4]);
+  const bySource = { search, goals, google_search: gsearch, google_traffic: gtraffic } as const;
   const tiles = tilesFor(system).filter((t) => (t.source === "google_search" ? google.gsc : t.source === "google_traffic" ? google.ga4 : true));
   return (
     <div className="stack-lg">
       <div className="an-tilegrid">
-        {tiles.map((t) => <SourceTiles key={t.source} t={t} period={period} />)}
+        {tiles.map((t) => <SourceTiles key={t.source} t={t} q={bySource[t.source]} />)}
       </div>
-      <OverviewChart system={system} google={google.gsc} />
+      <OverviewChart system={system} google={google.gsc} period={period} states={{ search, google_search: gsearch, goals }} />
       <p className="small muted">{google.gsc || google.ga4 ? "Яндекс и Google показаны отдельно и в одно число не складываются: у них разные способы счета. " : ""}Позиции и трафик не обещаем.</p>
     </div>
   );

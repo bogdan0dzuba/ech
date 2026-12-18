@@ -246,7 +246,7 @@ def test_client_ids_from_cabinet_and_idempotent_add():
         "nab12", "Проектирование систем", True, "client")
     assert [i["id"] for i in data["fields"]["competitors"]] == ["nzz9"]
     again, _a, _b = cd.apply_ops(data, {}, {}, ops[:1])  # повтор: элемент уже есть
-    assert [i["id"] for i in again["fields"]["services"]].count("nab12") == 1
+    assert again["fields"]["services"] == data["fields"]["services"]  # ни под тем же, ни под новым id
     removed, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "remove", "field": "services", "item_id": "nab12"}])
     removed, _a, _b = cd.apply_ops(removed, {}, {}, ops[:1])
     assert [i for i in removed["fields"]["services"] if i["id"] == "nab12"][0]["hidden"]  # убранное не воскресает
@@ -270,3 +270,83 @@ def test_unchecked_audience_option_stays_and_can_be_returned():
     assert {"id": aud_id, "preselected": False} == {k: v for k, v in q["options"][0].items() if k != "label"}
     data, answers, _b = cd.apply_ops(data, answers, {}, [{"op": "choose", "field": "q_audience", "value": aud_id}])
     assert [i["id"] for i in items(data, "audience")] == [aud_id]
+
+
+def test_cleared_then_retyped_text_is_visible_again():
+    """С3 приемки: кабинет шлет set_text тем же id при каждом вводе; пустое автосохранение скрывает элемент, следующий
+    ввод его возвращает, обязательное поле не остается пустым."""
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    comp = items(data, "company")[0]["id"]
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "set_text", "field": "company", "item_id": comp, "value": ""}])
+    assert cd.required_missing(data) == ["company"]
+    data, _a, _b = cd.apply_ops(data, {}, {}, [
+        {"op": "set_text", "field": "company", "item_id": comp, "value": "Новое описание компании"}])
+    assert [i["text"] for i in items(data, "company")] == ["Новое описание компании"]
+    assert cd.required_missing(data) == []
+
+
+def test_removed_client_items_leave_questions_and_do_not_eat_limit():
+    """С6 приемки: убранный ввод клиента не вариант вопроса и не занимает предел видимых элементов."""
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    data, _a, _b = cd.apply_ops(data, {}, {}, [
+        {"op": "add", "field": "services", "item_id": "nx1", "value": "Проектирование"},
+        {"op": "remove", "field": "services", "item_id": "nx1"}])
+    q = next(q for q in cd.questions(data, (), {}) if q["id"] == "q_services")
+    assert "Проектирование" not in [o["label"] for o in q["options"]]
+    for k in range(cd.MAX_ITEMS + 5):
+        data, _a, _b = cd.apply_ops(data, {}, {}, [
+            {"op": "add", "field": "competitors", "item_id": "n%d" % k, "value": "Фирма %d" % k},
+            {"op": "remove", "field": "competitors", "item_id": "n%d" % k}])
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "add", "field": "competitors", "value": "Новая"}])
+    assert [i["text"] for i in items(data, "competitors")] == ["Новая"]
+    assert len(data["fields"]["competitors"]) <= cd.MAX_ITEMS + 1  # скрытое не копится без конца
+
+
+def test_diff_does_not_offer_value_the_client_corrected():
+    data = confirmed(cd.build(FACTS, {}, None, {}, version=1, host="h"))
+    obs = next(i for i in items(data, "services") if i["text"] == "Обслуживание вентиляции")
+    data, _a, _b = cd.apply_ops(data, {}, {}, [
+        {"op": "set_text", "field": "services", "item_id": obs["id"], "value": "Сервис вентиляции"}])
+    got = cd.diff(data, FACTS, {"/uslugi"})
+    assert not any(c["new_text"] == "Обслуживание вентиляции" for c in got)
+
+
+def test_overlay_keeps_edited_site_item():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    reg = data["fields"]["regions"][0]
+    reg["edited"] = True  # правленое не заменяется, даже если пометка touched потерялась
+    new, _changed = cd.overlay(data, [f for f in FACTS if f["value"] != reg["text"]], 2)
+    assert reg["id"] in [i["id"] for i in items(new, "regions")]
+
+
+def test_single_field_is_offered_as_replace():
+    """С4 приемки: у описания компании найденное предлагается заменой прежнего, а не вторым описанием."""
+    data = cd.build([], {"company": "Продаем вентиляторы оптом"}, None, {}, version=1, host="h")
+    got = [c for c in cd.diff(data, FACTS, {"/", "/o-kompanii"}) if c["field"] == "company"]
+    assert [(c["action"], c["item_id"]) for c in got] == [("replace", items(data, "company")[0]["id"])]
+
+
+@pytest.mark.parametrize("field,current,action,old,new,expect", [
+    ("services", "В первую очередь: Монтаж\n- Монтаж\n- Обслуживание", "add", None, "Чистка",
+     "В первую очередь: Монтаж\n- Монтаж\n- Обслуживание\n- Чистка"),
+    ("services", "В первую очередь: Монтаж\n- Монтаж\n- Обслуживание", "replace", "Монтаж", "Монтаж систем",
+     "В первую очередь: Монтаж систем\n- Монтаж систем\n- Обслуживание"),
+    ("services", "В первую очередь: Монтаж\n- Монтаж\n- Обслуживание", "remove", "Монтаж", None, "- Обслуживание"),
+    ("services", "Монтаж и обслуживание", "add", None, "Чистка", "Монтаж и обслуживание\n- Чистка"),
+    ("regions", "Челябинск, Вся Россия", "add", None, "Пермь", "Челябинск, Вся Россия, Пермь"),
+    ("regions", "Челябинск, Пермь", "remove", "Пермь", None, "Челябинск"),
+    ("company", "Продаем вентиляторы оптом", "replace", "Продаем вентиляторы оптом", "Монтаж вентиляции",
+     "Монтаж вентиляции"),
+    ("price_note", "Монтаж: от 7 500 руб\nЧистка: от 900 руб", "replace", "Монтаж: от 7 500 руб",
+     "Монтаж: от 8 000 руб", "Монтаж: от 8 000 руб\nЧистка: от 900 руб"),
+    ("sources", "https://vent.example/", "add", None, "/ceny", "https://vent.example/\nhttps://vent.example/ceny"),
+])
+def test_change_text_touches_only_the_changed_value(field, current, action, old, new, expect):
+    assert cd.change_text(field, current, action, old, new, "https://vent.example") == expect
+
+
+@pytest.mark.parametrize("field,current,action", [
+    ("services", "- Монтаж", "replace"), ("regions", "Челябинск", "remove"), ("company", "Описание", "remove")])
+def test_change_text_without_old_value_is_stale(field, current, action):
+    with pytest.raises(cd.StaleChange):
+        cd.change_text(field, current, action, "Пермь", "Тула")

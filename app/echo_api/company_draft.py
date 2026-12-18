@@ -381,8 +381,14 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                 continue
             if any(query_norm.norm_text(item["text"]) in b for b in blobs):
                 continue  # уже есть в прежней анкете текстом
-            target = next((i for i in live if item.get("group") and i.get("group") == item["group"]
-                           and i.get("origin") in (SITE, CLIENT)), None)
+            if field in SINGLE_FIELDS:  # одно значение: найденное предлагается заменой, а не вторым описанием
+                if any(c["field"] == field for c in out):
+                    continue
+                target = next((i for i in live if i.get("status") == CONFIRMED or i.get("origin") == BRIEF),
+                              live[0] if live else None)
+            else:
+                target = next((i for i in live if item.get("group") and i.get("group") == item["group"]
+                               and i.get("origin") in (SITE, CLIENT)), None)
             if target is not None:
                 change = {"field": field, "action": "replace", "item_id": target["id"], "old_text": target["text"],
                           "new_text": item["text"], "sources": item["sources"]}
@@ -391,8 +397,8 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                           "new_text": item["text"], "sources": item["sources"]}
             out.append(change)
         for item in live:
-            if item.get("origin") != SITE or item.get("status") != CONFIRMED:
-                continue
+            if item.get("origin") != SITE or item.get("status") != CONFIRMED or field in SINGLE_FIELDS:
+                continue  # одиночное поле не опустошается предложением (описание компании обязательно)
             paths = {s.get("page_path") for s in item.get("sources") or []}
             if not paths or not paths <= pages_read:
                 continue
@@ -409,6 +415,77 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
         sigs.add(sig)
         result.append(change)
     return result
+
+
+# ---------------------------------------------------------------- принятое предложение в тексте анкеты
+
+COMMA_FIELDS = frozenset({"regions", "audience"})
+PRIORITY_PREFIX = "В первую очередь: "
+
+
+class StaleChange(Exception):
+    """Значения, которое меняет предложение, в анкете уже нет."""
+
+
+def _same(a: str, b: str) -> bool:
+    return query_norm.norm_text(one_line(a)) == query_norm.norm_text(one_line(b))
+
+
+def change_text(field: str, current: str, action: str, old_text, new_text, origin: str = "") -> str:
+    """Принятое предложение меняет текст поля анкеты, а не перерисовывает поле из черновика (раздел 2.1: в анкету идет
+    только подтвержденное): прочие строки анкеты, порядок, «в первую очередь» и ответы на вопросы остаются как
+    подтверждены, неподтвержденные правки черновика сюда не попадают. Одиночное поле заменяется целиком. replace и
+    remove ищут прежнее значение строкой (у списков) или частью через запятую (регионы, клиенты); нет его:
+    StaleChange."""
+    current = norm(current or "")
+    new = one_line(new_text or "")
+    if field == "sources" and new.startswith("/") and origin:
+        new = origin.rstrip("/") + new
+    if field in SINGLE_FIELDS:
+        if action == "remove":
+            raise StaleChange(field)
+        return new
+    if field in COMMA_FIELDS:
+        parts = [p.strip() for p in current.split(",") if p.strip()]
+        return ", ".join(_edit_list(parts, action, old_text, new, lambda p: p))
+    lines = current.split("\n")
+    bullet = field == "services"
+
+    def bare(line):
+        return line[2:] if bullet and line.startswith("- ") else line
+
+    if action == "add":
+        if any(_same(bare(ln), new) for ln in lines):
+            return current
+        return "\n".join([ln for ln in lines if ln.strip()] + [("- " + new) if bullet else new]).strip()
+    idx = next((n for n, ln in enumerate(lines) if not ln.startswith(PRIORITY_PREFIX) and _same(bare(ln), old_text)),
+               None)
+    if idx is None:
+        raise StaleChange(field)
+    if action == "replace":
+        lines[idx] = (("- " if bullet and lines[idx].startswith("- ") else "") + new)
+    else:
+        del lines[idx]
+    for n, ln in enumerate(lines):  # строка «В первую очередь» услуг следует за заменой или удалением позиции
+        if bullet and ln.startswith(PRIORITY_PREFIX):
+            parts = [p.strip() for p in ln[len(PRIORITY_PREFIX):].split(",") if p.strip()]
+            try:
+                parts = _edit_list(parts, action, old_text, new, lambda p: p)
+            except StaleChange:
+                continue
+            lines[n] = (PRIORITY_PREFIX + ", ".join(parts)) if parts else ""
+    return "\n".join(ln for ln in lines if ln.strip()).strip()
+
+
+def _edit_list(parts, action, old_text, new, key):
+    if action == "add":
+        return parts if any(_same(key(p), new) for p in parts) else parts + [new]
+    idx = next((n for n, p in enumerate(parts) if _same(key(p), old_text or "")), None)
+    if idx is None:
+        raise StaleChange("")
+    if action == "replace":
+        return parts[:idx] + [new] + parts[idx + 1:]
+    return parts[:idx] + parts[idx + 1:]
 
 
 # ---------------------------------------------------------------- текст полей анкеты
@@ -502,6 +579,8 @@ def questions(draft: dict, facts=(), answers: dict | None = None) -> list:
             for item in fields.get(field, []):
                 if item.get("origin") == BRIEF or item.get("status") == NEEDS_INPUT:
                     continue
+                if item.get("hidden") and item.get("origin") == CLIENT:
+                    continue  # убранное клиентом не вариант ответа (снятое предложенное остается вариантом)
                 pre = (visible(item) and item.get("priority")) if qid != Q_AUDIENCE else visible(item)
                 options.append({"id": item["id"], "label": one_line(item.get("text"))[:200],
                                 "preselected": bool(pre)})
@@ -597,6 +676,10 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
             if not text:
                 _remove(items, item)
                 continue
+            if item.get("hidden"):  # стерли и набрали заново тем же id (кабинет шлет каждый ввод): элемент снова виден
+                if field in SINGLE_FIELDS and any(visible(i) for i in items if i is not item):
+                    raise DraftError("bad_value", field)
+                item.update(hidden=False, touched=True)
             if text != item.get("text"):
                 if item.get("key") and item.get("origin") != CLIENT:
                     item["was"] = (item.get("was") or [])[-4:] + [item["key"]]  # исправленное с сайта не вернется
@@ -616,8 +699,9 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
                 new_id = _new_client_id(data, items, field, item_id)
             if field in SINGLE_FIELDS and any(visible(i) for i in items):
                 raise DraftError("bad_value", field)
-            if len(items) >= MAX_ITEMS:
+            if sum(1 for i in items if visible(i)) >= MAX_ITEMS:
                 raise DraftError("too_long", field, MAX_ITEMS)
+            _trim_hidden(items)
             items.append(_client_item(field, text, used, n, new_id))
         elif op == "remove":
             _remove(items, _find(items, item_id, field))
@@ -670,6 +754,13 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
         elif op == "choose":
             raise DraftError("bad_value", field)  # выбор только у вопросов
     return data, answers, base
+
+
+def _trim_hidden(items):
+    """Убранный ввод клиента хранится скрытым, но не без конца: сверх MAX_ITEMS скрытых самый старый стирается."""
+    gone = [i for i in items if i.get("hidden") and i.get("origin") == CLIENT and not i.get("was")]
+    if len(items) - sum(1 for i in items if visible(i)) >= MAX_ITEMS and gone:
+        items.remove(gone[0])
 
 
 def _remove(items, item):

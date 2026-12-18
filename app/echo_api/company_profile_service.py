@@ -155,11 +155,8 @@ def begin_run(db: Session, client_id, site: Site, trigger: str, requested_by=Non
         if not host or service_hold.service_hold(db, client_id) is not None:
             return None
         if trigger != "refresh":
-            fresh = db.scalar(select(CompanyProfileRun.id).where(
-                CompanyProfileRun.client_id == client_id, CompanyProfileRun.host == host,
-                CompanyProfileRun.status.in_(FINISHED_OK),
-                CompanyProfileRun.started_at > now() - timedelta(days=REUSE_DAYS)).limit(1))
-            if fresh is not None:
+            last = _latest_run(db, client_id, host)  # то же условие, что needs_run: после неудачи свежий done не мешает
+            if last is not None and last.status in FINISHED_OK and last.started_at > now() - timedelta(days=REUSE_DAYS):
                 return None
         run = CompanyProfileRun(client_id=client_id, site_id=site.id, host=host, trigger=trigger,
                                 requested_by=requested_by, status="queued", started_at=now())
@@ -318,7 +315,12 @@ def merge_facts(db: Session, client_id, run: CompanyProfileRun, facts: list, pat
         if draft is None:
             draft = CompanyProfileDraft(client_id=client_id, host=run.host, version=version, data=data, answers={},
                                         base=cd.base_of(brief_data), updated_at=now())
-            db.add(draft)
+            try:
+                with db.begin_nested():  # клиент мог записать первую строку одновременно: тогда накладываем на нее
+                    db.add(draft)
+                    db.flush()
+            except IntegrityError:
+                return merge_facts(db, client_id, run, facts, paths)
         else:
             draft.host, draft.version, draft.data, draft.answers = run.host, version, data, {}
             draft.base, draft.updated_at, draft.confirmed_at, draft.confirmed_by = cd.base_of(brief_data), now(), \
@@ -588,6 +590,69 @@ def _write_brief(db, client_id, user_id, row: CompanyProfileDraft, fields, inclu
     return sorted(patch_), before, after
 
 
+def _accept_in_draft(row: CompanyProfileDraft, rows) -> dict:
+    """Принятое отражается в черновике: новый элемент подтвержден; заменяемый или убираемый элемент меняется, только
+    если клиент не правил его после подтверждения (его неподтвержденная правка остается в черновике до кнопки)."""
+    data = {"fields": {f: [dict(i) for i in items] for f, items in row.data.get("fields", {}).items()},
+            **{k: v for k, v in row.data.items() if k != "fields"}}
+    used = {i["id"] for items in data["fields"].values() for i in items}
+    for c in rows:
+        items = data["fields"].setdefault(c.field, [])
+        target = next((i for i in items if i.get("id") == c.item_id), None) if c.item_id else None
+        untouched = target is not None and (target.get("status") == cd.CONFIRMED or target.get("origin") == cd.BRIEF)
+        if c.action == "add":
+            item = cd._new_item(c.field, {"value": c.new_text, "status": cd.FOUND, "sensitive":
+                                          c.field in cd.SENSITIVE_FIELDS, "page_path": "/", "kind": None,
+                                          "rule": None, "group_key": None}, row.version + 1)
+            item.update(id=cd._unique(cd._hid(c.field, item["key"], "change", c.id), used),
+                        sources=list(c.sources or []), status=cd.CONFIRMED)
+            items.append(item)
+        elif c.action == "replace" and untouched:
+            target.update(text=c.new_text, key=cd.key_of(c.new_text), sources=list(c.sources or []),
+                          status=cd.CONFIRMED, origin=cd.SITE, edited=False)
+        elif c.action == "remove" and untouched:
+            target.update(hidden=True, touched=True)
+    return data
+
+
+def _write_changes(db, client_id, user_id, row: CompanyProfileDraft, rows) -> tuple:
+    """Принятые предложения меняют текст анкеты (company_draft.change_text), а не перерисовывают поле из черновика:
+    подтвержденное, которое клиент с тех пор правил в черновике, и его неподтвержденные ответы в анкету не уходят
+    (раздел 2.1). field_changed как у confirm; значения, которое меняет предложение, в анкете уже нет: change_stale."""
+    brief_row = brief_mod.locked(db, client_id)
+    before = _cloud_sha(db, client_id)
+    current = cd.base_of(brief_row.data or {})
+    origin = row.data.get("origin") or ""
+    texts = {}
+    for c in rows:
+        if c.field not in texts and current.get(c.field, "") != (row.base or {}).get(c.field, ""):
+            raise ServiceError(409, {"error": "field_changed", "field": c.field,
+                                     "brief_value": current.get(c.field, ""),
+                                     "draft_value": (row.base or {}).get(c.field, "")})
+        try:
+            texts[c.field] = cd.change_text(c.field, texts.get(c.field, current.get(c.field, "")), c.action,
+                                            c.old_text, c.new_text, origin)
+        except cd.StaleChange:
+            raise ServiceError(409, {"error": "change_stale", "id": str(c.id)}) from None
+    patch_ = {f: v for f, v in texts.items() if v != current.get(f, "")}
+    if patch_:
+        try:
+            brief_mod.apply(db, client_id, user_id, patch_, row=brief_row)
+        except brief_mod.BriefError as e:
+            body = {"error": e.code}
+            if e.field:
+                body["field"] = e.field
+            if e.limit:
+                body["limit"] = e.limit
+            raise ServiceError(422, body) from None
+    after = _cloud_sha(db, client_id)
+    base = dict(row.base or {})
+    for field in texts:
+        base[field] = cd.norm((brief_row.data or {}).get(field) or "")
+    row.base = base
+    return sorted(patch_), before, after
+
+
 def _journal(db, client_id, user_id, fields, before, after, data, answers, action, extra=None) -> None:
     sources = {}
     for field in fields:
@@ -684,31 +749,9 @@ def decide(db: Session, client_id, user_id, version: int, ids: list, accept: boo
         at = now()
         written, before, after = [], None, None
         if accept and rows:
-            data = {"fields": {f: [dict(i) for i in items] for f, items in row.data.get("fields", {}).items()},
-                    **{k: v for k, v in row.data.items() if k != "fields"}}
-            used = {i["id"] for items in data["fields"].values() for i in items}
-            for c in rows:
-                items = data["fields"].setdefault(c.field, [])
-                if c.action == "add":
-                    item = cd._new_item(c.field, {"value": c.new_text, "status": cd.FOUND, "sensitive":
-                                                  c.field in cd.SENSITIVE_FIELDS, "page_path": "/", "kind": None,
-                                                  "rule": None, "group_key": None}, row.version + 1)
-                    item.update(id=cd._unique(cd._hid(c.field, item["key"], "change", c.id), used),
-                                sources=list(c.sources or []), status=cd.CONFIRMED)
-                    items.append(item)
-                else:
-                    target = next((i for i in items if i.get("id") == c.item_id), None)
-                    if target is None:
-                        raise ServiceError(409, {"error": "change_stale", "id": str(c.id)})
-                    if c.action == "replace":
-                        target.update(text=c.new_text, key=cd.key_of(c.new_text), sources=list(c.sources or []),
-                                      status=cd.CONFIRMED, origin=cd.SITE, edited=False)
-                    else:
-                        target.update(hidden=True, touched=True)
-            row.data = data
-            fields = sorted({c.field for c in rows})
-            written, before, after = _write_brief(db, client_id, user_id, row, set(fields),
-                                                  lambda i: cd.visible(i) and i.get("status") == cd.CONFIRMED)
+            rows = sorted(rows, key=lambda c: (c.created_at, str(c.id)))
+            row.data = _accept_in_draft(row, rows)
+            written, before, after = _write_changes(db, client_id, user_id, row, rows)
         for c in rows:
             c.status, c.decided_at, c.decided_by = ("accepted" if accept else "rejected"), at, user_id
         row.version += 1

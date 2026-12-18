@@ -1,6 +1,7 @@
 """«О компании»: служба, черновик и подтверждение через API (пакет П2, решение 935, docs/COMPANY-PROFILE.md, разделы 3,
 5, 6.4, 8.3). Сайт подменен (FakeTools), извлечение П1 подменено фактами по контракту 8.1 (tools.extract)."""
 import copy
+import types
 import uuid
 
 import pytest
@@ -419,3 +420,163 @@ def test_two_first_writes_give_conflict_not_500(owner, db, monkeypatch):
     monkeypatch.setattr(cps, "_lock_draft", lambda _db, _cid: None)  # строку не увидели: вкладки начали вместе
     r = patch(owner, 0, [{"op": "add", "field": "facts", "value": "y"}])
     assert (r.status_code, r.json()) == (409, {"error": "version_conflict"})
+
+
+def changes(web):
+    return web.get("/api/company-profile/changes", headers=H).json()["changes"]
+
+
+def decide(web, ids, accept=True):
+    r = web.post("/api/company-profile/changes/decide", json={"version": get(web)["version"], "ids": ids,
+                                                              "accept": accept}, headers=H)
+    assert r.status_code == 200, r.text
+    return r
+
+
+def confirm_all(web):
+    s = get(web)
+    assert confirm(web, s["version"], s["version"]).status_code == 200
+
+
+def test_accepted_change_keeps_confirmed_text_and_skips_unconfirmed_edits(owner, db, tools):
+    """С1 и С2 приемки: принятое предложение меняет только свое значение в анкете; подтвержденная позиция, которую
+    клиент с тех пор правил, остается в анкете прежней, а его неподтвержденные правки и ответы туда не уходят."""
+    confirm_all(owner)
+    s = get(owner)
+    obs = next(i for i in items(s, "services") if i["text"] == "Обслуживание вентиляции")
+    aud = [i["id"] for i in items(s, "audience")]
+    assert patch(owner, s["version"], [
+        {"op": "set_text", "field": "services", "item_id": obs["id"], "value": "Обслуживание и кондиционеры"},
+        {"op": "choose", "field": "q_audience", "value": ",".join(["government", *aud])},
+        {"op": "choose", "field": "q_services", "value": obs["id"]}]).status_code == 200
+    tools.facts += [fact("services", "Чистка воздуховодов", path="/uslugi"),
+                    fact("audience", "Склады", ["для складов"], status="suggested", path="/")]
+    refresh(owner, db)
+    before = brief_data(db)
+    decide(owner, [c["id"] for c in changes(owner) if c["action"] == "add" and c["field"] in ("services", "audience")])
+    after = brief_data(db)
+    assert after["services"] == before["services"] + "\n- Чистка воздуховодов"
+    assert after["audience"] == before["audience"] + ", Склады" and "Госзаказчик" not in after["audience"]
+    state = get(owner)
+    assert "Обслуживание и кондиционеры" in [i["text"] for i in items(state, "services")]  # правка ждет кнопки
+    assert state["needs_confirm"]
+
+
+def test_legacy_brief_survives_accepted_add(web, gw, db, tools, monkeypatch):
+    """С1 приемки, прежняя анкета (как у Лиды): правка в черновике и одно принятое «добавить» не стирают текст поля."""
+    sign_in(web)
+    save_site(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    web.put("/api/brief", json={"data": {"services": "Монтаж приточной вентиляции и обслуживание",
+                                         "company": "Продаем вентиляторы оптом"}}, headers=H)
+    expire(db)
+    assert web.post("/api/company-profile/start", headers=H).status_code == 202
+    s = get(web)
+    b = items(s, "services")[0]
+    assert patch(web, s["version"], [{"op": "set_text", "field": "services", "item_id": b["id"],
+                                      "value": "Монтаж, обслуживание и ремонт"}]).status_code == 200
+    add = next(c for c in changes(web) if c["field"] == "services" and c["action"] == "add")
+    comp = [c for c in changes(web) if c["field"] == "company"]
+    assert [c["action"] for c in comp] == ["replace"]  # С4: одиночное поле заменяется, а не склеивается
+    decide(web, [add["id"], comp[0]["id"]])
+    data = brief_data(db)
+    assert data["services"] == "Монтаж приточной вентиляции и обслуживание\n- " + add["new_text"]
+    assert data["company"] == comp[0]["new_text"]
+
+
+def test_accept_of_vanished_value_is_stale(owner, db, tools):
+    confirm_all(owner)
+    tools.facts = [f for f in tools.facts if f["value"] != "Челябинск"] + [fact("regions", "Пермь", path="/kontakty")]
+    refresh(owner, db)
+    rm = next(c for c in changes(owner) if c["action"] == "remove" and c["old_text"] == "Челябинск")
+    data = brief_data(db)
+    owner.put("/api/brief", json={"data": {**data, "regions": "Екатеринбург"}}, headers=H)
+    s = get(owner)
+    assert patch(owner, s["version"], [{"op": "rebase", "field": "regions", "keep": "brief"}]).status_code == 200
+    r = owner.post("/api/company-profile/changes/decide", json={"version": get(owner)["version"], "ids": [rm["id"]],
+                                                                "accept": True}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "change_stale")
+
+
+def test_pending_change_is_superseded_when_next_run_disagrees(owner, db, tools):
+    confirm_all(owner)
+    tools.facts.append(fact("regions", "Пермь", path="/kontakty"))
+    refresh(owner, db)
+    perm = next(c for c in changes(owner) if c["new_text"] == "Пермь")
+    tools.facts.pop()
+    refresh(owner, db)
+    db.expire_all()
+    assert db.get(CompanyProfileChange, uuid.UUID(perm["id"])).status == "superseded"
+
+
+def test_needs_run_window_and_begin_run_agree(owner, db, tools):
+    """С5 приемки и окно повтора: неудача после свежего done ждет 6 часов, затем запуск действительно создается."""
+    cid = db.scalar(select(CompanyProfileRun.client_id))
+    site = cps.site_of(db, cid)
+    assert cps.begin_run(db, cid, site, "site_saved") is None  # свежий done переиспользуется
+    tools.result = {**tools.result, "status": "no_data"}
+    refresh(owner, db)
+    assert not cps.needs_run(db, cid, site)  # неудача свежая: ждем
+    db.execute(text("UPDATE company_profile_run SET started_at = started_at - interval '7 hours', "
+                    "finished_at = finished_at - interval '7 hours'"))
+    db.commit()
+    assert cps.needs_run(db, cid, site)
+    tools.result = {**tools.result, "status": "ok"}
+    expire(db)
+    n = count(db, CompanyProfileRun)
+    assert owner.post("/api/company-profile/start", headers=H).json() == {"status": "run"}
+    assert count(db, CompanyProfileRun) == min(n + 1, 3) and get(owner)["analysis"]["status"] == "done"
+
+
+def test_run_is_closed_when_plan_thread_crashes(web, gw, db, tools, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+
+    def broken(*_a, **_k):
+        raise RuntimeError("база")
+
+    monkeypatch.setattr(svc, "store", broken)
+    save_site(web)
+    db.expire_all()
+    run = db.scalar(select(CompanyProfileRun))
+    assert (run.status, run.reason) == ("failed", "internal")
+
+
+def test_background_merge_meets_first_client_write(owner, db, tools, monkeypatch):
+    """С7 приемки: фоновое наложение и первая запись клиента одновременно: факты ложатся на строку клиента."""
+    real, calls = cps._lock_draft, []
+
+    def late(d, cid):
+        calls.append(1)
+        return None if len(calls) == 1 else real(d, cid)
+
+    monkeypatch.setattr(cps, "_lock_draft", late)
+    tools.facts.append(fact("regions", "Пермь", path="/kontakty"))
+    refresh(owner, db)
+    db.expire_all()
+    assert db.scalar(select(CompanyProfileRun.status).order_by(CompanyProfileRun.started_at.desc())) == "done"
+    assert "Пермь" in [i["text"] for i in items(get(owner), "regions")]
+
+
+def test_put_brief_locks_draft_before_brief(owner, db, monkeypatch):
+    from echo_api import brief as brief_mod
+
+    order = []
+    lock, locked = cps.lock_for_brief, brief_mod.locked
+    monkeypatch.setattr(cps, "lock_for_brief", lambda *a: order.append("draft") or lock(*a))
+    monkeypatch.setattr(brief_mod, "locked", lambda *a, **k: order.append("brief") or locked(*a, **k))
+    assert owner.put("/api/brief", json={"data": {"company": "Описание"}}, headers=H).status_code == 200
+    assert order[:2] == ["draft", "brief"]
+
+
+def test_writer_refuses_support_even_past_support_restrict(monkeypatch):
+    from fastapi import HTTPException
+
+    from echo_api import company_profile_routes as routes
+    from echo_api.config import get_settings
+
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")
+    cur = types.SimpleNamespace(client=types.SimpleNamespace(id=uuid.uuid4()), support=object(), role="owner")
+    with pytest.raises(HTTPException) as e:
+        routes.writer(cur, get_settings())
+    assert e.value.status_code == 403

@@ -425,10 +425,11 @@ def test_days_lines_show_period_codes_and_missing_days_without_values(db):
     out = summary(db)
     goals = lines_of(out, "days goals:")[0]
     since = (end - timedelta(days=59)).strftime("%Y-%m-%d")
-    assert goals == "  days goals: p28=ok/- p90=no_data/history_short missing90=0 empty90=30 since=%s" % since, goals
+    assert goals == ("  days goals: p28=ok/- p90=no_data/history_short missing90=0 empty90=30 since=%s chart90=60/90"
+                     % since), goals
     google = lines_of(out, "days google_search:")[0]
     assert google.startswith("  days google_search: p28=no_data/support_hidden p90=no_data/"), google
-    assert "empty90" not in google and "since" not in google
+    assert "empty90" not in google and "since" not in google and "chart90" not in google
     search = lines_of(out, "days search:")[0]
     assert "p28=no_data/days_not_collected_yet" in search, search  # Вебмастер собирает, дней еще нет
     for secret in FORBIDDEN:

@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { Connection, InsightChange, Insights, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, Site, TrafficLine, TrafficSources } from "./types";
+import type { Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, Site, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -162,11 +162,21 @@ function gate(st: MockAnalyticsState, source: string): { status: MetricPeriods["
   return null;
 }
 
+/** Ряд графика за период (Issue #808): числа каждого дня, как у сервера; позиция и CTR дня, пользователи GA4 дня. */
+function demoDays(source: MetricDaySource, from: string, endIndex: number, length: number): MetricDay[] {
+  const start = new Date(`${from}T00:00:00Z`).getTime();
+  return Array.from({ length }, (_, i) => {
+    const values = windowSum(source, endIndex - length + 1 + i, 1);
+    if ("users" in values) values.users = null;
+    return { day: iso(new Date(start + i * DAY_MS)), state: "ok" as const, values };
+  });
+}
+
 export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, period: MetricPeriod): MetricPeriods {
   const meta = TITLES[source];
   const body: MetricPeriods = {
     source, title: meta.title, origin: meta.origin, period, status: "no_data", reason: null, metrics: meta.metrics,
-    current: null, previous: null, changes: null, compare_reason: null, no_control: null,
+    current: null, previous: null, changes: null, compare_reason: null, no_control: null, days: [],
   };
   const closed = gate(st, source);
   if (closed) return { ...body, ...closed };
@@ -187,6 +197,7 @@ export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, per
       if (v != null && k !== "avg_position" && k !== "ctr") cur.values[k] = Math.round((v * 30) / len);
     }
     const scaled: MetricWindow = { ...cur, scale: "month", days_missing: 0, days_empty: 0, days_backfilled: 30 };
+    body.days = demoDays(source, cur.from, endIndex, len);
     if (source !== "search" && source !== "goals") return { ...body, status: "ok", current: scaled, compare_reason: "no_baseline", no_control: true };
     const base = win(endIndex - len, 28);
     for (const k of Object.keys(base.values)) {
@@ -198,7 +209,7 @@ export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, per
   const n = period === "90" ? 90 : 28;
   const cur = { ...win(endIndex, n), days_missing: 0, days_empty: 0, days_backfilled: n === 90 ? 40 : 0 };
   const prev = win(endIndex - n, n);
-  return { ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev) };
+  return { ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev), days: demoDays(source, cur.from, endIndex, n) };
 }
 
 export function demoSeries(st: MockAnalyticsState, source: string, weeks: number): MetricSeries {

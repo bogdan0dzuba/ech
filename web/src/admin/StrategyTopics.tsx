@@ -416,7 +416,14 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             <tbody>
               {v.plan_topics.map((x) => (
                 <tr key={x.key}>
-                  <td>{x.query}</td>
+                  <td>
+                    {x.query}
+                    {x.client_note && (
+                      <div className="small muted" data-testid="client-note">
+                        Комментарий клиента: {x.client_note}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {!x.ymyl && x.ymyl_prev && (
                       <div className="small" data-testid="ymyl-prev">

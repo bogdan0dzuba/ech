@@ -46,7 +46,8 @@ NOTE = ("Стратегия собрана правилами из анкеты,
         "ни позиций, ни трафика, ни попадания в ответы нейросетей. Где данных нет, так и написано.")
 
 DECISIONS = {"new": "Новая статья", "update": "Обновить свою страницу", "refuse": "Отказ", "check": "Нужна проверка"}
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+# в том числе непарные служебные знаки Юникода (\ud800-\udfff): JSON их пропускает, а запись в базу падала бы (500)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]")
 _SHA = re.compile(r"[0-9a-f]{64}")
 # ссылка на снимок Вордстата: путь в закрытом репозитории содержимого и sha256 файла (docs/STRATEGY.md, раздел 4)
 _SNAPSHOT = re.compile(r"[A-Za-z0-9._/-]{1,130}@sha256:[0-9a-f]{64}")
@@ -426,14 +427,17 @@ def _apply_review(card: dict, review: dict | None) -> None:
 def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | None, topic_set: dict | None,
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
-          reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None) -> dict:
+          reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None,
+          pins: dict | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
     month_articles: потолок статей в месяц из карточки клиента (не цель); page_index: индекс страниц сайта
     (site_index.summary, Issue #624) или None; reviews: ключ темы -> решение человека {"decision", "reason", "at"};
     yandex: популярные запросы Вебмастера (webmaster_queries.by_key, Issue #679) или None («нет данных»);
-    month_note: причина «потолка нет», если она не «нет тарифа» (тариф назначен, но еще не начался).
+    month_note: причина «потолка нет», если она не «нет тарифа» (тариф назначен, но еще не начался);
+    pins: ключ закрепленной темы -> {"slot": место в плане, "replaces": запрос замененной темы} (явная замена темы из
+    резерва, приоритет 3 владельца 18.12.2026): закрепленная допущенная тема встает на свое место в плане.
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
@@ -518,9 +522,13 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     elif not admitted:
         plan = {"status": "no_data", "reason": "нет допущенных тем", "month_articles": month_articles, "topics": []}
     else:
+        in_plan = apply_pins([c["key"] for c in admitted], pins or {}, month_articles)
         plan = {"status": "ok", "reason": None if len(admitted) >= month_articles else
                 "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", "month_articles": month_articles,
-                "topics": [c["key"] for c in admitted[:month_articles]]}
+                "topics": in_plan}
+        for card in topics_out:
+            if card["key"] in in_plan and card["key"] in (pins or {}):
+                card["pinned"] = {"replaces": (pins or {})[card["key"]].get("replaces")}
     for card in topics_out:
         del card["_score"]
     topics_out.sort(key=lambda c: (c["decision"] not in ("new", "update"), RANK[c["priority"]], c["query"]))
@@ -538,6 +546,23 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,
                 "imported_at": topic_set.get("imported_at"), "count": len(raw), "brief_match": brief_match},
             "decisions": DECISIONS, "note": NOTE}
+
+
+def apply_pins(keys: list, pins: dict, cap: int) -> list:
+    """Темы плана месяца: допущенные по порядку важности без закрепленных, закрепленные допущенные темы встают на свое
+    место (`slot`, с нуля; дальше конца списка: в конец), затем потолок статей в месяц (закрепленная тема не уходит за потолок: ее место не дальше последнего места плана, пока
+    закреплений не больше потолка). Закрепленная тема, которая не
+    допущена (отклонена, отказ, уже не в наборе), игнорируется: ее место занимает следующая по важности."""
+    allowed = set(keys)
+    pinned = sorted((k for k in pins if k in allowed), key=lambda k: (pins[k].get("slot", 0), k))
+    out = [k for k in keys if k not in set(pinned)]
+    last = -1
+    for i, k in enumerate(pinned):  # по возрастанию места; два закрепления на одно место идут друг за другом
+        pos = min(max(int(pins[k].get("slot", 0)), last + 1), len(out))
+        pos = min(pos, max(cap - (len(pinned) - i), last + 1))  # потолок ниже места: тема встает в пределах плана
+        out.insert(pos, k)
+        last = pos
+    return out[:cap]
 
 
 def plan_sha(result: dict) -> str:

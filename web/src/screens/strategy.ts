@@ -21,7 +21,7 @@ export const DECISION: Record<StrategyDecision, { label: string; tone?: Tone }> 
 const STALE: Record<string, string> = {
   site_changed: "сменился адрес сайта",
   topics_changed: "загружен новый набор тем",
-  vetoes_changed: "вы отклонили или вернули тему",
+  vetoes_changed: "вы отклонили, вернули или заменили тему",
   brief_changed: "изменилась анкета компании",
   month_changed: "изменилось число статей в месяц",
   plan_changed: "план оптимизации сайта собран заново",

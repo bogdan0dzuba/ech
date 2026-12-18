@@ -410,7 +410,9 @@ class Fetcher:
                 continue
             return Response(current, status, headers, body, truncated, chain,
                             int((self.clock() - started) * 1000))
-        raise ProbeError('too_many_redirects', 'Слишком много редиректов')
+        error = ProbeError('too_many_redirects', 'Слишком много редиректов')
+        error.chain = [address for _code, address in chain] + [url]  # переходы с последней целью: по ним находят цикл (Issue #970)
+        raise error
 
     def _once(self, scheme, host, port, path, ips, limit, extra=None):
         self.left()

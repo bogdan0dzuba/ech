@@ -34,6 +34,7 @@ from echo_api import (
     site_index,
     site_index_service,
     site_plan,
+    site_plan_changes,
     site_probe,
 )
 from echo_api.database import session_factory
@@ -59,11 +60,14 @@ class Tools:
         return site_probe.probe(url, same_site_only=True)
 
     @staticmethod
-    def crawl(result: dict, profile: bool = False) -> dict:
+    def crawl(result: dict, profile: bool = False, exclude_paths=None) -> dict:
         """profile=True (запуск извлечения «О компании», решение 935): порядок обхода company_extract.profile_order и
         захват текста страниц в crawl["captures"] (план docs/COMPANY-PROFILE.md, раздел 4.1). Когда передавать
-        profile=True, решает пакет П2 (запуск извлечения company_profile_service.begin_run), не этот модуль."""
+        profile=True, решает пакет П2 (запуск извлечения company_profile_service.begin_run), не этот модуль.
+        exclude_paths (Issue #970, решение 982): исключаемые пути обхода, передаются только если заданы."""
         extra = {"order": company_extract.profile_order, "capture": "profile"} if profile else {}
+        if exclude_paths:
+            extra["exclude_paths"] = exclude_paths
         return audit_crawl.crawl(result, detail=True, **extra)
 
     @staticmethod
@@ -172,6 +176,17 @@ def store(db: Session, client_id, slot, plan: dict) -> bool:
     return bool(done)
 
 
+def failed_keeping_baseline(db: Session, client_id, plan: dict) -> dict:
+    """Неудавшийся запуск (результат не записан, очередь не приняла работу): прежний полный срез переносится дальше, иначе
+    следующий полный прогон написал бы «первый полный прогон» (решение 982, п. 7). Сбой чтения среза план не ломает."""
+    try:
+        site_plan_changes.attach(plan, db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id)))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.warning("план оптимизации: прежний срез не перенесен (%s)", type(sys.exc_info()[1]).__name__)
+    return plan
+
+
 def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_run=None) -> None:
     """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
     Слот процесса освобождается здесь. profile_run: запуск извлечения «О компании» (решение 935, company_profile_service)
@@ -207,11 +222,19 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_ru
         stored = False
         try:
             with session_factory()() as db:
+                # сравнение с прошлым полным прогоном (Issue #970): «исправлено», «новое», «осталось»; неполный прогон
+                # не сравнивается и прежний полный срез переносит дальше. Сбой сравнения план не ломает
+                try:
+                    previous = db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id))
+                    site_plan_changes.attach(plan, previous)
+                except Exception:  # noqa: BLE001
+                    log.warning("план оптимизации: сравнение прогонов не собрано (%s)", type(sys.exc_info()[1]).__name__)
                 stored = store(db, client_id, slot, plan)
         except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
             log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
             with session_factory()() as db:
-                store(db, client_id, slot, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже"))
+                store(db, client_id, slot, failed_keeping_baseline(
+                    db, client_id, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже")))
         if profile_run is not None:
             profile_done = True
             company_profile_service.after_crawl(client_id, profile_run, probe, crawl, tools)  # не бросает
@@ -247,7 +270,8 @@ def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "
         release()
         if profile_run is not None:
             company_profile_service.finish(profile_run, "failed", "internal")
-        store(db, client_id, c.slot, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже"))
+        store(db, client_id, c.slot, failed_keeping_baseline(
+            db, client_id, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже")))
     return c
 
 
@@ -436,7 +460,8 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
-    out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
+    # пункты, которые закрывает правка (Issue #365); внутренний срез для сравнения прогонов клиенту не отдается (Issue #970)
+    out["plan"] = site_plan_changes.public(site_edit.overlay_plan(db, client_id, site, row.result))
     # итог прежнего адреса устарел и тогда, когда строка уже относится к новому адресу, а его запуск оборвался (#983)
     out["outdated"] = bool(row.result is not None and site is not None and (row.site_url != site.url or own is None))
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:

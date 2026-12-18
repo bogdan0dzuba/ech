@@ -273,6 +273,10 @@ jobs:
           shellcheck -S warning scripts/blog-deliver.sh scripts/test-blog-deliver.sh
           python3 -I app/echo_api/blog_dns.py check --help >/dev/null
           bash scripts/test-blog-deliver.sh
+      - name: 'Блог echo-ai.tech (site-live, решение 895): чтение, сборка, выкладка, проверка PR статьи'
+        run: |
+          shellcheck -S warning scripts/site-live/*.sh
+          bash scripts/site-live/test-site-live.sh
   # Репозиторий публичный: бриф, планы, цены и статьи внешних клиентов только в закрытом репозитории содержимого
   # (решение 83, docs/CONTENT-REPO.md). Отдельная работа на каждый PR, без путей-фильтров: файл может появиться где угодно.
   # В PR проверяется и каждый коммит ветки (--commits): добавленный и удаленный в следующем коммите файл при merge или

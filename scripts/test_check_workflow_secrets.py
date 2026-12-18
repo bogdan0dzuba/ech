@@ -170,6 +170,26 @@ class T(unittest.TestCase):
         e = self.wr(deploy_if="${{ always() && github.ref == 'refs/heads/main' }}")
         self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), e)
 
+    def test_workflow_run_status_function_with_explicit_success(self):
+        """Решение 1001: !cancelled() засчитывает зависимость, только если условие явно требует ее успеха."""
+        ok = "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' }}"
+        self.assertEqual(self.wr(deploy_if=ok), [])
+        for bad in (
+            "${{ !cancelled() && github.ref == 'refs/heads/main' }}",
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result != 'success' }}",
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && !needs.build.result == 'success' }}",
+            "${{ always() && github.ref == 'refs/heads/main' && !(needs.build.result == 'success') }}",
+            "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.other.result == 'success' }}",
+        ):
+            e = self.wr(deploy_if=bad)
+            self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), (bad, e))
+        # || снимает требование (и запрещен правилом «только main»)
+        e = self.wr(deploy_if="${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.build.result == 'success' || inputs.x) }}")
+        self.assertTrue(any("deploy" in x for x in e), e)
+        # зависимость без своей охраны не засчитывается и при явном успехе
+        e = self.wr(deploy_if=ok.replace("needs.build", "needs.verify"))
+        self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), e)
+
     def test_workflow_run_negated_dispatch_is_not_guard(self):
         e = self.wr(rollback_if="${{ github.event_name != 'workflow_dispatch' && github.ref == 'refs/heads/main' }}")
         self.assertTrue(any("rollback" in x and "workflow_run" in x for x in e), e)

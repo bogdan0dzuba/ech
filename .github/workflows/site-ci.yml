@@ -1,10 +1,11 @@
 name: Проверка сайта
 
+# Статьи блога echo-ai.tech лежат в echo-ai-blog, а не в ech (решение 895): сборку site-live и проверку PR статьи
+# (scripts/site-live/test-site-live.sh) гоняет обязательная «Проверка приложения» (ci.yml, задание blog-delivery).
 on:
   pull_request:
     paths:
       - 'site/**'
-      - 'content/echo-ai/blog/**'
       - 'content/echo-ai/updates/**'
       - '.github/workflows/site-ci.yml'
       - '.nvmrc'

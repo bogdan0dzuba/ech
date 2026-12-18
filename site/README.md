@@ -18,7 +18,7 @@ cd site && npm ci && npm test && npm run build   # результат в site/di
 | `AUDIT_API` | https-адрес сервера бесплатного аудита без пути (например `https://api.echo-ai.tech`). Пусто = форма ничего не отправляет и честно пишет, что проверка скоро откроется. |
 
 ## Блог: статья это файл
-Кладите `content/echo-ai/blog/NN-slug.md` с front matter:
+Статьи echo-ai.tech лежат в закрытом репозитории `echo-ai-blog` (`blog/<slug>.md`, решение 895, docs/SITE-REPO-ISOLATION.md), на сайт их выкладывают `deploy.yml` и `site-blog-sync.yml` через `scripts/site-live/` (каталог задается `BLOG_DIR`). Локально для проверки можно положить файл в `content/echo-ai/blog/NN-slug.md` (каталог по умолчанию, в `ech` его нет) с front matter:
 ```
 ---
 title: "Ключ в начале, 50-60 символов"

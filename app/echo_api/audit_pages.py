@@ -31,16 +31,20 @@ def severity_of_weight(weight):
 
 # (id, важность, заголовок вида проблемы, совет, функция(страница) -> True проблема, False порядок, None нет данных)
 def _ok_page(p):
-    return isinstance(p.get("status"), int) and p["status"] < 400 and not p.get("noindex")
+    return _has_html(p) and not p.get("noindex")
 
 
 def _has_html(p):
-    return isinstance(p.get("status"), int) and p["status"] < 400
+    """Страница сайта, которую мы прочитали: ответ ниже 400 и не страница защиты (blocked, rate_limited): ее заголовки
+    и текст чужие, разбирать их как страницу сайта нельзя (Issue #970). Нет поля response_class: старый вид данных, ok."""
+    return isinstance(p.get("status"), int) and p["status"] < 400 and p.get("response_class", "ok") == "ok"
 
 
 def _c_status(p):
     s = p.get("status")
-    return None if not isinstance(s, int) else s >= 400
+    if not isinstance(s, int) or p.get("response_class") in ("blocked", "rate_limited"):
+        return None  # защита сайта (403, 429, заглушка) не битая страница: нет данных
+    return s >= 400
 
 
 def _c_noindex(p):
@@ -66,7 +70,7 @@ def _c_desc_len(p):
 
 
 def _c_h1_missing(p):
-    return None if not _has_html(p) else p.get("h1", 0) == 0
+    return None if not _has_html(p) or p.get("js_shell") else p.get("h1", 0) == 0  # оболочка с JS: h1 в коде нет, но он может быть на странице
 
 
 def _c_h1_multi(p):
@@ -74,7 +78,7 @@ def _c_h1_multi(p):
 
 
 def _c_canonical(p):
-    return None if not _has_html(p) else not p.get("canonical")
+    return None if not _has_html(p) else not (p.get("canonical") or p.get("canonical_header"))  # адрес из заголовка Link тоже canonical
 
 
 def _c_alt(p):
@@ -91,7 +95,7 @@ def _c_slow(p):
 
 
 def _c_thin(p):
-    return None if not _ok_page(p) or p.get("truncated") else p.get("words", 0) < THIN_WORDS
+    return None if not _ok_page(p) or p.get("truncated") or p.get("js_shell") else p.get("words", 0) < THIN_WORDS
 
 
 PAGE_CHECKS = (
@@ -135,9 +139,10 @@ def _short_path(url):
     return path[:120]
 
 
-def analyze(pages):
+def analyze(pages, cap=MAX_URLS_PER_ISSUE):
     """Список страниц обхода -> список видов проблем [{id, title, severity, count, of, pages[], fix}] и число страниц с данными.
-    count это число страниц с проблемой, of число страниц, где проверка дала данные (нет данных в долю не входит)."""
+    count это число страниц с проблемой, of число страниц, где проверка дала данные (нет данных в долю не входит).
+    cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов)."""
     issues = []
     dup_titles = Counter(p["title"].lower() for p in pages if _ok_page(p) and p.get("title"))
     for cid, sev, title, fix, fn in PAGE_CHECKS:
@@ -154,7 +159,7 @@ def analyze(pages):
                 bad.append(_short_path(p["url"]))
         if bad:
             issues.append({"id": cid, "title": title, "severity": sev, "count": len(bad), "of": seen,
-                           "pages": bad[:MAX_URLS_PER_ISSUE], "fix": fix})
+                           "pages": bad[:cap], "fix": fix})
     issues.sort(key=lambda i: (SEV_RANK[i["severity"]], -i["count"], PAGE_CHECK_IDS.index(i["id"])))
     return issues
 

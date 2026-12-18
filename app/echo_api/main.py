@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from echo_api import (
     account_routes,
     account_switch_routes,
+    admin_ai_insights_routes,
     admin_ai_panel_routes,
     admin_ai_probe_routes,
     admin_audit_routes,
@@ -222,6 +223,7 @@ app.include_router(admin_tilda_routes.router)  # подключение Тиль
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
+app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)

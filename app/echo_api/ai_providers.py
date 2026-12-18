@@ -7,10 +7,17 @@
 Ответ внешней системы недоверенный: `normalize` приводит его к безопасному виду (нулевой знак, длина полей по
 колонкам, числа в допустимых пределах) до записи в базу, иначе DataError откатил бы транзакцию замера.
 
-Две ошибки адаптера различаются по смыслу для денег (docs/AI-VISIBILITY.md, 3.3):
-- `NotSent`: соединение с системой не установлено, запрос не уходил; резерв снимается;
+Ошибки адаптера различаются по смыслу для денег и для повтора (docs/AI-VISIBILITY.md, 3.3; Issue #972, решение 984):
+- `NotSent`: соединение с системой не установлено, запрос не уходил; резерв снимается; вопрос повторяется;
+- `Retryable`: система ответила отказом на запрос (сторона поставщика: перегрузка, временная ошибка); попытка
+  считается потраченной по оценке `quote` (запрос могли посчитать, фактическую сумму отказа сервер не знает), вопрос
+  повторяется. Помечает только адаптер, и только когда уверен: сервер ошибку по тексту не классифицирует;
 - любая другая ошибка, в том числе `SentNoAnswer` (таймаут чтения, обрыв после начала записи запроса): запрос мог
-  дойти, система могла его посчитать; попытка считается потраченной по оценке `quote`.
+  дойти, система могла его посчитать; попытка считается потраченной по оценке `quote`, вопрос НЕ повторяется
+  (повтор оплатил бы тот же вопрос второй раз без гарантии ответа).
+
+Имя модели адаптер сверяет с бесплатным списком поставщика до платного вызова: необязательный метод
+`check_model()`. Неверное имя поставщик может списать как задачу.
 """
 import re
 from dataclasses import dataclass, field
@@ -41,6 +48,12 @@ class SentNoAnswer(ProviderError):
     """Запрос отправлен (или его запись началась), ответа нет: система могла его посчитать."""
 
     code = "sent_no_answer"
+
+
+class Retryable(ProviderError):
+    """Отказ стороны поставщика с известной стоимостью (перегрузка, временная ошибка): вопрос можно повторить."""
+
+    code = "retryable"
 
 
 class LiveDisabled(Exception):
@@ -95,7 +108,12 @@ class Provider(Protocol):
         """Оценка цены запроса в копейках до запроса."""
 
     def ask(self, question: Question) -> Answer:
-        """Запрос к системе. NotSent: соединения не было; любая другая ошибка: запрос мог уйти."""
+        """Запрос к системе. NotSent: соединения не было; Retryable: отказ поставщика, можно повторить; любая другая
+        ошибка: запрос мог уйти, вопрос не повторяется."""
+
+    def check_model(self) -> bool | None:
+        """Необязательный метод. Бесплатная сверка имени модели со списком поставщика до платного вызова: True имя
+        есть, False имени нет (замер не начинается), None список не дает проверить. Сбой списка: исключение."""
 
 
 def _count(value, high: int) -> int | None:
@@ -129,6 +147,20 @@ def normalize(answer) -> Normalized:
         model_version=st.clean_label(answer.model_version), region_applied=st.clean_label(answer.region_applied),
         tokens_in=_count(answer.tokens_in, INT_MAX), tokens_out=_count(answer.tokens_out, INT_MAX),
         search_calls=_count(answer.search_calls, SMALL_MAX), cost_kop=_count(answer.cost_kop, INT_MAX))
+
+
+def model_state(provider) -> str:
+    """Сверка имени модели до платного вызова: `ok` (есть в списке поставщика или адаптер не проверяет), `unknown`
+    (имени нет в списке: замер не начинается и ничего не стоит), `unavailable` (список не получен: платных вызовов
+    не делаем, замер ждет следующего запуска службы). Текст ошибки адаптера дальше кода не идет."""
+    check = getattr(provider, "check_model", None)
+    if check is None:
+        return "ok"
+    try:
+        found = check()
+    except Exception:  # noqa: BLE001 - тип ошибки не нужен, важно, что список недоступен
+        return "unavailable"
+    return "unknown" if found is False else "ok"
 
 
 def quote_kop(provider: Provider, question: Question) -> int:
@@ -178,14 +210,22 @@ class FakeProvider:
     live = False
 
     def __init__(self, system: str = "fake", kind: str = "search", route: str = "fake", price_kop: int = 100,
-                 script=None, report_cost: bool = True):
+                 script=None, report_cost: bool = True, model_ok=None):
         self.system, self.kind, self.route = system, kind, route
         self.price_kop, self.report_cost = price_kop, report_cost
+        self.model_ok = model_ok  # None: адаптер имя не проверяет; True/False: ответ списка моделей; исключение: сбой
+        self.model_checks = 0
         self.script = list(script or [])
         self.calls: list[str] = []
 
     def quote(self, question: Question) -> int:
         return self.price_kop
+
+    def check_model(self):
+        self.model_checks += 1
+        if isinstance(self.model_ok, BaseException):
+            raise self.model_ok
+        return self.model_ok
 
     def ask(self, question: Question) -> Answer:
         self.calls.append(question.key)

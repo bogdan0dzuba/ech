@@ -24,6 +24,7 @@ import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
 import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
+import "../styles/flat.css";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -503,7 +504,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
 
   return (
-    <>
+    <div className="scr scr-wizard">
       <PageHead title="Подключения" sub={"Основные пароли мы не просим. Доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение."}>
         <Link className="btn ghost" to="/connect">
           Все подключения
@@ -838,7 +839,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
           </section>
         )}
       </div>
-    </>
+    </div>
   );
 }
 

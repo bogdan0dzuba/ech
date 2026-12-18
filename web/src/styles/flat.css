@@ -1,0 +1,23 @@
+/* Плоские секции экранов кабинета (Issue 865, пакет П7, docs/DESIGN-SYSTEM.md).
+   Подключается экранами с корнем <div class="scr ...">: серая подложка карточки заменяется белой секцией с тонкой рамкой,
+   вложенная карточка отдельной рамки не получает. Правила работают от класса .scr, чужие экраны не затрагивают. */
+.scr { display: grid; gap: 20px; min-width: 0; align-content: start; }
+.scr .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; }
+.scr .card .card { background: none; border: 0; border-radius: 0; padding: 0; }
+.scr .card .seg { background: var(--surface-2); }
+.scr .card h2, .scr .card h3 { font-size: 15px; letter-spacing: -.01em; }
+.scr .panel-title { margin-bottom: 10px; }
+.scr .page-head p { max-width: 80ch; }
+/* Серый фон только у выделения: плашки внутри секции остаются мягкими, без своей рамки */
+.scr .card .banner { border-radius: var(--r-sm); }
+.scr .card .table-wrap { border-radius: var(--r-sm); }
+/* Подпись-определение: ключ слева, значение справа (вместо «подпись над значением» по одному в строку) */
+.scr .kvl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; }
+.scr .kvl > div { display: grid; grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); gap: 4px 16px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--line); }
+.scr .kvl > div:first-child { border-top: 0; padding-top: 2px; }
+.scr .kvl dt { color: var(--muted); font-size: 13px; }
+.scr .kvl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .scr .card { padding: 14px; }
+  .scr .kvl > div { grid-template-columns: 1fr; gap: 0; }
+}

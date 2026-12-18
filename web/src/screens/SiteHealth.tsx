@@ -4,6 +4,8 @@ import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
 import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealth";
+import "../styles/flat.css";
+import "../styles/health.css";
 
 export function SourceCard({ s }: { s: HealthSource }) {
   const st = HEALTH_STATUS[s.status];
@@ -78,7 +80,7 @@ export default function SiteHealth() {
   const shown = all.filter((s) => !hidden.has(s));
   const google = shown.filter((s) => isGoogleSource(s.key));
   return (
-    <>
+    <div className="scr scr-health">
       <PageHead
         title="Здоровье сайта"
         sub="Каждый источник отдельно, со своей датой."
@@ -117,6 +119,6 @@ export default function SiteHealth() {
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -8,6 +8,8 @@ import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, t
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
 import { useLoadable } from "./Connections";
+import "../styles/flat.css";
+import "../styles/help.css";
 
 /** Ссылка помощи: инструкция или страница кабинета (внутри приложения) либо страница сервиса (новая вкладка, только https). */
 function LinkItem({ l }: { l: HelpLink }) {
@@ -60,7 +62,7 @@ export default function Help() {
   const others = TOPICS.filter((t) => t.id !== topic.id);
 
   return (
-    <>
+    <div className="scr scr-help">
       <PageHead title="Помощь">
         <Link className="btn sm" to={back}>
           {from ? "Вернуться" : "На обзор"}
@@ -186,6 +188,6 @@ export default function Help() {
           ))}
         </ul>
       </section>
-    </>
+    </div>
   );
 }

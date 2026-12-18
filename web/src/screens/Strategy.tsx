@@ -8,6 +8,8 @@ import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
 import { DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import "../styles/flat.css";
+import "../styles/strategy.css";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -301,7 +303,7 @@ export default function Strategy() {
 
   const data = view.status === "ready" ? view.data : null;
   return (
-    <>
+    <div className="scr scr-strategy">
       <PageHead
         title="Стратегия продвижения"
       />
@@ -342,6 +344,6 @@ export default function Strategy() {
           <Body data={data} owner={owner} team={team} act={act} />
         </div>
       )}
-    </>
+    </div>
   );
 }

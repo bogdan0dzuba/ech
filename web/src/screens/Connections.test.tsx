@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,6 +118,20 @@ describe("экран «Подключения»", () => {
     await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));
   });
 
+  it("полоса и счетчик «из M» совпадают по числу шагов: и без адреса сайта (сегмент сайта есть и текущий), и с адресом (его нет)", async () => {
+    const segments = () => [...document.querySelector(".progress")!.children];
+    const total = () => Number(/из (\d+)/.exec(document.querySelector("#c-summary")!.textContent ?? "")![1]);
+    await show({ ...baseMe, site: null });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(segments()).toHaveLength(total());
+    expect(segments()[0].className).toBe("on"); // первый шаг: адрес сайта, он же текущий
+    expect(segments().filter((c) => c.className === "ok")).toHaveLength(1); // Яндекс
+    cleanup();
+    await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(segments()).toHaveLength(total());
+  });
+
   it("сводка и полоса: подключено N из M, текущий шаг раскрыт, сегменты скрыты от чтения с экрана", async () => {
     await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
@@ -126,7 +140,8 @@ describe("экран «Подключения»", () => {
     expect(card("webmaster").classList.contains("is-open")).toBe(true);
     const bar = document.querySelector(".progress")!;
     expect(bar.getAttribute("aria-hidden")).toBe("true");
-    expect([...bar.children].map((c) => c.className)).toEqual(["ok", "ok", "ok", "on", ""]);
+    // сегментов столько же, сколько в счетчике «из 4»: указанный адрес сайта в полосу не входит, как и в счет (Issue 865)
+    expect([...bar.children].map((c) => c.className)).toEqual(["ok", "ok", "on", ""]);
     expect(primaries()).toHaveLength(1);
     const go = within(card("webmaster")).getByRole("link", { name: "Продолжить" });
     expect(go.className).toContain("primary");
@@ -170,7 +185,7 @@ describe("экран «Подключения»", () => {
     await userEvent.click(within(card("yandex")).getByRole("button", { name: "Подключить заново" }));
     await waitFor(() => expect(api.startConnect).toHaveBeenCalled());
     expect(within(card("metrika")).getByRole("link", { name: "Исправить" })).toBeTruthy();
-    expect([...document.querySelector(".progress")!.children].map((c) => c.className).slice(0, 4)).toEqual(["ok", "warn", "warn", "warn"]);
+    expect([...document.querySelector(".progress")!.children].map((c) => c.className).slice(0, 3)).toEqual(["warn", "warn", "warn"]);
   });
 
   it("права на сайт не подтверждены последним сбором: Вебмастер «Нужно действие» с понятным шагом, не «Подключено» (Issue #454)", async () => {

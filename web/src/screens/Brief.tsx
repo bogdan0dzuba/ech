@@ -8,6 +8,8 @@ import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, joinChanne
 import { BRIEF_CHANNELS } from "../api/types";
 import BriefPublicCard from "./BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
+import "../styles/flat.css";
+import "../styles/brief.css";
 
 function WhereTag({ where }: { where: FieldDef["where"] }) {
   return where === "cloud" ? <span className="where cloud" title="Попадет в облачный бриф для ИИ-автора статей">Читает ИИ-автор</span> : <span className="where" title="Хранится на сервере в России, в облако не уходит">Только у нас на сервере</span>;
@@ -250,7 +252,7 @@ export default function Brief() {
   const brief = override ?? q.data;
   const filled = briefFilled(brief.data);
   return (
-    <>
+    <div className="scr scr-brief">
       <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все поля, кроме контактов, читает ИИ-автор. Каждый раздел сохраняется отдельно." />
       <Banner kind={filled ? "info" : "warn"}>
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
@@ -259,6 +261,6 @@ export default function Brief() {
         <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} />
       ))}
       <BriefPublicCard version={brief.updated_at} />
-    </>
+    </div>
   );
 }

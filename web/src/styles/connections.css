@@ -1,0 +1,9 @@
+/* Экран «Подключения»: одна рамка вместо карточки с вложенным списком, ширина как у остальных экранов. */
+.scr-connections .cx-wrap { max-width: none; }
+.scr-connections .cx-wrap > .card { padding: 0; overflow: visible; }
+.scr-connections .cx-sum { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.scr-connections .cx-list { border: 0; border-radius: 0; background: none; }
+.scr-connections .cx-row, .scr-connections .cx-row.is-open { background: none; }
+.scr-connections .cx-row.is-open { background: var(--surface-2); }
+.scr-connections .cx-row:first-child, .scr-connections .cx-row:last-child { border-radius: 0; }
+.scr-connections .cx-row:last-child { border-radius: 0 0 var(--r) var(--r); }

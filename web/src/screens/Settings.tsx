@@ -17,6 +17,8 @@ import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
 import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
+import "../styles/flat.css";
+import "../styles/settings.css";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
 const YANDEX_SCOPE: Record<string, string> = {
@@ -128,19 +130,21 @@ export default function Settings() {
   }
 
   return (
-    <>
+    <div className="scr scr-settings">
       <PageHead title="Аккаунт и вход" sub="Аккаунт, вход и разрешения." />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      <p className="grp-title" id="grp-login">Вход и безопасность</p>
+      <div className="grp" role="group" aria-labelledby="grp-login">
       <section className="card stack" aria-labelledby="acc-h">
         <div className="panel-title">
           <h2 id="acc-h">Аккаунт</h2>
         </div>
-        <dl className="stack small" style={{ margin: 0 }}>
-          <div><dt className="muted">Имя</dt><dd style={{ margin: 0 }}>{me.user.display_name}</dd></div>
-          <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
-          <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
-          <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
-          <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
+        <dl className="kvl small">
+          <div><dt className="muted">Имя</dt><dd>{me.user.display_name}</dd></div>
+          <div><dt className="muted">Логин Яндекса</dt><dd>{me.user.yandex_login ?? "не привязан"}</dd></div>
+          <div><dt className="muted">Почта</dt><dd>{me.user.email ?? "не привязана"}</dd></div>
+          <div><dt className="muted">Проект</dt><dd>{me.client.name}</dd></div>
+          <div><dt className="muted">Код проекта для поддержки</dt><dd><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
       <section className="card stack" aria-labelledby="login-h">
@@ -195,8 +199,6 @@ export default function Settings() {
           </EmailCodeForm>
         )}
       </section>
-      <PublishingCard />
-      {me.site && <BlogConnect />}
       <section className="card stack" aria-labelledby="sess-h">
         <div className="panel-title">
           <h2 id="sess-h">Сессии</h2>
@@ -223,6 +225,15 @@ export default function Settings() {
           </Banner>
         )}
       </section>
+      </div>
+      <p className="grp-title" id="grp-pub">Публикации и тариф</p>
+      <div className="grp" role="group" aria-labelledby="grp-pub">
+        <PublishingCard />
+        {me.site && <BlogConnect />}
+        <PackageCard />
+      </div>
+      <p className="grp-title" id="grp-access">Доступы к сервисам</p>
+      <div className="grp" role="group" aria-labelledby="grp-access">
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
           <h2 id="ya-h">Яндекс ID</h2>
@@ -264,7 +275,6 @@ export default function Settings() {
         )}
       </section>
       <LeadGoalsCard />
-      <PackageCard />
       <GoogleCard />
       {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
       {me.site?.engine === "wordpress" && (
@@ -280,7 +290,8 @@ export default function Settings() {
           </div>
         </section>
       )}
+      </div>
       <DeletionCard />
-    </>
+    </div>
   );
 }

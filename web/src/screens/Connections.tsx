@@ -10,6 +10,8 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
+import "../styles/flat.css";
+import "../styles/connections.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
 export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
@@ -182,7 +184,7 @@ export function Connections() {
   }
 
   return (
-    <>
+    <div className="scr scr-connections">
       <PageHead title="Подключения" sub="Основные пароли мы не просим. Доступ к сервисам аналитики только на чтение." />
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">
@@ -190,9 +192,12 @@ export function Connections() {
           <div className="cx-sum">
             <h2 id="c-summary">{title}</h2>
             <div className="progress" aria-hidden="true">
-              {rows.map((r, i) => (
-                <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
-              ))}
+              {/* Те же шаги, что в счетчике «Подключено N из M»: указанный адрес сайта в счет не входит (connectionsSummary) */}
+              {rows.map((r, i) =>
+                r.id === "site" && me.site ? null : (
+                  <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+                ),
+              )}
             </div>
           </div>
           <ol className="list cx-list">
@@ -226,7 +231,7 @@ export function Connections() {
           </ol>
         </section>
       </div>
-    </>
+    </div>
   );
 }
 

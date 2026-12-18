@@ -1,0 +1,8 @@
+/* «Настройки → О компании»: разделы брифа в две колонки на широком экране, каждый сохраняется отдельно, как раньше. */
+@media (min-width: 1100px) {
+  .scr-brief { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .scr-brief > :not(.brief-part) { grid-column: 1 / -1; }
+}
+.scr-brief .brief-part textarea.input { min-height: 72px; }
+.scr-brief .brief-part .btn.primary { justify-self: start; }
+@media (min-width: 1100px) { .scr-brief > .brief-part:last-child { grid-column: 1 / -1; } }

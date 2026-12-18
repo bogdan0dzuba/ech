@@ -11,9 +11,15 @@ import {
 } from "./ledger";
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import {
+  ANALYSIS_KEYS,
+  ANALYSIS_STATES,
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
+  type AnalysisKey,
+  type AnalysisStage,
+  type AnalysisStageState,
+  type AnalysisState,
   type ApiErrorData,
   type FinAccountInput,
   type FreshNumbers,
@@ -2513,6 +2519,30 @@ export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
   };
 }
 
+/** GET /api/analysis (решение 946): этапы по порядку ANALYSIS_KEYS; незнакомый ключ отбрасывается, незнакомое состояние
+ * становится «failed» (честнее, чем «готово»), отсутствующий этап «нет данных» не выдумывается: его просто нет. */
+export function normalizeAnalysis(raw: unknown): AnalysisState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  const stages: AnalysisStage[] = [];
+  for (const o of (Array.isArray(r.stages) ? r.stages : []).filter(isObj)) {
+    if (!ANALYSIS_KEYS.includes(o.key as AnalysisKey) || stages.some((s) => s.key === o.key)) continue;
+    stages.push({
+      key: o.key as AnalysisKey,
+      state: ANALYSIS_STATES.includes(o.state as AnalysisStageState) ? (o.state as AnalysisStageState) : "failed",
+      reason: strOrNull(o.reason),
+      at: strOrNull(o.at),
+      detail: isObj(o.detail) ? o.detail : {},
+    });
+  }
+  stages.sort((a, b) => ANALYSIS_KEYS.indexOf(a.key) - ANALYSIS_KEYS.indexOf(b.key));
+  const candidates = (Array.isArray(r.candidates) ? r.candidates : [])
+    .filter(isObj)
+    .filter((c) => typeof c.host === "string" && c.host !== "")
+    .map((c) => ({ host: str(c.host), answers: typeof c.answers === "number" ? c.answers : 0 }));
+  return { stages, candidates };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -2840,6 +2870,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
     getTrafficAi: async () => normalizeTrafficAi(await must<unknown>("GET", "/api/site/traffic-sources?days=28")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
+    getAnalysis: async () => normalizeAnalysis(await must<unknown>("GET", "/api/analysis")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
     getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),

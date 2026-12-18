@@ -13,8 +13,10 @@
 - запуск, который идет дольше STALE_SECONDS, считается оборванным (служба перезапускалась) и слот освобождается.
 """
 import logging
+import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import func, select, text, update
@@ -24,6 +26,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     audit_crawl,
     audit_service,
+    service_hold,
     site_edit,
     site_health,
     site_index,
@@ -250,6 +253,82 @@ def after_save(db: Session, client_id, tools, runner, settings) -> None:
     except Exception:  # noqa: BLE001 - сохранение сайта важнее первой диагностики
         db.rollback()
         log.warning("автозапуск диагностики не поставлен (%s)", type(sys.exc_info()[1]).__name__)
+
+
+SWEEP_INTERVAL = 300  # секунд между проходами досылки (решение 946)
+SWEEP_FIRST = 60  # первый проход после запуска службы: выкат не должен совпасть с пачкой обходов
+SWEEP_BATCH = 20  # клиентов за проход; остальных возьмет следующий проход
+_sweeper_lock = threading.Lock()
+_sweeper: threading.Thread | None = None
+
+
+def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
+    """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет или она
+    относится к другому адресу. Полностью остановленные (service_hold FULL: удаление, отключенный сайт) не берутся.
+    Порядок постоянный (по id клиента): каждый ждущий получает запуск за несколько проходов."""
+    q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
+         .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url),
+                service_hold.not_held(Site.client_id, service_hold.FULL))
+         .order_by(Site.client_id).limit(limit))
+    return list(db.scalars(q))
+
+
+def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) -> dict:
+    """Один проход досылки (решение 946): ставит первую диагностику клиентам, у которых автозапуск при сохранении сайта
+    не прошел (процесс был занят, сбой, служба перезапускалась), чтобы анализ начинался без возврата клиента в кабинет.
+    Те же лимиты, что у кнопки и автозапуска: PLAN_INTERVAL, замок домена, потолок процесса. Процесс занят: проход
+    кончается, остальные ждут следующего. Возвращает счетчики исходов (в журнал без адресов и имен)."""
+    tools = tools or get_tools()
+    runner = runner or get_runner()
+    factory = factory or session_factory()
+    seen = {"run": 0, "running": 0, "limited": 0, "busy": 0, "error": 0}
+    with factory() as db:
+        ids = waiting_ids(db, limit)
+    for cid in ids:
+        try:
+            with factory() as db:
+                site = db.scalar(select(Site).where(Site.client_id == cid))
+                if not waiting(db, cid, site):  # пока шел проход, клиент запустил сам
+                    continue
+                if not try_acquire():
+                    seen["busy"] += 1
+                    break
+                c = start(db, cid, site, tools, runner)
+                seen[c.kind if c.kind in seen else "error"] += 1
+        except Exception:  # noqa: BLE001 - один клиент не останавливает проход; в журнал только тип ошибки
+            seen["error"] += 1
+            log.warning("досылка диагностики: клиент пропущен (%s)", type(sys.exc_info()[1]).__name__)
+    return seen
+
+
+def _sweep_loop(interval: int, first: int) -> None:
+    time.sleep(first)
+    while True:
+        try:
+            seen = sweep_once()
+            if any(seen.values()):
+                log.info("досылка диагностики: %s", " ".join("%s=%d" % kv for kv in sorted(seen.items())))
+        except Exception:  # noqa: BLE001 - база недоступна и т. п.: следующий проход
+            log.warning("досылка диагностики: проход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        time.sleep(interval)
+
+
+def sweep_enabled(settings) -> bool:
+    """Досылка включена вместе с автозапуском (ECHO_SITE_AUTO_PLAN), отдельно выключается ECHO_SITE_PLAN_SWEEP=off."""
+    return bool(settings.site_auto_plan) and os.getenv("ECHO_SITE_PLAN_SWEEP", "on").strip().lower() != "off"
+
+
+def start_sweeper(settings, interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
+    """Поток досылки в процессе API (служба одна, uvicorn без workers). Повторный вызов поток не множит."""
+    global _sweeper
+    if not sweep_enabled(settings):
+        return False
+    with _sweeper_lock:
+        if _sweeper is not None and _sweeper.is_alive():
+            return False
+        _sweeper = threading.Thread(target=_sweep_loop, args=(interval, first), name="site-plan-sweep", daemon=True)
+        _sweeper.start()
+    return True
 
 
 def view(db: Session, client_id, auto: bool = True) -> dict:

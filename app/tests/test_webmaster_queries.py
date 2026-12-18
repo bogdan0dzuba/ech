@@ -119,8 +119,16 @@ def on(monkeypatch):
     monkeypatch.setenv("ECHO_WM_QUERIES", "1")
 
 
-def test_flag_off_by_default_makes_no_call(web, db, gw, monkeypatch):
+def test_flag_on_by_default(monkeypatch):
     monkeypatch.delenv("ECHO_WM_QUERIES", raising=False)
+    assert wq.enabled()  # решение 946: спрос сайта нужен анализу с первого дня
+    for off in ("0", "off", " OFF "):
+        monkeypatch.setenv("ECHO_WM_QUERIES", off)
+        assert not wq.enabled()
+
+
+def test_flag_off_makes_no_call(web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_WM_QUERIES", "0")
     cid, _ = setup_client(web, db, gw)
     api = QWm()
     counts = collect(gw, api)
@@ -262,7 +270,7 @@ def test_admin_view_and_access(web, db, gw, on, monkeypatch):
 
 
 def test_admin_view_says_disabled_when_flag_off(web, db, gw, monkeypatch):
-    monkeypatch.delenv("ECHO_WM_QUERIES", raising=False)
+    monkeypatch.setenv("ECHO_WM_QUERIES", "0")
     cid, _ = setup_client(web, db, gw)
     b = sign_boss(gw, monkeypatch)
     body = b.get("/api/admin/clients/%s/webmaster-queries" % cid).json()

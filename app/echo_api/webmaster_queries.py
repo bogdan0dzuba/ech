@@ -1,7 +1,7 @@
 """Популярные запросы Яндекс Вебмастера по сайту клиента (Issue #679, решение 153 предв., docs/STRATEGY.md, раздел 12).
 
-Сбор: webmaster_collect (ClientRun.queries) под флагом ECHO_WM_QUERIES=1 (по умолчанию выключен), раз в сутки из
-token_health, тем же токеном и правом webmaster:hostinfo, что остальные числа Вебмастера. Здесь: проверка и запись
+Сбор: webmaster_collect (ClientRun.queries) под флагом ECHO_WM_QUERIES (решение 946: включен по умолчанию), раз в сутки
+из token_health, тем же токеном и правом webmaster:hostinfo, что остальные числа Вебмастера. Здесь: проверка и запись
 снимка (record, record_error), стирание (erase), чтение для админки (view) и для стратегии (by_key).
 
 Правила (AGENTS.md «Честность», решение 78):
@@ -37,8 +37,10 @@ STALE_DAYS = 7  # снимок старше: в админке помечен «
 
 
 def enabled() -> bool:
-    """Сбор популярных запросов включен (переменная окружения службы echo-token-health)."""
-    return os.getenv("ECHO_WM_QUERIES", "") == "1"
+    """Сбор популярных запросов включен (переменная окружения служб echo-token-health и echo-api). С решения 946 включен
+    по умолчанию: спрос сайта нужен анализу с первого дня; выключается ECHO_WM_QUERIES=0 (или off). Наружу снимок
+    по-прежнему не выгружается (решение 153)."""
+    return os.getenv("ECHO_WM_QUERIES", "1").strip().lower() not in ("0", "off")
 
 
 class QueryError(Exception):

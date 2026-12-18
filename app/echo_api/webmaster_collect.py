@@ -706,7 +706,7 @@ class ClientRun:
             self.stored("indexing", self.indexing)
             self.stored("search", self.search)
             self.stored("diagnostics", self.diagnostics)
-            if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), по умолчанию выключен
+            if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), с решения 946 включен по умолчанию
                 self.queries()
             if ar.yandex_enabled():
                 self.article_search()

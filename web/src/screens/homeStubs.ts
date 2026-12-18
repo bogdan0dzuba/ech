@@ -18,6 +18,8 @@ export function homeStubs() {
     getHomeResults: vi.fn((period: MetricPeriod) => Promise.resolve(emptyHomeResults(period))),
     // оперативные числа (решение 937): по умолчанию источников нет, блок «Сейчас на сайте» пуст
     getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [] }),
+    // этапы анализа (решение 946): по умолчанию нет данных
+    getAnalysis: vi.fn().mockResolvedValue({ stages: [], candidates: [] }),
     getInsights: vi.fn((period: MetricPeriod) =>
       Promise.resolve({ period, caption: "", status: "no_data", changes: [], not_compared: [], context: null, actions: [], google_hidden: false, nothing_to_do: false }),
     ),

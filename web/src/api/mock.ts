@@ -22,6 +22,8 @@ import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, de
 import { demoHomeResults } from "./mockHome";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
+  type AnalysisStage,
+  type AnalysisState,
   ApiRequestError,
   type AdminBaseline,
   type BaselineItem,
@@ -2442,6 +2444,32 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return trafficAiDemo(state.scenario);
     },
     getSitePlan: readSitePlan,
+    async getAnalysis(): Promise<AnalysisState> {
+      need();
+      await delay(120);
+      const at = state.plan?.built_at ?? null;
+      const stage = (key: AnalysisStage["key"], st: AnalysisStage["state"], reason: string | null, detail: Record<string, unknown> = {}): AnalysisStage => ({
+        key, state: st, reason, at: st === "done" ? at : null, detail,
+      });
+      if (!state.site) {
+        return { stages: (["site", "company", "pages", "tech", "demand", "sources", "competitors", "directions"] as const).map((k) => stage(k, "action", "no_site")), candidates: [] };
+      }
+      const studied = !!state.plan;
+      const brief = (state.brief.data.company ?? "").trim() !== "";
+      return {
+        stages: [
+          stage("site", studied ? "done" : "queued", studied ? null : "plan_queued", { checked: 24 }),
+          stage("company", brief ? "waiting" : "action", brief ? "brief_review" : "brief_empty"),
+          stage("pages", studied ? "done" : "waiting", studied ? null : "site_pending", { pages: 24 }),
+          stage("tech", studied ? "done" : "waiting", studied ? null : "site_pending", { items: 5, high: 1 }),
+          stage("demand", "queued", "wm_waiting", { wordstat: "manual" }),
+          stage("sources", "partial", "sources_partial"),
+          stage("competitors", "partial", "competitors_candidates", { brief: 0, candidates: 2 }),
+          stage("directions", "waiting", "topic_set_missing"),
+        ],
+        candidates: [{ host: "konkurent-primer.ru", answers: 3 }, { host: "drugoy-primer.ru", answers: 1 }],
+      };
+    },
     runSitePlan: startSitePlan,
     async autoSitePlan(): Promise<SitePlanState> {
       need();

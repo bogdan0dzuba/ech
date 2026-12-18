@@ -14,6 +14,7 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
+import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
@@ -348,6 +349,8 @@ export default function Home() {
                 <TopOfPeriod data={res} />
               </div>
             )}
+            {/* ход анализа сайта и бизнеса (решение 946): идет без подключения блога */}
+            <AnalysisSteps />
             {launchCard}
           </>
         ) : (

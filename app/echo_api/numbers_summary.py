@@ -26,8 +26,11 @@
 - строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
-  (числа, без имен и адресов).
+  (числа, без имен и адресов);
+- строка `analysis` (решение 946): восемь этапов анализа бизнеса и сайта (`client_analysis.KEYS`) как
+  `этап=состояние/причина`, только коды из закрытых списков, без чисел и адресов.
 """
+import os
 import re
 import sys
 from collections import Counter
@@ -36,10 +39,10 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from echo_api import client_analysis, repo_access
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import publish_connection as pc
-from echo_api import repo_access
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
@@ -76,6 +79,7 @@ GROUPS = (
 )
 STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})
 CONN_STATUSES = frozenset({"active", "needs_action", "revoked"})
+ANALYSIS_STATES = frozenset(client_analysis.STATES)
 WM_STATES = frozenset({"NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR"})
 # исходы проверки живости токена (token_health.Result.kind) и карты сайта: закрытые списки, остальное «other»
 CHECK_RESULTS = frozenset({"ok", "expiring", "needs_action", "api_rejected", "refresh_lost", "unavailable",
@@ -312,7 +316,20 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     out["fresh"] = _fresh(db, client.id)
+    out["analysis"] = _analysis(db, client.id)
     return out
+
+
+def _analysis(db: Session, client_id) -> list[tuple[str, str, str]]:
+    """Этапы анализа бизнеса и сайта (решение 946): [(этап, состояние, причина)] только кодами, без чисел и адресов."""
+    try:
+        auto = os.getenv("ECHO_SITE_AUTO_PLAN", "on").strip().lower() != "off"
+        one = client_analysis.stages(db, [client_id], auto)[client_id]
+    except Exception:  # noqa: BLE001 - строка анализа необязательна: остальная сводка клиента важнее
+        db.rollback()
+        return []
+    return [(k, _code(one[k]["state"], ANALYSIS_STATES), _code(one[k]["reason"], client_analysis.REASONS))
+            for k in client_analysis.KEYS]
 
 
 def _members(db: Session, client_id) -> dict:
@@ -528,6 +545,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                                                                                  d.get("chart", "-"))
             lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
                                                                     d.get("missing", "-"), extra))
+        if v.get("analysis"):
+            lines.append("  analysis: " + " ".join("%s=%s/%s" % a for a in v["analysis"]))
         for f in v.get("fresh", []):
             lines.append("  fresh %s: status=%s reason=%s days=%s today=%s fetched=%s last_error=%s" % (
                 f["key"], f["status"], f["reason"], f["days"], f["today"], f["fetched"], f["last_error"]))

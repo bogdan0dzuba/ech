@@ -1,0 +1,260 @@
+"""Анализ бизнеса и сайта клиента по этапам: что уже изучено, что идет, что ждет и почему (поручение владельца
+18.12.2026, направление 2; решение 946, docs/decisions/946.md).
+
+Модуль только читает базу. Сами этапы запускают уже существующие механизмы, без ожидания подключения блога:
+- изучение сайта и техническое состояние: первая диагностика (`site_plan_service`), сама после сохранения сайта, а если
+  сервер был занят, ее досылает сам сервер (`site_plan_service.sweep_once`), клиенту не нужно возвращаться в кабинет;
+- страницы и статьи сайта: индекс страниц после диагностики (`site_index_service`) и страницы по Метрике (сборщик);
+- данные Яндекса и Google: первый сбор сразу после подключения (`first_collect`, решение 840) и суточный прогон;
+- спрос: популярные запросы Вебмастера (`webmaster_queries`, решение 153), снимок Вордстата пока вручную (#769);
+- конкуренты: анкета и сайты, которые нейросети называют в ответах на вопросы клиента (замеры уже оплачены их
+  бюджетом, новых расходов нет); поиск конкурентов по выдаче платный и без решения владельца не делается;
+- перспективные направления: стратегия (`strategy`), когда пришел набор тем;
+- информация о компании: анкета (облачный бриф), позже черновик «О компании» (решение 935).
+
+Каждый этап независим: сбой или ожидание одного не останавливает остальные. Состояние: {state, reason, at, detail}.
+state (STATES): done (готово), partial (готово частично), running (идет сейчас), queued (в очереди: сервер запустит
+сам), waiting (ждет другой этап или вход), action (нужно действие клиента), failed (сбой, причина в reason; повтор сам
+или по кнопке), off (у нас выключено или недоступно; причина в reason). reason: код из REASONS (None у done).
+detail: счетчики без значений клиента (сколько страниц, тем, запросов), их можно показывать команде.
+
+«Нет данных» не ноль (AGENTS.md, «Честность»): этап без данных никогда не done. Числа Google поддержке не раскрываются
+(решение 110): этап sources говорит только о состоянии источников, без чисел.
+"""
+import uuid
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import ai_panel, client_stage, site_plan_service, webmaster_queries
+from echo_api import brief as brief_mod
+from echo_api import generation_input as gen
+from echo_api import strategy_service as strat
+from echo_api.models import AiProbeAnswer, AiProbeRun, Brief, Site, SiteIndex, SitePlan, WmQuery
+
+KEYS = ("site", "company", "pages", "tech", "demand", "sources", "competitors", "directions")
+STATES = ("done", "partial", "running", "queued", "waiting", "action", "failed", "off")
+REASONS = frozenset({
+    "no_site", "site_pending", "plan_queued", "plan_running", "plan_failed", "crawl_partial",
+    "index_reading", "index_none",
+    "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
+    "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
+    "sources_none", "sources_partial", "sources_waiting",
+    "competitors_none", "competitors_candidates", "ai_probe_off",
+    "topic_set_missing", "strategy_not_built", "strategy_stale",
+})
+AI_DAYS = 90  # окно ответов нейросетей для кандидатов в конкуренты
+AI_ROWS = 2000  # не больше ответов на клиента за проход (каждый ответ до 100 ссылок)
+CANDIDATES = 10
+
+
+def _s(state: str, reason: str | None = None, at=None, **detail) -> dict:
+    assert state in STATES and (reason is None or reason in REASONS), (state, reason)
+    return {"state": state, "reason": reason, "at": at.isoformat() if isinstance(at, datetime) else at,
+            "detail": detail}
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def _site_stage(site: Site | None, row: SitePlan | None, auto: bool, now: datetime) -> dict:
+    """Изучение сайта: проба и обход первой диагностики того же адреса."""
+    if site is None:
+        return _s("action", "no_site")
+    if row is None or row.site_url != site.url:
+        return _s("queued", "plan_queued") if auto else _s("action", "plan_queued")
+    fresh = _aware(row.started_at) is not None and now - _aware(row.started_at) < timedelta(
+        seconds=site_plan_service.STALE_SECONDS)
+    if row.running and fresh:
+        return _s("running", "plan_running", row.started_at)
+    plan = row.result if isinstance(row.result, dict) else None
+    if plan is None:  # оборванный запуск без результата: повторит автозапуск или кнопка
+        return _s("queued", "plan_queued") if auto else _s("failed", "plan_failed")
+    crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
+    if plan.get("status") != "ok":
+        return _s("failed", "plan_failed", row.finished_at, text=str(plan.get("reason") or "")[:200])
+    checked = crawl.get("checked") if isinstance(crawl.get("checked"), int) else None
+    if crawl.get("partial") or crawl.get("stop"):
+        return _s("partial", "crawl_partial", row.finished_at, checked=checked)
+    return _s("done", None, row.finished_at, checked=checked)
+
+
+def _tech_stage(site_state: dict, row: SitePlan | None) -> dict:
+    """Техническое состояние: пункты плана оптимизации (проверки обхода, скорость и индексация из источников)."""
+    if site_state["state"] not in ("done", "partial"):
+        if site_state["state"] == "failed":
+            return _s("failed", "plan_failed")
+        return _s("waiting", "site_pending") if site_state["reason"] != "no_site" else _s("action", "no_site")
+    plan = row.result
+    totals = plan.get("totals") if isinstance(plan.get("totals"), dict) else {}
+    detail = {k: totals.get(k) for k in ("items", "high", "checks", "no_data") if isinstance(totals.get(k), int)}
+    if site_state["state"] == "partial":  # обход неполный: часть проверок сделана не по всем страницам
+        return _s("partial", "crawl_partial", row.finished_at, **detail)
+    return _s("done", None, row.finished_at, **detail)
+
+
+def _pages_stage(db: Session, cid, site: Site | None, site_state: dict, index: SiteIndex | None) -> dict:
+    """Страницы сайта: список, который видят стратегия и генерация (generation_input.site_pages). done ровно когда он не
+    пуст: так этап совпадает с шагом «Сайт изучен» хода работы клиента."""
+    if site is None:
+        return _s("action", "no_site")
+    pages = gen.site_pages(db, cid)
+    reading = index is not None and index.site_url == site.url and index.running
+    if pages:
+        return _s("partial" if reading else "done", "index_reading" if reading else None, pages=len(pages))
+    if reading:
+        return _s("running", "index_reading")
+    if site_state["state"] in ("queued", "running"):
+        return _s("waiting", "site_pending")
+    if site_state["state"] == "failed":
+        return _s("failed", "plan_failed")
+    return _s("failed", "index_none")
+
+
+def _company_stage(db: Session, cid, row: Brief | None) -> dict:
+    """Информация о компании: анкета (облачный бриф). Те же правила, что у шага brief стратегии (strategy_steps)."""
+    state = brief_mod.public_state(db, cid, row)
+    if state["deletion_pending"]:
+        return _s("off", "deletion_pending")
+    if len(state["missing"]) == len(brief_mod.REQUIRED):
+        return _s("action", "brief_empty")
+    if state["missing"]:
+        return _s("action", "brief_partial", missing=len(state["missing"]))
+    if state["findings"]:
+        return _s("waiting", "brief_pii")
+    if not state["approved"]:
+        return _s("waiting", "brief_review")
+    return _s("done", None, state["approved_at"])
+
+
+def _demand_stage(site: Site | None, src: dict, wq: WmQuery | None) -> dict:
+    """Поисковый спрос: популярные запросы сайта в Яндексе (снимок Вебмастера). Вордстат пока вручную (#769)."""
+    if site is None:
+        return _s("action", "no_site")
+    mine = wq if wq is not None and site.webmaster_host_id and wq.host_id == site.webmaster_host_id else None
+    if mine is not None and mine.status == "ok":
+        return _s("done", None, mine.fetched_at, queries=len(mine.rows or []), wordstat="manual")
+    if mine is not None and mine.status == "empty":
+        return _s("partial", "wm_empty", mine.attempted_at, wordstat="manual")
+    if not webmaster_queries.enabled():
+        return _s("off", "wm_queries_off", wordstat="manual")
+    if src["webmaster"]["state"] in ("off", "todo", "problem"):
+        return _s("action", "wm_not_connected", wordstat="manual")
+    if mine is not None and mine.status == "error":
+        return _s("failed", "wm_error", mine.attempted_at, code=mine.error, wordstat="manual")
+    return _s("queued", "wm_waiting", wordstat="manual")
+
+
+def _sources_stage(site: Site | None, src: dict) -> dict:
+    """Данные Яндекса и Google: состояние четырех источников (как в админке «Клиенты»), без чисел."""
+    if site is None:
+        return _s("action", "no_site")
+    states = {k: v["state"] for k, v in src.items()}
+    good = [k for k, v in states.items() if v in ("ok", "stale")]
+    detail = {k: states[k] for k in client_stage.SOURCE_KEYS}
+    if all(states[k] in ("ok", "stale") for k in ("metrika", "webmaster")):
+        return _s("done", None, **detail)
+    if good:
+        return _s("partial", "sources_partial", **detail)
+    if any(v == "waiting" for v in states.values()):
+        return _s("queued", "sources_waiting", **detail)
+    return _s("action", "sources_none", **detail)
+
+
+def _candidates(db: Session, cid, now: datetime) -> tuple[bool, list]:
+    """(замеры были, [(host, раз)]): сайты класса «прочие» в ответах нейросетей за AI_DAYS, только замеры live."""
+    since = now - timedelta(days=AI_DAYS)
+    rows = db.execute(
+        select(AiProbeAnswer.links).join(AiProbeRun, AiProbeRun.id == AiProbeAnswer.run_id)
+        .where(AiProbeAnswer.client_id == cid, AiProbeRun.client_id == cid, AiProbeRun.mode == "live",
+               AiProbeAnswer.asked_at >= since, AiProbeAnswer.status.in_(("ok", "partial")))
+        .order_by(AiProbeAnswer.asked_at.desc()).limit(AI_ROWS)).all()
+    seen = Counter()
+    for (links,) in rows:
+        hosts = {r.get("host") for r in links or [] if isinstance(r, dict) and r.get("class") == "other"}
+        seen.update(h for h in hosts if isinstance(h, str) and h)
+    return bool(rows), [(h, n) for h, n in sorted(seen.items(), key=lambda kv: (-kv[1], kv[0]))[:CANDIDATES]]
+
+
+def _competitors_stage(db: Session, cid, row: Brief | None, now: datetime) -> dict:
+    listed = ai_panel.parse_competitors((row.data or {}).get("competitors") if row else None)
+    probed, candidates = _candidates(db, cid, now)
+    detail = {"brief": len(listed), "candidates": len(candidates)}
+    if listed:
+        return _s("done", None, **detail)
+    if candidates:
+        return _s("partial", "competitors_candidates", **detail)
+    return _s("action", "competitors_none" if probed else "ai_probe_off", **detail)
+
+
+def _directions_stage(db: Session, cid, site: Site | None) -> dict:
+    """Перспективные направления: темы стратегии с приоритетом (strategy.build), когда пришел набор тем."""
+    if site is None:
+        return _s("action", "no_site")
+    ts = strat.topic_set_of(db, cid, site)
+    row = strat.latest(db, cid, site)
+    if row is None:
+        if ts is None:
+            return _s("waiting", "topic_set_missing")
+        return _s("action", "strategy_not_built", topics=len(ts.topics or []))
+    topics = [t for t in (row.result or {}).get("topics") or [] if isinstance(t, dict)]
+    levels = Counter(t.get("level") for t in topics)
+    detail = {"topics": len(topics), "high": levels.get("high", 0)}
+    if strat._stale(db, row, site, ts, strat._vetoes(db, cid, site)):
+        return _s("partial", "strategy_stale", row.built_at, **detail)
+    return _s("done", None, row.built_at, **detail)
+
+
+def _guard(fn, *args) -> dict:
+    """Сбой одного этапа не прячет остальные: этап получает failed без текста ошибки."""
+    try:
+        return fn(*args)
+    except Exception as exc:  # noqa: BLE001 - причину наружу не отдаем, только имя класса
+        return {"state": "failed", "reason": None, "at": None, "detail": {"error": type(exc).__name__}}
+
+
+def stages(db: Session, client_ids, auto: bool = True, now: datetime | None = None) -> dict[uuid.UUID, dict]:
+    """{client_id: {key: {state, reason, at, detail}}} по KEYS. Источники и строки плана читаются пакетно, страницы,
+    стратегия и анкета по клиенту (несколько запросов на клиента). auto: автозапуск диагностики включен
+    (ECHO_SITE_AUTO_PLAN); выключен: диагностика не «в очереди», а ждет кнопку."""
+    ids = list(client_ids)
+    if not ids:
+        return {}
+    now = now or datetime.now(UTC)
+    sites = {s.client_id: s for s in db.scalars(select(Site).where(Site.client_id.in_(ids)))}
+    plans = {p.client_id: p for p in db.scalars(select(SitePlan).where(SitePlan.client_id.in_(ids)))}
+    indexes = {i.client_id: i for i in db.scalars(select(SiteIndex).where(SiteIndex.client_id.in_(ids)))}
+    briefs = {b.client_id: b for b in db.scalars(select(Brief).where(Brief.client_id.in_(ids)))}
+    wqs = {w.client_id: w for w in db.scalars(select(WmQuery).where(WmQuery.client_id.in_(ids)))}
+    sources = client_stage.source_states(db, ids)
+    out = {}
+    for cid in ids:
+        site, plan = sites.get(cid), plans.get(cid)
+        site_state = _guard(_site_stage, site, plan, auto, now)
+        out[cid] = {
+            "site": site_state,
+            "company": _guard(_company_stage, db, cid, briefs.get(cid)),
+            "pages": _guard(_pages_stage, db, cid, site, site_state, indexes.get(cid)),
+            "tech": _guard(_tech_stage, site_state, plan),
+            "demand": _guard(_demand_stage, site, sources[cid], wqs.get(cid)),
+            "sources": _guard(_sources_stage, site, sources[cid]),
+            "competitors": _guard(_competitors_stage, db, cid, briefs.get(cid), now),
+            "directions": _guard(_directions_stage, db, cid, site),
+        }
+    return out
+
+
+def view(db: Session, client_id, auto: bool = True) -> dict:
+    """Ответ кабинета: этапы по порядку KEYS и кандидаты в конкуренты (сайты из ответов нейросетей, только адреса)."""
+    one = stages(db, [client_id], auto)[client_id]
+    out = {"stages": [{"key": k, **one[k]} for k in KEYS], "candidates": []}
+    try:
+        out["candidates"] = [{"host": h, "answers": n} for h, n in _candidates(db, client_id, datetime.now(UTC))[1]]
+    except Exception:  # noqa: BLE001 - кандидаты необязательны
+        db.rollback()
+    return out

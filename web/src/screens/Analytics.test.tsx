@@ -311,6 +311,25 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: r2, source: "all" }));
   });
 
+  it("«Что изменилось» перезапрашивается при смене своих дат", async () => {
+    const api = show();
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    const last = demoPeriods(st(), "search", "28").current!.to;
+    const back = (n: number) => new Date(Date.parse(`${last}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const apply = (from: string) => {
+      const form = screen.getByRole("form", { name: "Свои даты" });
+      const [a, b] = within(form).getAllByDisplayValue(/^(\d{4}-\d{2}-\d{2})?$/) as HTMLInputElement[];
+      fireEvent.change(a, { target: { value: from } });
+      fireEvent.change(b, { target: { value: last } });
+      fireEvent.submit(form);
+    };
+    apply(back(13));
+    await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: back(13), to: last }));
+    apply(back(6));
+    await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: back(6), to: last }));
+  });
+
   it("«Свои даты» без выбранных дат: показан прежний период (90 дней) и это сказано", async () => {
     const api = show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());

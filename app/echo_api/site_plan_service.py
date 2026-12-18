@@ -168,6 +168,17 @@ def store(db: Session, client_id, slot, plan: dict) -> bool:
     return bool(done)
 
 
+def failed_keeping_baseline(db: Session, client_id, plan: dict) -> dict:
+    """Неудавшийся запуск (результат не записан, очередь не приняла работу): прежний полный срез переносится дальше, иначе
+    следующий полный прогон написал бы «первый полный прогон» (решение 982, п. 7). Сбой чтения среза план не ломает."""
+    try:
+        site_plan_changes.attach(plan, db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id)))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.warning("план оптимизации: прежний срез не перенесен (%s)", type(sys.exc_info()[1]).__name__)
+    return plan
+
+
 def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
     """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
     Слот процесса освобождается здесь."""
@@ -209,7 +220,8 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
         except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
             log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
             with session_factory()() as db:
-                store(db, client_id, slot, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже"))
+                store(db, client_id, slot, failed_keeping_baseline(
+                    db, client_id, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже")))
         if stored and isinstance(plan, dict) and plan.get("status") == "ok":
             # индекс страниц для стратегии (Issue #624): список адресов и дочитывание отдельным проходом
             site_index_service.after_plan(client_id, url, probe, crawl, tools)
@@ -235,7 +247,8 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
         runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools))
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запуск не остается «идущим»
         release()
-        store(db, client_id, c.slot, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже"))
+        store(db, client_id, c.slot, failed_keeping_baseline(
+            db, client_id, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже")))
     return c
 
 

@@ -77,3 +77,51 @@ def test_failed_run_keeps_the_baseline(web, db, gw, tools):  # noqa: F811
     use(broken)
     run(web)
     assert stored(db)["status"] == "no_data" and stored(db)["baseline"]["items"]["title_missing"]["addrs"] == ["/a"]
+
+
+def _first_full_run_then_expire(web, db):
+    sign_in(web)
+    save_site(web)
+    use(FakeTools(site=good_site(**BROKEN)))
+    run(web)
+    expire(db)
+
+
+def test_failed_store_keeps_the_baseline(web, db, gw, tools, monkeypatch):  # noqa: F811
+    """Результат не лег в базу (первый store бросает): пишется «нет данных», а прежний срез переносится дальше."""
+    _first_full_run_then_expire(web, db)
+    real, calls = svc.store, []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("сбой записи")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(svc, "store", flaky)
+    use(FakeTools(site=good_site()))
+    run(web)
+    assert len(calls) == 2 and stored(db)["status"] == "no_data" and "сохранить" in stored(db)["reason"]
+    assert stored(db)["baseline"]["items"]["title_missing"]["addrs"] == ["/a"]
+    monkeypatch.setattr(svc, "store", real)
+    expire(db)
+    run(web)
+    ch = web.get("/api/site/plan").json()["plan"]["changes"]
+    assert ch["status"] == "ok" and ch["counts"]["fixed"] >= 1
+
+
+def test_runner_refusing_the_job_keeps_the_baseline(web, db, gw, tools):  # noqa: F811
+    class Broken:
+        def submit(self, fn):
+            raise RuntimeError("пул закрыт")
+
+    _first_full_run_then_expire(web, db)
+    web.app.dependency_overrides[svc.get_runner] = lambda: Broken()
+    use(FakeTools(site=good_site()))
+    run(web)
+    assert stored(db)["status"] == "no_data" and stored(db)["baseline"]["items"]["title_missing"]["addrs"] == ["/a"]
+    web.app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    expire(db)
+    run(web)
+    ch = web.get("/api/site/plan").json()["plan"]["changes"]
+    assert ch["status"] == "ok" and ch["counts"]["fixed"] >= 1

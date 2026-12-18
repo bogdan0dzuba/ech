@@ -98,7 +98,7 @@ class BadSite:
             headers = list(item[2]) if len(item) > 2 else []
             if not any(k == "content-type" for k, _v in headers):
                 headers.insert(0, ("content-type", "text/html"))
-            return Response(current, status, headers, body.encode(), False, chain, 100)
+            return Response(current, status, headers, body.encode(), bool(item[3]) if len(item) > 3 else False, chain, 100)
         error = ProbeError("too_many_redirects", "много переадресаций")
         error.chain = seen
         raise error

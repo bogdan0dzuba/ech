@@ -429,3 +429,177 @@ def test_all_page_addresses_reach_the_baseline_not_only_the_first_twenty():
     skip = next(i for i in plan["items"] if i["id"] == "heading_skip")
     assert skip["count"] == 30 and len(skip["where"]) == 20
     assert len(plan["baseline"]["items"]["heading_skip"]["addrs"]) == 30
+
+
+# ---- приемка «сломай» PR 982: страницы без данных не «исправлены», оболочка с noscript, мелочи ----------------------
+
+def _second(pages, probe=None):
+    first = stamp(run()[0], None)
+    second, crawl = run(bad.BadSite(pages), probe=probe)
+    return stamp(second, first), crawl
+
+
+def _pair(ch, key="fixed"):
+    return {(x["id"], x["address"]) for x in ch[key]}
+
+
+@pytest.mark.parametrize("answer", [ProbeError("timeout", "долго"), (502, "bad gateway", []), (200, bad.WALL, [])],
+                         ids=["timeout", "5xx", "bot-wall-200"])
+def test_page_without_data_in_the_second_run_is_not_reported_as_fixed(answer):
+    pages = {**bad.PAGES, bad.HOST + "/skip": answer, bad.HOST + "/decor": answer}
+    out, crawl = _second(pages)
+    assert crawl["stop"] is None and out["baseline"] is not None  # обход полный: сравнение идет, но по страницам без данных молчит
+    ch = out["changes"]
+    assert ch["status"] == "ok"
+    assert not {"/skip", "/decor"} & {x["address"] for x in ch["fixed"]}
+    assert ch["unread"] >= 4  # heading_skip и canonical_missing у /skip, images_alt и canonical_missing у /decor
+
+
+def test_page_unread_in_the_first_run_is_not_new_in_the_second_and_unread_pages_do_not_hide_real_fixes():
+    first_pages = {**bad.PAGES, bad.HOST + "/skip": ProbeError("timeout", "долго")}
+    first = stamp(run(bad.BadSite(first_pages))[0], None)
+    second, _ = run()
+    ch = stamp(second, first)["changes"]
+    assert ("heading_skip", "/skip") not in _pair(ch, "new") and ch["unread"] >= 1
+    # настоящее исправление при прочитанной странице по-прежнему «исправлено» (при том же сайте во втором прогоне)
+    fixed_pages = {**bad.PAGES, bad.HOST + "/decor": (200, bad.page("Страница с картинками", links=["/"], extra="<img src=a.png alt=''>"), [])}
+    out, _ = _second(fixed_pages)
+    assert ("images_alt", "/decor") in _pair(out["changes"]) and out["changes"]["unread"] == 0
+
+
+def test_snapshot_keeps_known_and_read_addresses_and_drops_them_over_the_cap():
+    plan, _ = run()
+    snap = plan["baseline"]
+    assert "/skip" in snap["read"] and "/loop-a" in snap["known"] and "/loop-a" not in snap["read"]
+    assert "/wall" in snap["known"] and "/wall" not in snap["read"]  # заглушка защиты страницей сайта не прочитана
+    big = site_plan_changes.snapshot([], [], "t", "u", known=["/p%d" % i for i in range(site_plan_changes.MAX_KEYS)], read=["/x"])
+    assert big["capped"] is True and big["known"] == [] and big["read"] == []
+
+
+METRIKA = ('<noscript><div><img src="https://mc.yandex.ru/watch/1" style="position:absolute" alt="" /></div></noscript>'
+           '<noscript><a href="/x">без скрипта</a></noscript>')
+
+
+def test_js_shell_with_counter_pixel_in_noscript_and_without_closing_head():
+    shell = "<html><head><title>App</title></head><body><div id=root></div><script src=/a.js></script>%s</body></html>" % METRIKA
+    assert parse(shell)["js_shell"] is True
+    no_head_end = "<!doctype html><html><head><title>App</title><meta charset=utf-8><body><div id=root></div><script src=/a.js></script>"
+    assert parse(no_head_end)["js_shell"] is True
+    # картинка и ссылка вне noscript оболочку отменяют, как раньше
+    assert parse(no_head_end + "<img src=a.png>")["js_shell"] is False
+    assert parse(no_head_end + "<a href='/x'>x</a>")["js_shell"] is False
+    assert parse(no_head_end + "<a href='tel:+70000000000'>x</a>")["js_shell"] is False
+    # якорная ссылка и javascript: ссылки страницей с содержимым не считаются
+    assert parse(no_head_end + "<a href='#top'>x</a><a href='javascript:void(0)'>y</a>")["js_shell"] is True
+    # корень приложения это не элемент head
+    assert parse("<html><head><title>App</title><script id=app src=/a.js></script></head><body></body></html>")["js_shell"] is False
+
+
+def test_headings_inside_noscript_template_and_svg_do_not_count():
+    html = "<h1>a</h1><h2>b</h2><template><h4>x</h4></template><noscript><h5>n</h5></noscript><svg><h6>s</h6></svg>"
+    assert parse(html)["heading_skip"] is False
+    assert parse("<h1>a</h1><h3>b</h3>")["heading_skip"] is True
+
+
+def test_two_records_of_one_page_are_not_a_duplicate_of_themselves():
+    pages = dict(bad.PAGES)
+    pages[bad.HOST + "/fine/"] = ("redirect", bad.HOST + "/fine")
+    pages[bad.HOME] = (200, bad.page("Главная магазина", links=["/fine/", "/fine"], head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    plan, _ = run(bad.BadSite(pages))
+    assert where_of(plan, "dup_content") == set() and where_of(plan, "dup_description") == set()
+
+
+def test_clean_exclude_drops_patterns_that_match_every_address():
+    assert ac.clean_exclude(["**", "*/*", "/**", "/*$", "*$"]) == ([], [])
+    rules, shown = ac.clean_exclude(["/blog*", "**"])
+    assert shown == ["/blog*"] and len(rules) == 1
+    assert ac.clean_exclude(["/$"])[1] == ["/$"]  # только главная: такой шаблон допустим, главная все равно не исключается
+
+
+def test_home_is_never_excluded_even_by_a_pattern_that_matches_it():
+    site = bad.BadSite()
+    _plan, crawl = run(site, exclude_paths=["/$"])
+    assert bad.HOME in site.calls and crawl["status"] == "ok" and crawl["excluded"] == 0
+
+
+def test_found_does_not_count_excluded_addresses():
+    plain = run(bad.BadSite())[1]
+    cut = run(bad.BadSite(), exclude_paths=["/dup*"])[1]
+    assert cut["excluded"] == 4 and cut["found"] == plain["found"] - 4
+
+
+def test_canonical_is_read_from_the_fifth_link_header_and_rel_is_case_insensitive():
+    other = [("link", '<https://a.ru/o%d>; rel="next"' % i) for i in range(4)]
+    r = lambda hs: Response("https://a.ru/", 200, [("content-type", "text/html")] + hs, b"<html></html>", False, [], 1)  # noqa: E731
+    assert ac.header_canonical(r(other + [("link", '<https://a.ru/c>; rel="canonical"')])) == "https://a.ru/c"
+    assert ac.header_canonical(r(other + [("link", '<https://a.ru/z>; rel="next"'), ("link", '<https://a.ru/c>; rel="canonical"')])) is None
+    assert ac.header_canonical(r([("link", '<https://a.ru/c>; rel="Canonical"')])) == "https://a.ru/c"
+
+
+def test_anchors_are_collected_with_limits_and_not_leaked_into_the_plan_or_baseline():
+    page = parse("<a href='/a'>  Диваны   в  наличии </a><a href='/b'><img src=x alt=''></a><a href='/a'>повтор</a>"
+                 "<a href='/c'>%s</a>" % ("слово " * 100))
+    assert page["anchors"]["/a"] == "Диваны в наличии" and "/b" not in page["anchors"]  # первый текст, пустой не берется
+    assert len(page["anchors"]["/c"]) <= ac.MAX_ANCHOR
+    plan, crawl = run()
+    assert any(p.get("anchors") for p in crawl["pages"] if "anchors" in p)
+    assert "anchors" not in str(plan) and "anchors" not in str(plan["baseline"])
+
+
+def test_cut_page_is_not_claimed_to_have_no_outgoing_links():
+    pages = {**bad.PAGES, bad.HOST + "/nolinks": (200, bad.page("Тупик", links=[]), [], True)}  # ответ обрезан по пределу чтения
+    plan, crawl = run(bad.BadSite(pages))
+    nolinks = next(p for p in crawl["pages"] if p["url"].endswith("/nolinks"))
+    assert nolinks["links_hidden"] is True and "/nolinks" not in where_of(plan, "no_outgoing_links")
+
+
+def test_truncated_pages_are_not_compared_by_text_hash():
+    body = bad.BODY + " один и тот же текст"
+    pages = {**bad.PAGES, bad.HOST + "/t1": (200, bad.page("Первая", links=["/"], body=body), [], True),
+             bad.HOST + "/t2": (200, bad.page("Вторая", links=["/"], body=body), [], True)}
+    pages[bad.HOME] = (200, bad.page("Главная магазина", links=["/t1", "/t2", "/dup1", "/dup2"], head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    plan, _ = run(bad.BadSite(pages))
+    assert not {"/t1", "/t2"} & where_of(plan, "dup_content")
+
+
+def test_pages_with_a_non_2xx_answer_and_shells_are_not_duplicates():
+    desc = "Одно и то же описание двух страниц магазина"
+    pages = {k: v for k, v in bad.PAGES.items() if "dup" not in k}
+    pages[bad.HOST + "/s1"] = (200, "<html><head><title>A</title><meta name=description content='%s'></head><body><div id=root>Загрузка</div>"
+                                    "<script src=/a.js></script></body></html>" % desc, [])
+    pages[bad.HOST + "/s2"] = (200, "<html><head><title>B</title><meta name=description content='%s'></head><body><div id=root>Загрузка</div>"
+                                    "<script src=/a.js></script></body></html>" % desc, [])
+    pages[bad.HOST + "/n1"] = (304, bad.page("Первая", links=["/"], desc=desc, body=bad.BODY), [])
+    pages[bad.HOST + "/n2"] = (200, bad.page("Вторая", links=["/"], desc=desc, body=bad.BODY), [])
+    pages[bad.HOME] = (200, bad.page("Главная магазина", links=["/s1", "/s2", "/n1", "/n2"], head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    plan, _ = run(bad.BadSite(pages))
+    assert where_of(plan, "dup_description") == set() and where_of(plan, "dup_content") == set()
+
+
+def test_blocked_503_page_is_not_a_broken_link_and_not_a_sitemap_error():
+    pages = {**bad.PAGES, bad.HOST + "/wall503": (503, bad.WALL, []),
+             bad.HOST + "/sitemap.xml": (200, "<urlset><url><loc>%s/wall503</loc></url><url><loc>%s/gone</loc></url></urlset>" % (bad.HOST, bad.HOST),
+                                         [("content-type", "application/xml")])}
+    pages[bad.HOME] = (200, bad.page("Главная магазина", links=["/wall503", "/gone"], head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    probe = bad.probe(sitemap={"status": "ok", "exists": True, "url": bad.HOST + "/sitemap.xml", "entries": 2})
+    plan, crawl = run(bad.BadSite(pages), probe=probe)
+    wall = next(p for p in crawl["pages"] if p["url"].endswith("/wall503"))
+    assert wall["response_class"] == "blocked"
+    assert "/wall503" not in where_of(plan, "broken_links") and "/wall503" not in where_of(plan, "sitemap_errors")
+    assert "/gone" in where_of(plan, "broken_links") and "/gone" in where_of(plan, "sitemap_errors")  # настоящая 404 по-прежнему видна
+
+
+def test_row_address_drops_the_colon_after_the_page():
+    assert site_plan._row_addr("/conflict: в коде страницы /a") == "/conflict"
+    assert site_plan._row_addr("/p (то же у /q)") == "/p"
+    assert site_plan._row_addr("Карта сайта не найдена") == "Карта сайта не найдена"
+
+
+def test_every_address_of_a_page_check_reaches_the_baseline_beyond_twenty_pages():
+    pages = dict(bad.PAGES)
+    pages[bad.HOME] = (200, bad.page("Главная магазина", links=["/q%d" % i for i in range(30)], head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    for i in range(30):
+        pages[bad.HOST + "/q%d" % i] = (200, bad.page("", links=["/"]), [])  # нет title
+    plan, _ = run(bad.BadSite(pages))
+    item = next(i for i in plan["items"] if i["id"] == "title_missing")
+    assert item["count"] == 30 and len(plan["baseline"]["items"]["title_missing"]["addrs"]) == 30

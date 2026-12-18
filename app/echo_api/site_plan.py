@@ -540,7 +540,11 @@ def _c_content(site, src, engine, out, cover):
         return 200 <= p["status"] < 300 and not p.get("noindex") and not p.get("js_shell") and (
             not c or (target is not None and _key(target) == _key(p["url"])))
 
-    pool = [p for p in html if own(p)]
+    pool, once = [], set()
+    for p in html:
+        if own(p) and _key(p["url"]) not in once:  # две записи с одним конечным адресом (ссылка с переадресацией) это одна страница
+            once.add(_key(p["url"]))
+            pool.append(p)
     for cid, fn, label in (("dup_description", _norm_desc, "описание"),
                            ("dup_content", lambda p: p.get("content_hash") if not p.get("truncated") else None, "текст")):
         have = [p for p in pool if fn(p) is not None]
@@ -827,7 +831,8 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     found = max(int(crawl.get("found") or 0), len(site.pages))
     partial = crawl.get("stop") is not None
     complete_run = status == "ok" and crawl_ok and not partial
-    baseline = site_plan_changes.snapshot(items, coverage, checked_at, site_url) if complete_run else None
+    baseline = (site_plan_changes.snapshot(items, coverage, checked_at, site_url, known=[_short(p["url"]) for p in site.pages],
+                                           read=[_short(p["url"]) for p in site.got if _has_html(p)]) if complete_run else None)
     for it in items:
         it["prompt"] = agent_prompt(it, site_url)
         it.pop("_keys", None)

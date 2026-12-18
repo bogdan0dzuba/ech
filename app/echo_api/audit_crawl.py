@@ -52,6 +52,7 @@ MAX_EXCLUDE_LEN = 200
 MAX_HEADINGS = 300
 JS_SHELL_WORDS = 20  # меньше слов видимого текста при корне приложения и скрипте: страница, скорее всего, пустая оболочка
 APP_ROOT_IDS = frozenset({"root", "app", "__next", "__nuxt"})
+HEAD_TAGS = frozenset(("html", "head", "title", "meta", "link", "script", "style", "base", "noscript", "template"))
 HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 LIMIT_SITEMAP = 1024 * 1024
 _INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
@@ -202,7 +203,7 @@ class PageParser(html.parser.HTMLParser):
         self.levels = []  # уровни заголовков h1-h6 в порядке следования (порядок заголовков, Issue #970)
         self.anchors = {}  # адрес ссылки как в HTML -> первый непустой анкор до MAX_ANCHOR знаков (Issue #971)
         self._a = None  # [адрес, накопленный текст] открытой ссылки
-        self._head = False
+        self._shown = False  # на странице вне noscript, template, svg есть картинка, ссылка или контакт (для признака оболочки)
         self.app_root = False  # корень приложения вне head и script: признак оболочки, которую наполняет скрипт
         self.scripts = 0  # исполняемые скрипты (не JSON-LD и не данные)
         self.text_words = 0  # слова видимого текста без title (для признака оболочки и хеша содержимого)
@@ -218,11 +219,10 @@ class PageParser(html.parser.HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
-        if tag == "head":
-            self._head = True
-        if tag in HEADINGS and len(self.levels) < MAX_HEADINGS:
+        if tag in HEADINGS and len(self.levels) < MAX_HEADINGS and not self._skip:
             self.levels.append(int(tag[1]))
-        if (a.get("id") in APP_ROOT_IDS or tag == "app-root") and not self._head and not self._skip:
+        # корень приложения это элемент содержимого: теги head (script id=app и подобные) его не задают; закрывающий </head> не нужен
+        if (a.get("id") in APP_ROOT_IDS or tag == "app-root") and tag not in HEAD_TAGS and not self._skip:
             self.app_root = True
         if tag == "script" and not a.get("type", "").lower().strip().endswith(("json", "ld+json", "importmap")):
             self.scripts += 1
@@ -242,6 +242,8 @@ class PageParser(html.parser.HTMLParser):
             self._h = [tag, ""]
         elif tag == "img":
             self.imgs += 1
+            if not self._skip:
+                self._shown = True  # картинка счетчика в noscript оболочку не отменяет
             if "alt" not in a:  # alt="" у декоративной картинки допустим (HTML, WCAG): пропуск это только отсутствие атрибута
                 self.imgs_no_alt += 1
         elif tag == "base" and a.get("href") and self.base is None:
@@ -249,6 +251,8 @@ class PageParser(html.parser.HTMLParser):
         elif tag == "a" and a.get("href"):
             href = a["href"].strip()
             low = href.lower()
+            if not self._skip and href and not href.startswith("#") and not low.startswith("javascript:"):
+                self._shown = True
             if low.startswith("tel:"):
                 self.tel = True
             elif low.startswith("mailto:"):
@@ -268,9 +272,7 @@ class PageParser(html.parser.HTMLParser):
             self._skip += 1
 
     def handle_endtag(self, tag):
-        if tag == "head":
-            self._head = False
-        elif tag == "a":
+        if tag == "a":
             self._close_anchor()
         if tag == "title":
             self._in_title = False
@@ -311,7 +313,7 @@ class PageParser(html.parser.HTMLParser):
         заголовков, ссылок и картинок. Все условия сразу (исследование OpenSEO, раздел 4.6): иначе обычная короткая страница
         попала бы под «содержимое требует JavaScript». Это предположение по коду страницы, не доказательство."""
         return (self.app_root and self.scripts > 0 and self.text_words < JS_SHELL_WORDS and not self.levels
-                and not self._seen_links and not self.imgs and not (self.tel or self.mail))
+                and not self._shown)
 
     @property
     def content_hash(self):
@@ -579,6 +581,9 @@ def _no_data(reason, stop=None):
     return {"status": "no_data", "reason": reason, "pages": [], "found": 0, "stop": stop, "robots": {"status": "no_data"}}
 
 
+_PROBE_PATHS = ("/x", "/a/b", "/p/q/r.html")  # шаблон, под который попадают все три, исключает весь сайт
+
+
 def clean_exclude(patterns):
     """Исключаемые пути обхода (исследование OpenSEO, раздел 4.8; Issue #970): до MAX_EXCLUDE шаблонов, каждый начинается с
     `/` или `*`, не длиннее MAX_EXCLUDE_LEN. `*` любая последовательность, `$` конец адреса, как в robots.txt. Лишнее и
@@ -591,6 +596,9 @@ def clean_exclude(patterns):
         raw = raw.strip()
         if not raw or len(raw) > MAX_EXCLUDE_LEN or raw[0] not in "/*" or raw in ("/", "*", "/*") or raw in shown:
             continue
+        rule = canon(raw)[:MAX_RULE]
+        if all(_match(rule, probe) for probe in _PROBE_PATHS):
+            continue  # шаблон (например `**`) совпал бы с любым адресом: исключил бы весь сайт
         shown.append(raw)
         if len(shown) >= MAX_EXCLUDE:
             break

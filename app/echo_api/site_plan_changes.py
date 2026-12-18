@@ -17,9 +17,12 @@ MAX_KEYS = 3000  # всего ключей в срезе; больше: срез
 MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
 
 
-def snapshot(items, coverage, checked_at, site_url):
-    """Срез полного прогона. items: пункты плана с полем `_keys` (все адреса проблемы, не только первые 20)."""
-    out, total, capped = {}, 0, False
+def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
+    """Срез полного прогона. items: пункты плана с полем `_keys` (все адреса проблемы, не только первые 20).
+    known: адреса всех страниц обхода; read: адреса страниц, которые прочитаны (ответ с кодом страницы без защиты и ошибки).
+    По ним сравнение отличает «исправлено» от «страница просто не дала данных» (таймаут, 5xx, заглушка защиты)."""
+    known, read = sorted({str(a) for a in known}), sorted({str(a) for a in read})
+    out, total, capped = {}, len(known) + len(read), False
     for item in items:
         keys = [k for k in item.get("_keys") or []]
         if len(keys) > MAX_ADDRS:
@@ -29,7 +32,8 @@ def snapshot(items, coverage, checked_at, site_url):
     if total > MAX_KEYS:
         capped = True
     checked = sorted(c["id"] for c in coverage if c.get("status") in ("ok", "problem"))
-    return {"at": checked_at, "site_url": site_url, "items": out if not capped else {}, "checked": checked, "capped": capped}
+    return {"at": checked_at, "site_url": site_url, "items": out if not capped else {}, "checked": checked, "capped": capped,
+            "known": known if not capped else [], "read": read if not capped else []}
 
 
 def compare(old, new):
@@ -37,19 +41,29 @@ def compare(old, new):
     if old.get("capped") or new.get("capped"):
         return {"status": "no_data", "reason": "Находок слишком много для точного сравнения прогонов", "since": old.get("at")}
     comparable = set(old.get("checked") or []) & set(new.get("checked") or [])
-    fixed, fresh, remaining = [], [], 0
+    fixed, fresh, remaining, unread = [], [], 0, 0
+    old_known, old_read = set(old.get("known") or []), set(old.get("read") or [])
+    new_read = set(new.get("read") or [])
     for cid in sorted(comparable):
         before = set((old["items"].get(cid) or {}).get("addrs") or [])
         after = set((new["items"].get(cid) or {}).get("addrs") or [])
         remaining += len(before & after)
         for addr in sorted(before - after):
+            # страница была в прежнем обходе, а сейчас не прочитана (таймаут, 5xx, защита): не «исправлено», а «нет данных»
+            if addr in old_known and addr not in new_read:
+                unread += 1
+                continue
             fixed.append({"id": cid, "title": (old["items"].get(cid) or {}).get("title") or cid, "address": addr or None})
         for addr in sorted(after - before):
+            # страница была в прежнем обходе, но не прочитана: прежнего «в порядке» у нее нет, «новым» не считаем
+            if addr in old_known and addr not in old_read:
+                unread += 1
+                continue
             fresh.append({"id": cid, "title": (new["items"].get(cid) or {}).get("title") or cid, "address": addr or None})
     skipped = len((set(new.get("checked") or []) | set(old.get("checked") or [])) - comparable)
     return {"status": "ok", "reason": None, "since": old.get("at"),
             "counts": {"fixed": len(fixed), "new": len(fresh), "remaining": remaining},
-            "fixed": fixed[:MAX_SHOWN], "new": fresh[:MAX_SHOWN], "not_compared": skipped}
+            "fixed": fixed[:MAX_SHOWN], "new": fresh[:MAX_SHOWN], "not_compared": skipped, "unread": unread}
 
 
 def _no_data(reason, since=None):

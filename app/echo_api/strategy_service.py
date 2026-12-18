@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import pii, site_health, site_index, webmaster_queries
+from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api.models import (
@@ -76,6 +76,20 @@ def topic_set_of(db: Session, client_id, site: Site) -> StrategyTopicSet | None:
                      .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(1))
 
 
+def known_topic_keys(db: Session, client_id) -> frozenset:
+    """Ключи тем, которые уже в наборе клиента или отклонены: такие запросы не предлагаются кандидатами (#679)."""
+    site = site_of(db, client_id)
+    if site is None:
+        return frozenset()
+    keys = set(_vetoes(db, client_id, site))
+    ts = topic_set_of(db, client_id, site)
+    for t in (ts.topics if ts else None) or []:
+        if isinstance(t, dict) and isinstance(t.get("query"), str):
+            keys.add(st.topic_key(t["query"]))
+    keys.discard("")
+    return frozenset(keys)
+
+
 def _vetoes(db: Session, client_id, site: Site) -> dict:
     rows = db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
                                                       StrategyTopicVeto.site_id == site.id)).all()
@@ -99,7 +113,8 @@ def _veto_sha(vetoes: dict) -> str:
 
 def _plan_row(db: Session, client_id, site: Site) -> dict:
     row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
-    if row is None or row.result is None:
+    if row is None or row.result is None or site_plan_service.interrupted(row.result) > 0:
+        # метка обрывов первой диагностики (решение 969) не план: настоящего итога проверки еще нет
         return {"plan": None, "reason": "plan_missing", "finished_at": None}
     if row.site_url != site.url:
         return {"plan": None, "reason": "plan_other_site", "finished_at": _iso(row.finished_at)}

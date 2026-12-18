@@ -10,7 +10,7 @@ import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import { PlanCell, PublishBadge, Sources, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { activityText, domainOf, loginText, STAGE, STAGES, whenText } from "./view";
+import { activityText, domainOf, loginText, OWNER_STATE, ownerStateOf, STAGE, STAGES, whenText } from "./view";
 
 import "../../styles/clients.css";
 
@@ -40,6 +40,7 @@ export default function ClientsList() {
   const stage = (STAGES as string[]).includes(params.get("stage") ?? "") ? (params.get("stage") as ClientStage) : null;
   const problem = params.get("problem") === "1";
   const noEmail = params.get("no_email") === "1";
+  const dup = params.get("dup") === "1";
   const sortId = SORTS.some((s) => s.id === params.get("sort")) ? (params.get("sort") as string) : "created:desc";
   const page = Math.max(0, Number(params.get("page") ?? 0) || 0);
   const sort = SORTS.find((s) => s.id === sortId) ?? SORTS[0];
@@ -63,13 +64,13 @@ export default function ClientsList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [typed]);
 
-  const query: AdminClientsQuery = { offset: page * PAGE, q: urlQ, stage, problem, noEmail, sort: sort.sort, dir: sort.dir };
-  const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, sortId, page]);
+  const query: AdminClientsQuery = { offset: page * PAGE, q: urlQ, stage, problem, noEmail, dup, sort: sort.sort, dir: sort.dir };
+  const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, dup, sortId, page]);
   const [last, setLast] = useState<AdminClientList | null>(null);
   useEffect(() => {
     if (q.status === "ready") setLast(q.data);
   }, [q]);
-  const filtered = urlQ !== "" || stage !== null || problem || noEmail;
+  const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup;
   const reset = () => {
     setTyped("");
     setParams(new URLSearchParams(), { replace: true });
@@ -94,8 +95,8 @@ export default function ClientsList() {
     <div className="stack">
       <form className="cl-bar" role="search" onSubmit={(e) => { e.preventDefault(); patch({ q: typed.trim() || null }); }}>
         <label className="cl-search">
-          <span className="sr-only">Поиск по названию, домену и почте</span>
-          <input type="search" value={typed} maxLength={100} placeholder="Поиск: название, домен или почта" onChange={(e) => setTyped(e.target.value)} />
+          <span className="sr-only">Поиск по названию, домену, имени, почте и телефону</span>
+          <input type="search" value={typed} maxLength={100} placeholder="Поиск: название, домен, имя, почта или телефон" onChange={(e) => setTyped(e.target.value)} />
         </label>
         <label className="cl-sort">
           <span className="small muted">Сортировка</span>
@@ -116,6 +117,12 @@ export default function ClientsList() {
           <input type="checkbox" checked={noEmail} onChange={(e) => patch({ no_email: e.target.checked ? "1" : null })} />
           <span>Без почты{counts ? ` · ${counts.no_email}` : ""}</span>
         </label>
+        {(dup || (counts?.dup ?? 0) > 0) && (
+          <label className="cl-check">
+            <input type="checkbox" checked={dup} onChange={(e) => patch({ dup: e.target.checked ? "1" : null })} />
+            <span>Возможные дубли{counts ? ` · ${counts.dup}` : ""}</span>
+          </label>
+        )}
         {filtered && <button className="btn ghost sm" onClick={reset}>Сбросить</button>}
       </div>
 
@@ -175,19 +182,37 @@ export default function ClientsList() {
 
 function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useClientPayments> }) {
   const domain = domainOf(c.site_url);
-  const email = c.owner?.email ?? null;
+  const o = c.owner;
+  const ownerState = ownerStateOf(c);
+  // показываем подтвержденную почту, иначе адрес из Яндекс ID с пометкой; «ждет кода» и «нет» словами, без адреса
+  const shown = o?.email ?? (ownerState === "yandex_only" ? o?.yandex_email ?? null : null);
+  const state = OWNER_STATE[ownerState];
   return (
     <tr>
       <td className="card-title" data-label="Клиент">
         <span className="stack cl-tight">
           <Link to={`/admin/clients/${c.id}`} className="cl-name">{c.name}</Link>
           <span className="small muted">{domain ?? "сайт не указан"}</span>
+          {(c.duplicates?.length ?? 0) > 0 && (
+            <Link to={`/admin/clients/${c.id}#dups`} className="xs cl-dup" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
+              <Badge tone="warn">Возможный дубль</Badge>
+            </Link>
+          )}
         </span>
       </td>
       <td data-label="Владелец">
-        <span className="stack cl-tight">
-          {email ? <span className="cl-email">{email}</span> : <span className="muted">Почты нет</span>}
-          <span className="xs muted">{c.owner ? `Вход: ${loginText(c.owner.login_methods)}` : "Людей в кабинете нет"}</span>
+        <span className="stack cl-tight cl-owner">
+          {o?.name && <span>{o.name}</span>}
+          {shown ? (
+            <span className="cl-email" title={ownerState === "yandex_only" ? `${shown} (из Яндекс ID, кодом не подтвержден)` : shown}>{shown}</span>
+          ) : (
+            <span className="muted" title={state.hint}>{state.label}</span>
+          )}
+          {ownerState === "yandex_only" && <span className="xs muted">из Яндекс ID</span>}
+          <span className="xs muted">
+            {o ? `Вход: ${loginText(o.login_methods)}` : "Людей в кабинете нет"}
+            {o?.is_staff ? " · сотрудник Echo AI" : ""}
+          </span>
         </span>
       </td>
       <td data-label="Этап">

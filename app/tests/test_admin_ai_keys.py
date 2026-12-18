@@ -130,6 +130,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/client-invites/{invite_id}/resend", "POST"),
               ("/api/admin/client-invites/{invite_id}", "DELETE"),
               ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
+              ("/api/admin/clients/{client_id}/contacts", "PUT"),  # контакт клиента: раздел «clients» (решение 949)
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)

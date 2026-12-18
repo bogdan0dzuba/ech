@@ -27,6 +27,11 @@ USERINFO_URL = 'https://login.yandex.ru/info?format=json'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
 LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (решение 29)
 SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
+# почта из Яндекс ID при входе (решение 949): право login:email запрашивается только с ECHO_YANDEX_EMAIL=on, после того
+# как в настройках приложения Яндекс OAuth включен доступ к адресу почты (иначе Яндекс откажет во входе: invalid_scope).
+# Передается в optional_scope (необязательные права): человек может снять галочку на экране Яндекса, вход без почты
+# работает, адрес только для связи и не способ входа.
+EMAIL_SCOPE = 'login:email'
 STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
 STATISTICS_SCOPES = (*SCOPES, "webmaster:verify")
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
@@ -127,16 +132,21 @@ def make_state(state_key, client_ref, session_id, store, now=None):
     return body + '.' + _sign(state_key, body), nonce
 
 
-def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES):
+def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES, optional_scopes=()):
     """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
 
     client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
     store: хранилище одноразовых nonce на сервере (add/consume).
+    optional_scopes: права в параметре optional_scope, от которых человек может отказаться на экране Яндекса
+    (https://yandex.ru/dev/id/doc/ru/codes/screen-code). Пустой набор параметр не добавляет.
     """
     state, nonce = make_state(state_key, client_ref, session_id, store, now)
-    query = urllib.parse.urlencode({
+    params = {
         'response_type': 'code', 'client_id': client_id or _env('YANDEX_CLIENT_ID'),
-        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'})
+        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'}
+    if optional_scopes:
+        params['optional_scope'] = ' '.join(optional_scopes)
+    query = urllib.parse.urlencode(params)
     return AUTHORIZE_URL + '?' + query, nonce
 
 
@@ -213,11 +223,25 @@ def _http_get(url, headers):
 
 
 class YandexUser:
-    def __init__(self, uid, login, display_name):
+    def __init__(self, uid, login, display_name, email=None):
         self.uid, self.login, self.display_name = uid, login, display_name
+        self.email = email  # default_email по праву login:email или None; не способ входа (решение 949)
 
     def __repr__(self):  # без персональных данных в журналах
         return 'YandexUser(uid=%s)' % self.uid
+
+
+def _email_of(reply) -> str | None:
+    """default_email ответа (есть только при праве login:email). Неправильный адрес = нет адреса: вход из-за него не
+    ломается. По документации массив emails содержит только адрес по умолчанию, поэтому берется default_email."""
+    raw = reply.get('default_email')
+    if not isinstance(raw, str):
+        return None
+    email = raw.strip().lower()
+    if len(email) > 254 or email.count('@') != 1 or any(c.isspace() or ord(c) < 32 for c in email):
+        return None
+    local, _, domain = email.partition('@')
+    return email if local and '.' in domain and not domain.startswith('.') and not domain.endswith('.') else None
 
 
 def fetch_user_info(access_token, get=_http_get):
@@ -228,7 +252,7 @@ def fetch_user_info(access_token, get=_http_get):
         if not uid or not login or len(uid) > 64 or len(login) > 128:
             raise ValueError
         name = str(reply.get('display_name') or reply.get('real_name') or login).strip()[:200]
-        return YandexUser(uid, login, name or login)
+        return YandexUser(uid, login, name or login, _email_of(reply))
     except (KeyError, TypeError, ValueError, AttributeError):
         raise OAuthError('Неожиданный ответ Яндекс ID') from None
 

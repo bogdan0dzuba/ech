@@ -7,7 +7,7 @@ import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totp";
-import { fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { commerceSummaryText, financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -30,6 +30,17 @@ function StatusBadge({ status }: { status: ClientStatus | null }) {
   return <Badge tone={status === "active" ? "ok" : status === "suspended" ? "warn" : undefined}>{STATUS_LABEL[status]}</Badge>;
 }
 
+function FinanceCell({ c }: { c: Parameters<typeof financeText>[0] }) {
+  const t = financeText(c);
+  return (
+    <>
+      {t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}
+      {c && c.price_minor !== null && c.finance_status !== "free" && <div className="xs muted">{fmtMoney(c.price_minor, "RUB")} в месяц</div>}
+      {t.next && <div className="xs muted">{t.next}</div>}
+    </>
+  );
+}
+
 function List() {
   const api = useApi();
   const [page, setPage] = useState(0);
@@ -44,6 +55,7 @@ function List() {
       <Banner kind="admin">
         Всего клиентов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. Оплачено сейчас: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
       </Banner>
+      {commerceSummaryText(d.commerce) && <Banner kind="admin">{commerceSummaryText(d.commerce)}</Banner>}
       {d.items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (
@@ -69,7 +81,11 @@ function List() {
                   <td data-label="Статус"><StatusBadge status={c.status} /></td>
                   <td className="nowrap" data-label="Последний заход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                   <td className="nowrap" data-label="Оплачено с, по">{c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
-                  <td data-label="Состояние оплаты"><StateBadge s={c.payment} /></td>
+                  <td data-label="Состояние оплаты">
+                    <StateBadge s={c.payment} />
+                    <div className="xs muted">Договор:</div>
+                    <FinanceCell c={c.commerce} />
+                  </td>
                   <td className="nowrap" data-label="Последняя сумма">{c.payment.last ? fmtMoney(c.payment.last.amount_minor, c.payment.last.currency) : "нет данных"}</td>
                 </tr>
               ))}

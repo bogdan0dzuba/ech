@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -99,7 +99,7 @@ describe("Клиенты: список", () => {
   it("нет почты, входов, тарифа и публикации: честные слова, не пусто и не ноль", async () => {
     const row = item("2", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, site_url: null, last_activity_at: null });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
-    expect(await screen.findByText("Почты нет")).toBeTruthy();
+    expect(await screen.findByText("Почта не указана")).toBeTruthy(); // владелец есть, почты нет (решение 949)
     expect(screen.getByText("Вход: Яндекс ID")).toBeTruthy();
     expect(screen.getByText("сайт не указан")).toBeTruthy();
     expect(screen.getAllByText(/Еще не входил/).length).toBeGreaterThan(0);
@@ -111,7 +111,7 @@ describe("Клиенты: список", () => {
   it("клиент без людей: так и написано", async () => {
     mount({ listClients: vi.fn().mockResolvedValue(list([item("3", { owner: null })])) });
     expect(await screen.findByText("Людей в кабинете нет")).toBeTruthy();
-    expect(screen.getByText("Почты нет")).toBeTruthy();
+    expect(screen.getByText("Владельца нет")).toBeTruthy(); // отличается от «почта не указана» (решение 949)
   });
 
   it("поиск уходит на сервер и в адрес; пустой результат с кнопкой сброса", async () => {
@@ -324,8 +324,8 @@ describe("Клиенты: карточка", () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const row = item("8", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 } });
     openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", disabled: false, last_login_at: null, last_activity_at: null } });
-    expect(await screen.findByText(/Почты клиента у нас нет: он вошел через Яндекс ID и не привязал почту/)).toBeTruthy();
-    expect(screen.getByText("нет данных: не указана")).toBeTruthy();
+    expect(await screen.findByText(/Почты владельца у нас нет: он вошел через Яндекс ID и не привязал почту/)).toBeTruthy();
+    expect(screen.getByText("Почта не указана")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Привязать почту")));
     expect(await screen.findByRole("button", { name: "Скопировано" })).toBeTruthy();
@@ -459,5 +459,90 @@ describe("Клиенты: действия в карточке", () => {
     openCard(row({ site_url: null }));
     await screen.findByText("Войти как поддержка");
     expect(within(document.body).queryByRole("button", { name: "Формат статьи" })).toBeNull();
+  });
+});
+
+describe("Клиенты: владелец, почта, контакт и дубли (решение 949)", () => {
+  it("строка различает «ждет подтверждения» и «почта из Яндекс ID», имя владельца видно, адрес ожидающий не показан", async () => {
+    const pending = item("21", { owner: { ...owner, email: null, email_state: "pending", login_methods: ["yandex"], name: "Анна" }, owner_state: "pending" });
+    const ya = item("22", { owner: { ...owner, email: null, email_state: "yandex_only", yandex_email: "anna@yandex.example", login_methods: ["yandex"] }, owner_state: "yandex_only" });
+    mount({ listClients: vi.fn().mockResolvedValue(list([pending, ya])) });
+    expect(await screen.findByText("Почта ждет подтверждения")).toBeTruthy();
+    expect(screen.getByText("Анна")).toBeTruthy();
+    expect(screen.getByText("anna@yandex.example")).toBeTruthy();
+    expect(screen.getByText("из Яндекс ID")).toBeTruthy();
+  });
+
+  it("возможный дубль: отметка в строке и фильтр уходит на сервер", async () => {
+    const a = item("31", { site_url: "https://echo.example", duplicates: ["32"] });
+    const listClients = vi.fn().mockResolvedValue(list([a], { counts: { ...counts, dup: 1 } }));
+    mount({ listClients });
+    expect(await screen.findByText("Возможный дубль")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Возможные дубли · 1" }));
+    await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ dup: true })));
+  });
+
+  it("без дублей фильтра «Возможные дубли» нет: таблица не перегружена", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("33")])) });
+    expect(await screen.findByRole("link", { name: "Клиент 33" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /Возможные дубли/ })).toBeNull();
+  });
+
+  it("карточка: сравнение дублей фактами и порядок решения без удаления", async () => {
+    const row = item("41", { duplicates: ["42"] });
+    const dup = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-${id}`, created_at: "2026-12-09T00:00:00Z", owner: { login_methods: ["yandex"], is_staff: true, email_state: "no_email", members: 1, last_activity_at: null }, stage: "connecting", sources: { metrika: "problem", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "action_required", plan: null, history_days: 90, articles: 0, published: 0, brief: true, site_off: false, ...over });
+    openCard(row, {}, { duplicates: [dup("41"), dup("42", { owner: null, history_days: 3, brief: false })] });
+    const table = await screen.findByRole("table", { name: "Сравнение клиентов с одним сайтом" });
+    expect(within(table).getByText("Дней истории чисел: 90")).toBeTruthy();
+    expect(within(table).getByText("Дней истории чисел: 3")).toBeTruthy();
+    expect(within(table).getByRole("link", { name: "Клиент 42" })).toBeTruthy();
+    expect(screen.getByText(/Ничего не объединяется и не удаляется само/)).toBeTruthy();
+    expect(screen.getByText(/только по заявке владельца штатной процедурой удаления данных/)).toBeTruthy();
+  });
+
+  it("карточка: контакт сохраняется, ошибка формата телефона понятна", async () => {
+    const setClientContacts = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_phone", 422)).mockResolvedValue({ contacts: null, changed: true });
+    const row = item("51");
+    openCard(row, { setClientContacts });
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить контакт" }));
+    fireEvent.change(screen.getByLabelText("Имя контактного лица"), { target: { value: "  Петр  " } });
+    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/не меньше 5 цифр/)).toBeTruthy();
+    expect(setClientContacts).toHaveBeenCalledWith("51", { name: "Петр", phone: "12" }); // пустая почта не менялась
+  });
+
+  it("карточка: правка шлет только измененное поле, «Отмена» сбрасывает набранное", async () => {
+    const setClientContacts = vi.fn().mockResolvedValue({ contacts: null, changed: true });
+    openCard(item("52"), { setClientContacts }, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 000 555-01-23", updated_at: null } });
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить контакт" }));
+    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "999" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(screen.getByRole("button", { name: "Изменить контакт" }));
+    expect((screen.getByLabelText("Телефон") as HTMLInputElement).value).toBe("+7 000 555-01-23");
+    fireEvent.change(screen.getByLabelText("Имя контактного лица"), { target: { value: "Ольга Петрова" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(setClientContacts).toHaveBeenCalledWith("52", { name: "Ольга Петрова" }));
+  });
+
+  it("карточка: контакт показан, почта из Яндекс ID подписана как не подтвержденная", async () => {
+    const row = item("61", { owner: { ...owner, email: null, email_state: "yandex_only", yandex_email: "ivan@yandex.example", login_methods: ["yandex"], name: "Иван" } });
+    openCard(row, {}, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 000 555-01-23", updated_at: null } });
+    expect(await screen.findByText("Ольга")).toBeTruthy();
+    expect(screen.getByText("+7 000 555-01-23")).toBeTruthy();
+    expect(screen.getByText("ivan@yandex.example")).toBeTruthy();
+    expect(screen.getByText(/кодом не подтверждена, для входа не используется/)).toBeTruthy();
+    expect(screen.getByText("Иван")).toBeTruthy();
+  });
+
+  it("разбор: старый ответ без новых полей не выдумывает «ждет подтверждения» и дублей", () => {
+    const r = normalizeAdminClients({ total: 2, items: [item("71"), item("72", { owner: { ...owner, email: null } })] });
+    expect(r.items.map((x) => x.owner_state)).toEqual(["verified", "no_email"]);
+    expect(r.items.every((x) => x.duplicates?.length === 0)).toBe(true);
+    const c = normalizeClientCard({ ...card(item("73", { owner: null })), contacts: { name: " ", email: "нет", phone: null } });
+    expect(c.owner_state).toBe("absent");
+    expect(c.contacts).toBeNull();
+    expect(c.duplicates).toEqual([]);
   });
 });

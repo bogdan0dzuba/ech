@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -44,6 +44,7 @@ log = logging.getLogger("echo_api.site_plan")
 LOCK_KEY = 364_001  # первый ключ advisory-блокировки (55_001, 110_001, 55_202 заняты другими модулями)
 PLAN_INTERVAL = 600  # секунд между запусками одного клиента, от конца прошлого запуска
 STALE_SECONDS = 720  # дольше запуск считается оборванным: проба ~25 с, обход до ~110 с, ожидание замка домена до 60 с, очередь
+INTERRUPT_RETRIES = 2  # сколько раз сам повторяем первую диагностику, оборванную без результата (служба упала во время обхода)
 WORKERS = 2
 MAX_PENDING = 6  # ждущих и идущих запусков в процессе
 HOST_RETRY = 30  # что отвечаем, если сайт этого домена уже проверяется другим клиентом
@@ -142,10 +143,19 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     if busy is not None:
         db.rollback()
         return Claim("limited", retry_after=HOST_RETRY)
+    values = {"host": host, "site_url": url, "started_at": func.now(), "running": True}
+    if own is not None and own.running and own.site_url == url and _first_result(own.result):
+        # снова берем оборванную первую диагностику: считаем обрывы подряд, чтобы обход, роняющий службу, не повторялся
+        # без конца (решение 958, хвост приемки). Метка лежит в result до конца запуска, store ее заменит.
+        tries = interrupted(own.result) + 1
+        values["result"] = interrupted_plan(url, tries)
+        if tries >= INTERRUPT_RETRIES:
+            log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
+    elif own is not None and own.site_url != url and interrupted(own.result) > 0:
+        values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
     slot = db.scalar(
-        insert(SitePlan).values(client_id=client_id, host=host, site_url=url, started_at=func.now(), running=True)
-        .on_conflict_do_update(index_elements=[SitePlan.client_id],
-                               set_={"host": host, "site_url": url, "started_at": func.now(), "running": True})
+        insert(SitePlan).values(client_id=client_id, **values)
+        .on_conflict_do_update(index_elements=[SitePlan.client_id], set_=values)
         .returning(SitePlan.started_at))
     db.commit()  # блокировка домена снята
     return Claim("run", slot=slot)
@@ -238,10 +248,43 @@ def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "
     return c
 
 
+def interrupted(result) -> int:
+    """Сколько раз подряд обрывалась первая диагностика (метка в result, решение 958); 0, если метки нет."""
+    if isinstance(result, dict) and isinstance(result.get("interrupted"), int) and not isinstance(result.get("interrupted"), bool):
+        return result["interrupted"]
+    return 0
+
+
+def _first_result(result) -> bool:
+    """В строке нет настоящего результата: первая диагностика еще ни разу не закончилась (пусто или только метка обрывов)."""
+    return result is None or interrupted(result) > 0
+
+
+def retry_left(result) -> bool:
+    """Оборванную первую диагностику с таким result сервер еще повторит сам: результата нет или обрывов меньше предела."""
+    return result is None or 0 < interrupted(result) < INTERRUPT_RETRIES
+
+
+def interrupted_plan(url: str, tries: int) -> dict:
+    """Метка обрывов: «нет данных» с причиной простыми словами. Пока идет повтор, экран показывает «идет проверка»; если
+    повтор тоже оборвется, клиент видит эту причину, а после предела автоповтор не ставится, остается кнопка."""
+    if tries < INTERRUPT_RETRIES:
+        reason = "Прошлая проверка сайта прервалась, повторим ее автоматически"
+    else:
+        reason = "Проверка сайта несколько раз подряд прервалась. Запустите ее заново кнопкой или напишите нам"
+    plan = site_plan.failed(url, reason)
+    plan["interrupted"] = tries
+    return plan
+
+
 def _orphan():
     """SQL-условие «запуск оборван без результата»: служба перезапускалась во время проверки (решение 958), строка
-    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный."""
-    return (SitePlan.running.is_(True)) & (SitePlan.result.is_(None)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный, но не больше
+    INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца."""
+    marks = SitePlan.result["interrupted"].as_integer()
+    return ((SitePlan.running.is_(True)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null")
+               | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
 
 
 def waiting(db: Session, client_id, site: Site | None) -> bool:
@@ -374,7 +417,7 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
-    if auto and site is not None and row.running and not fresh and row.result is None:
+    if auto and site is not None and row.running and not fresh and retry_left(row.result):
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)

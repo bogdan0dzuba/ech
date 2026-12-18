@@ -367,3 +367,91 @@ def by_key(db: Session, client_id) -> dict | None:
     return {"keys": keys, "meta": {"period_from": _iso(row.period_from), "period_to": _iso(row.period_to),
                                    "fetched_at": _iso(row.fetched_at), "status": row.status,
                                    "count": len(row.rows or [])}}
+
+
+# Кандидаты тем из запросов Яндекса (Issue #679, пакет П2 направления OpenSEO #962, решение 980): адаптация отбора по
+# полосам позиций (searchPerformanceReport.ts). Параметры, а не константы смысла: менять только по данным клиентов.
+CAND_MAX_WORDS = 3  # длиннее: результат уходит от темы
+# полосы по округленной позиции
+CAND_BANDS = (("top3", 4, 6, "рядом с первой тройкой"), ("page1", 11, 20, "рядом с первой страницей"))
+CAND_MIN_SHOWS = 20  # как near_top в еженедельных сигналах (weekly_signals.NEAR_TOP_SHOWS)
+CAND_PER_BAND = 3
+CAND_TOTAL = 10
+
+
+def _round_half_up(value: float) -> int:
+    return int(value + 0.5)
+
+
+def _cand_reason(db: Session, client_id) -> tuple[WmQuery | None, str | None]:
+    """Снимок для отбора и причина «нет данных»: как by_key (подключение живо, снимок нынешнего сайта, не старше
+    STALE_DAYS), но с кодом причины для сотрудника."""
+    if _status(db, client_id) not in ("active", "needs_action"):
+        return None, "not_connected"
+    row, why = _current(db, client_id)
+    if row is None:
+        return None, why
+    # причина по статусу раньше возраста: у первого сбора с ошибкой и у ошибки после смены сайта даты снимка нет
+    # (record_error), и «снимок старше 7 дней» там была бы ложью (приемка PR 980, С1); причина та же, что в таблице
+    if row.status == "error" and not row.rows:
+        return None, row.error or "error"
+    if row.status == "empty":
+        return None, "empty"
+    if row.fetched_at is None:
+        return None, "not_collected"
+    if now() - row.fetched_at >= timedelta(days=STALE_DAYS):
+        return None, "stale"
+    return row, None
+
+
+CAND_REASONS = {**REASONS, "not_connected": "Яндекс не подключен",
+                "stale": "снимок запросов старше 7 дней: сбор, похоже, остановлен"}
+
+
+def candidates(db: Session, client_id, exclude=frozenset()) -> dict:
+    """Кандидаты тем для сотрудника на экране «Набор тем»: запросы сайта, у которых в Яндексе уже есть показы и
+    средняя позиция рядом с границей топ-3 (4-6) или первой страницы (11-20). Запросы не длиннее CAND_MAX_WORDS слов
+    группируются по ключу темы (strategy.topic_key): показы складываются, позиция средняя, взвешенная показами; нужна
+    сумма показов не меньше CAND_MIN_SHOWS. В полосе по CAND_PER_BAND по убыванию показов, всего не больше CAND_TOTAL.
+    exclude: ключи тем, которые уже в наборе или отклонены. Нет свежего снимка: status no_data с причиной, а не пустой
+    список, будто кандидатов нет. Только просмотр: выгрузки наружу нет (решение 153)."""
+    row, why = _cand_reason(db, client_id)
+    out = {"status": "no_data", "reason": why, "reason_text": CAND_REASONS.get(why), "fetched_at": None,
+           "min_shows": CAND_MIN_SHOWS, "max_words": CAND_MAX_WORDS, "per_band": CAND_PER_BAND, "total": CAND_TOTAL,
+           "bands": [{"band": b, "from": lo, "to": hi, "text": text} for b, lo, hi, text in CAND_BANDS], "items": []}
+    if row is None:
+        return out
+    groups: dict = {}
+    for r in row.rows or []:
+        query = r.get("query")
+        if not isinstance(query, str) or not 0 < len(query.split()) <= CAND_MAX_WORDS:
+            continue
+        key = st.topic_key(query)
+        if not key or key in exclude:
+            continue
+        g = groups.setdefault(key, {"shows": 0, "clicks": 0, "queries": 0, "pos": 0.0, "pos_shows": 0, "best": None})
+        g["shows"] += r["shows"]
+        g["clicks"] = None if g["clicks"] is None or r.get("clicks") is None else g["clicks"] + r["clicks"]
+        g["queries"] += 1
+        if r.get("position") is not None and r["shows"]:
+            g["pos"] += r["position"] * r["shows"]
+            g["pos_shows"] += r["shows"]
+        if g["best"] is None or (r["shows"], -len(query), query) > g["best"][:3]:
+            g["best"] = (r["shows"], -len(query), query)
+    found: dict = {b: [] for b, *_ in CAND_BANDS}
+    for key, g in groups.items():
+        if g["shows"] < CAND_MIN_SHOWS or not g["pos_shows"]:
+            continue
+        pos = round(g["pos"] / g["pos_shows"], 1)  # полоса считается от показанного числа: 6,46 это «6,5», а не «4-6»
+        for band, lo, hi, _text in CAND_BANDS:
+            if lo <= _round_half_up(pos) <= hi:
+                found[band].append({"query": g["best"][2], "band": band, "shows": g["shows"], "clicks": g["clicks"],
+                                    "queries": g["queries"], "position": pos})
+                break
+    items: list = []
+    for band, *_ in CAND_BANDS:
+        found[band].sort(key=lambda c: (-c["shows"], c["query"]))
+        items += found[band][:CAND_PER_BAND]
+    items.sort(key=lambda c: (-c["shows"], c["query"]))
+    out.update(status="ok", reason=None, reason_text=None, fetched_at=_iso(row.fetched_at), items=items[:CAND_TOTAL])
+    return out

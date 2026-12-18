@@ -234,9 +234,11 @@ def test_activity_marked_only_by_own_cabinet_requests(web, db, gw, monkeypatch):
     sign_in(web)
     cid = db.scalar(select(Membership.client_id))
     assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) is None
-    assert web.get("/api/me").status_code == 200
+    assert web.get("/api/me").status_code == 200  # /api/me грузит и админка: не активность (приемка, Н1)
+    assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) is None
+    assert web.get("/api/package").status_code == 200
     first = db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid))
     assert first is not None
-    web.get("/api/me")
+    web.get("/api/package")
     db.expire_all()
     assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) == first  # не чаще

@@ -25,7 +25,7 @@ const EVENT_LABEL: Record<PackageEvent["action"], string> = {
   internal_off: "Снята отметка внутреннего проекта",
 };
 
-/** Рубли из копеек: «45 000 ₽». null: «цена не задана». */
+/** Рубли из копеек: «12 300 ₽». null: «цена не задана». */
 export function rub(minor: number | null | undefined): string {
   if (minor === null || minor === undefined) return "цена не задана";
   return `${(minor / 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽`;

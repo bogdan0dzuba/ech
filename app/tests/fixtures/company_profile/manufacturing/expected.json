@@ -1,0 +1,648 @@
+{
+  "schema": 1,
+  "type": "manufacturing",
+  "title": "Производство: завод металлоконструкций, ГОСТ, ISO, опт, только юрлица",
+  "scenario": "Сертификаты и ГОСТ найдены как чувствительные; аудитория «Компании» предложена",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/o-zavode/",
+      "/produkciya/",
+      "/sertifikaty/",
+      "/dostavka/"
+    ]
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Завод металлоконструкций: каркасы зданий, фермы, ангары, лестницы. Собственное производство, ГОСТ, ISO 9001. Поставки оптом.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Завод металлоконструкций: каркасы зданий, фермы, ангары, лестницы. Собственное производство, ГОСТ, ISO 9001. Поставки оптом."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Производство строительных металлоконструкций для промышленных и складских зданий.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Производство строительных металлоконструкций для промышленных и складских зданий."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Предприятие изготавливает строительные металлоконструкции для промышленных, складских и торговых зданий.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Предприятие изготавливает строительные металлоконструкции для промышленных, складских и торговых зданий."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Металлоконструкции каркасов зданий",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Металлоконструкции каркасов зданий"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Фермы и балки",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Фермы и балки"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Быстровозводимые ангары",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Быстровозводимые ангары"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Лестницы и ограждения",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Лестницы и ограждения"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Металлоконструкции каркаса от 95 000 руб. за тонну",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Металлоконструкции каркаса от 95 000 руб. за тонну."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Фермы стропильные от 110 000 руб. за тонну",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/produkciya/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Фермы стропильные от 110 000 руб. за тонну."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Минимальный заказ 1 тонна.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-zavode/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Минимальный заказ 1 тонна."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Оплата по безналичному расчету, отсрочка платежа для постоянных заказчиков.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Оплата по безналичному расчету, отсрочка платежа для постоянных заказчиков."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Челябинск",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Челябинск"
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Завод металлоконструкций «Северная ферма». Собственное производство в Челябинске."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Челябинская область",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Челябинская область"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Урал",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Доставка собственным транспортом по Уралу и Западной Сибири."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Западная Сибирь",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Доставка собственным транспортом по Уралу и Западной Сибири."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "с 2004 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-zavode/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Завод работает с 2004 года."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "2004-03-01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "более 45 000 тонн металлоконструкций для 700 объектов",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-zavode/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "За 20 лет изготовлено более 45 000 тонн металлоконструкций для 700 объектов."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "Собственное производство площадью 12 000 м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Собственное производство площадью 12 000 м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "Мощность до 600 тонн в месяц",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мощность до 600 тонн в месяц"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "license",
+      "value": "Система менеджмента качества сертифицирована по ISO 9001:2015",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Система менеджмента качества сертифицирована по ISO 9001:2015"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "license",
+      "value": "Продукция изготавливается по ГОСТ 23118-2012",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Продукция изготавливается по ГОСТ 23118-2012"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "license",
+      "value": "Свидетельство СРО на монтажные работы",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Свидетельство СРО на монтажные работы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "achievement",
+      "value": "Аттестованная лаборатория неразрушающего контроля сварных швов",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Аттестованная лаборатория неразрушающего контроля сварных швов"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Гарантия на металлоконструкции 5 лет.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на металлоконструкции 5 лет."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Работаем только с юридическими лицами и индивидуальными предпринимателями.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-zavode/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем только с юридическими лицами и индивидуальными предпринимателями."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/o-zavode/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-zavode/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "О заводе"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/sertifikaty/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/sertifikaty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Сертификаты"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/dostavka/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Доставка"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "audience",
+      "value": "Компании (B2B)",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Поставляем металлоконструкции оптом для застройщиков и промышленных предприятий."
+        },
+        {
+          "page": "/o-zavode/",
+          "quote": "Работаем только с юридическими лицами и индивидуальными предпринимателями."
+        }
+      ]
+    },
+    {
+      "field": "topic",
+      "value": "Металлоконструкции",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Металлоконструкции от производителя"
+        }
+      ]
+    },
+    {
+      "field": "tone",
+      "value": "Строго и официально",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Предприятие изготавливает строительные металлоконструкции для промышленных, складских и торговых зданий."
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+7 (000) 444-55-66",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "sales@severnaya-ferma.example",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "sales@severnaya-ferma.example",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Челябинск, ул. Примерная, д. 15",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "ул. Примерная, д. 15",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Андрей Николаевич Зуев",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "пролетом до 36 м",
+      "page": "/produkciya/",
+      "field": "experience",
+      "why": "характеристика продукции, не число о компании"
+    }
+  ],
+  "notes": [
+    "makesOffer -> Service «Изготовление металлоконструкций» в JSON-LD: эталон его не требует (вложено в Organization), найденное не считается ошибкой"
+  ],
+  "extra_ok": [
+    {
+      "pages": "/",
+      "fields": [
+        "services"
+      ],
+      "values": [
+        "Изготовление металлоконструкций"
+      ],
+      "why": "имя Service из makesOffer в JSON-LD главной"
+    }
+  ]
+}

@@ -445,6 +445,8 @@ def _term(started_on: date, plan_term: int, months, ends_on) -> tuple[int, date 
     if ends_on is not None:
         if not isinstance(ends_on, date) or isinstance(ends_on, datetime) or ends_on < started_on:
             raise PackageError("bad_end")
+        if ends_on >= add_months(started_on, 36):  # до цикла months_covering: дата в 9999 году дала бы 500
+            raise PackageError("term_too_long")
         term = months_covering(started_on, ends_on)
         if term > 36:
             raise PackageError("term_too_long")
@@ -499,7 +501,9 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         # его остатка. Пакет, который еще не начался, статей не считал: его можно заменить любой допустимой датой
         if old.started_on <= at and (started_on > at or started_on < old.started_on):
             raise PackageError("bad_start_replace")
-        if carry_over:
+        # остаток пробного и бесплатного в платный не переносится: оплаченный месяц не вырастает за счет подарка
+        # (приемка «сломай» PR 945, С2); прочие замены переносят, как раньше
+        if carry_over and not (old.kind in ("trial", "free") and kind == "paid"):
             carried = remaining_of(db, old, at, until=started_on)
             if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
                 raise PackageError("carry_too_large")
@@ -521,26 +525,38 @@ EXTEND_MAX_DAYS = 366  # продление на дни (после приост
 
 def extend(db: Session, client_id, actor, *, months=None, until=None, days=None, reason=None,
            at: date | None = None) -> ServicePackage:
-    """Продлить открытый пакет (решение 945): на N месяцев от прежнего последнего дня, до даты или на N дней (после
-    приостановки). term_months растет на число начатых месяцев, объем статей с ним. Сократить нельзя."""
+    """Продлить открытый пакет (решение 945). На N месяцев: term_months растет на N, объем статей с ним, последний день
+    считается от started_on (как у пакета, сразу назначенного на term+N месяцев; явная дата сдвигается на те же
+    месяцы с прежним сдвигом от конца срока). На N дней или до даты (компенсация приостановки): двигается только
+    последний день, объем статей не меняется (дни после срока тарифа идут на выпуск остатка). Сократить нельзя."""
     pkg = open_package(db, client_id, lock=True)
     if pkg is None:
         raise PackageError("no_package", 404)
     if sum(v is not None for v in (months, until, days)) != 1:
         raise PackageError("bad_extend")
     last = last_day(pkg)
+    natural = add_months(pkg.started_on, pkg.term_months) - timedelta(days=1)
+    term, explicit = pkg.term_months, pkg.ends_on
     if months is not None:
-        new_last = add_months(last + timedelta(days=1), _int(months, 1, 36, "bad_extend")) - timedelta(days=1)
-    elif days is not None:
-        new_last = last + timedelta(days=_int(days, 1, EXTEND_MAX_DAYS, "bad_extend"))
+        term = pkg.term_months + _int(months, 1, 36, "bad_extend")
+        if term > 36:
+            raise PackageError("term_too_long")
+        grown = add_months(pkg.started_on, term) - timedelta(days=1)
+        explicit = None if pkg.ends_on is None or pkg.ends_on == natural else grown + (pkg.ends_on - natural)
+        new_last = explicit or grown
     else:
-        if not isinstance(until, date) or isinstance(until, datetime):
+        if days is not None:
+            new_last = last + timedelta(days=_int(days, 1, EXTEND_MAX_DAYS, "bad_extend"))
+        elif not isinstance(until, date) or isinstance(until, datetime):
             raise PackageError("bad_extend")
-        new_last = until
+        else:
+            new_last = until
+            if new_last > last and (new_last - last).days > EXTEND_MAX_DAYS:
+                raise PackageError("extend_too_long")  # больше года дат за раз: ошибка ввода, а не 500
+        explicit = None if new_last == natural else new_last
     if new_last <= last:
         raise PackageError("extend_not_longer")
     before = snapshot(pkg)
-    term, explicit = _term(pkg.started_on, pkg.term_months, None, new_last)
     pkg.term_months, pkg.ends_on = term, explicit
     db.flush()
     record(db, client_id, "extend", actor, pkg, reason, previous=before)

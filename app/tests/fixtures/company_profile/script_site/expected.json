@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "type": "script_site",
+  "title": "Сайт, собираемый в браузере: пустая оболочка, текст только в JavaScript",
+  "scenario": "partial, script_site, понятный текст «Сайт показывает текст только после загрузки в браузере»",
+  "analysis": {
+    "status": "partial",
+    "reason": "script_site",
+    "script_site": true
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Онлайн-курсы рисования для взрослых: акварель, скетчинг, цифровая иллюстрация.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Онлайн-курсы рисования для взрослых: акварель, скетчинг, цифровая иллюстрация."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Обучение рисованию",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Онлайн-школа рисования Рисуем вместе"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "services",
+      "why": "услуги только в JavaScript"
+    },
+    {
+      "field": "price_note",
+      "why": "цены только в JavaScript"
+    },
+    {
+      "field": "experience",
+      "why": "только в JavaScript"
+    },
+    {
+      "field": "regions",
+      "why": "нет"
+    },
+    {
+      "field": "sources",
+      "why": "нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "Курс акварели",
+      "page": "/assets/index-4f2a9c.js",
+      "why": "script",
+      "where": "raw"
+    },
+    {
+      "text": "4 900 ₽",
+      "page": "/assets/index-4f2a9c.js",
+      "why": "script",
+      "where": "raw"
+    },
+    {
+      "text": "Школа работает с 2018 года, выпускников более 3 000.",
+      "page": "/assets/index-4f2a9c.js",
+      "why": "script",
+      "where": "raw"
+    },
+    {
+      "text": "Для работы сайта включите JavaScript.",
+      "page": "/",
+      "why": "hidden_tag",
+      "where": "raw"
+    }
+  ],
+  "not_facts": []
+}

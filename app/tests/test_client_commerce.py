@@ -75,19 +75,21 @@ def test_extend_by_months_days_and_date(db):
     assert sp.last_day(pkg) == date(2026, 12, 31)
     sp.extend(db, client.id, None, months=1)
     assert (pkg.term_months, pkg.ends_on, sp.last_day(pkg)) == (4, None, date(2027, 1, 31))
-    sp.extend(db, client.id, None, days=5)
-    assert (pkg.term_months, sp.last_day(pkg)) == (5, date(2027, 2, 5))
+    sp.extend(db, client.id, None, days=5)  # дни двигают только последний день, объем статей тот же
+    assert (pkg.term_months, sp.last_day(pkg)) == (4, date(2027, 2, 5))
     with pytest.raises(sp.PackageError) as e:
         sp.extend(db, client.id, None, until=date(2027, 2, 1))
     assert e.value.code == "extend_not_longer"
     with pytest.raises(sp.PackageError):
         sp.extend(db, client.id, None, months=1, days=1)
     sp.extend(db, client.id, None, until=date(2027, 2, 28))
-    assert (pkg.term_months, pkg.ends_on) == (5, None)  # 28 февраля = конец пятого месяца
+    assert (pkg.term_months, pkg.ends_on) == (4, date(2027, 2, 28))
+    sp.extend(db, client.id, None, months=1)  # месяц сверху сохраняет 28 дней сдвига от конца срока
+    assert (pkg.term_months, sp.last_day(pkg)) == (5, date(2027, 3, 28))
     db.commit()
     actions = [e.action for e in db.scalars(select(ServicePackageEvent).where(
         ServicePackageEvent.client_id == client.id))]
-    assert actions.count("extend") == 3
+    assert actions.count("extend") == 4
 
 
 def test_admin_routes_price_suspend_internal_history(web, db, gw, monkeypatch):
@@ -161,3 +163,80 @@ def test_stale_session_cannot_change(web, db, gw, monkeypatch):
         r = b.post(url + path, json=body, headers=H)
         assert r.status_code == 403 and r.json() in ({"detail": "reauth_required"}, {"error": "reauth_required"}), path
     assert db.scalar(select(ServicePackage.id)) is None
+
+
+def test_old_status_route_also_writes_history(web, db, gw, monkeypatch):
+    """Пауза из «Оплат клиентов» (решение 72) тоже видна в истории тарифа, без причины (решение 945, п. 3)."""
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    url = "/api/admin/finance/clients/%s/status" % cid
+    for status in ("active", "suspended", "active", "closed"):
+        assert b.post(url, json={"status": status}, headers=H).status_code == 200
+    ev = b.get("/api/admin/clients/%s/package/history" % cid).json()["events"]
+    assert [e["action"] for e in ev] == ["close", "resume", "suspend"]
+    assert all(e["detail"].get("via") == "status" and e["reason"] is None for e in ev)
+
+
+def test_extend_by_days_keeps_article_volume(db):
+    """С1 приемки: продление на день паузы не дарит месяц статей."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=sp.today(), apm=30, term=1)
+    before = sp.view(db, pkg)["totals"]["paid"]
+    sp.extend(db, client.id, None, days=1)
+    db.commit()
+    assert before == sp.view(db, pkg)["totals"]["paid"] == 30
+    assert sp.last_day(pkg) == sp.add_months(pkg.started_on, 1)
+    sp.extend(db, client.id, None, days=40)  # пауза через границу месяца: тоже без новых статей
+    assert sp.view(db, pkg)["totals"]["paid"] == 30 and pkg.term_months == 1
+
+
+def test_trial_remainder_not_carried_into_paid(db):
+    """С2 приемки: остаток пробного или бесплатного в платный не переносится; платный в платный переносится."""
+    client, _ = make_client(db)
+    plan = plan_of(db, apm=30, term=1, title="Тест С2")
+    start = sp.today()
+    sp.assign(db, client.id, None, plan.id, start, kind="trial", ends_on=start + timedelta(days=6))
+    db.commit()
+    pkg, carried = sp.assign(db, client.id, None, plan.id, start)
+    db.commit()
+    assert (carried, pkg.opening_balance, sp.view(db, pkg)["totals"]["obligation"]) == (0, 0, 30)
+    _, carried = sp.assign(db, client.id, None, plan.id, start)
+    db.commit()
+    assert carried == 30
+
+
+@pytest.mark.parametrize("start", [date(2026, 1, 31), date(2026, 1, 29), date(2026, 3, 30), date(2028, 2, 29)])
+def test_extend_month_from_month_end_equals_longer_term(db, start):
+    """С3 приемки: «1 месяц и продлить на 1» кончается там же, где «сразу 2 месяца»."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=start, apm=3, term=1)
+    sp.extend(db, client.id, None, months=1, at=start)
+    assert (pkg.term_months, pkg.ends_on) == (2, None)
+    assert sp.last_day(pkg) == sp.add_months(start, 2) - timedelta(days=1)
+
+
+def test_far_end_dates_are_refused_not_500(db, web, gw, monkeypatch):
+    """С4 приемки: дата окончания в 9999 году: понятный отказ, а не ValueError."""
+    client, _ = make_client(db)
+    plan = plan_of(db, apm=3, term=1, title="Тест С4")
+    with pytest.raises(sp.PackageError) as e:
+        sp.assign(db, client.id, None, plan.id, sp.today(), kind="trial", ends_on=date(9999, 12, 31))
+    assert e.value.code == "term_too_long"
+    db.rollback()
+    make_pkg(db, client, started=sp.today(), apm=3, term=1)
+    with pytest.raises(sp.PackageError) as e:
+        sp.extend(db, client.id, None, until=date(9999, 12, 31))
+    assert e.value.code == "extend_too_long"
+    db.rollback()
+    sign_in(web)
+    cid = client_of(db)
+    b = boss_of(gw, monkeypatch)
+    url = "/api/admin/clients/%s" % cid
+    r = b.put(url + "/package", json={"plan_id": str(plan.id), "started_on": sp.today().isoformat(), "kind": "trial",
+                                      "ends_on": "9999-12-31"}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "term_too_long"}
+    assert b.put(url + "/package", json={"plan_id": str(plan.id), "started_on": sp.today().isoformat()},
+                 headers=H).status_code == 201
+    r = b.post(url + "/package/extend", json={"until": "9999-12-31"}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "extend_too_long"}

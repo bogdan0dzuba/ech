@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+
+# Роботам нейросетей читать публичные страницы можно.
+User-agent: GPTBot
+Allow: /
+User-agent: OAI-SearchBot
+Allow: /
+User-agent: ChatGPT-User
+Allow: /
+User-agent: PerplexityBot
+Allow: /
+User-agent: YandexAdditional
+Allow: /
+# Sitemap подключается при открытии индексации (SITE_INDEX=1)

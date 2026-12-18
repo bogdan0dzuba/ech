@@ -7,7 +7,7 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -148,11 +148,20 @@ function Body({ data, owner, team, act }: { data: StrategyState; owner: boolean;
   const byKey = new Map(r.topics.map((t) => [t.key, t]));
   const planTopics = r.month_plan.topics.map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
   const canApprove = owner && !s.approved && data.stale.length === 0 && r.month_plan.status === "ok";
+  const noBrief = briefEmpty(r.goals);
   return (
     <div className="stack-lg">
       {data.stale.length > 0 && (
         <Banner kind="warn">
           После сборки версии {s.version}: {staleText(data.stale)}. Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.
+        </Banner>
+      )}
+      {noBrief && (
+        <Banner kind="warn">
+          <span data-testid="brief-empty">
+            Анкета не заполнена: цели, регионы, аудитория, услуги и конкуренты пустые, без них темы статей подобрать не на что.{" "}
+            {owner ? <Link to="/brief">Заполнить анкету в «Настройках», вкладка «О компании»</Link> : "Анкету заполняет владелец проекта."}
+          </span>
         </Banner>
       )}
       <details className="card" data-testid="goals">
@@ -208,7 +217,7 @@ function Body({ data, owner, team, act }: { data: StrategyState; owner: boolean;
       <section className="stack" data-testid="month-plan">
         <h3>План месяца</h3>
         {r.month_plan.status !== "ok" ? (
-          <Banner kind="info">Плана нет: {r.month_plan.reason ?? "нет данных"}.</Banner>
+          <Banner kind="info">{planEmptyText(r.month_plan.reason, noBrief)}</Banner>
         ) : (
           <>
             <p className="small">

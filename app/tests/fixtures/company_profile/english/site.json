@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "url": "https://northgate-bikes.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/about/": {
+      "file": "pages/about.html"
+    },
+    "/contact/": {
+      "file": "pages/contact.html"
+    },
+    "/pricing/": {
+      "file": "pages/pricing.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/services/": {
+      "file": "pages/services.html"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    }
+  }
+}

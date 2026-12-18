@@ -1,0 +1,242 @@
+{
+  "schema": 1,
+  "type": "unavailable",
+  "title": "Недоступный сайт: DNS, 503 главной, robots.txt 503 и Disallow, 403 на второй странице",
+  "scenario": "Статус «сайт не открылся» с причиной, форма с вопросами работает, повтор позже сам",
+  "variants": {
+    "dns": {
+      "facts": [],
+      "not_facts": [],
+      "absent": [
+        {
+          "field": "*",
+          "why": "страницы не прочитаны: форма с вопросами работает без найденного"
+        }
+      ],
+      "analysis": {
+        "status": "unavailable",
+        "reason": "dns"
+      }
+    },
+    "server_error": {
+      "facts": [],
+      "not_facts": [],
+      "absent": [
+        {
+          "field": "*",
+          "why": "страницы не прочитаны: форма с вопросами работает без найденного"
+        }
+      ],
+      "analysis": {
+        "status": "unavailable",
+        "reason": "home_5xx"
+      }
+    },
+    "robots_unavailable": {
+      "facts": [],
+      "not_facts": [],
+      "absent": [
+        {
+          "field": "*",
+          "why": "страницы не прочитаны: форма с вопросами работает без найденного"
+        }
+      ],
+      "analysis": {
+        "status_in": [
+          "unavailable",
+          "partial"
+        ],
+        "reason": "robots",
+        "pages_read": 0
+      },
+      "notes": [
+        "план (4.4) не называет статус для «главная открылась у пробы, robots.txt запретил обход»: unavailable или partial, решает П2"
+      ]
+    },
+    "robots_closed": {
+      "facts": [],
+      "not_facts": [],
+      "absent": [
+        {
+          "field": "*",
+          "why": "страницы не прочитаны: форма с вопросами работает без найденного"
+        }
+      ],
+      "analysis": {
+        "status_in": [
+          "unavailable",
+          "partial"
+        ],
+        "reason": "robots",
+        "pages_read": 0
+      },
+      "notes": [
+        "robots.txt Disallow: / — страницы не читаются, даже главная; статус как у robots_unavailable"
+      ]
+    },
+    "forbidden_second": {
+      "analysis": {
+        "status": "partial",
+        "stop": "limited",
+        "pages_read": 1
+      },
+      "facts": [
+        {
+          "field": "company",
+          "kind": "description",
+          "sensitive": false,
+          "status": "found",
+          "candidates": [
+            {
+              "value": "Печать визиток, листовок и каталогов в Ярославле. Тираж за 2 дня.",
+              "evidence": [
+                {
+                  "page": "/",
+                  "quotes": [
+                    {
+                      "source": "meta",
+                      "text": "Печать визиток, листовок и каталогов в Ярославле. Тираж за 2 дня."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "value": "Печатаем визитки, листовки, буклеты и каталоги.",
+              "evidence": [
+                {
+                  "page": "/",
+                  "quotes": [
+                    {
+                      "source": "text",
+                      "text": "Печатаем визитки, листовки, буклеты и каталоги."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "field": "services",
+          "kind": "service",
+          "value": "Цифровая печать",
+          "sensitive": false,
+          "status": "found",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Цифровая печать"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "field": "services",
+          "kind": "service",
+          "value": "Офсетная печать",
+          "sensitive": false,
+          "status": "found",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Офсетная печать"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "field": "services",
+          "kind": "service",
+          "value": "Широкоформатная печать",
+          "sensitive": false,
+          "status": "found",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Широкоформатная печать"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "field": "regions",
+          "kind": "region",
+          "value": "Ярославль",
+          "sensitive": false,
+          "status": "found",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Типография «Оттиск», Ярославль."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "field": "facts",
+          "kind": "condition",
+          "value": "Тираж за 2 дня.",
+          "sensitive": true,
+          "status": "found",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Печать визиток, листовок и каталогов в Ярославле. Тираж за 2 дня."
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "absent": [
+        {
+          "field": "experience",
+          "why": "«Работаем с 2007 года» на /o-nas/, которая ответила 403"
+        }
+      ],
+      "not_facts": [
+        {
+          "text": "Работаем с 2007 года",
+          "page": "/o-nas/",
+          "field": "experience",
+          "why": "страница ответила 403: прочитана быть не могла"
+        },
+        {
+          "text": "Ламинирование",
+          "page": "/uslugi/",
+          "field": "services",
+          "why": "страница ответила 403"
+        }
+      ]
+    }
+  },
+  "notes": [
+    "у варианта forbidden_second обход останавливается на первой 403 после главной (audit_crawl: limited)",
+    "причины analysis.reason условные коды эталона: dns, home_5xx, robots; П2 может назвать их иначе, сверка по смыслу"
+  ],
+  "facts": [],
+  "suggested": [],
+  "absent": [],
+  "forbidden": [],
+  "not_facts": []
+}

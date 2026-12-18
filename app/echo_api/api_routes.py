@@ -113,7 +113,9 @@ ACTIVE_EVERY = timedelta(minutes=10)
 def mark_active(db: Session, user_id, client_id) -> None:
     """Последняя активность человека в кабинете этого клиента (решение 945): только его собственный запрос к кабинету
     (режим поддержки сюда не доходит, админка и фоновые процессы не зовут `current`). Запись не чаще раза в
-    ACTIVE_EVERY, отдельным коротким commit, чтобы не держать строку membership до конца запроса."""
+    ACTIVE_EVERY, коротким commit, чтобы не держать строку membership до конца запроса. Зовется в зависимости
+    `current` до тела маршрута: этот commit фиксирует и то, что сессия базы накопила раньше в зависимостях (сейчас
+    только продление сессии входа); маршрут свои изменения коммитит сам."""
     at = now()
     done = db.execute(update(Membership).where(
         Membership.user_id == user_id, Membership.client_id == client_id,
@@ -146,7 +148,8 @@ def current(
         # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
     client, role = _project_of(request, db, user)
-    mark_active(db, user.id, client.id)
+    if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
+        mark_active(db, user.id, client.id)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Current(user, sess, client, role)

@@ -229,7 +229,84 @@ def test_tab_of_previous_account_gets_409(web, gw, box, db):
     assert (r.status_code, r.json()) == (409, {"error": "account_changed"})
     r = web.put("/api/brief", json={}, headers={**H, "X-Echo-Account": client_id})
     assert r.status_code == 409  # запись «не в тот аккаунт» не проходит
-    assert web.get("/api/admin/me", headers={"X-Echo-Account": client_id}).status_code in (404, 409)
+
+
+def _super_admin(db, uid="1001"):
+    user = db.scalar(select(AppUser).where(AppUser.yandex_uid == uid))
+    user.platform_role = "super_admin"
+    db.commit()
+    return user
+
+
+def _support_of(db, admin):
+    client_id = db.scalar(select(Membership.client_id).where(Membership.user_id != admin.id))
+    db.add(SupportSession(admin_user_id=admin.id, client_id=client_id, token_hash=b"s" * 32, reason="проверка",
+                          created_at=now(), expires_at=now() + timedelta(minutes=30)))
+    db.commit()
+
+
+def test_admin_and_totp_tabs_of_previous_account_get_409(web, gw, box, db):
+    """Приемка «сломай» PR 954, С1: вкладка админки под суперадмином после смены на клиента получает 409, а не 403."""
+    two_accounts(web, gw, box)
+    admin = _super_admin(db)
+    web.post("/auth/switch", json={"key": other_key(web)}, headers=H)  # теперь суперадмин
+    assert web.get("/api/admin/clients", headers={"X-Echo-Account": str(admin.id)}).status_code == 200
+    web.post("/auth/switch", json={"key": other_key(web)}, headers=H)  # обратно на клиента
+    stale = {"X-Echo-Account": str(admin.id)}
+    assert web.get("/api/admin/clients", headers=stale).status_code == 409
+    assert web.get("/api/account/totp", headers=stale).status_code == 409
+
+
+def test_switch_from_admin_in_support_closes_support_and_cookies(web, gw, box, db):
+    """Смена (не вход): суперадмин в режиме поддержки переключается на клиента."""
+    two_accounts(web, gw, box)
+    admin = _super_admin(db)
+    _support_of(db, admin)
+    web.post("/auth/switch", json={"key": other_key(web)}, headers=H)  # на суперадмина
+    r = web.post("/auth/switch", json={"key": other_key(web)}, headers=H)  # с суперадмина на клиента
+    cookies = r.headers.get_list("set-cookie")
+    assert any(c.startswith("echo_support=") and "Max-Age=0" in c for c in cookies)
+    assert any(c.startswith("echo_project=") and "Max-Age=0" in c for c in cookies)
+    db.expire_all()
+    assert db.scalar(select(SupportSession.ended_at)) is not None
+
+
+def test_logout_browser_closes_support(web, gw, box, db):
+    two_accounts(web, gw, box)
+    _support_of(db, _super_admin(db))
+    r = web.post("/auth/logout-browser", headers=H)
+    assert any(c.startswith("echo_support=") and "Max-Age=0" in c for c in r.headers.get_list("set-cookie"))
+    db.expire_all()
+    assert db.scalar(select(SupportSession.ended_at)) is not None
+
+
+def test_session_past_absolute_limit_is_not_listed(web, gw, box, db):
+    two_accounts(web, gw, box)
+    db.execute(update(UserSession).where(UserSession.method == "yandex")
+               .values(created_at=now() - timedelta(days=400)))
+    db.commit()
+    assert len(listing(web)) == 1
+
+
+def test_switch_to_second_session_of_same_person_closes_the_first(gw, box, db):
+    """Две сессии одного человека в одном браузере (подброшенные cookie): смена оставляет одну, вторая закрыта."""
+    first, second = TestClient(app, follow_redirects=False), TestClient(app, follow_redirects=False)
+    yandex_login(first, gw, "1001", "ivan", "Иван", "code-1")
+    yandex_login(second, gw, "1001", "ivan", "Иван", "code-2")
+    a1, a2 = first.cookies.get("echo_session"), second.cookies.get("echo_session")
+    assert count(db, UserSession) == 2
+    browser = TestClient(app, follow_redirects=False)
+    browser.cookies.set("echo_session", a1, path="/")
+    browser.cookies.set(acc.WALLET_COOKIE, a2, path="/auth")
+    assert browser.post("/auth/switch", json={"key": acc.key_of(a2)}, headers=H).status_code == 200
+    assert count(db, UserSession) == 1
+    assert db.scalar(select(UserSession.token_hash)) == acc.svc.hash_token(a2)
+
+
+def test_active_token_repeated_in_wallet_is_listed_once(web, gw, box):
+    yandex_login(web, gw, "1001", "ivan", "Иван")
+    web.cookies.set(acc.WALLET_COOKIE, web.cookies.get("echo_session"), path="/auth")
+    assert [a["current"] for a in listing(web)] == [True]
 
 
 def test_wallet_cookie_is_httponly_and_only_for_auth_paths(web, gw, box):
@@ -265,3 +342,14 @@ def test_logout_from_tab_of_previous_account_does_not_end_current(web, gw, box, 
     assert count(db, UserSession) == 2
     yandex_id = me(web).json()["user"]["id"]
     assert web.post("/auth/logout", headers={**H, "X-Echo-Account": yandex_id}).status_code == 204
+
+
+def test_switch_cookie_lives_no_longer_than_target_session(web, gw, box, db):
+    """Cookie echo_session после смены живет не дольше сессии, на которую переключились: смена срок не продлевает."""
+    two_accounts(web, gw, box)
+    db.execute(update(UserSession).where(UserSession.method == "yandex").values(expires_at=now() + timedelta(days=2)))
+    db.commit()
+    r = web.post("/auth/switch", json={"key": other_key(web)}, headers=H)
+    session_cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith("echo_session="))
+    max_age = int(session_cookie.split("Max-Age=", 1)[1].split(";", 1)[0])
+    assert 0 < max_age <= 2 * 86400

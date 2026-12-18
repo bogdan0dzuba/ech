@@ -372,8 +372,10 @@ function ChangesList({ draft, readOnly, onClose }: { draft: Draft; readOnly: boo
     setError(null);
     const res = await draft.decide(ids, accept);
     setBusy(false);
-    if (res) setError(res);
-    else {
+    if (res) {
+      setError(res);
+      await load(); // устаревшее предложение уходит из списка
+    } else {
       toast(accept ? "Принято: значение записано в сведения о компании" : "Отклонено");
       await load();
     }

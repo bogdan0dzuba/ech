@@ -477,6 +477,14 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           await reload("diff").catch(() => undefined);
           return "Сведения изменились, пока вы смотрели список. Проверьте и нажмите еще раз.";
         }
+        // Решение 967: предложение устарело (значения, которое оно меняет, в анкете уже нет) или поле изменили в
+        // другом месте. Список и черновик перечитываются, клиент решает заново.
+        if (e instanceof ApiRequestError && e.status === 409 && (e.code === "change_stale" || e.code === "field_changed")) {
+          await reload("diff").catch(() => undefined);
+          return e.code === "change_stale"
+            ? "Это предложение устарело: значение уже изменили. Список обновлен."
+            : "Это поле изменили в другом месте, пока вы смотрели список. Список обновлен, проверьте еще раз.";
+        }
         return draftErrorText(e);
       }
     },

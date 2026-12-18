@@ -202,6 +202,25 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(screen.getByRole("button", { name: "Принять: Монтаж от 8 000 руб за точку" })).toBeTruthy();
   });
 
+  it("устаревшее предложение (409 change_stale, решение 967): текст словами, список перечитан", async () => {
+    let gets = 0;
+    setup("changes", {
+      wrap: (api) => ({
+        decideCompanyChanges: async () => {
+          throw new ApiRequestError("change_stale", 409);
+        },
+        getCompanyChanges: async () => {
+          gets += 1;
+          return api.getCompanyChanges();
+        },
+      }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Посмотреть" }, SLOW));
+    await userEvent.click(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" }));
+    expect(await screen.findByText("Это предложение устарело: значение уже изменили. Список обновлен.")).toBeTruthy();
+    await waitFor(() => expect(gets).toBe(2));
+  });
+
   it("сайт недоступен: причина словами, вопросы работают, «Не нашли на сайте» с «Дополнить»", async () => {
     setup("unavailable", { wizard: true });
     expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы, а сайт мы проверим еще раз позже.")).toBeTruthy();

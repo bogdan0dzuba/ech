@@ -74,7 +74,7 @@ function View({ d }: { d: AdminCompanyProfile }) {
         </>
       )}
 
-      <p className="small muted">Хеш версии, отметка «Просмотрено» и выгрузки облачного брифа: «Действия», строка «Облачный бриф».</p>
+      <p className="small muted">Одобрение и выгрузки облачного брифа: «Действия», строка «Облачный бриф».</p>
 
       <h3 className="small">Запуски изучения сайта</h3>
       {d.runs.length === 0 ? (

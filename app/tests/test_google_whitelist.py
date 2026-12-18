@@ -32,6 +32,8 @@ ALLOWED_URLS = {
     "https://oauth2.googleapis.com/revoke",
     # PageSpeed Insights (публичный, без доступа клиента)
     "https://pagespeedonline.googleapis.com/pagespeedonline/v5/runPagespeed?",
+    # тот же runPagespeed (GET, чтение публичного замера) из сборщика скорости: имя узла отдельно от пути (#38, 1016)
+    "pagespeedonline.googleapis.com",
     # Права OAuth: чтение запрашиваем; три права ступени 2 только названы для флагов возможностей, не запрашиваются
     "https://www.googleapis.com/auth/webmasters.readonly",
     "https://www.googleapis.com/auth/analytics.readonly",

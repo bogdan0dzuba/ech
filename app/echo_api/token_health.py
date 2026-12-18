@@ -603,15 +603,17 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         steps.append(lambda factory, begun, deadline: _collect_yandex("metrika", "Метрики", factory, begun, deadline))
         steps.append(lambda factory, begun, deadline: _collect_yandex("webmaster", "Вебмастера", factory, begun,
                                                                       deadline))
-    if not steps:
-        return False
-    shift = _day() % len(steps)
-    steps = steps[shift:] + steps[:shift]
     end, bad = started + METRICS_DEADLINE, False
+    if steps:
+        shift = _day() % len(steps)
+        steps = steps[shift:] + steps[:shift]
     for n, step in enumerate(steps):
         at = time.monotonic()
         deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
         bad = step(session_factory, started, deadline) or bad
+    # скорость сайта (PageSpeed, Issue #38, решение 1016) после них, в остаток того же срока: замер недельный, сроки
+    # Google, Метрики и Вебмастера не делятся на него; без ключа шифрования, свой ключ PSI_API_KEY
+    bad = _collect_speed(session_factory, started, end) or bad
     # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
     # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
     days_bad = _collect_days(session_factory, started, counts)
@@ -748,6 +750,8 @@ def _numbers_problem(c: Counter) -> str:
         parts.append("прогон не дошел до клиентов из-за общего срока: %d" % left)
     if c["key_unavailable"]:
         parts.append("ключ шифрования недоступен")
+    if c["stopped_forbidden"]:
+        parts.append("ключ PageSpeed отвергнут Google (проверьте ключ, ограничение по IP и включение API)")
     other = sum(c[k] for k in ("error", "client_failed", "unreadable", "bad_counter", "bad_metric", "bad_period",
                                "bad_filter"))
     if other:  # исходы Метрики, Вебмастера и Google, которые поднимают код выхода 1 (кроме предела и общего срока)
@@ -775,6 +779,28 @@ def _collect_yandex(name: str, title: str, session_factory, started: float, dead
     if module.failed(mcounts):
         alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
                     % (title, _numbers_problem(mcounts)))
+        return True
+    return False
+
+
+def _collect_speed(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Сбор скорости сайтов клиентов (pagespeed_collect, Issue #38): раз в неделю на клиента, остальные дни запуск
+    ничего не измеряет. True = сбой (отказ ключа, сбой клиента, предел времени, не дошли до клиентов). Без ключа
+    PSI_API_KEY сбор не идет и сбоем не считается: в итоге строка no_key."""
+    from echo_api import pagespeed_collect
+
+    try:
+        scounts = pagespeed_collect.run(session_factory(), deadline=started + METRICS_DEADLINE if deadline is None
+                                        else deadline, hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - сбор скорости не должен ронять проверку подключений и другие сборщики
+        log.error("Сбор скорости PageSpeed упал: %s", type(e).__name__)
+        alerts.send("Echo AI, сбор скорости сайтов (PageSpeed) упал (%s): смотрите журнал echo-token-health. Прежние "
+                    "числа клиентам остаются с их датой." % type(e).__name__)
+        return True
+    print("итог PageSpeed (скорость): " + (", ".join("%s=%d" % kv for kv in sorted(scounts.items())) or "клиентов нет"))
+    if pagespeed_collect.failed(scounts):
+        alerts.send("Echo AI, сбор скорости сайтов (PageSpeed): %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(scounts))
         return True
     return False
 

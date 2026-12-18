@@ -62,3 +62,18 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-step-blocked .cl-step-mark { color: var(--crit); }
 .cl-step-wait .cl-step-mark { color: var(--muted); }
 .cl-step .block { display: block; }
+
+/* Выбор тарифа прямо в строке списка (решение 945) */
+.cl-assign { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
+.cl-assign select { min-width: 0; width: 100%; max-width: 100%; }
+.cl-assign-terms { flex-basis: 100%; }
+.cl-assign-err { color: var(--crit, #b3261e); flex-basis: 100%; }
+
+/* Справочник тарифов: ровная таблица и форма одной сеткой */
+.tf-table td, .tf-table th { vertical-align: middle; }
+.tf-num { width: 72px; }
+.tf-price { width: 130px; }
+.tf-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tf-form { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.tf-form .field { display: grid; gap: 4px; }
+.tf-form > .btn { align-self: flex-start; margin-top: 22px; }

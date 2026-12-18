@@ -247,6 +247,7 @@ MERGE_RULES = {
     "membership": OWNER_ONLY,
     "site": BLOCK,
     "site_metric": BLOCK,
+    "site_speed_run": BLOCK,  # замеры скорости PageSpeed по страницам (Issue #38): как site_metric
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
     # визиты и заявки по источнику визита по дням и итог их сбора (Issue #613): как site_metric_history
     "site_traffic_day": BLOCK,

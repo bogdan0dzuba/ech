@@ -678,11 +678,88 @@ export interface PublishedResultItem {
   too_early: boolean;
   indexing: { source: string; state: "in_search" | "not_in_search" | null; checked_at: string | null };
   windows: Record<ResultSpan, ResultWindow>;
+  /** Показы и клики Яндекса по адресу статьи: только первые 7 и 28 дней после выхода (до выхода у Яндекса данных нет). Нет поля: старый ответ. */
+  yandex_windows?: Record<"after7" | "after28", YandexWindow>;
+}
+/** Отрезок Яндекса. gap: день отрезка не прочитан окончательным и дочитать нельзя (нет данных, не ноль); unavailable: причина в reason. */
+export interface YandexWindow extends Omit<ResultWindow, "status"> {
+  status: "ok" | "no_rows" | "gap" | "pending" | "too_early" | "unavailable";
 }
 export interface PublishedResults {
   google: "ok" | "not_connected" | "action_required" | "no_permission" | "no_site";
+  /** Можно ли показывать отрезки Яндекса: ok или причина (not_collected, threshold_unset, not_connected, action_required, no_site). Нет поля: старый ответ. */
+  yandex?: string;
   min_age_days: number;
   items: PublishedResultItem[];
+}
+
+/** GET /api/articles/{id}/card (Issue #865, пакет «Статьи»): все, что известно о статье, по запросу. Нет данных = null или статус, не ноль. */
+export interface ArticleCardBlock {
+  source: string;
+  /** ok: числа есть; no_data: причина в reason (не собрано, не подключено, статья вышла позже периода, режим поддержки). */
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  values: Record<string, number | null>;
+  /** Те же числа по всему сайту на той же основе (для доли). */
+  site: Record<string, number | null>;
+  share: Record<string, number | null>;
+  last_error: string | null;
+  /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
+  leads_reason?: "not_chosen" | "no_data";
+}
+export interface ArticleCardPeriod {
+  period: "28" | "90" | "start";
+  from: string | null;
+  to: string | null;
+  reason: string | null;
+  google: ArticleCardBlock | { status: "no_data"; reason: string };
+  metrika: ArticleCardBlock | { status: "no_data"; reason: string };
+}
+export interface ArticleHistoryItem {
+  at: string | null;
+  kind: string;
+  by: "client" | "echo";
+  text: string;
+}
+export interface ArticleRecommendation {
+  /** age_only: правила видят только возраст и охват статьи; числа поиска, целей и чтения к ним еще не подключены. */
+  inputs: "age_only";
+  rules_version: number;
+  status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
+  status_text: string;
+  reason: { code: string; text: string } | null;
+  action: { code: string; text: string } | null;
+  competing: { code: string; text: string } | null;
+  limitations: { code: string; text: string }[];
+}
+export interface ArticleCard {
+  article_id: string;
+  title: string;
+  status: ArticleStatus;
+  withdrawn: boolean;
+  published: { channel: string; title: string; url: string | null; published_at: string | null; status: string }[];
+  published_on: string | null;
+  age_days: number | null;
+  url: string | null;
+  results: {
+    google: PublishedResults["google"];
+    yandex: string;
+    min_age_days: number;
+    /** not_published, withdrawn, not_in_collection (дальше потолка сбора Google) или null. */
+    reason: "not_published" | "withdrawn" | "not_in_collection" | null;
+    item: PublishedResultItem | null;
+  };
+  periods: Partial<Record<"28" | "90" | "start", ArticleCardPeriod>>;
+  history: ArticleHistoryItem[];
+  recommendation: ArticleRecommendation;
+  /** none_recorded: журнал правок после выхода не ведется, это не «правок не было». */
+  optimizations: { status: "none_recorded"; items: never[] };
+  /** Поведение читателей (время, прокрутка, дочтения) собирает отдельный блок (Issue 858). */
+  reading: { status: "not_collected" };
 }
 
 export interface ApiError {
@@ -1753,6 +1830,60 @@ export interface TrafficSources {
   notes: string[];
 }
 
+/** Числа страницы или группы за окно (GET /api/site/pages, решение 872): null = нет данных, не ноль. */
+export interface PageNumbers {
+  visits: number | null;
+  /** Визиты из поиска (любая поисковая система, по последнему переходу). */
+  search: number | null;
+  leads: number | null;
+}
+export type PageGroup = "echo" | "blog" | "pages";
+export interface SitePageRow extends PageNumbers {
+  key: string;
+  /** Путь на основном имени сайта («/blog/x»), иначе имя и путь. */
+  path: string;
+  url: string;
+  title: string | null;
+  group: PageGroup;
+  /** Прежнее окно той же длины; null: сравнения нет (previous_reason или страница вне неполного прежнего снимка). */
+  previous: PageNumbers | null;
+  /** Только у «Статей Echo AI»: день выхода. */
+  published_on?: string | null;
+}
+export interface SitePageGroupSum extends PageNumbers {
+  key: PageGroup;
+  label: string;
+  pages: number;
+}
+/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start, решение 872). */
+export interface SitePages {
+  status: HealthStatus;
+  reason: string | null;
+  period: MetricPeriod;
+  origin: string;
+  range: { from: string; to: string } | null;
+  previous_range: { from: string; to: string } | null;
+  previous_reason: string | null;
+  fetched_at: string | null;
+  leads: "ok" | "not_chosen" | "no_data" | null;
+  leads_text: string | null;
+  total: (PageNumbers & { previous: PageNumbers | null }) | null;
+  groups: SitePageGroupSum[];
+  rows: SitePageRow[];
+  /** Страницы за пределами снимка (их больше 500) одним числом. */
+  rest: (PageNumbers & { pages: number }) | null;
+  /** Визиты на другие имена сайта (зеркала, переводчики). */
+  other: PageNumbers | null;
+  /** Визиты, у которых Метрика не дала адрес страницы входа. */
+  no_page: PageNumbers | null;
+  /** Отчет Метрики больше предела: визиты страниц вне отчета и без адреса входа вместе, источник не разложен. */
+  cut: PageNumbers | null;
+  blog_url: string | null;
+  /** site: раздел статей указан клиентом; path_names: определен по обычным именам раздела (blog, news, ...). */
+  blog_by: "site" | "path_names" | null;
+  notes: string[];
+}
+
 /**
  * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
  * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
@@ -2355,6 +2486,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: MetricPeriod): Promise<ArticlesContribution>;
+  getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
@@ -2418,6 +2550,8 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
+  getArticleCard(id: string): Promise<ArticleCard>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */

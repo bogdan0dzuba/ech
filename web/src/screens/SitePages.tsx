@@ -1,0 +1,139 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
+import { SITE_URL } from "../brand";
+import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
+import { errorText } from "../errors";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { fmtChange, fmtValue, periodRange } from "./analytics";
+import { needsConnectLink } from "./siteHealth";
+import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePages";
+
+const FIRST_ROWS = 50;
+const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;
+const span = (from: string, to: string) => (from === to ? fmtDate(from) : `${fmtDate(from)} – ${fmtDate(to)}`);
+
+/** Изменение визитов из поиска к прошлому периоду: процент только при базе (решение 163), цвет по знаку. */
+function ChangeCell({ r }: { r: { search: number | null; previous: PageNumbers | null } }) {
+  const c = pageChange(r.search, r.previous?.search);
+  const text = fmtChange(c, "int", { key: "visits", prev: r.previous?.search, cur: r.search });
+  const tone = c && c.delta !== null && c.delta !== 0 && c.pct !== null ? (c.delta > 0 ? " up" : " down") : "";
+  return <span className={`delta${tone}`}>{r.previous ? text : "нет сравнения"}</span>;
+}
+
+function PageCell({ r }: { r: SitePageRow }) {
+  return (
+    <div style={{ minWidth: 0 }}>
+      {r.title && <div style={{ fontWeight: 500 }}>{r.title}</div>}
+      {r.url ? (
+        <a href={r.url} target="_blank" rel="noopener noreferrer" className={r.title ? "small muted" : undefined} style={{ overflowWrap: "anywhere" }}>{r.path}</a>
+      ) : (
+        <span style={{ overflowWrap: "anywhere" }}>{r.path}</span>
+      )}
+      {r.group === "echo" && r.published_on && <div className="small muted">Статья Echo AI, вышла {fmtDate(r.published_on)}</div>}
+    </div>
+  );
+}
+
+/** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 872). */
+export function SitePagesPanel({ period }: { period: MetricPeriod }) {
+  const api = useApi();
+  const q = useAsync(() => api.getSitePages(period), [api, period]);
+  if (q.status === "loading") return <LoadingBlock rows={6} label="Загружаем страницы сайта" />;
+  if (q.status === "error") return <ErrorState title="Не удалось загрузить страницы сайта" hint={errorText(q.error)} onRetry={q.retry} />;
+  return <SitePagesBody p={q.data} />;
+}
+
+export function SitePagesBody({ p }: { p: SitePages }) {
+  const [group, setGroup] = useState<GroupFilter>("all");
+  const [all, setAll] = useState(false);
+  const blocked = pagesBlocked(p);
+  if (blocked) {
+    return (
+      <EmptyState title="Нет данных о страницах сайта" action={needsConnectLink({ status: p.status, reason: p.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
+        {blocked}
+      </EmptyState>
+    );
+  }
+  const leads = p.leads === "ok";
+  const rows = p.rows.filter((r) => group === "all" || r.group === group);
+  const shown = all ? rows : rows.slice(0, FIRST_ROWS);
+  const count = (g: PageGroup) => p.groups.find((x) => x.key === g)?.pages ?? 0;
+  const options: { id: GroupFilter; label: string }[] = [
+    { id: "all", label: `Все (${p.rows.length})` },
+    ...p.groups.map((g) => ({ id: g.key as GroupFilter, label: `${g.label} (${g.pages})` })),
+  ];
+  const notes = pagesNotes(p, fmtDate);
+  const updates = pagesUpdates(p);
+  return (
+    <div className="stack-lg" data-role="site-pages">
+      <p className="small muted">
+        Источник: {p.origin}, страница, с которой начался визит; визиты без роботов. Период: {p.range ? periodRange(p.range, fmtDate) : "нет данных"}
+        {p.previous_range ? `; прошлый период: ${periodRange(p.previous_range, fmtDate)}` : ""}.
+      </p>
+      <div className="an-tiles" aria-label="Итоги по группам">
+        {p.groups.map((g) => (
+          <div key={g.key} className="an-tile" data-group={g.key}>
+            <div className="small muted">{g.label}</div>
+            <div className="an-val">{fmtValue(g.search)}</div>
+            <div className="small muted">из поиска; всего визитов {fmtValue(g.visits)}{leads ? `, заявок ${fmtValue(g.leads)}` : ""}; страниц {g.pages}</div>
+          </div>
+        ))}
+      </div>
+      {count("echo") === 0 && <p className="small" data-role="no-echo">Статей Echo AI на сайте пока нет: ниже существующие страницы и статьи сайта.</p>}
+      <div className="row an-filters">
+        <div className="seg" role="group" aria-label="Группа страниц">
+          {options.map((o) => (
+            <button key={o.id} type="button" aria-pressed={group === o.id} onClick={() => { setGroup(o.id); setAll(false); }}>{o.label}</button>
+          ))}
+        </div>
+      </div>
+      {rows.length === 0 ? (
+        <p className="small">В этой группе за период нет страниц с визитами.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="t an-table">
+            <thead>
+              <tr>
+                <th>Страница</th>
+                <th className="r">Визиты из поиска</th>
+                <th className="r">Все визиты</th>
+                {leads && <th className="r">Заявки</th>}
+                <th>Из поиска к прошлому периоду</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr key={r.key} data-row={r.path} data-group={r.group}>
+                  <td><PageCell r={r} /></td>
+                  <td className="r">{fmtValue(r.search)}</td>
+                  <td className="r">{fmtValue(r.visits)}</td>
+                  {leads && <td className="r">{fmtValue(r.leads)}</td>}
+                  <td><ChangeCell r={r} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {rows.length > shown.length && (
+        <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все страницы ({rows.length})</button></div>
+      )}
+      <div className="stack" style={{ gap: 4 }}>
+        {notes.map((n) => <p key={n} className="small muted">{n}</p>)}
+        {p.notes.map((n) => <p key={n} className="small muted">{n}</p>)}
+        {!leads && p.leads_text && <p className="small muted">Заявки: {p.leads_text}.</p>}
+      </div>
+      {updates.shown.length > 0 && (
+        <div className="small" data-role="search-updates">
+          <div>{p.previous_range && !p.previous_reason ? "За нынешний и прошлый периоды" : "За этот период"} вышли обновления поиска:</div>
+          <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>
+            {updates.shown.map((u) => <li key={u.id}>{PLATFORM[u.platform]}, {span(u.from, u.to)}: {u.title}</li>)}
+          </ul>
+          {updates.more > 0 && <div className="muted">И еще {updates.more} в справочнике.</div>}
+          <a href={`${SITE_URL}/obnovleniya/`} target="_blank" rel="noopener noreferrer">Справочник обновлений</a>
+        </div>
+      )}
+    </div>
+  );
+}

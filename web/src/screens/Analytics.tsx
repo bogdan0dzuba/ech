@@ -10,8 +10,8 @@ import { LineChart } from "../ui/LineChart";
 import { ScrollTabs } from "../ui/ScrollTabs";
 import { Segmented, type SegOption } from "../ui/Segmented";
 import { Overview } from "./analytics/Overview";
+import { Pages } from "./analytics/Pages";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
-import { PublishedList } from "./Published";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
@@ -176,7 +176,7 @@ export default function Analytics() {
   const scopeOptions: SegOption<Scope>[] = (["site", "echo", "rest"] as Scope[]).map((id) => ({
     id, label: SCOPE_LABEL[id], short: id === "site" ? "Весь сайт" : id === "echo" ? "Echo AI" : "Остальные", unsupported: id !== "site" && support ? "В режиме поддержки разделение по материалам не показывается." : undefined,
   }));
-  const filters = tab === "overview" || tab === "sources";
+  const filters = tab === "overview" || tab === "sources" || tab === "pages";
   // сервер Google не предлагает (и это не режим поддержки): переключателя систем нет, только Яндекс
   const googleOffered = support || !me || googleVisible(me);
   return (
@@ -186,7 +186,7 @@ export default function Analytics() {
         {filters && (
           <div className="an-toolbar" role="toolbar" aria-label="Фильтры аналитики">
             <Segmented<PeriodPick> label="Период" value={period} options={PERIOD_OPTIONS} onChange={(v) => v !== "custom" && setPeriod(v)} />
-            {googleOffered && <Segmented label="Система" value={system} options={systemOptions} onChange={setSystem} />}
+            {googleOffered && tab !== "pages" && <Segmented label="Система" value={system} options={systemOptions} onChange={setSystem} />}
             {tab === "overview" && <Segmented label="Страницы" value={support ? "site" : scope} options={scopeOptions} onChange={setScope} />}
           </div>
         )}
@@ -196,7 +196,7 @@ export default function Analytics() {
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} system={system} />)}
-          {tab === "pages" && (support ? <SupportClosed /> : <PublishedList />)}
+          {tab === "pages" && <Pages period={period} support={support} />}
           {tab === "indexing" && <Indexing />}
         </div>
       </div>

@@ -37,7 +37,7 @@ from echo_api import (
     site_probe,
 )
 from echo_api.database import session_factory
-from echo_api.models import Site, SitePlan
+from echo_api.models import Article, Publication, Site, SitePlan
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.site_plan")
@@ -186,6 +186,18 @@ def failed_keeping_baseline(db: Session, client_id, plan: dict) -> dict:
     return plan
 
 
+def published_articles(db: Session, client_id) -> list:
+    """Вышедшие статьи Echo AI этого клиента на его сайте (канал site, опубликованные, не снятые): основа проверки «статья без
+    входящих ссылок» (Issue #971). Только свой client_id и у публикации, и у статьи. Новые первыми, не больше 200."""
+    rows = db.execute(
+        select(Article.id, Article.title, Publication.url)
+        .join(Publication, Publication.article_id == Article.id)
+        .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
+               Publication.status == "published", Publication.url.is_not(None), Article.withdrawn_at.is_(None))
+        .order_by(Publication.published_at.desc().nulls_last(), Article.id).limit(200)).all()
+    return [{"id": str(i), "title": t, "url": u} for i, t, u in rows]
+
+
 def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
     """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
     Слот процесса освобождается здесь."""
@@ -209,7 +221,13 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
                     health = site_health.build(db, client_id)
             except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
                 log.warning("план оптимизации: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
-            plan = site_plan.build(probe, crawl, engine=engine, site_url=url, health=health)
+            articles = None
+            try:
+                with session_factory()() as db:
+                    articles = published_articles(db, client_id)
+            except Exception:  # noqa: BLE001 - без списка статей проверка «статья без входящих ссылок» дает «нет данных»
+                log.warning("план оптимизации: вышедшие статьи не прочитаны (%s)", type(sys.exc_info()[1]).__name__)
+            plan = site_plan.build(probe, crawl, engine=engine, site_url=url, health=health, articles=articles)
         except Exception:  # noqa: BLE001 - причину в ответ не отдаем, в журнал только тип ошибки
             log.warning("план оптимизации не собран (%s)", type(sys.exc_info()[1]).__name__)
             plan = site_plan.failed(url, "Внутренняя ошибка проверки, повторите позже")

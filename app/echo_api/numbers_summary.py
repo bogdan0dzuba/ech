@@ -21,7 +21,8 @@
   (Issue #602): строки `days <источник>` дают итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
   число несобранных дней (решение 805), без значений;
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
-  статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только закрытые списки.
+  статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
+  адресов нет.
 """
 import re
 import sys
@@ -283,7 +284,8 @@ def client_view(db: Session, number: int, client: Client) -> dict:
 def _publish(db: Session, client_id, site) -> dict:
     """Подключение автоматической публикации, как его видит клиент (publish_connection.status, решение 849): движок
     сайта, ответ «где выходят статьи», состояние, вид канала, причина, чего ждем, кому передано, доступ к репозиторию
-    и подтвержден ли формат статьи. Только коды из закрытых списков и своих списков причин; адресов нет."""
+    и подтвержден ли формат статьи. Только короткие коды: движок, место, состояние, вид и способ из закрытых списков,
+    причина и «чего ждем» по шаблону кода (иначе `other`); адресов нет."""
     if site is None:
         return {"engine": "-", "place": "-", "state": "-", "kind": "-", "reason": "-", "fix": "-", "handoff": "-",
                 "repo": "-", "format": "-"}
@@ -294,7 +296,7 @@ def _publish(db: Session, client_id, site) -> dict:
         repo = "%s/%s" % (_code(row.status, CONN_STATUSES), _code(row.method, REPO_METHODS))
     return {
         "engine": _code(site.engine, PUBLISH_ENGINES), "place": _code(site.blog_place, PUBLISH_PLACES),
-        "state": _code(got.get("state"), frozenset(pc.STATES) | {"action_required"}),
+        "state": _code(got.get("state"), frozenset(pc.STATES)),
         "kind": _code(got.get("kind"), PUBLISH_KINDS), "reason": _code(got.get("reason")),
         "fix": _code(got.get("fix")), "handoff": _code(got.get("handoff"), frozenset(pc.HANDOFFS)),
         "repo": repo, "format": _yes(row is not None and row.format_confirmed_at is not None) if repo != "-" else "-",

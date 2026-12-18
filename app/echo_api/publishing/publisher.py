@@ -886,7 +886,7 @@ class Publisher:
                 .execution_options(populate_existing=True)
             ).all()
             used: dict[str, int] = {}
-            site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 957
+            site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
             for pub, art, var in rows:
                 limit = site_cap if pub.channel == "site" else client.channel_daily_limit
                 if pub.channel not in used:

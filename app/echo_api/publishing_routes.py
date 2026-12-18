@@ -46,7 +46,7 @@ def _view(db: Session, client_id) -> dict:
     return {
         "site": None if site is None else {"url": site.url, "engine": site.engine},
         "paused": paused,
-        "limits": {"site_per_day": publish_pace.site_limit(db, client, now()),  # с темпом тарифа (решение 957)
+        "limits": {"site_per_day": publish_pace.site_limit(db, client, now()),  # с темпом тарифа (решение 959)
                    "channel_per_day": client.channel_daily_limit},
         "channels": [{"channel": c, "counts": channels[c]} for c in sorted(channels)],
     }

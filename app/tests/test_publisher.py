@@ -1806,7 +1806,7 @@ def test_variant_body_changed_through_import_needs_new_approval(db):
 
 
 def test_tariff_pace_one_a_day(db):
-    """Решение 957: пакет до 31 статьи в месяц публикует на сайт одну статью в сутки, хотя site_daily_limit 2;
+    """Решение 959: пакет до 31 статьи в месяц публикует на сайт одну статью в сутки, хотя site_daily_limit 2;
     пакет больше 31 в месяц две; без пакета прежний предел."""
     cid = make_client(db, site_daily_limit=2)
     db.add(ServicePackage(client_id=cid, plan_title="Т", articles_per_month=30, term_months=1,

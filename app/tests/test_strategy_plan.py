@@ -325,3 +325,44 @@ def test_number_in_query_does_not_borrow_another_topics_article(web, db, gw, mon
     # суффикс генерации при совпадении slug в одной выгрузке остается своим
     two = make_article(db, client, title="Кухонный уголок 2", status="in_review", slug=base + "-2")
     assert plan_mod._match(base, [art, two]).slug == base + "-2"
+
+
+def test_apply_pins_keeps_pinned_topic_when_cap_is_below_its_slot():
+    keys = ["a", "b", "c", "d", "e"]
+    # потолок снизили до 2, а закрепление стояло на месте 4: тема не выпадает, встает на последнее место плана
+    assert st.apply_pins(keys, {"e": {"slot": 4}}, 2) == ["a", "e"]
+    assert st.apply_pins(keys, {"e": {"slot": 4}, "d": {"slot": 3}}, 3) == ["a", "d", "e"]
+    assert st.apply_pins(keys, {"e": {"slot": 1}}, 3) == ["a", "e", "b"]
+
+
+def test_chain_of_swaps_is_undone_by_restoring_the_first_topic(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3)
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    reserve = v["strategy"]["plan"]["reserve"]
+    a, b, c = plan[0], reserve[0], reserve[1]
+    assert web.post("/api/strategy/topics/swap", json={"key": a, "with_key": b}, headers=H).status_code == 200
+    web.post("/api/strategy", headers=H)
+    r = web.post("/api/strategy/topics/swap", json={"key": b, "with_key": c}, headers=H)
+    assert r.status_code == 200, r.text
+    pin = db.scalar(select(StrategyTopicPin))
+    assert (pin.topic_key, pin.replaces_key, pin.slot) == (c, a, 0)  # замена C наследует место A
+    v3 = web.post("/api/strategy", headers=H).json()
+    assert v3["strategy"]["result"]["month_plan"]["topics"][0] == c
+    # возврат A отменяет и замену C: план такой же, как был, закрепления нет
+    r = web.post("/api/strategy/topics/restore", json={"key": a}, headers=H)
+    assert r.status_code == 200 and db.scalars(select(StrategyTopicPin)).all() == []
+    v4 = web.post("/api/strategy", headers=H).json()
+    assert v4["strategy"]["result"]["month_plan"]["topics"] == plan
+
+
+def test_lone_surrogate_in_note_and_reject_reason_is_cleaned_not_500(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    key = v["strategy"]["result"]["month_plan"]["topics"][0]
+    body = '{"key": "%s", "text": "до \\ud800 после"}' % key
+    r = web.post("/api/strategy/topics/note", content=body, headers={**H, "content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.scalar(select(StrategyTopicNote)).note == "до  после"
+    body = '{"key": "%s", "reason": "нет \\udfff"}' % key
+    r = web.post("/api/strategy/topics/reject", content=body, headers={**H, "content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.scalar(select(StrategyTopicVeto).where(StrategyTopicVeto.topic_key == key)).reason == "нет"

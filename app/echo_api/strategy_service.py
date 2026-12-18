@@ -589,11 +589,18 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
                                  reason=reason, rejected_at=now(), rejected_by=user_id))
     else:
         veto.reason = reason
+    # цепочка замен A на B, затем B на C: закрепление C наследует исходную замену (место A), тогда возврат A отменяет
+    # и замену C, и план возвращается к прежнему
+    replaces_key, replaces_query = out_key, out_card["query"][:200]
+    for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+                                                       StrategyTopicPin.site_id == site.id)).all():
+        if r.topic_key == out_key or st.topic_key(r.query) == out_key:
+            replaces_key, replaces_query = r.replaces_key, r.replaces_query
     _drop_pins(db, client_id, site, key=out_key)  # замененная тема сама могла быть закреплена прежней заменой
     _drop_pins(db, client_id, site, key=in_key)
     db.flush()
     db.add(StrategyTopicPin(client_id=client_id, site_id=site.id, topic_key=in_key, query=card["query"][:200],
-                            replaces_key=out_key, replaces_query=out_card["query"][:200], slot=plan_keys.index(out_key),
+                            replaces_key=replaces_key, replaces_query=replaces_query, slot=plan_keys.index(out_key),
                             pinned_at=now(), pinned_by=user_id))
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_swap",
                     detail={"out": out_key, "in": in_key}))

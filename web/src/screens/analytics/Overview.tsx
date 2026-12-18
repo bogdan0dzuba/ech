@@ -2,7 +2,7 @@ import { useState } from "react";
 import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
-import type { ArticlesContribution, ContributionTop, MetricPeriod, MetricPeriods, PublishedList, TrafficSources } from "../../api/types";
+import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, ContributionTop, DateRange, MetricPeriods, TrafficSources } from "../../api/types";
 import { deltaView } from "../../change";
 import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
@@ -10,11 +10,11 @@ import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
-import { fmtValue, NO_DATA, periodNotes, periodRange, PERIOD_LABEL, trafficBlocked, type System } from "../analytics";
+import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analytics";
 import { needsConnectLink } from "../siteHealth";
 import { WhatChanged } from "../WhatChanged";
 import {
-  compareLine, contribReason, ENGINE_ROW, publicationMarkers, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs,
+  BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
 } from "./overviewModel";
 
@@ -26,30 +26,47 @@ export type OverviewTab = "sources" | "pages";
  * визитов и лучшие статьи. Все блоки берут один период, одну систему и один охват; что фильтр не поддерживает,
  * сказано прямо, данные другой системы не подставляются.
  */
-export function Overview({ period, system, scope, google, support, openTab }: { period: MetricPeriod; system: System; scope: Scope; google: GoogleShown; support: boolean; openTab: (t: OverviewTab) => void }) {
+export function Overview({ period, range, system, scope, google, support, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; google: GoogleShown; support: boolean; openTab: (t: OverviewTab) => void }) {
   const api = useApi();
+  // свой диапазон (решение 879): даты идут в каждый запрос; ключ дат в зависимостях, чтобы смена дат перезапрашивала
+  const r = period === "custom" && range ? range : undefined;
+  const rk = r ? `${r.from}/${r.to}` : "";
+  const opt = r ? { range: r } : undefined;
   // каждый источник запрашивается один раз на период: плитки и график читают один ответ (Issue #808); Google и GA4 без
   // показа не запрашиваются (режим поддержки, решение 110; GA4 по согласию, решение 802)
-  const search = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("search", period), [api, period]);
-  const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period), [api, period]);
-  const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period) : Promise.resolve(null)), [api, period, google.gsc]);
-  const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period) : Promise.resolve(null)), [api, period, google.ga4]);
-  // вклад статей и список вышедших режиму поддержки закрыты (нет в ALLOWED_GET): не запрашиваем
-  const contrib = useAsync<ArticlesContribution | null>(() => (support ? Promise.resolve(null) : api.getArticlesContribution(period)), [api, period, support]);
-  const published = useAsync<PublishedList | null>(() => (support ? Promise.resolve(null) : api.listPublished()), [api, support]);
+  const search = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("search", period, opt), [api, period, rk]);
+  const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period, opt), [api, period, rk]);
+  const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period, opt) : Promise.resolve(null)), [api, period, rk, google.gsc]);
+  const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period, opt) : Promise.resolve(null)), [api, period, rk, google.ga4]);
+  // вклад статей режиму поддержки закрыт (нет в ALLOWED_GET), а за свой диапазон снимков вклада нет (custom_range): не запрашиваем
+  const contrib = useAsync<ArticlesContribution | null>(() => (support || period === "custom" ? Promise.resolve(null) : api.getArticlesContribution(period as Exclude<AnalyticsPeriod, "custom">)), [api, period, support]);
+  // Яндекс по адресам статей под фильтром групп (решение 879): сервер сам говорит, считается ли группа
+  const yscope = useAsync<MetricPeriods | null>(
+    () => (scope === "site" || support ? Promise.resolve(null) : api.getMetricPeriods("search", period, { ...opt, scope: scope === "echo" ? "echo" : "rest" })),
+    [api, period, rk, scope, support],
+  );
+  // отметки графика (решение 879): выход статей и проверенные правки; поддержке маршрут открыт
+  const marks = useAsync<ChartMarkers | null>(() => api.getChartMarkers(period, r), [api, period, rk]);
   const states: Record<SiteSource, Load<MetricPeriods | null>> = { search, goals, google_search: gsearch, google_traffic: gtraffic };
+  const markers = marks.status === "ready" ? marks.data : null;
   return (
     <div className="stack-lg">
       {/* «Что изменилось и что делать» (решение 871) первым: числа всего сайта, поэтому только при «Весь сайт» */}
-      {scope === "site" && <WhatChanged period={period} system={system} />}
-      {scope === "site" ? (
-        <SiteOverview period={period} system={system} google={google} states={states} published={published.status === "ready" ? published.data : null} />
+      {scope !== "site" ? (
+        <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
+      ) : period === "custom" ? (
+        <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается за 28 дней, 90 дней и с начала работы: за свои даты выводов нет.</p>
       ) : (
-        <ScopeOverview scope={scope} system={system} google={google} support={support} contrib={contrib} />
+        <WhatChanged period={period} system={system} />
+      )}
+      {scope === "site" ? (
+        <SiteOverview period={period} range={r ?? null} system={system} google={google} states={states} markers={markers} />
+      ) : (
+        <ScopeOverview scope={scope} period={period} system={system} google={google} support={support} contrib={contrib} yandex={yscope} markers={markers} />
       )}
       <div className="an-bottom">
-        <SourcesMini period={period} system={system} scope={scope} support={support} openTab={openTab} />
-        <TopArticles system={system} scope={scope} google={google} support={support} contrib={contrib} />
+        <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />
+        <TopArticles period={period} system={system} scope={scope} google={google} support={support} contrib={contrib} />
       </div>
     </div>
   );
@@ -83,9 +100,11 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
   );
 }
 
+const MARKS_TRUNCATED = "Отметок за период слишком много: на графике показаны не все.";
+
 const SOURCE_TITLE: Record<SiteSource, string> = { search: "Поиск Яндекса", goals: "Яндекс Метрика", google_search: "Поиск Google", google_traffic: "Google Analytics 4" };
 
-function SiteOverview({ period, system, google, states, published }: { period: MetricPeriod; system: System; google: GoogleShown; states: Record<SiteSource, Load<MetricPeriods | null>>; published: PublishedList | null }) {
+function SiteOverview({ period, range, system, google, states, markers: marks }: { period: AnalyticsPeriod; range: DateRange | null; system: System; google: GoogleShown; states: Record<SiteSource, Load<MetricPeriods | null>>; markers: ChartMarkers | null }) {
   const [picked, setPicked] = useState<string | null>(null);
   const defs = siteTileDefs(system, google);
   const models: { def: TileDef; m: TileModel | null; state: Load<MetricPeriods | null> }[] = defs.map((def) => {
@@ -109,7 +128,7 @@ function SiteOverview({ period, system, google, states, published }: { period: M
   const data = p && p.status === "ready" ? p.data : null;
   const ser = data && sel ? seriesOf(data, sel.def.key) : null;
   const hasPrev = period !== "start" && Boolean(ser?.previous.some((v) => v !== null));
-  const markers = ser && published ? publicationMarkers(published.items, ser.days) : [];
+  const markers = ser && marks ? chartMarkers(marks.markers, ser.days) : [];
   const fmt = sel?.def.kind === "dec" ? (v: number) => fmtValue(v, "dec") : undefined;
   return (
     <>
@@ -173,51 +192,186 @@ function SiteOverview({ period, system, google, states, published }: { period: M
             <p className="small muted an-foot" data-role="chart-note">
               {sel.def.origin}. {data?.current ? `${periodRange(data.current, fmtDate)}. ` : ""}
               {compareLine(period)}
+              {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
             </p>
           </>
         ) : (
-          <p className="small" data-role="chart-empty">Чисел по дням за {PERIOD_LABEL[period].toLowerCase()} нет: причина у источника выше.</p>
+          <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет: причина у источника выше.</p>
         )}
       </Section>
+      {period !== "start" && <BaselineBlock defs={defs} states={states} system={system} />}
     </>
   );
 }
 
-function ScopeOverview({ scope, system, google, support, contrib }: { scope: Exclude<Scope, "site">; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+/**
+ * Сравнение с исходным срезом на момент подключения (решение 85, 879, п. 3) для 28, 90 дней и своих дат: средний месяц
+ * периода против среза. У «С начала работы» это уже плашки плиток, блок не повторяется. Только Яндекс и Метрика.
+ */
+function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Record<SiteSource, Load<MetricPeriods | null>>; system: System }) {
+  // у Google исходного среза нет (no_baseline_source): одна строка вместо блока, а не пусто
+  if (system === "google") {
+    return (
+      <Section title="С момента подключения" label="Сравнение с исходным срезом">
+        <p className="small" data-baseline="google">Поиск Google: сравнения с исходным срезом нет, {BASELINE_REASON.no_baseline_source}</p>
+      </Section>
+    );
+  }
+  const groups = (["search", "goals"] as const)
+    .filter((s) => defs.some((d) => d.source === s))
+    .map((s) => {
+      const st = states[s];
+      const p = st.status === "ready" ? st.data : null;
+      return { s, b: p?.baseline ?? null, rows: baselineRows(p?.baseline, defs.filter((d) => d.source === s)) };
+    })
+    .filter((g) => g.b);
+  if (!groups.length) return null;
+  return (
+    <Section
+      title="С момента подключения"
+      label="Сравнение с исходным срезом"
+      aside={<Hint>Исходный срез сделан до начала работы. Числа периода приведены к среднему месяцу (30 дней), как срез. Без контрольной группы: изменение не доказывает, что причина в нашей работе.</Hint>}
+    >
+      {groups.map(({ s, b, rows }) =>
+        rows.length ? (
+          <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
+            <p className="small muted">
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}
+            </p>
+            <ul className="an-base">
+              {rows.map((r) => {
+                const def = defs.find((d) => d.source === s && d.key === r.key)!;
+                return (
+                  <li key={r.key} data-metric={r.key}>
+                    <span>{r.label}</span>
+                    <span className="num">{fmtValue(r.before, def.kind)} → {fmtValue(r.now, def.kind)}</span>
+                    <DeltaChip
+                      d={deltaView({
+                        key: r.key, kind: def.kind, prev: r.before, cur: r.now, lowerIsBetter: def.lowerIsBetter,
+                        // позиция сравнивается только при достаточных показах в обоих числах (как у плиток)
+                        impressions: r.key === "avg_position" ? { prev: b!.values?.impressions ?? null, cur: b!.current?.impressions ?? null } : undefined,
+                      })}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : (
+          <p key={s} className="small" data-baseline={s}>
+            {SOURCE_TITLE[s]}: сравнения с исходным срезом нет, {BASELINE_REASON[b!.reason ?? ""] ?? "данных пока нет."}
+          </p>
+        ),
+      )}
+    </Section>
+  );
+}
+
+/** Яндекс по адресам статей (решение 154, 879): плитки показов и переходов группы «Материалы Echo AI». */
+const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
+  const [what, where] = scope === "echo" ? ["статей", "на статьи"] : ["остальных страниц", "на остальные страницы"];
+  const origin = `Яндекс Вебмастер, запросы по адресам ${scope === "echo" ? "статей" : "остальных страниц"}`;
+  return [
+    { id: "yscope:impressions", source: "search", key: "impressions", label: `Показы ${what} в Яндексе`, kind: "int", system: "yandex", origin },
+    { id: "yscope:clicks", source: "search", key: "clicks", label: `Переходы ${where} из Яндекса`, kind: "int", system: "yandex", origin },
+  ];
+};
+const CUSTOM_SCOPE_TEXT = "для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней и период с начала работы.";
+
+function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
+  const [picked, setPicked] = useState<string | null>(null);
   if (support) return <EmptyState title="В режиме поддержки не показываются">Разделение по материалам Echo AI видит только клиент. Выберите «Весь сайт».</EmptyState>;
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
-  if (!c) return null;
-  const { tiles, notes } = scopeTiles(c, scope, system, google);
-  if (c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
+  // свой диапазон: снимков вклада за него нет (custom_range), числа Метрики и Google по группам не подставляются
+  const { tiles, notes } = c ? scopeTiles(c, scope, system, google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
+  if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
+  if (period === "custom") notes.unshift({ source: "Метрика и Google", text: CUSTOM_SCOPE_TEXT, connect: false });
+  // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
+  const y = yandex.status === "ready" ? yandex.data : null;
+  // у каждой статьи есть день вне охвата чтения (not_covered == articles): полной суммы нет, итог «нет данных», не 0;
+  // прочитанные дни остаются на графике
+  const noneCovered = Boolean(y?.scope?.articles && (y.scope.not_covered ?? 0) >= y.scope.articles);
+  const yTiles = system !== "google" && y && y.status === "ok"
+    ? yandexScopeTiles(scope).map((d) => {
+        const m = siteTile(d, y);
+        return { d, m: noneCovered ? { ...m, value: NO_DATA, delta: null, warn: "у всех статей есть дни вне охвата" } : m };
+      })
+    : [];
+  if (system !== "google" && y) notes.push(...yandexScopeNotes(y, fmtDate));
+  const yLoading = system !== "google" && yandex.status === "loading";
+  const yFailed = system !== "google" && yandex.status === "error" ? yandex : null;
+  const chartable = yTiles.filter((t) => t.m.chartable);
+  const sel = chartable.find((t) => t.d.id === picked) ?? chartable.find((t) => t.d.key === "clicks") ?? chartable[0] ?? null;
+  const ser = sel && y ? seriesOf(y, sel.d.key) : null;
+  const hasPrev = period !== "start" && Boolean(ser?.previous.some((v) => v !== null));
+  const dm = ser && marks ? chartMarkers(marks.markers, ser.days) : [];
   return (
     <>
-      {tiles.length > 0 && (
+      {tiles.length + yTiles.length > 0 && (
         <KpiRow label={`${SCOPE_LABEL[scope]}: итоги периода`}>
+          {yTiles.map(({ d, m }) => (
+            <KpiTile key={d.id} label={d.label} value={m.value} delta={m.delta} spark={m.spark} foot={m.foot} warn={m.warn} selected={sel?.d.id === d.id} onSelect={m.chartable ? () => setPicked(d.id) : undefined} data={{ source: "search", metric: d.key, scope }} />
+          ))}
           {tiles.map((t) => (
             <KpiTile key={t.id} label={t.label} value={t.value} foot={t.foot} warn={t.warn} data={t.blocked ? { source: t.source, blocked: "true", scope } : { source: t.source, metric: t.metric, scope }} />
           ))}
         </KpiRow>
       )}
+      {yLoading && <LoadingBlock rows={1} label="Загружаем числа Яндекса по статьям" />}
+      {yFailed && <ErrorState title="Числа Яндекса по статьям не загрузились" hint={errorText(yFailed.error)} onRetry={yFailed.retry} />}
       <Notes notes={notes} />
-      <Section title="График по дням" label="График">
-        <p className="small" data-role="chart-unsupported">
-          Для «{SCOPE_LABEL[scope]}» график по дням пока не строим: числа по страницам собираются итогом за период. Дни видны
-          при «Весь сайт». Сравнения с прошлым периодом здесь тоже нет.
-        </p>
+      <Section title={sel ? `${sel.d.label} по дням` : "График по дням"} label="График">
+        {sel && ser ? (
+          <>
+            <DayChart
+              days={ser.days}
+              current={ser.current}
+              previous={hasPrev ? ser.previous : undefined}
+              previousDays={hasPrev ? ser.previousDays : undefined}
+              label={sel.d.label}
+              ariaLabel={`${sel.d.label} по дням`}
+              markers={dm}
+              renderMarkerLink={(mk) => <Link to={mk.href!}>{mk.label}</Link>}
+            />
+            <p className="small muted an-foot" data-role="chart-note">
+              {sel.d.origin}. Дни до выхода первой статьи не наши (пропуск, не ноль). Метрика и Google по статьям считаются итогом за период, их дней здесь нет.
+              {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
+            </p>
+          </>
+        ) : (
+          <p className="small" data-role="chart-unsupported">
+            Для «{SCOPE_LABEL[scope]}» график по дням пока не строим: числа по страницам собираются итогом за период. Дни видны
+            при «Весь сайт». Сравнения с прошлым периодом здесь тоже нет.
+          </p>
+        )}
       </Section>
+      {period !== "start" && (
+        <Section title="С момента подключения" label="Сравнение с исходным срезом">
+          <p className="small" data-baseline="scope">
+            Для «{SCOPE_LABEL[scope]}» сравнения с исходным срезом нет: срез сделан по всему сайту до начала работы, по группам
+            страниц его нет. Сравнение видно при «Весь сайт».
+          </p>
+        </Section>
+      )}
     </>
   );
 }
 
-function SourcesMini({ period, system, scope, support, openTab }: { period: MetricPeriod; system: System; scope: Scope; support: boolean; openTab: (t: OverviewTab) => void }) {
+function SourcesMini({ period, range, system, scope, support, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; support: boolean; openTab: (t: OverviewTab) => void }) {
   const api = useApi();
   const unsupported =
     support ? "В режиме поддержки не показываются." :
     scope !== "site" ? "Источники визитов есть только для всего сайта: по группам страниц они не делятся. Выберите «Весь сайт»." : null;
   const days: 28 | 90 = period === "90" ? 90 : 28;
-  const q = useAsync<TrafficSources | null>(() => (unsupported ? Promise.resolve(null) : api.getTrafficSources(days)), [api, days, Boolean(unsupported)]);
+  const r = period === "custom" ? range : null;
+  const rk = r ? `${r.from}/${r.to}` : "";
+  // система уходит на сервер (source=, решение 879): строка поиска этой системы и ее итог, чужих строк в ответе нет
+  const q = useAsync<TrafficSources | null>(
+    () => (unsupported ? Promise.resolve(null) : api.getTrafficSources(days, { range: r ?? undefined, source: system })),
+    [api, days, rk, system, Boolean(unsupported)],
+  );
   const more = (
     <button type="button" className="btn ghost sm" onClick={() => openTab("sources")}>
       Все источники и заявки
@@ -270,7 +424,7 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
       </ul>
       <p className="small muted an-foot">
         {engine
-          ? `Яндекс Метрика: визиты людей из поиска ${system === "google" ? "Google" : "Яндекса"} (это визиты на сайт, а не показы в поиске)${total !== null ? `, всего визитов сайта ${fmtValue(total)}` : ""}. Остальные источники при «Все системы».`
+          ? `Яндекс Метрика: визиты людей из поиска ${system === "google" ? "Google" : "Яндекса"} (это визиты на сайт, а не показы в поиске). Остальные источники при «Все системы».`
           : `Яндекс Метрика, визиты людей${total !== null ? `, всего ${fmtValue(total)}` : ""}.`}{" "}
         {t.period ? periodRange(t.period, fmtDate) : ""}
       </p>
@@ -278,9 +432,10 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   );
 }
 
-function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+function TopArticles({ period, system, scope, google, support, contrib }: { period: AnalyticsPeriod; system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const body = (() => {
     if (support) return <p className="small muted">В режиме поддержки не показываются.</p>;
+    if (period === "custom") return <p className="small" data-role="unsupported">Числа по статьям собираются за 28 дней, 90 дней и с начала работы: для своего диапазона дат их нет.</p>;
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;

@@ -1742,6 +1742,63 @@ export interface SiteHealth {
  * null у числа = «нет данных», не ноль.
  */
 export type MetricPeriod = "28" | "90" | "start";
+/** Период «Аналитики» (решение 879): custom это свой диапазон дат по Москве, from и to в запросе. */
+export type AnalyticsPeriod = MetricPeriod | "custom";
+/** Группа страниц (решение 879): весь сайт, материалы Echo AI, остальные страницы. */
+export type MetricScope = "all" | "echo" | "rest";
+/** Свой диапазон дат YYYY-MM-DD по Москве, не длиннее 366 дней, не в будущем. */
+export interface DateRange {
+  from: string;
+  to: string;
+}
+/**
+ * Фильтр групп у ответа periods (docs/ANALYTICS-FILTERS.md, п. 2). supported false: у источника группа не считается,
+ * чисел нет, text объясняет причину; reason без supported false: группа считается, но данных пока нет.
+ */
+export interface MetricScopeInfo {
+  key: MetricScope;
+  supported: boolean;
+  reason: string | null;
+  text: string | null;
+  basis: string | null;
+  unsupported_metrics: { key: string; reason: string }[];
+  leads_reason?: string;
+  articles?: number | null;
+  not_covered?: number | null;
+  data_from?: string | null;
+}
+/**
+ * Сравнение с исходным срезом (решение 85, 879, п. 3): values исходный срез на средний месяц, current числа периода на
+ * средний месяц, changes их разница. status no_data с причиной: no_baseline_source, no_current, too_short,
+ * before_baseline, no_baseline.
+ */
+export interface MetricBaseline {
+  status: "ok" | "no_data";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  values: Record<string, number | null> | null;
+  current: Record<string, number | null> | null;
+  changes: Record<string, MetricChange> | null;
+}
+/** Отметка на графике (GET /api/site/health/markers, решение 879): выход статьи или проверенная правка записи. */
+export interface ChartMarker {
+  kind: "publication" | "optimization";
+  day: string;
+  title: string | null;
+  url: string | null;
+  article_id: string;
+  /** Правка: title (заголовок) или excerpt (краткое описание); null у выхода статьи. */
+  field: "title" | "excerpt" | null;
+}
+export interface ChartMarkers {
+  status: "ok" | "no_data";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  markers: ChartMarker[];
+  truncated: boolean;
+}
 export type MetricDaySource = "search" | "goals" | "google_search" | "google_genai" | "google_traffic";
 export interface MetricChange {
   delta: number | null;
@@ -1857,7 +1914,7 @@ export interface MetricPeriods {
   source: string;
   title: string;
   origin: string;
-  period: MetricPeriod;
+  period: AnalyticsPeriod;
   /** ok: числа есть; иначе причина в reason (not_collected_yet, start_unknown, too_early, incomplete_period, support_hidden...). */
   status: HealthStatus;
   reason: string | null;
@@ -1883,6 +1940,10 @@ export interface MetricPeriods {
    * там сравнение с исходным срезом, а не с рядом дней.
    */
   previous_days?: MetricDay[];
+  /** Фильтр групп страниц (решение 879); нет у старого сервера. */
+  scope?: MetricScopeInfo;
+  /** Сравнение с исходным срезом у «весь сайт» (решение 879); нет у старого сервера и под фильтром групп. */
+  baseline?: MetricBaseline | null;
 }
 
 /**
@@ -1972,9 +2033,12 @@ export interface TrafficLine {
 export interface TrafficSources {
   status: HealthStatus;
   reason: string | null;
-  days: 28 | 90;
+  /** Длина окна в днях: 28, 90 или длина своего диапазона. */
+  days: number;
   period: { from: string; to: string } | null;
   previous_period: { from: string; to: string } | null;
+  /** Фильтр системы (решение 879): yandex и google оставляют только строку поиска этой системы, total это она же. */
+  engine?: "all" | "yandex" | "google";
   previous_reason: string | null;
   /** Первый день с визитами, если он позже начала окна: экран подписывает «данные с ...». */
   data_from: string | null;
@@ -2637,7 +2701,10 @@ export interface Api {
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
   /** GET /api/site/health/periods: числа источника за 28 или 90 дней или «с начала» и сравнение. 422 not_daily_source, bad_period. */
-  getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
+  /** range только у period custom; scope по умолчанию all (решение 879). */
+  getMetricPeriods(source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }): Promise<MetricPeriods>;
+  /** Отметки графика «Аналитики» за период (решение 879). */
+  getChartMarkers(period: AnalyticsPeriod, range?: DateRange): Promise<ChartMarkers>;
   /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */
   getInsights(period: MetricPeriod): Promise<Insights>;
   /** Сводка результатов Echo AI для Главной (решение 880). */
@@ -2645,7 +2712,8 @@ export interface Api {
   /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
-  getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
+  /** range вместо days у своего диапазона; source оставляет только поиск этой системы (решение 879). */
+  getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: MetricPeriod): Promise<ArticlesContribution>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;

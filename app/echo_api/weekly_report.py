@@ -500,7 +500,7 @@ def part_articles(ctx: Ctx) -> dict:
 def _articles_yandex(ctx: Ctx) -> dict:
     """Показы и клики Яндекса по адресам наших статей за неделю: только дни, прочитанные не раньше порога
     окончательности (article_results.final_days); пока порог не задан живой проверкой (#608), чисел нет. articles:
-    вышедших статей, not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
+    статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
     from echo_api import article_results
 
     final = article_results.final_days()
@@ -520,7 +520,9 @@ def _articles_yandex(ctx: Ctx) -> dict:
     days_of = dict(ctx.db.execute(select(ArticleSearchDay.publication_id, func.count()).where(
         ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= ctx.week,
         ArticleSearchDay.day <= ctx.end).group_by(ArticleSearchDay.publication_id)).all())
-    pubs = _published(ctx)
+    # только статьи, вышедшие до конца недели отчета (день выхода по Москве, как published_week): вышедшие позже в
+    # этой неделе не существовали, в not_covered они были бы шумом каждой недели (приемка «сломай» PR 868)
+    pubs = [p for p in _published(ctx) if p.published_at is not None and _msk(p.published_at) <= ctx.end]
     outside = sum(1 for p in pubs if days_of.get(p.id, 0) < len(week_days))
     return {"status": "ok", "impressions": int(impressions), "clicks": int(clicks), "articles": len(pubs),
             "not_covered": outside}

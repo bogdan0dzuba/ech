@@ -450,6 +450,22 @@ def test_week_sum_of_article_shows_says_how_many_articles_were_outside_the_read(
     assert body == {"status": "ok", "impressions": 21, "clicks": 7, "articles": 2, "not_covered": 1}
 
 
+def test_week_coverage_counts_only_articles_published_by_the_end_of_the_week(db, full, monkeypatch):
+    """Приемка «сломай» PR 868: статья, вышедшая после воскресенья недели отчета (отчет строится в среду), в той
+    неделе не существовала и в articles и not_covered не входит; статья последнего дня недели входит."""
+    final_window(db, full, monkeypatch)
+    add_published(db, full, "old", date(2026, 10, 1))
+    sunday = add_published(db, full, "sunday", W0 + timedelta(days=6))
+    add_published(db, full, "later", W0 + timedelta(days=8))
+    cover(db, full)
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.publication_id == sunday,
+                                              ArticleSearchDay.day == W0))
+    db.commit()
+    build(full)
+    body = parts_of(db, full)["articles"].body["yandex"]
+    assert (body["articles"], body["not_covered"]) == (2, 1)
+
+
 def test_window_with_one_unread_day_is_not_counted_not_zero(db, full, monkeypatch):
     final_window(db, full, monkeypatch)
     db.execute(text("DELETE FROM yandex_qa_day WHERE day = '2026-12-10'"))  # день не прочитан: строки статьи нет не ноль

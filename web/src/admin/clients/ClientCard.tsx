@@ -132,6 +132,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
                 {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
               </div>
               <p className="small muted">{s.text}</p>
+              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}. Команде придет оповещение, если шаг не сдвинется: за Echo AI через сутки, ждем клиента через трое суток.</p>}
             </li>
           ))}
         </ul>

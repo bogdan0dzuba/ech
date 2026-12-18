@@ -458,5 +458,14 @@ def main() -> int:
         print("ошибка: %s" % type(e).__name__, file=sys.stderr)
         return 1
     counts.update({"report_" + k: v for k, v in report.items()})
+    # застой в ходе работы клиентов (поручение 18.12, направление 6): раз в час, оповещение команде;
+    # сбой не мешает сводкам
+    try:
+        from echo_api import client_stall
+
+        counts.update({"stall_" + k: v for k, v in client_stall.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["stall_error"] += 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))
     return 0

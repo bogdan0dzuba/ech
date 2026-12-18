@@ -291,4 +291,13 @@ def _progress(db: Session, client: Client, info: dict, publish: dict | None) -> 
         db.rollback()
         return None
     out.pop("codes", None)  # коды для сводки сервера; экрану хватает шагов
+    try:  # с какого времени шаг мешает (client_stall: отсчет с первого расчета, где шаг стал blocked)
+        from echo_api import client_stall
+
+        since = client_stall.since_of(db, client.id)
+    except Exception:  # noqa: BLE001 - без даты ход работы остается
+        db.rollback()
+        since = {}
+    for s in out["steps"]:
+        s["since"] = since.get(s["key"]) if s["state"] == "blocked" else None
     return out

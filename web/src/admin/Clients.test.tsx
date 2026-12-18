@@ -283,7 +283,7 @@ describe("Клиенты: карточка", () => {
   });
 
   it("ход работы: что мешает и кто действует сверху, шаги по порядку, счетчики статей словами", async () => {
-    const step = (key: string, title: string, state: string, who: string | null, text: string, after: string[] = []) => ({ key, title, done: state === "done", state, who, text, code: "x", at: null, after });
+    const step = (key: string, title: string, state: string, who: string | null, text: string, after: string[] = []) => ({ key, title, done: state === "done", state, who, text, code: "x", at: null, after, since: key === "package" ? "2026-12-16T09:00:00Z" : null });
     const row = item("5", { name: "Ход" });
     openCard(row, {}, {
       progress: {
@@ -305,6 +305,8 @@ describe("Клиенты: карточка", () => {
     expect(within(company).getByText("Ждем клиента")).toBeTruthy();
     expect(within(company).getByText("Клиент еще не заполнил анкету о компании.")).toBeTruthy();
     expect(within(box.querySelector('[data-blocker="package"]') as HTMLElement).getByText("За Echo AI")).toBeTruthy();
+    expect((box.querySelector('[data-blocker="package"]') as HTMLElement).textContent).toContain("Мешает с 16.12.2026");
+    expect((box.querySelector('[data-blocker="company"]') as HTMLElement).textContent).not.toContain("Мешает с");
     expect(screen.getByText("Сделано шагов: 1 из 4")).toBeTruthy();
     // ждущий шаг не выдает свою причину за текущую: «после шага», а не текст сервера
     const plan = document.querySelector('[data-step="plan"]') as HTMLElement;

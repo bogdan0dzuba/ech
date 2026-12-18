@@ -3304,7 +3304,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         warnings: ["unfilled_keys"],
         evidence: {
           branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
-          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [],
+          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [], product_signs: [],
         },
       };
     },

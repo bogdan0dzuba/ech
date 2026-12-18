@@ -3393,6 +3393,8 @@ export interface AdminRepoFormatSuggestion {
     files: Record<string, number>;
     samples: number | null;
     unfilled_keys: string[];
+    /** Признаки кода продукта по путям дерева (docker, migrations, server_code, infra; слабый many_workflows), SITE-REPO-ISOLATION, раздел 5. */
+    product_signs: string[];
     /** null: адрес не проверялся (формат не предложен раньше) */
     url_confirmed: boolean | null;
     deploy_workflows: string[];

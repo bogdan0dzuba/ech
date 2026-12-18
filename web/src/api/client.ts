@@ -2377,6 +2377,7 @@ export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSugg
       workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
       any_branch_workflows: strs(e.any_branch_workflows),
       unparsed_workflows: strs(e.unparsed_workflows),
+      product_signs: strs(e.product_signs),
     },
   };
 }

@@ -96,18 +96,29 @@ describe("Главная: пакет и ход работы", () => {
 
   it("остановка выпуска идет вместо даты, даже в первый месяц, когда reasons пакета пуст (приемка PR 947, Д1)", () => {
     const p = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-21" }], queue_total: 1 });
-    const none = { siteOff: false, paused: null, connection: "connected" as const, reasons: [] };
+    const none = { siteOff: false, paused: null, connection: { state: "connected" as const, publisher: "on" as const }, reasons: [] };
     expect(stopReason(none)).toBeNull();
     const client = stopReason({ ...none, paused: { at: "2026-12-17T10:00:00Z", reason: "ждем", by: "client" } });
     expect(client).toBe("publishing_paused_client");
     expect(nextFact(p, "2026-12-18", client)).toMatchObject({ value: "Сейчас не выходит" });
     expect(nextFact(p, "2026-12-18", client).note).toContain("приостановлен с вашей стороны");
     expect(stopReason({ ...none, paused: { at: "2026-12-17T10:00:00Z", reason: "сверка", by: "admin" } })).toBe("publishing_paused");
-    expect(stopReason({ ...none, connection: "action_required" })).toBe("no_publish_target");
-    expect(stopReason({ ...none, connection: "error" })).toBe("no_publish_target");
-    expect(stopReason({ ...none, connection: "developer_pending" })).toBe("no_publish_target");
-    expect(stopReason({ ...none, connection: "team_pending" })).toBe("tilda_setup_pending");
-    expect(stopReason({ ...none, connection: "manual" })).toBeNull();
+    expect(stopReason({ ...none, connection: { state: "action_required" as const } })).toBe("no_publish_target");
+    expect(stopReason({ ...none, connection: { state: "error" as const } })).toBe("no_publish_target");
+    expect(stopReason({ ...none, connection: { state: "developer_pending" as const } })).toBe("no_publish_target");
+    expect(stopReason({ ...none, connection: { state: "team_pending" as const } })).toBe("tilda_setup_pending");
+    // приемка PR 947 (С1, вторая): раздел сайта без доступа и неработающий публикатор тоже останавливают выпуск
+    const manual = stopReason({ ...none, connection: { state: "manual" as const, publisher: "on" as const } });
+    expect(manual).toBe("manual_section");
+    expect(nextFact(p, "2026-12-18", manual).note).toContain("ставите вы сами");
+    const hold = stopReason({ ...none, connection: { state: "connected" as const, publisher: "hold" as const } });
+    expect(hold).toBe("publisher_hold");
+    expect(nextFact(p, "2026-12-18", hold).value).toBe("Сейчас не выходит");
+    const off = stopReason({ ...none, connection: { state: "connected" as const, publisher: "off" as const } });
+    expect(off).toBe("publisher_off");
+    expect(nextFact(p, "2026-12-18", off).note).toContain("не запускается");
+    // у старого сервера поля publisher нет: не останавливаем
+    expect(stopReason({ ...none, connection: { state: "connected" as const } })).toBeNull();
     expect(stopReason({ ...none, siteOff: true })).toBe("site_off");
     expect(nextFact(p, "2026-12-18", "site_off").note).toContain("Сайт отключен владельцем проекта");
     // запасной источник: причины пакета

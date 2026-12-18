@@ -282,7 +282,7 @@ export default function Home() {
           edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
           periodLabel={PERIOD_LABEL[period]}
           siteOff={Boolean(me.client.site_off)}
-          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? pc.data.state : null}
+          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
           support={support}
         />
         {((need && need !== "loading") || extra.length > 0) && (

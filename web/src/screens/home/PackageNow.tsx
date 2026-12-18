@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
-import type { HomeResults, PublishConnectionState } from "../../api/types";
+import type { HomeResults, PublishConnection } from "../../api/types";
 import { Section } from "../../ui/Hint";
 import { BlockError, useBlock } from "./block";
 import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason, type PackageFact } from "./packageNow";
@@ -40,7 +40,7 @@ function Fact({ f }: { f: PackageFact }) {
  * что ждет его согласия, когда следующая публикация, какой результат. Данные пакета и сводки; сбой пакета не ломает
  * экран (строки сводки остаются), нет данных не ноль.
  */
-export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel, siteOff, connection, support }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string; siteOff: boolean; connection: PublishConnectionState | null | "loading" | undefined; support: boolean }) {
+export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel, siteOff, connection, support }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string; siteOff: boolean; connection: Pick<PublishConnection, "state" | "publisher"> | null | "loading" | undefined; support: boolean }) {
   const api = useApi();
   const q = useBlock(() => api.getPackage(), [api]);
   // пауза выпуска: маршрут закрыт в режиме поддержки (там паузу не запрашиваем и о ней не судим)

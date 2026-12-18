@@ -133,6 +133,19 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(fact("next")!.textContent).toContain("некуда выпускать");
   });
 
+  it("публикатор остановлен или раздел сайта ставит клиент: вместо даты причина (приемка PR 947, С1)", async () => {
+    await show({ getPublishConnection: vi.fn().mockResolvedValue(pcStub("connected", "wordpress", { publisher: "hold" })) });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(fact("next")!.textContent).toContain("Автопубликация остановлена после восстановления базы");
+    expect(fact("next")!.textContent).not.toContain("21.12");
+  });
+
+  it("раздел сайта без доступа: статьи ставит клиент, даты нет", async () => {
+    await show({ getPublishConnection: vi.fn().mockResolvedValue(pcStub("manual", "wordpress")) });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(fact("next")!.textContent).toContain("ставите вы сами");
+  });
+
   it("сайт отключен владельцем: причина вместо даты", async () => {
     await show({}, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
     await waitFor(() => expect(fact("next")).toBeTruthy());

@@ -76,6 +76,20 @@ def topic_set_of(db: Session, client_id, site: Site) -> StrategyTopicSet | None:
                      .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(1))
 
 
+def known_topic_keys(db: Session, client_id) -> frozenset:
+    """Ключи тем, которые уже в наборе клиента или отклонены: такие запросы не предлагаются кандидатами (#679)."""
+    site = site_of(db, client_id)
+    if site is None:
+        return frozenset()
+    keys = set(_vetoes(db, client_id, site))
+    ts = topic_set_of(db, client_id, site)
+    for t in (ts.topics if ts else None) or []:
+        if isinstance(t, dict) and isinstance(t.get("query"), str):
+            keys.add(st.topic_key(t["query"]))
+    keys.discard("")
+    return frozenset(keys)
+
+
 def _vetoes(db: Session, client_id, site: Site) -> dict:
     rows = db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
                                                       StrategyTopicVeto.site_id == site.id)).all()

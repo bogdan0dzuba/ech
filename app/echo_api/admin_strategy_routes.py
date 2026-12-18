@@ -4,7 +4,8 @@
 strategy.topic_unreview, strategy.topic_ymyl, strategy.topics_input_export, strategy.generation_export; только id, число
 тем, хеш и решение, без текста тем.
 Шаги подготовки (PR #833, strategy_steps): `steps` в ответе экрана, расчет на сервере, без записи.
-Популярные запросы Яндекс Вебмастера клиента (Issue #679) там же, только чтение (GET webmaster-queries).
+Популярные запросы Яндекс Вебмастера клиента (Issue #679) и кандидаты тем из них по полосам позиций там же, только
+чтение (GET webmaster-queries).
 
 Набор тем в админке загружает только админ (второй путь: доставка из ech-content,
 решение 828): клиент не может положить в свой план непроверенный текст. Набор проверяется целиком
@@ -96,7 +97,9 @@ def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)
-    return _reply(wq.view(db, cid))
+    body = wq.view(db, cid)
+    body["candidates"] = wq.candidates(db, cid, svc.known_topic_keys(db, cid))  # кандидаты тем (#679, решение 969)
+    return _reply(body)
 
 
 @router.post("/{client_id}/strategy-topics")

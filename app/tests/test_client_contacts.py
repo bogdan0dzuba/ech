@@ -204,7 +204,8 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     assert card["contacts"]["name"] == "Ольга Петрова" and card["contacts"]["phone"] is None
     logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "client.contacts")).all()
     assert len(logs) == 2
-    raw = str([(x.object_id, x.detail) for x in logs])
+    # только подробности записей: в случайном id клиента цифры «555» встречаются, это не ПДн (нестабильность CI)
+    raw = str([x.detail for x in logs])
     assert "Ольга" not in raw and "office@" not in raw and "555" not in raw  # без значений (ПДн)
     assert logs[0].detail == {"fields": ["email", "name", "phone"]}
     row = db.get(Client, cid, populate_existing=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка на настоящем Caddy: кэш кабинета app.echo-ai.tech после выката (решение 938).
+# Проверка на настоящем Caddy: кэш кабинета app.echo-ai.tech после выката (решение 939).
 # Берет боевой ops/Caddyfile (caddy adapt), оставляет сервер с app.echo-ai.tech, переносит его на обычный http на
 # 127.0.0.1 (без сертификатов) и подменяет каталог релиза временным с index.html, version.txt и файлом в /assets/.
 # Проверяет: index.html (по корню и по адресу экрана через try_files) и version.txt отдаются с Cache-Control: no-cache,

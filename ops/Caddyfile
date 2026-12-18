@@ -88,7 +88,7 @@ app.echo-ai.tech {
 	}
 	handle {
 		# index.html и version.txt каждый раз сверяются с сервером: иначе после выката браузер по эвристике кэша
-		# открывает прежний кабинет (решение 938); файлы /assets/ с хэшем в имени кэшируются как раньше
+		# открывает прежний кабинет (решение 939); файлы /assets/ с хэшем в имени кэшируются как раньше
 		@notassets not path /assets/*
 		header @notassets Cache-Control "no-cache"
 		try_files {path} /index.html

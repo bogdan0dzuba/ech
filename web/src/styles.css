@@ -273,7 +273,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* Toast */
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 10px 18px; border-radius: var(--pill); z-index: 60; font-size: 14px; box-shadow: var(--shadow); max-width: calc(100% - 32px); }
 
-/* Новая версия кабинета (VersionWatch, решение 938): сверху, чтобы не закрывать нижнюю панель телефона и тосты */
+/* Новая версия кабинета (VersionWatch, решение 939): сверху, чтобы не закрывать нижнюю панель телефона и тосты */
 .version-watch { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 55; display: flex; gap: 12px; align-items: center; background: var(--surface); color: var(--fg); border: 1px solid var(--line); padding: 8px 8px 8px 16px; border-radius: var(--pill); box-shadow: var(--shadow); font-size: 14px; max-width: calc(100% - 32px); }
 
 /* Onboarding */

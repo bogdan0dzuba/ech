@@ -8,7 +8,7 @@ const A = "a".repeat(40);
 const B = "b".repeat(40);
 const reply = (text: string, ok = true) => Promise.resolve({ ok, text: () => Promise.resolve(text) } as Response);
 
-describe("проверка версии (решение 938)", () => {
+describe("проверка версии (решение 939)", () => {
   it("без версии сборки выключена: сервер не спрашиваем", async () => {
     const f = vi.fn(() => reply(B));
     expect(await checkVersion(createVersionState(null), 0, f as unknown as typeof fetch)).toBeNull();

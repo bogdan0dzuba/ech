@@ -49,7 +49,8 @@ def test_bad_site_gives_exactly_the_expected_findings():
 def test_every_new_item_has_a_prompt_and_no_private_keys_leak():
     plan, _ = run()
     for it in plan["items"]:
-        assert "_keys" not in it and it["prompt"].startswith("Нужно исправить на сайте https://bad.example")
+        verb = "проверить" if it["kind"] == "recommendation" else "исправить"
+        assert "_keys" not in it and it["prompt"].startswith("Нужно %s на сайте https://bad.example" % verb)
         assert it["title"] in it["prompt"] and it["fix"] in it["prompt"] and "Пароли и ключи не запрашивай" in it["prompt"]
         assert len(it["prompt"]) <= 2500
 

@@ -7,26 +7,20 @@ name: Выкат
 # (docs/LAUNCH-CABINET.md), выкат только кладет окружение. Когда API работает, перед переключением выполняется
 # echo-ctl migrate: свежая внешняя копия, проверенное восстановление, затем alembic (решение 21, расширяющие миграции).
 on:
-  # Автовыкат (Issue 728, решение 739, этап 1 решения 143): push в main по всем путям релиза, задание verify ждет зеленых
-  # обязательных проверок этого коммита. Без человека только если scripts/deploy_auto_gate.py разрешил (нет стоп-крана
-  # deploy-freeze, последним не был ручной откат, с текущего релиза не менялись миграции, app/requirements.lock,
-  # app/alembic.ini, ops/); иначе запуск красный с причиной и нужен ручной запуск. Список путей сверяет
-  # scripts/test_deploy_auto_gate.py с RELEASE_PATHS скрипта.
-  # Раньше push выкатывал только site/ и content/echo-ai/, код кабинета и API ждал ручного запуска
-  # (docs/research/pr-to-deploy-2026-12.md: медиана 27 минут от слияния до сервера). workflow_run это этап 3 (отложен).
-  push:
+  # Автовыкат (решение 932, Issue 931; было решение 739): выкат будит завершение «Проверки приложения» на main, а не push.
+  # Опроса проверок нет: событие приходит, когда CI коммита закончился. Событие только будит выкат: из него не берутся
+  # ни артефакты, ни выходы, ни head_sha. Коммит выбирает scripts/deploy_auto_gate.py --stage pick в момент запуска
+  # (по первым родителям main последний коммит, у которого CI от push в main прошел обязательные задания, после
+  # текущего релиза), поэтому порядок завершения CI не важен и пачка слияний дает один выкат. Для workflow_run
+  # GITHUB_REF всегда main даже у CI из форка с веткой main: барьер это условие задания verify (решение 932 (2)).
+  # Без человека только если гейт разрешил (нет стоп-крана deploy-freeze, последним не был ручной откат, с текущего
+  # релиза не менялись миграции, app/requirements.lock, app/alembic.ini, ops/); иначе запуск красный с причиной и нужен
+  # ручной запуск. Фильтра путей нет: если с текущего релиза не менялся ни один путь релиза (RELEASE_PATHS скрипта),
+  # гейт отвечает «выкатывать нечего». Определение workflow_run и скрипты берутся из main (GITHUB_REF = main).
+  workflow_run:
+    workflows: ["Проверка приложения"]
+    types: [completed]
     branches: [main]
-    paths:
-      - 'site/**'
-      - 'content/echo-ai/**'
-      - 'web/**'
-      - '!web/e2e/**'
-      - '!web/**/*.test.ts'
-      - '!web/**/*.test.tsx'
-      - 'app/echo_api/**'
-      - 'app/migrations/**'
-      - 'app/alembic.ini'
-      - 'app/requirements.lock'
   workflow_dispatch:
     inputs:
       ref:
@@ -41,7 +35,19 @@ on:
 permissions:
   contents: read
 
-# Очередь только у заданий с сервером (deploy, rollback): ожидание проверок в verify не держит ручной откат (Issue 617)
+# Автовыкат (workflow_run) одной группой без cancel-in-progress (решение 932 (5)): идет один запуск, ждет один; новый
+# ожидающий заменяет прежний ожидающий (следующий запуск сам выберет последний проверенный коммит). Идущий запуск не
+# прерывается, поэтому выкат с echo-ctl migrate не обрывается. Ключ deploy-auto только у запусков, которые пройдут
+# условие задания verify (то же выражение): отмененный CI, CI из форка или PR и ручные запуски получают свою группу
+# run_id и ожидающий выкат не вытесняют. Задания с сервером (deploy, rollback) дополнительно в общей очереди
+# deploy-production с queue: max (Issue 617).
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.conclusion != 'cancelled') && 'deploy-auto' || format('deploy-run-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 env:
   SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/runner/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15
@@ -50,9 +56,15 @@ jobs:
   verify:
     name: Коммит из main с зелеными проверками
     # Issue 617, решение 143 (docs/DEPLOY-SECURITY.md): выкатывается только коммит, который уже есть в main и у которого
-    # прошли обязательные проверки CI. Без секретов и без окружения; ждет проверки этого же слияния (push запускает CI и выкат
-    # одновременно). Независимо от этого задания то же сверяет правило допуска окружения production (этап 3 документа).
-    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
+    # прошли обязательные проверки CI. Без секретов и без окружения. Автовыкат: коммит выбран по CI main от push (решение 932),
+    # проверки уже завершены; ручной запуск ждет их до 40 минут. Правило допуска окружения production (этап 3) отложено.
+    # workflow_run: только запуск CI от push в main этого репозитория и не отмененный (решение 932 (1)); запуски CI из PR
+    # и форков выкат не будят. Итог CI в целом не важен: решают обязательные проверки (как и до решения 932).
+    if: >-
+      ${{ !inputs.rollback && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -62,13 +74,29 @@ jobs:
       issues: read
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
-      # закрыто по умолчанию: на push без итога шага гейта (пропущен, упал) выката нет
-      go: ${{ github.event_name != 'push' && 'true' || steps.auto.outputs.go }}
+      # закрыто по умолчанию: у автовыката без итога шага гейта (пропущен, упал, нечего выкатывать) выката нет
+      go: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.auto.outputs.go }}
     steps:
+      # скрипты выбора, ожидания и гейта берутся из вершины main (github.sha), а не из выкатываемого коммита
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/wait-checks.sh
+            scripts/deploy_auto_gate.py
+          sparse-checkout-cone-mode: false
+      - id: latest
+        name: 'Автовыкат: последний коммит main с зелеными обязательными проверками'
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deploy_auto_gate.py --stage pick "$GITHUB_SHA"
       - id: pick
         name: Какой коммит выкатывать (main или полный sha из main)
+        if: ${{ github.event_name != 'workflow_run' || steps.latest.outputs.sha != '' }}
         env:
-          INPUT_REF: ${{ inputs.ref }}
+          INPUT_REF: ${{ github.event_name == 'workflow_run' && steps.latest.outputs.sha || inputs.ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -87,23 +115,16 @@ jobs:
             *) echo "::error::коммит $sha не входит в main (сравнение с main: $st): выкат отклонен до любых действий на сервере"; exit 1 ;;
           esac
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # скрипт ожидания берется из вершины main (github.sha), а не из выкатываемого коммита
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/wait-checks.sh
-            scripts/deploy_auto_gate.py
-          sparse-checkout-cone-mode: false
       - name: Обязательные проверки CI этого коммита прошли
+        # у автовыката проверки уже зеленые (их увидел выбор коммита), скрипт отвечает с первого круга
+        if: ${{ steps.pick.outputs.sha != '' }}
         env:
           SHA: ${{ steps.pick.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/wait-checks.sh "$SHA"
       - id: auto
         name: 'Автовыкат: можно ли без человека (миграции и зависимости только вручную)'
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'workflow_run' && steps.pick.outputs.sha != '' }}
         env:
           SHA: ${{ steps.pick.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -262,7 +283,7 @@ jobs:
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
       - name: 'Автовыкат: повторная проверка по факту сервера (стоп-кран, откат, миграции, более новый коммит)'
         id: regate
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'workflow_run' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -419,7 +440,8 @@ jobs:
 
   rollback:
     name: Ручной откат
-    if: ${{ inputs.rollback && github.ref == 'refs/heads/main' }}
+    # только ручной запуск: для workflow_run GITHUB_REF всегда main (решение 932 (2), check_workflow_secrets.py п. 5)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
     # queue: max и здесь: иначе выкат, вставший в очередь позже, отменил бы ожидающий откат. Откат ждет выкатов, уже

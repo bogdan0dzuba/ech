@@ -252,7 +252,8 @@ def agent_prompt(item, site_url):
     у OpenSEO). Только то, что уже есть в плане: адреса, причина, что сделать. Просит менять только перечисленное."""
     rows = [str(r) for r in item.get("where") or []][:PROMPT_ROWS]
     more = max(0, int(item.get("count") or 0) - len(rows))
-    lines = ["Нужно исправить на сайте %s: %s." % (site_url or "клиента", item["title"]),
+    verb = "проверить" if item.get("kind") == "recommendation" else "исправить"
+    lines = ["Нужно %s на сайте %s: %s." % (verb, site_url or "клиента", item["title"]),
              "Что нашла проверка: %s." % str(item["what"]).rstrip(".")]
     if rows:
         lines.append("Где: %s%s." % ("; ".join(rows), " и еще %d" % more if more else ""))

@@ -84,13 +84,35 @@ export type WebmasterRights = "ok" | "needs_confirm" | "host_missing" | "checkin
  * GET /api/me. Форма как в серверном PR 82 (app/echo_api/api_routes.py): роли на верхнем уровне, сайт отдельным полем.
  * Клиент (src/api/client.ts) принимает и форму из PR 77 (роли внутри user и client) и приводит ее к этой.
  */
+/** Аккаунт этого браузера в меню «Сменить аккаунт» (docs/ACCOUNT-SWITCH.md). Адрес и логин только с маской. */
+export interface BrowserAccount {
+  /** Ключ записи для switchAccount: не токен, работает только с cookie этого браузера. */
+  key: string;
+  /** Имя; null, если имя совпадает с частью адреса до @ или с логином. */
+  name: string | null;
+  /** «c•••@mail.ru» или «iv•••». */
+  hint: string | null;
+  role: PlatformRole;
+  /** Как открыт сеанс: yandex, email, password, merge; null у сеансов до 18.12.2026. */
+  method: string | null;
+  current: boolean;
+}
+
 export interface Me {
   /**
    * yandex_login: null у пользователя, который вошел по почте и не привязал Яндекс ID.
    * email: null у пользователя, который вошел через Яндекс и не привязал почту.
    * yandex_linked: к аккаунту привязан Яндекс ID для входа.
    */
-  user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
+  user: {
+    id: string;
+    display_name: string;
+    yandex_login: string | null;
+    email: string | null;
+    yandex_linked: boolean;
+    /** Адрес из Яндекс ID (решение 949): только подсказка для «Привязать почту», не способ входа. null или нет поля: нет. */
+    yandex_email?: string | null;
+  };
   /**
    * site_off: сайт отключен владельцем проекта (решение 917): вся работа по сайту на паузе, данные и подключения
    * сохраняются. null или нет поля: сайт работает.
@@ -1326,7 +1348,16 @@ export interface AdminClient {
   ready: boolean;
   /** Нужно внимание: источник в сбое или публикация сломана. */
   problem: boolean;
+  /** Состояние владельца и его почты (решение 949): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
+  owner_state?: OwnerState;
+  /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 949). Нет поля: дублей нет. */
+  duplicates?: string[];
 }
+/**
+ * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
+ * yandex_only: подтвержденной кодом почты нет, есть адрес из Яндекс ID; verified: почта подтверждена кодом.
+ */
+export type OwnerState = "absent" | "no_email" | "pending" | "yandex_only" | "verified";
 /** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
@@ -1334,7 +1365,13 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {
+  /** Имя владельца от Яндекс ID; null: не известно (при входе по почте имени нет). */
+  name?: string | null;
   email: string | null;
+  /** Состояние почты владельца (решение 949), без «absent»: владелец есть. Нет поля: по `email`. */
+  email_state?: Exclude<OwnerState, "absent">;
+  /** Адрес из Яндекс ID: для связи, не способ входа и не подтвержден кодом. */
+  yandex_email?: string | null;
   login_methods: ClientLoginMethod[];
   /** Владелец клиента это сотрудник Echo AI (свой клиент админа). */
   is_staff: boolean;
@@ -1350,6 +1387,8 @@ export interface AdminClientsQuery {
   stage?: ClientStage | null;
   problem?: boolean;
   noEmail?: boolean;
+  /** Только возможные дубли: тот же сайт у другого клиента. */
+  dup?: boolean;
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email";
   dir?: "asc" | "desc";
 }
@@ -1375,6 +1414,11 @@ export interface AdminClientCard {
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;
+  owner_state?: OwnerState;
+  /** Контакт для связи по клиенту (решение 949): задает админ. null или нет поля: не задан. */
+  contacts?: ClientContacts | null;
+  /** Возможные дубли по сайту: этот клиент первым, затем остальные. Пусто или нет поля: дублей нет. */
+  duplicates?: AdminClientDup[];
   /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
   progress: ClientProgress | null;
 }
@@ -1404,6 +1448,29 @@ export interface ClientProgress {
   /** Статьи (без снятых) по статусам и публикации на сайте по статусам; пусто: статей нет. */
   articles: Record<string, number>;
   pubs: Record<string, number>;
+}
+export interface ClientContacts {
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  updated_at: string | null;
+}
+/** Строка сравнения возможных дублей: факты для выбора основного клиента, без адресов и чисел. */
+export interface AdminClientDup {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+  owner: { login_methods: ClientLoginMethod[]; is_staff: boolean; email_state: Exclude<OwnerState, "absent">; members: number; last_activity_at: string | null } | null;
+  stage: ClientStage;
+  sources: Record<ClientSourceKey, ClientSourceState>;
+  publish: string | null;
+  plan: { title: string } | null;
+  history_days: number;
+  articles: number;
+  published: number;
+  brief: boolean;
+  site_off: boolean;
 }
 export interface AdminClientSource {
   key: ClientSourceKey;
@@ -1599,7 +1666,7 @@ export interface AdminClientList {
   /** Сколько клиентов подошло под поиск и фильтры (страница показывает часть). */
   matched: number;
   /** По поиску, до фильтров: клиентов на каждом этапе, с проблемой, без почты. */
-  counts: Record<ClientStage, number> & { problem: number; no_email: number };
+  counts: Record<ClientStage, number> & { problem: number; no_email: number; dup: number };
   /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
   can_rename_slug: boolean;
   items: AdminClient[];
@@ -1634,6 +1701,29 @@ export interface FinClient {
   created_at: string;
   last_login_at: string | null;
   payment: PaymentState;
+  /** Финансовый статус и договорные условия (решение 945, п. 4). null: сервер не прислал (старая версия). */
+  commerce?: FinCommerce | null;
+}
+/** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
+export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
+export interface FinCommerce {
+  finance_status: FinanceStatus;
+  /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */
+  price_minor: number | null;
+  paid_until: string | null;
+  days_paid_left: number | null;
+  next_payment_on: string | null;
+  last_paid_on: string | null;
+}
+/** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
+export interface FinCommerceSummary {
+  paying: number;
+  mrr_minor: number;
+  /** null: нет ни одного платного пакета с ценой (не ноль). */
+  avg_minor: number | null;
+  expected_30d_minor: number;
+  price_missing: number;
+  internal: number;
 }
 export interface FinClientList {
   total: number;
@@ -1645,6 +1735,7 @@ export interface FinClientList {
   upcoming: number;
   no_data: number;
   today: string;
+  commerce: FinCommerceSummary | null;
   items: FinClient[];
 }
 export interface FinTx {
@@ -3036,6 +3127,12 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /auth/accounts: аккаунты, в которые входили в этом браузере и чьи сеансы живы (адреса с маской). Работает и без входа. */
+  browserAccounts(): Promise<BrowserAccount[]>;
+  /** POST /auth/switch: сделать текущим другой аккаунт этого браузера без повторного входа. Нет такого: 404 account_not_found. */
+  switchAccount(key: string): Promise<void>;
+  /** POST /auth/logout-browser: выйти из всех аккаунтов этого браузера (сеансы на других устройствах остаются). */
+  logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
@@ -3286,6 +3383,8 @@ export interface Api {
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
+  setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
@@ -3615,6 +3714,34 @@ export interface AdminRepoFormatSuggestion {
   };
 }
 
+/** Кандидат темы из запросов Яндекса (Issue #679, решение 980): запрос с показами и позицией рядом с границей топ-3 или первой страницы. */
+export interface WebmasterCandidate {
+  query: string;
+  /** top3: позиция 4-6; page1: позиция 11-20 (по округленной средней). */
+  band: "top3" | "page1";
+  shows: number;
+  /** null: у части запросов группы клики неизвестны («нет данных», не ноль). */
+  clicks: number | null;
+  /** Сколько запросов Яндекса сложено в эту тему. */
+  queries: number;
+  position: number;
+}
+
+export interface WebmasterCandidates {
+  /** ok: отбор сделан (items может быть пуст); no_data: свежего снимка нет, причина в reason_text. */
+  status: "ok" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  fetched_at: string | null;
+  min_shows: number;
+  max_words: number;
+  /** Сколько тем берется на полосу и сколько всего (параметры сервера). */
+  per_band: number;
+  total: number;
+  bands: { band: "top3" | "page1"; from: number; to: number; text: string }[];
+  items: WebmasterCandidate[];
+}
+
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 export interface AdminWebmasterQueries {
   /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
@@ -3629,6 +3756,7 @@ export interface AdminWebmasterQueries {
   dropped_pii: number;
   enabled: boolean;
   rows: WebmasterQueryRow[];
+  candidates: WebmasterCandidates;
 }
 
 export interface AdminStrategyTopics {

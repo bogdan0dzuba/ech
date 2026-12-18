@@ -38,8 +38,8 @@ from echo_api.models import AiProbeAnswer, AiProbeRun, Brief, Client, Site, Site
 KEYS = ("site", "company", "pages", "tech", "demand", "sources", "competitors", "directions")
 STATES = ("done", "partial", "running", "queued", "waiting", "action", "failed", "off")
 REASONS = frozenset({
-    "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "crawl_partial",
-    "index_reading", "index_none",
+    "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted",
+    "crawl_partial", "index_reading", "index_none",
     "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
     "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
     "sources_none", "sources_partial", "sources_waiting",
@@ -75,6 +75,11 @@ def _site_stage(site: Site | None, row: SitePlan | None, auto: bool, now: dateti
     if same and row.running and fresh:
         return _s("running", "plan_running", row.started_at)
     plan = row.result if same and isinstance(row.result, dict) else None
+    if plan is not None and site_plan_service.interrupted(plan) > 0 and row.running:
+        if site_plan_service.retry_left(plan):  # метка обрыва: повтор поставит досылка (решение 958)
+            plan = None
+        else:  # обрывалась подряд до предела: автоповтора больше нет, только кнопка
+            return _s("failed", "plan_interrupted", row.started_at, tries=site_plan_service.interrupted(plan))
     if plan is None:  # не запускалась для этого адреса или запуск оборван без результата: подберет досылка
         if held:
             return _s("off", "service_held")

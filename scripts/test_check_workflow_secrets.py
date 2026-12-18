@@ -115,6 +115,65 @@ class T(unittest.TestCase):
         ok = errs(GOOD.replace("${{ github.ref == 'refs/heads/main' }}", "${{ !inputs.r && github.ref == 'refs/heads/main' }}", 1))
         self.assertEqual(ok, [])
 
+    WR = """
+    name: wr
+    on:
+      workflow_run:
+        workflows: ["CI"]
+        types: [completed]
+      workflow_dispatch:
+    jobs:
+      verify:
+        if: >-
+          ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' ||
+          (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository)) }}
+        runs-on: ubuntu-latest
+        steps: [{run: echo}]
+      build:
+        needs: verify
+        runs-on: ubuntu-latest
+        steps: [{run: echo}]
+      deploy:
+        needs: build
+        if: DEPLOY_IF
+        environment: production
+        runs-on: ubuntu-latest
+        steps: [{run: "echo ${{ secrets.SSH_PRIVATE_KEY }}"}]
+      rollback:
+        if: ROLLBACK_IF
+        environment: production
+        runs-on: ubuntu-latest
+        steps: [{run: "echo ${{ secrets.SSH_PRIVATE_KEY }}"}]
+    """
+
+    def wr(self, deploy_if="${{ github.ref == 'refs/heads/main' }}",
+           rollback_if="${{ github.event_name == 'workflow_dispatch' && inputs.rollback && github.ref == 'refs/heads/main' }}",
+           drop_needs=False):
+        t = self.WR.replace("DEPLOY_IF", '"%s"' % deploy_if).replace("ROLLBACK_IF", '"%s"' % rollback_if)
+        if drop_needs:
+            t = t.replace("        needs: build\n", "")
+        return errs(t)
+
+    def test_workflow_run_guarded_by_needs_chain_and_dispatch(self):
+        self.assertEqual(self.wr(), [])
+
+    def test_workflow_run_job_without_event_check(self):
+        e = self.wr(drop_needs=True)
+        self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), e)
+
+    def test_workflow_run_rollback_without_dispatch_only(self):
+        e = self.wr(rollback_if="${{ inputs.rollback && github.ref == 'refs/heads/main' }}")
+        self.assertTrue(any("rollback" in x and "workflow_run" in x for x in e), e)
+
+    def test_workflow_run_status_function_breaks_chain(self):
+        e = self.wr(deploy_if="${{ always() && github.ref == 'refs/heads/main' }}")
+        self.assertTrue(any("deploy" in x and "workflow_run" in x for x in e), e)
+
+    def test_workflow_run_negated_dispatch_is_not_guard(self):
+        e = self.wr(rollback_if="${{ github.event_name != 'workflow_dispatch' && github.ref == 'refs/heads/main' }}")
+        self.assertTrue(any("rollback" in x and "workflow_run" in x for x in e), e)
+
     def test_repository_workflows_pass(self):
         root = Path(__file__).resolve().parent.parent / ".github" / "workflows"
         self.assertEqual(c.main(["x", str(root)]), 0)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiRequestError, type ClientPayment, type PaymentState } from "../api/types";
-import { fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
 
@@ -48,5 +48,23 @@ describe("заглушка удаленного клиента (Issue #627)", ()
     expect(STATUS_LABEL.deleted).toBe("Данные удалены");
     expect(STATUSES).not.toContain("deleted");
     expect(paymentErrorText(new ApiRequestError("client_deleted", 409))).toContain("удалены");
+  });
+});
+
+describe("финансовый статус (решение 945)", () => {
+  const c = (over: object) => ({ finance_status: "paid", price_minor: null, paid_until: "2027-02-28", days_paid_left: 79, next_payment_on: null, last_paid_on: "2026-12-01", ...over }) as Parameters<typeof financeText>[0];
+  it("подписи без выдумок", () => {
+    expect(financeText(null).label).toBe("Нет данных");
+    expect(financeText(c({ finance_status: "no_tariff" })).label).toBe("Тариф не назначен");
+    expect(financeText(c({})).label).toBe("Оплачено до 28.02.2027");
+    expect(financeText(c({ finance_status: "free" })).label).toBe("Бесплатно");
+    expect(financeText(c({ finance_status: "ended" })).label).toBe("Договор завершен");
+    expect(financeText(c({ finance_status: "overdue", next_payment_on: "2026-12-01" })).next).toBe("Следующий платеж: 01.12.2026");
+  });
+  it("показатели: средний без данных не ноль", () => {
+    expect(commerceSummaryText(null)).toBeNull();
+    const t = commerceSummaryText({ paying: 0, mrr_minor: 0, avg_minor: null, expected_30d_minor: 0, price_missing: 0, internal: 0 });
+    expect(t).toMatch(/средний платеж: нет данных/);
+    expect(t).not.toMatch(/цена не задана/);
   });
 });

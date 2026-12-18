@@ -10,10 +10,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from helpers import seal_baseline
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
+from echo_api import publish_pace
 from echo_api.database import session_factory
-from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, ServicePackage, Site
 from echo_api.publishing import content as c
 from echo_api.publishing.base import (
     AMBIGUOUS,
@@ -1802,3 +1803,76 @@ def test_variant_body_changed_through_import_needs_new_approval(db):
     publisher(Source(tg=FakeChannel(plat_tg, channel="tg", auto=False)), FakeClock(),
               page_ok=lambda u: True).run_once()
     assert plat_tg.calls == 0 and pub(db, aid, "tg").status == "pending"
+
+
+def _pkg(db, cid, apm, started=None, closed=False):
+    p = ServicePackage(client_id=cid, plan_title="Т", articles_per_month=apm, term_months=1,
+                       started_on=started or T0.date(), opening_balance=0)
+    if closed:
+        p.closed_at, p.closed_reason = T0, "ended"
+    db.add(p)
+    db.commit()
+    return p
+
+
+def test_tariff_pace_one_a_day(db):
+    """Решение 959: тариф до 31 статьи в месяц публикует на сайт одну статью в сутки, хотя site_daily_limit 2."""
+    cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, 30)
+    for i in range(3):
+        new_article(db, cid, slug=f"pace-{i}")
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1
+    clock.advance(hours=12)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1  # те же сутки: вторую не берет
+    clock.advance(hours=12)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 2
+
+
+@pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 2), (60, 2)])
+def test_tariff_pace_boundary(db, apm, limit):
+    cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, apm)
+    assert publish_pace.site_limit(db, db.get(Client, cid), T0) == limit
+
+
+def test_tariff_pace_ignores_closed_and_future_package_and_keeps_zero(db):
+    cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, 30, closed=True)  # снятый тариф: прежний предел клиента
+    client = db.get(Client, cid)
+    assert publish_pace.site_limit(db, client, T0) == 2
+    _pkg(db, cid, 30, started=T0.date() + timedelta(days=5))  # пакет еще не начался
+    assert publish_pace.site_limit(db, client, T0) == 2
+    db.execute(update(ServicePackage).where(ServicePackage.client_id == cid, ServicePackage.closed_at.is_(None))
+               .values(started_on=T0.date()))
+    client.site_daily_limit = 0
+    db.commit()
+    assert publish_pace.site_limit(db, client, T0) == 0  # 0 у клиента остается нулем
+
+
+def test_tariff_pace_day_is_moscow(db):
+    """Пакет с 11.12: в 23:59 МСК 10.12 (20:59 UTC) он еще не начался, в 00:00 МСК 11.12 (21:00 UTC) уже действует."""
+    cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, 30, started=datetime(2026, 12, 11).date())
+    client = db.get(Client, cid)
+    assert publish_pace.site_limit(db, client, datetime(2026, 12, 10, 20, 59, tzinfo=UTC)) == 2
+    assert publish_pace.site_limit(db, client, datetime(2026, 12, 10, 21, 0, tzinfo=UTC)) == 1
+
+
+def test_tariff_pace_follows_month_override(db):
+    """С1 приемки: исключение потолка месяца с причиной (решение 827) сильнее тарифа и для темпа."""
+    cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, 30)
+    db.execute(update(Client).where(Client.id == cid).values(
+        strategy_month_override=45, strategy_month_override_reason="согласовано", strategy_month_override_at=T0))
+    db.commit()
+    client = db.get(Client, cid)
+    assert publish_pace.site_limit(db, client, T0) == 2
+    other = make_client(db, slug="drugoi", site="https://drugoi.ru", site_daily_limit=2)
+    db.execute(update(Client).where(Client.id == other).values(
+        strategy_month_override=20, strategy_month_override_reason="пилот", strategy_month_override_at=T0))
+    db.commit()
+    assert publish_pace.site_limit(db, db.get(Client, other), T0) == 1  # исключение без пакета тоже задает темп

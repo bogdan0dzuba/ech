@@ -11,6 +11,7 @@ import { reconnectNotice } from "../setup";
 import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
+import { AccountSwitchItems } from "./AccountSwitcher";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { SiteOffBanner } from "./SiteOff";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
@@ -217,7 +218,7 @@ export function ReconnectBanner() {
 
 const ROLE_LABEL: Partial<Record<Me["platform_role"], string>> = { admin: "Админ", super_admin: "Суперадмин" };
 
-/** Кнопка аккаунта внизу меню и всплывающее меню над ней: «Настройки аккаунта» и «Выйти». */
+/** Кнопка аккаунта внизу меню и всплывающее меню над ней: «Настройки аккаунта», смена аккаунта (AccountSwitcher) и «Выйти». */
 function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSignOut: () => void }) {
   const me = useMe();
   const [open, setOpen] = useState(false);
@@ -290,6 +291,7 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
             Уведомления
           </Link>
           <hr />
+          <AccountSwitchItems onClose={() => setOpen(false)} onNavigate={onNavigate} />
           <button type="button" role="menuitem" className="it" onClick={() => { setOpen(false); onSignOut(); }}>
             {ICONS.out}
             Выйти

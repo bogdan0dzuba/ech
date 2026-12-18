@@ -115,7 +115,8 @@ def test_sender_and_templates_use_product_name():
     msg = mail.build(CFG, "a@example.ru", "Тема", "Текст")
     assert msg["From"].startswith("Echo AI <") and "noreply@echo-ai.tech" in msg["From"]
     for name in mail_templates.TEMPLATES:
-        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т", code="123456")
+        values = dict(title="Т", code="123456", about="ваш сайт", until="01.01.2027")
+        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
         assert "Эхо" not in subject and "Эхо" not in text, name
     subject, _ = mail_templates.render("login_code", "https://app.echo-ai.tech", code="123456")
     assert subject == "Код для входа в Echo AI: 123456"
@@ -123,7 +124,8 @@ def test_sender_and_templates_use_product_name():
 
 def test_all_templates_build_valid_messages():
     for name in mail_templates.TEMPLATES:
-        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т", code="123456")
+        values = dict(title="Т", code="123456", about="ваш сайт", until="01.01.2027")
+        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
         assert mail.build(CFG, "a@example.ru", subject, text)["Subject"]
 
 

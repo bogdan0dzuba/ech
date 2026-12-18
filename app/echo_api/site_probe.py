@@ -1,6 +1,6 @@
 """Проба сайта клиента без его участия (Refs #104). Только стандартная библиотека.
 
-Вызов: probe(url) -> словарь с датой проверки (checked_at). Что определяет: движок (wordpress, tilda, bitrix,
+Вызов: probe(url) -> словарь с датой проверки (checked_at). Что определяет: движок (wordpress, tilda, bitrix, static (сайт из генератора: Astro, Hugo, Next.js и др.),
 unknown), номера счетчиков Метрики в коде главной, ответ главной, HTTPS и редиректы, robots.txt, sitemap, noindex.
 
 Правила честности: нет данных = «нет данных», не ноль и не «нет счетчика». Сайт недоступен: у каждого раздела
@@ -487,8 +487,9 @@ def detect_engine(text, headers, meta, wp_json=None):
     for key, value in headers:
         header_map.setdefault(key, []).append(value)
     generator = ' '.join(c for n, c in meta.metas if n == 'generator')
-    strong = {'wordpress': [], 'tilda': [], 'bitrix': []}
-    weak = {'wordpress': [], 'tilda': [], 'bitrix': []}
+    strong = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
+    weak = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
+    static_gens = []  # какие генераторы статических сайтов узнали (первый из сильных, затем слабые)
 
     if generator.lower().startswith('wordpress'):
         strong['wordpress'].append('generator: ' + _short(generator))
@@ -526,18 +527,59 @@ def detect_engine(text, headers, meta, wp_json=None):
     if 'bitrix_sessid' in low or 'bx.message(' in low:
         weak['bitrix'].append('скрипты ядра Битрикса (BX.*)')
 
+    # сайт, собранный генератором из файлов (обычно хранится в git): Astro, Hugo, Next.js и другие
+    gen_low = generator.lower().strip()
+    for prefix, gen in _STATIC_GENERATORS:
+        if gen_low.startswith(prefix):
+            strong['static'].append('generator: ' + _short(generator))
+            static_gens.append(gen)
+            break
+    if '/_astro/' in low:
+        strong['static'].append('/_astro/ в коде')
+        static_gens.append('astro')
+    if '/_gatsby/' in low or '___gatsby' in low:
+        strong['static'].append('следы Gatsby в коде')
+        static_gens.append('gatsby')
+    if '/_next/static/' in low:
+        weak['static'].append('/_next/static/ в коде')
+        static_gens.append('next')
+    if gen_low.startswith('next.js'):
+        weak['static'].append('generator: ' + _short(generator))
+        static_gens.append('next')
+    if '/_nuxt/' in low:
+        weak['static'].append('/_nuxt/ в коде')
+        static_gens.append('nuxt')
+    if gen_low.startswith('nuxt'):
+        weak['static'].append('generator: ' + _short(generator))
+        static_gens.append('nuxt')
+
     found = {name: strong[name] + weak[name] for name in strong
              if strong[name] or len(weak[name]) >= 2}
     if len(found) == 1:
         name = next(iter(found))
-        return {'value': name, 'evidence': found[name]}
+        return _engine_result(name, found[name], static_gens)
     if len(found) > 1:
         solid = [name for name in found if strong[name]]
         if len(solid) == 1:
-            return {'value': solid[0], 'evidence': found[solid[0]]}
+            return _engine_result(solid[0], found[solid[0]], static_gens)
         evidence = ['признаки нескольких движков: ' + ', '.join(sorted(found))]
         return {'value': 'unknown', 'evidence': evidence}
     return {'value': 'unknown', 'evidence': []}
+
+
+# начало meta generator (в нижнем регистре) -> имя генератора; порядок важен только для общих начал
+_STATIC_GENERATORS = (
+    ('astro', 'astro'), ('hugo', 'hugo'), ('gatsby', 'gatsby'), ('jekyll', 'jekyll'), ('eleventy', 'eleventy'),
+    ('hexo', 'hexo'), ('docusaurus', 'docusaurus'), ('vuepress', 'vuepress'), ('vitepress', 'vitepress'),
+)
+
+
+def _engine_result(name, evidence, static_gens):
+    """Ответ detect_engine; у static дополнительно generator (astro, hugo, next и т.д., иначе None)."""
+    result = {'value': name, 'evidence': evidence}
+    if name == 'static':
+        result['generator'] = static_gens[0] if static_gens else None
+    return result
 
 
 _COUNTER_PATTERNS = (

@@ -171,7 +171,8 @@ FIXED_TITLES = {
     "webmaster": "Права на сайт в Вебмастере",
     "sitemap": "Карта сайта в Вебмастере",
 }
-ENGINE_TEXT = {"wordpress": "WordPress", "tilda": "Tilda", "bitrix": "Битрикс", "unknown": "Не определился"}
+ENGINE_TEXT = {"wordpress": "WordPress", "tilda": "Tilda", "bitrix": "Битрикс", "static": "Сайт из файлов",
+               "unknown": "Не определился"}
 
 
 class MetricError(ValueError):

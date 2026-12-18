@@ -154,6 +154,39 @@ class EngineTests(ProbeCase):
         evidence = self.run_probe()['engine']['evidence'][0]
         self.assertLessEqual(len(evidence), 100)
 
+    def test_static_astro_by_asset_path(self):
+        self.home(html('<link rel="stylesheet" href="/_astro/index.abc.css"><body>x</body>'))
+        result = self.run_probe()
+        self.assertEqual(result['engine']['value'], 'static')
+        self.assertEqual(result['engine']['generator'], 'astro')
+
+    def test_static_hugo_by_generator(self):
+        self.home(html('<meta name="generator" content="Hugo 0.121.0"><body>x</body>'))
+        result = self.run_probe()
+        self.assertEqual(result['engine']['value'], 'static')
+        self.assertEqual(result['engine']['generator'], 'hugo')
+
+    def test_next_single_weak_sign_is_unknown(self):
+        self.home(html('<script src="/_next/static/chunks/main.js"></script>'))
+        result = self.run_probe()
+        self.assertEqual(result['engine'], {'value': 'unknown', 'evidence': []})
+
+    def test_next_with_generator_is_static(self):
+        self.home(html('<meta name="generator" content="Next.js"><script src="/_next/static/chunks/main.js"></script>'))
+        result = self.run_probe()
+        self.assertEqual(result['engine']['value'], 'static')
+        self.assertEqual(result['engine']['generator'], 'next')
+
+    def test_generator_only_with_static(self):
+        self.home(html(WP_HOME))
+        self.assertNotIn('generator', self.run_probe()['engine'])
+
+    def test_wordpress_wins_over_weak_static_but_strong_conflict_is_unknown(self):
+        self.home(html(WP_HOME.replace('</head>', '<script src="/_next/static/a.js"></script></head>')))
+        self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')
+        self.home(html(WP_HOME.replace('</head>', '<link href="/_astro/a.css"></head>')))
+        self.assertEqual(self.run_probe()['engine']['value'], 'unknown')
+
 
 class MetrikaTests(ProbeCase):
     def test_several_counters_found(self):

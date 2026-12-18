@@ -23,7 +23,9 @@ RUNNING_WINDOW = 45
 LOCK_KEY = 110_001  # первый ключ advisory-блокировки: не пересекается с блокировками других модулей
 PROBE_CONCURRENCY = 6  # одновременных проб на процесс: проба держит поток сервера до ~33 секунд (HTTP 25 и DNS до 8)
 _slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
-ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
+ENGINES = ("wordpress", "tilda", "bitrix", "static", "unknown")
+GENERATORS = ("astro", "hugo", "next", "gatsby", "jekyll", "eleventy", "hexo", "docusaurus", "vuepress", "vitepress",
+              "nuxt")
 MAX_COUNTERS = 5
 _DIGITS = re.compile(r"^[0-9]{5,10}$")
 _GA4_ID = re.compile(r"^G-[A-Z0-9]{4,20}\Z")
@@ -54,14 +56,14 @@ def release() -> None:
 def _no_data(url: str, checked_at, reason: str, result: dict | None = None) -> dict:
     """Домен от сайта не зависит (только DNS): при недоступном сайте поле domain остается, если проба его успела."""
     return {"url": url, "checked_at": checked_at, "status": "no_data", "reason": reason[:200], "engine": None,
-            "counters": {"status": "no_data", "ids": []}, "ga4": {"status": "no_data", "ids": []},
+            "generator": None, "counters": {"status": "no_data", "ids": []}, "ga4": {"status": "no_data", "ids": []},
             "verification": None, "domain": domain_info.clean_view((result or {}).get("domain")),
             "blog": {"status": "no_data", "url": None, "via": None}}
 
 
 def view_of(result: dict, url: str) -> dict:
-    """Краткий вид результата пробы. engine: wordpress, tilda, bitrix, unknown (признаков нет или они спорят) или
-    null (нет данных). counters.status: found, not_in_html (в коде главной нет, внешние скрипты не проверялись),
+    """Краткий вид результата пробы. engine: wordpress, tilda, bitrix, static, unknown (нет признаков или они спорят)
+    или null (нет данных). counters.status: found, not_in_html (в коде главной нет, внешние скрипты не проверялись),
     not_determined (тег-менеджер или страница прочитана не полностью), no_data."""
     checked_at = result.get("checked_at")
     if result.get("status") != "ok":
@@ -71,6 +73,7 @@ def view_of(result: dict, url: str) -> dict:
         reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
         return _no_data(url, checked_at, reason, result)
     engine = (result.get("engine") or {}).get("value")
+    generator = (result.get("engine") or {}).get("generator")
     counters = result.get("metrika") or {}
     status = counters.get("status")
     ids = [i for i in (counters.get("ids") or []) if isinstance(i, str) and _DIGITS.match(i)][:MAX_COUNTERS]
@@ -86,6 +89,8 @@ def view_of(result: dict, url: str) -> dict:
         "status": "ok",
         "reason": None,
         "engine": engine if engine in ENGINES else None,
+        # генератор сайта из файлов (astro, hugo, next...): только при engine static, иначе null
+        "generator": generator if engine == "static" and generator in GENERATORS else None,
         "counters": counters_view,
         "ga4": _ga4_view(result.get("ga4")),
         "verification": _verification_view(result.get("verification")),

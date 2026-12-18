@@ -72,26 +72,10 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
 def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
                  checker: wpc.Checker = Depends(wpc.get_checker)):
     """Проверить сохраненный доступ заново (клиент поменял роль, включил пароли приложений и т.п.)."""
-    row = wpc.get(db, cur.client.id)
-    if row is None or row.status == "revoked":
-        return _error("not_connected", 409)
-    if not wpc.allow_call(db, cur.client.id):
-        return _error("rate_limited", 429)
-    db.refresh(row)
-    if row.status == "revoked":
-        return _error("not_connected", 409)
-    used = row.app_password_enc
     try:
-        creds = wpc.credentials(row)
-    except crypto.KeyUnavailable:
-        raise
-    except crypto.CryptoError:
-        return _error("reconnect_needed", 409)
-    try:
-        result = checker.check(creds)
-    except wpc.Busy:
-        return _error("busy", 503)
-    return wpc.view(wpc.record_check(db, row, used, result, cur.user.id))
+        return wpc.view(wpc.recheck(db, checker, cur.client.id, cur.user.id))
+    except wpc.ConnectError as e:
+        return _error(e.code, e.status)
 
 
 @router.delete("")

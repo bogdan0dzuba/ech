@@ -222,6 +222,26 @@ def aggregate(source: str, rows: dict, first: date, last: date, site: Site | Non
             "days_missing": missing, "days_empty": empty, "days_backfilled": backfilled}
 
 
+def day_points(source: str, rows: dict, first: date, last: date, site: Site | None) -> list:
+    """Ряд графика за тот же период, что и числа периода (Issue #808): по точке на каждый день first..last.
+    state: ok (числа дня), empty (сервис строки не прислал: «проверено, чисел нет»), missing (точки нет: не собирали,
+    сбой, нечитаемая строка). У empty и missing values = null: линия рвется, ноль не подставляется. Ноль внутри
+    values это ноль самого сервиса (решение 805), а не подстановка."""
+    keys = [m[0] for m in sh.public_metrics(source)]
+    out = []
+    for i in range((last - first).days + 1):
+        d = first + timedelta(days=i)
+        row = rows.get(d)
+        vals = None if row is None else _values(row, source, site)
+        if vals is None:
+            out.append({"day": d.isoformat(), "state": "missing", "values": None})
+        elif all(vals.get(k) is None for k in keys):
+            out.append({"day": d.isoformat(), "state": "empty", "values": None})
+        else:
+            out.append({"day": d.isoformat(), "state": "ok", "values": {k: vals.get(k) for k in keys}})
+    return out
+
+
 def _changes(source: str, cur: dict, prev: dict) -> dict:
     return mh._changes(source, {"values": cur["values"]}, {"values": prev["values"]})
 
@@ -302,7 +322,8 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
     spec = sh.SOURCES[key]
     body = {"source": key, "title": spec["title"], "origin": spec["origin"], "period": period, "status": "no_data",
             "reason": None, "metrics": [{"key": m[0], "label": m[1], "unit": m[2]} for m in sh.public_metrics(key)],
-            "current": None, "previous": None, "changes": None, "compare_reason": None, "no_control": None}
+            "current": None, "previous": None, "changes": None, "compare_reason": None, "no_control": None,
+            "days": []}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn = conns.get(db, client_id)
     gconn = conns.get(db, client_id, provider=conns.GOOGLE) if spec["needs"] in sh.GOOGLE_NEEDS else None
@@ -340,6 +361,9 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             return body
         if (last - start).days + 1 < START_MIN_DAYS:
             body["reason"] = "too_early"  # меньше 28 дней с начала: средний месяц из нескольких дней не строим
+            if start <= last:
+                # итога нет, но дни с начала работы график показать может (Issue #808)
+                body["days"] = day_points(key, _day_rows(db, client_id, key, subject, start, last), start, last, site)
             return body
         oldest = db.scalar(select(SiteMetricHistory.day).where(
             SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == key,
@@ -351,6 +375,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         rows = _day_rows(db, client_id, key, subject, start, last)
         cur = _per_month(key, aggregate(key, rows, start, last, site))
         body["current"] = cur
+        body["days"] = day_points(key, rows, start, last, site)
         body["no_control"] = True  # «с начала» сравнивается с нулевой точкой без контрольной группы и периода
         base = _baseline(db, client_id, key, subject, site)
         if base is None:
@@ -365,6 +390,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         cur = aggregate(key, rows, first, last, site)
         prev = aggregate(key, rows, first - timedelta(days=n), first - timedelta(days=1), site)
         body["current"], body["previous"] = cur, prev
+        body["days"] = day_points(key, rows, first, last, site)  # те же дни, что у чисел периода (Issue #808)
         if all(v is None for v in prev["values"].values()):
             body["compare_reason"] = "no_previous_period"
         else:
@@ -393,9 +419,10 @@ def hide_google(body: dict) -> dict:
         return body
     if body.get("status") == "ok" or body.get("reason") == "google_no_rows":
         # факт «Google не вернул строк» поддержке тоже не отдается (как site_health.hide_google_numbers)
-        return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None)
+        return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None,
+                    days=[])
     # дата начала данных Google (history_short) тоже скрыта: по ней видно, когда у сайта появились показы
-    out = dict(body, current=None, previous=None, changes=None)
+    out = dict(body, current=None, previous=None, changes=None, days=[])
     out.pop("data_from", None)
     return out
 
@@ -412,7 +439,7 @@ def safe_periods(db: Session, client_id, key: str, period: str) -> dict:
         spec = sh.SOURCES[key]
         return {"source": key, "title": spec["title"], "origin": spec["origin"], "period": period, "status": "error",
                 "reason": "internal", "metrics": [], "current": None, "previous": None, "changes": None,
-                "compare_reason": None, "no_control": None}
+                "compare_reason": None, "no_control": None, "days": []}
 
 
 # ---------- задание: догрузка и числа одного дня ----------

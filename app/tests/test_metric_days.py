@@ -472,6 +472,7 @@ def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatc
     for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a")):
         monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (#609) отдельно
+    monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
     monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
@@ -803,6 +804,75 @@ def test_empty_filtered_report_does_not_turn_humans_into_zero(web, db, client, g
     run_client(db, client, gw, EmptyFiltered(), day=t)
     rows = days_rows(db, client)
     assert rows and all(r.data.get("visits_no_robots") is None for r in rows.values() if r.data)
+
+
+# ---- ряд графика за выбранный период (Issue #808) ----------------------------------------------------------------
+
+def test_period_days_are_the_same_days_as_period_numbers(web, db, client):
+    """Issue #808: ряд графика это дни того же периода, что и числа карточек: 28 и 90 дней дают разные ряды."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=179), end, lambda i: {"visits": i % 5, "visits_no_robots": i % 5})
+    for period, n in (("28", 28), ("90", 90)):
+        body = periods(web, period=period)
+        pts = body["days"]
+        assert len(pts) == n == body["current"]["days"]
+        assert (pts[0]["day"], pts[-1]["day"]) == (body["current"]["from"], body["current"]["to"])
+        assert all(p["state"] == "ok" for p in pts)
+        assert sum(p["values"]["visits"] for p in pts) == body["current"]["values"]["visits"]
+        assert set(pts[0]["values"]) == {"visits_no_robots", "visits", "leads"}
+    # ноль самого сервиса остается нулем (решение 805), а не пропуском
+    assert any(p["values"]["visits"] == 0 for p in periods(web)["days"])
+
+
+def test_period_days_keep_gaps_as_null_not_zero(web, db, client):
+    """Несобранный день (missing) и день без строки сервиса (empty) дают values = null: линия рвется, нуля нет."""
+    end = today() - timedelta(days=3)
+    gap, empty = end - timedelta(days=4), end - timedelta(days=9)
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 15}, skip={gap})
+    md.remember_days(db, client, "goals", str(COUNTER), {empty: None}, "observed", now())
+    db.commit()
+    body = periods(web)
+    assert body["status"] == "no_data" and body["reason"] == "incomplete_period"  # итога нет, ряд есть
+    by_day = {p["day"]: p for p in body["days"]}
+    assert len(by_day) == 28
+    assert by_day[gap.isoformat()] == {"day": gap.isoformat(), "state": "missing", "values": None}
+    assert by_day[empty.isoformat()] == {"day": empty.isoformat(), "state": "empty", "values": None}
+    assert by_day[end.isoformat()]["values"]["visits"] == 15
+
+
+def test_history_short_period_still_has_days_with_numbers(web, db, client):
+    """Лида 18.12: у Метрики за 90 дней числа только с середины периода (history_short), итога нет, а дни с числами
+    график показывает; дни до начала данных это пропуск, не ноль."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=89), end - timedelta(days=60), lambda i: None)
+    put(db, client, "goals", end - timedelta(days=59), end, lambda i: {"visits": 3})
+    body = periods(web, period="90")
+    assert (body["status"], body["reason"]) == ("no_data", "history_short")
+    assert body["data_from"] == (end - timedelta(days=59)).isoformat()
+    states = Counter(p["state"] for p in body["days"])
+    assert states == Counter({"ok": 60, "empty": 30})
+    assert all(p["values"] is None for p in body["days"][:30])
+
+
+def test_start_period_days_from_start_even_when_too_early(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=9))
+    assert got["reason"] == "too_early" and len(got["days"]) == 10 and got["days"][0]["values"]["visits"] == 7
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=29))
+    assert got["status"] == "ok" and len(got["days"]) == 30 and got["days"][-1]["day"] == got["current"]["to"]
+    assert md.periods(db, client, "goals", "start", start=end + timedelta(days=1))["days"] == []
+    assert md.periods(db, client, "goals", "start")["days"] == []  # даты начала нет: ряда нет
+
+
+def test_closed_or_unknown_source_has_no_days(web, db, client):
+    assert periods(web, "search")["days"] == []  # дней Вебмастера нет
+    body = {"source": "google_search", "status": "no_data", "reason": "history_short", "data_from": "2026-10-01",
+            "current": None, "previous": None, "changes": None,
+            "days": [{"day": "2026-10-01", "state": "ok", "values": {"impressions": 3331}}]}
+    assert md.hide_google(body)["days"] == []
+    assert md.hide_google(dict(body, status="ok"))["days"] == []
+    assert md.hide_google(dict(body, source="goals"))["days"] == body["days"]  # Яндекс не скрывается
 
 
 # ---- новый клиент без накопленной статистики (решение 876, echo-ai.tech 18.12.2026) --------------------------------

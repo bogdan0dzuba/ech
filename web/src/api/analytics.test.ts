@@ -23,6 +23,28 @@ describe("normalizeMetricPeriods", () => {
   it("без source: ошибка ответа", () => {
     expect(() => normalizeMetricPeriods({}, "28")).toThrow();
   });
+  it("дни графика (Issue #808): пропуск не ноль, мусор отброшен, неизвестный статус без дней; data_from доходит до экрана", () => {
+    const p = normalizeMetricPeriods({
+      source: "goals", status: "no_data", reason: "history_short", data_from: "2026-10-10", period: "90",
+      days: [
+        { day: "2026-10-11", state: "ok", values: { visits: 0 } },
+        { day: "2026-10-10", state: "ok", values: { visits: "5" } },
+        { day: "2026-10-09", state: "empty", values: { visits: 3 } },
+        { day: "2026-10-11", state: "ok", values: { visits: 9 } },
+        { day: "вчера", state: "ok", values: { visits: 1 } },
+        { day: "2026-10-12", state: "strange", values: { visits: 1 } },
+      ],
+    }, "90");
+    expect(p.data_from).toBe("2026-10-10");
+    expect(p.days).toEqual([
+      { day: "2026-10-09", state: "empty", values: null },
+      { day: "2026-10-10", state: "missing", values: null },
+      { day: "2026-10-11", state: "ok", values: { visits: 0 } },
+      { day: "2026-10-12", state: "missing", values: null },
+    ]);
+    expect(normalizeMetricPeriods({ source: "goals", status: "strange", days: [{ day: "2026-10-11", state: "ok", values: { visits: 1 } }] }, "28").days).toEqual([]);
+    expect(normalizeMetricPeriods({ source: "goals", status: "ok", data_from: "10.10.2026" }, "28").data_from).toBeUndefined();
+  });
 });
 
 describe("normalizeMetricSeries", () => {

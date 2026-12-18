@@ -101,6 +101,8 @@ DELETION_RULES: dict[str, Rule] = {
     "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
     "ai_bot_visit": Rule(DELETE, "Д", "визиты роботов нейросетей на блоге: агрегаты без адресов (Issue 611)"),
     "article_result": Rule(DELETE, "Д", "результаты статей"),
+    "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
+    "article_window_page": Rule(DELETE, "Д", "числа статей в снимках вклада (#604)"),
     "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
     # Е. Статьи и публикации
     "article": Rule(DELETE, "Е", "статьи"),
@@ -134,7 +136,8 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 # journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
 DELETE_ORDER: tuple[str, ...] = (
     "ai_bot_visit",
-    "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day", "audit_log",
+    "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
+    "article_window_page", "article_window", "audit_log",
     "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",

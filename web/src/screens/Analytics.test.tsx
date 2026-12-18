@@ -245,6 +245,8 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(notes()).toMatch(/не вошло статей: 2 из 5/));
+    expect(notes()).toMatch(/хотя бы один окончательный день периода/);
+    expect(notes()).toMatch(/без их дней вне охвата/);
     expect(notes()).toMatch(/данные по статьям с \d{2}\.\d{2}\.\d{4}/);
     expect(screen.getAllByText("Переходы на статьи из Яндекса").length).toBeGreaterThan(0);
   });
@@ -342,7 +344,7 @@ describe("Аналитика", () => {
     expect(notes()).not.toMatch(/Яндекс Вебмастер/);
   });
 
-  it("Яндекс не прислал строк ни по одной статье: «нет данных», а не 0", async () => {
+  it("у каждой статьи есть день вне охвата Яндекса: итог «нет данных», а не 0; дни остаются на графике", async () => {
     const state = st();
     const base = demoPeriods(state, "search", "28");
     const zero = { ...base.current!, values: { impressions: 0, clicks: 0, ctr: null, avg_position: null } };
@@ -352,7 +354,9 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     const t = () => document.querySelector('[data-source="search"][data-metric="impressions"][data-scope="echo"] .kpi-val')?.textContent;
     await waitFor(() => expect(t()).toBe("нет данных"));
-    expect(notes()).toMatch(/ни по одной из 5 статей/);
+    expect(notes()).toMatch(/у каждой из 5 статей есть хотя бы один окончательный день периода/);
+    expect(notes()).not.toMatch(/последний/);
+    expect(chartRows().length).toBeGreaterThan(0);
   });
 
   it("блока «С момента подключения» нет при «С начала работы», даже если сервер прислал срез", async () => {
@@ -390,6 +394,14 @@ describe("Аналитика", () => {
     expect(a.getAttribute("aria-invalid")).toBe("true");
     expect(a.getAttribute("aria-describedby")).toBe("an-range-err");
     expect(document.getElementById("an-range-err")!.textContent).toMatch(/Укажите обе даты/);
+  });
+
+  it("пока идут числа Яндекса по статьям, под фильтром групп видна загрузка", async () => {
+    const state = st();
+    show({ state, api: { getMetricPeriods: vi.fn((s, p, o) => (s === "search" && o?.scope === "echo" ? new Promise(() => {}) : Promise.resolve(demoPeriods(state, s, p)))) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(screen.getByRole("status", { name: "Загружаем числа Яндекса по статьям" })).toBeTruthy());
   });
 
   it("отметок больше, чем отдал сервер (truncated): под графиком сказано, что показаны не все", async () => {

@@ -290,12 +290,13 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   if (period === "custom") notes.unshift({ source: "Метрика и Google", text: CUSTOM_SCOPE_TEXT, connect: false });
   // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
   const y = yandex.status === "ready" ? yandex.data : null;
-  // ни одна статья не вошла в чтение Яндекса (not_covered == articles): сумма 0 была бы ложным нулем, это «нет данных»
+  // у каждой статьи есть день вне охвата чтения (not_covered == articles): полной суммы нет, итог «нет данных», не 0;
+  // прочитанные дни остаются на графике
   const noneCovered = Boolean(y?.scope?.articles && (y.scope.not_covered ?? 0) >= y.scope.articles);
   const yTiles = system !== "google" && y && y.status === "ok"
     ? yandexScopeTiles(scope).map((d) => {
         const m = siteTile(d, y);
-        return { d, m: noneCovered ? { ...m, value: NO_DATA, delta: null, spark: undefined, chartable: false, warn: "статьи не вошли в чтение Яндекса" } : m };
+        return { d, m: noneCovered ? { ...m, value: NO_DATA, delta: null, warn: "у всех статей есть дни вне охвата" } : m };
       })
     : [];
   if (system !== "google" && y) notes.push(...yandexScopeNotes(y, fmtDate));

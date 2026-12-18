@@ -104,6 +104,8 @@ DELETION_RULES: dict[str, Rule] = {
     "article_result": Rule(DELETE, "Д", "результаты статей"),
     "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
     "article_window_page": Rule(DELETE, "Д", "числа статей в снимках вклада (#604)"),
+    "article_reading_week": Rule(DELETE, "Д", "недели чтения статей: снимки контентной аналитики Метрики (#858)"),
+    "article_reading_page": Rule(DELETE, "Д", "чтение каждой статьи по неделям: просмотры, прокрутка, дочтения (#858)"),
     "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
     # Е. Статьи и публикации
     "article": Rule(DELETE, "Е", "статьи"),
@@ -138,7 +140,7 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 DELETE_ORDER: tuple[str, ...] = (
     "ai_bot_visit",
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
-    "article_window_page", "article_window", "audit_log",
+    "article_window_page", "article_window", "article_reading_page", "article_reading_week", "audit_log",
     "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",

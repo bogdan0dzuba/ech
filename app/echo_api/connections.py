@@ -13,6 +13,7 @@ from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
+    ArticleReadingWeek,
     ArticleResult,
     ArticleWindow,
     Connection,
@@ -334,7 +335,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него.
 
     Яндекс (Issue #679): стираются популярные запросы Вебмастера (wm_query) и их следы в версиях стратегии
-    (webmaster_queries.erase); числа «Здоровья сайта» остаются, как раньше (итоги по сайту без запросов)."""
+    (webmaster_queries.erase) и недели чтения статей (article_reading_week, Issue #858); числа «Здоровья сайта»
+    остаются, как раньше (итоги по сайту без запросов)."""
     result = db.execute(
         update(Connection)
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
@@ -351,6 +353,9 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         from echo_api import webmaster_queries  # site_health -> connections: импорт на месте, без цикла
 
         webmaster_queries.erase(db, client_id)
+        # чтение статей из контентной аналитики Метрики (Issue #858): недели и строки статей (каскадом) стираются при
+        # отключении Яндекса; сборщик пишет под блокировкой строки подключения (article_reading._still_same)
+        db.execute(delete(ArticleReadingWeek).where(ArticleReadingWeek.client_id == client_id))
     db.commit()
     return result.rowcount == 1
 

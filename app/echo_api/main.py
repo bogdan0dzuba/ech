@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     account_routes,
+    account_switch_routes,
     admin_ai_insights_routes,
     admin_ai_panel_routes,
     admin_ai_probe_routes,
@@ -142,7 +143,8 @@ class SplitCORS:
         self.cabinet = CORSMiddleware(
             app, allow_origins=[cabinet_origin], allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 107)
+            # заголовки: проект вкладки (решение 107) и аккаунт вкладки (смена аккаунта, docs/ACCOUNT-SWITCH.md)
+            allow_headers=["Content-Type", "X-Echo-Project", "X-Echo-Account"])
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])
@@ -164,6 +166,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(account_routes.router)  # пароль, отвязка способов входа, сеансы (Issue #889)
+app.include_router(account_switch_routes.router)  # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md)
 app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)

@@ -10,6 +10,7 @@ from pydantic import BaseModel, StrictStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import publish_pace
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Client, Publication, Site, now
@@ -45,7 +46,8 @@ def _view(db: Session, client_id) -> dict:
     return {
         "site": None if site is None else {"url": site.url, "engine": site.engine},
         "paused": paused,
-        "limits": {"site_per_day": client.site_daily_limit, "channel_per_day": client.channel_daily_limit},
+        "limits": {"site_per_day": publish_pace.site_limit(db, client, now()),  # с темпом тарифа (решение 959)
+                   "channel_per_day": client.channel_daily_limit},
         "channels": [{"channel": c, "counts": channels[c]} for c in sorted(channels)],
     }
 

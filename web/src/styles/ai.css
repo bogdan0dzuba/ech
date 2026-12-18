@@ -1,0 +1,4 @@
+/* «Нейросети»: сетка карточек не шире экрана на 320 px (приемка PR 947, Н4). Общий styles.css не трогаем (docs/DESIGN-SYSTEM.md). */
+.ai-page .health-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+/* карточка-сетка не растет от широкого содержимого (таблицы прокручиваются внутри обертки) */
+.ai-page .card.stack { grid-template-columns: minmax(0, 1fr); }

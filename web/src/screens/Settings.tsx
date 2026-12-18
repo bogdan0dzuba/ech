@@ -12,6 +12,7 @@ import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogConnect } from "./BlogConnect";
 import { DeletionCard } from "./DeletionCard";
+import { EmailNudge } from "./EmailNudge";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
 import { LoginMethodsCard } from "./LoginMethodsCard";
@@ -107,6 +108,7 @@ export default function Settings() {
           <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
+      <EmailNudge />
       <LoginMethodsCard />
       <PublishingCard />
       {me.site && <BlogConnect />}

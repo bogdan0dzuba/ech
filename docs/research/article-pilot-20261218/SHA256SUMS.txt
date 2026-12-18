@@ -1,0 +1,3 @@
+efbf0e567007ee99016c6cce9089bfd233be5a1f56ad8b4583a8439a6a5481c9  Echo-AI-Coordinator.md
+079ef6017f59b55d742174f679aeecbac47486c49ceef7c8dc7964264a10d354  Echo-AI-article-boundaries.patch
+da997a3200b118f6bc36e4e124ef4b9449f1487bc8e8647196ffd757ac0f68ef  Echo-AI-Pilot.zip

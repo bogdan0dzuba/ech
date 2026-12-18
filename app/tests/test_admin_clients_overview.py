@@ -1,5 +1,6 @@
 """Админка «Клиенты» (18.12.2026): почта владельца и способы входа, поиск, фильтры, сортировка, этап подключения,
 карточка клиента. Числа Google админу не отдаются (решение 110), нет почты это null."""
+import re
 import uuid
 
 from fastapi.testclient import TestClient
@@ -173,7 +174,8 @@ def test_card_never_shows_google_numbers(web, db, gw, monkeypatch):
     rec(db, cid, "google_traffic", {"sessions": 13579, "users": 2468})
     text = b.get("/api/admin/clients/%s/overview" % cid).text
     for number in ("98765", "4321", "13579", "2468"):
-        assert number not in text
+        # число отдельным значением, а не цифры внутри случайного id или времени (id совпадал на CI PR 926)
+        assert not re.search(r"(?<![0-9A-Za-z.-])%s(?![0-9A-Za-z.-])" % number, text), number
     card = b.get("/api/admin/clients/%s/overview" % cid).json()
     parts = {p["key"]: p for s in card["sources"] for p in s["parts"]}
     assert parts["google_search"]["observed_at"] is None  # ни даты, ни периода (решение 110)

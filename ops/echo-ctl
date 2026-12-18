@@ -11,6 +11,7 @@
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
+#   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 857; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
@@ -489,6 +490,35 @@ numbers_summary() {  # numbers_summary: сводка чисел клиентов
   cat -- "$numbers_work/out"; rm -rf -- "$numbers_work"
 }
 
+metrika_probe() {  # metrika_probe МЕТКА: проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 857). Читает базу от пользователя echo в режиме READ ONLY, токен клиента расшифровывается ключом token.env и НЕ обновляется, в Метрику только GET.
+  # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»); ошибки python
+  # с redaction адреса базы только в журнал сервера $LOG. Адресов страниц, значений показателей, номеров счетчика и целей, токена в выводе нет по построению (echo_api.metrika_probe).
+  # Отказ запуска (код 3: сайт не из списка, нет счетчика, токен у границы срока и т. п.) печатает одну строку с причиной.
+  local label=$1 cur api vid heads rc=0 bad l
+  [[ "$label" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "metrika-probe: метка сайта: строчные латинские буквы, цифры и «-» (до 32 знаков)"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
+  mprobe_work=$(mktemp -d /var/tmp/echo-mprobe.XXXXXX) || die "metrika-probe: не удалось создать временный каталог"
+  [[ -n "$mprobe_work" && -d "$mprobe_work" && ! -L "$mprobe_work" ]] || die "metrika-probe: временный каталог не создан"
+  # Ключ только в окружении процесса подоболочки (не в аргументах: список процессов читают все пользователи); run_py_as_echo запускает python с -m (окружение сохраняется)
+  ( for l in "${TENV[@]}"; do export "${l?}"; done
+    PGOPTIONS='-c default_transaction_read_only=on' run_py_as_echo "$vid" "$api" -m echo_api.metrika_probe "$label" ) >"$mprobe_work/out" 2>"$mprobe_work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$mprobe_work/err" | head -c 4096 | sed 's/^/metrika-probe: /' >> "$LOG" || true
+  if [[ $rc -ne 0 && $rc -ne 3 ]]; then rm -rf -- "$mprobe_work"; die "metrika-probe: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # до печати: не больше 64 КБ, первая строка заголовок или отказ, каждая строка из белого списка знаков и короче 300 знаков; иначе ничего наружу не идет
+  if [[ "$(stat -c %s "$mprobe_work/out")" -gt 65536 || "$(head -c 15 "$mprobe_work/out")" != 'metrika-probe: ' ]]; then rm -rf -- "$mprobe_work"; die "metrika-probe: вывод неожиданного вида"; fi
+  bad=$(grep -cvE '^[A-Za-z0-9 _=:.,()/+-]{0,300}$' "$mprobe_work/out" || true)
+  [[ "$bad" == 0 ]] || { rm -rf -- "$mprobe_work"; die "metrika-probe: в выводе недопустимые знаки (строк: $bad)"; }
+  if grep -qE '://|@' "$mprobe_work/out"; then rm -rf -- "$mprobe_work"; die "metrika-probe: в выводе адрес или почта"; fi
+  cat -- "$mprobe_work/out"; rm -rf -- "$mprobe_work"
+  return "$rc"
+}
+
 publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
   # Журнал Actions публичный (Issue #180): наружу только вывод из белого списка знаков (ASCII без «://» и «@»), ошибки python с redaction адреса
   # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
@@ -770,6 +800,13 @@ case "$cmd" in
     rc=0; numbers_summary || rc=$?
     log "numbers: код выхода $rc"
     exit "$rc" ;;
+  metrika-probe)
+    [[ $# -eq 2 ]] || die "metrika-probe МЕТКА: метка сайта из закрытого списка кода (сейчас lida)"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    mprobe_work=""; trap 'rm -rf -- "${mprobe_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # временный каталог не остается при сигнале и выходе
+    rc=0; metrika_probe "$2" || rc=$?
+    log "metrika-probe: код выхода $rc (0 пробы выполнены, 3 запуск невозможен)"
+    exit "$rc" ;;
   content-ext-prepare)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     content_ext_prepare ;;
@@ -909,5 +946,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

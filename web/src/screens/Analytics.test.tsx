@@ -19,7 +19,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)),
     getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
-    getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
+    getArticlesContribution: vi.fn(async (p, r) => demoContribution(state, p, r)),
     getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
@@ -80,9 +80,9 @@ describe("Аналитика", () => {
     expect(screen.getByText(/Показан период: С /)).toBeTruthy();
     // 14 дней короче 28: со срезом на момент подключения не сравниваем, сказано словами
     expect(screen.getByRole("region", { name: "Сравнение с исходным срезом" }).textContent).toMatch(/короче 28 дней/);
-    // числа по группам за свой диапазон не собираются: вклад не запрашивается, сказано словами
-    expect(api.getArticlesContribution).not.toHaveBeenCalledWith("custom");
-    expect(screen.getByRole("region", { name: "Лучшие статьи Echo AI" }).textContent).toMatch(/для своего диапазона дат их нет/);
+    // вклад статей за свои даты суммой дней (остаток Issue 865): запрос с диапазоном, таблица лучших статей есть
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("custom", { from: first, to: last }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Лучшие статьи Echo AI" }).querySelector("table")).toBeTruthy());
   });
 
   it("сравнение с исходным срезом при 28 и 90 днях; у «С начала работы» блока нет", async () => {
@@ -570,12 +570,51 @@ describe("Аналитика", () => {
     await waitFor(() => expect(top().querySelector('[data-role="scope-note"]')!.textContent).toMatch(/только статьи Echo AI/));
   });
 
+  it("«Материалы Echo AI» за свои даты: суммы дней; недостающие дни названы словами, не ноль; дни до первой статьи", async () => {
+    const state = st();
+    let mode: "ok" | "missing" | "not_final" = "ok";
+    const contrib = vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => {
+      const c = demoContribution(state, p, r);
+      if (p !== "custom") return c;
+      if (mode === "ok") return { ...c, data_from: r!.from, data_to: r!.to };
+      if (mode === "not_final") return { ...c, status: "no_data" as const, reason: "range_not_final", metrika: null, google_search: null, top: [] };
+      const miss = { ...c.metrika!, status: "no_data" as const, reason: "days_missing", values: {}, site: {}, share: {}, days_missing: 2 };
+      return { ...c, status: "no_data" as const, reason: "days_missing", metrika: miss, google_search: { ...miss, source: "Google Search Console" }, top: [] };
+    });
+    const api = show({ state, api: { getArticlesContribution: contrib } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const last = demoPeriods(st(), "search", "28").current!.to;
+    const first = new Date(Date.parse(`${last}T00:00:00Z`) - 13 * 86_400_000).toISOString().slice(0, 10);
+    const form = screen.getByRole("form", { name: "Свои даты" });
+    const [a, b] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
+    fireEvent.change(a, { target: { value: first } });
+    fireEvent.change(b, { target: { value: last } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("custom", { from: first, to: last }));
+    await waitFor(() => expect(val("metrika", "visits")).toBeTruthy());
+    expect(notes()).not.toMatch(/для своего диапазона/);
+    expect(notes()).toMatch(/со дня выхода первой статьи/);
+    expect(notes()).toMatch(/данные последних дней сервисы еще уточняют/);
+    mode = "missing";
+    fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10) } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(notes()).toMatch(/еще собираются по дням/));
+    expect(val("metrika", "visits")).toBeNull();
+    // весь диапазон в последних днях: честная причина, а не «добавятся в ближайшие запуски»
+    mode = "not_final";
+    fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 1 * 86_400_000).toISOString().slice(0, 10) } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(notes()).toMatch(/последних трех дней сервисы еще уточняют/));
+  });
+
   it("вклад статей перезапрашивается при смене периода", async () => {
     const api = show();
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
-    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenCalledWith("28"));
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenCalledWith("28", undefined));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
-    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("90"));
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("90", undefined));
   });
 
   it("«Откуда пришли» на Обзоре: 90 дней запрашивают 90; при материалах Echo AI не поддерживается словами; «С начала» с пометкой", async () => {

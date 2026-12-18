@@ -401,13 +401,20 @@ export function demoTrafficSources(st: MockAnalyticsState, win: 28 | 90, opts: {
  * Вклад статей Echo AI (решение 864): доля статей от сайта на той же основе. Google только при подключенном Search
  * Console; режим поддержки маршрут не видит (403, как у сервера).
  */
-export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): ArticlesContribution {
+export function demoContribution(st: MockAnalyticsState, period: AnalyticsPeriod, range?: DateRange): ArticlesContribution {
   if (st.support) throw new ApiRequestError("support_forbidden", 403);
-  const body: ArticlesContribution = { period, status: "no_data", reason: null, google_search: null, metrika: null, top: [] };
+  const custom = period === "custom" && range ? range : null;
+  const body: ArticlesContribution = { period, status: "no_data", reason: null, google_search: null, metrika: null, top: [], ...(custom ? { range: custom, data_from: null } : {}) };
   if (!st.site) return { ...body, reason: "site_missing" };
   if (st.scenario === "fresh" || st.scenario === "empty") return { ...body, reason: "no_articles" };
-  const last = lastDay();
-  const n = period === "90" ? 90 : period === "start" ? 120 : 28;
+  // свои даты: сумма дней, как у сервера (article_days, решение 934); конец позже последнего окончательного дня
+  // обрезается по нему с пометкой data_to; демо-числа той же формулы, что у периодов
+  const final = lastDay();
+  const asked = custom ? new Date(`${custom.to}T00:00:00Z`) : final;
+  const last = asked > final ? final : asked;
+  if (custom && last < new Date(`${custom.from}T00:00:00Z`)) return { ...body, reason: "range_not_final" };
+  if (custom && last < asked) body.data_to = iso(last);
+  const n = custom ? dayIndex(iso(last)) - dayIndex(custom.from) + 1 : period === "90" ? 90 : period === "start" ? 120 : 28;
   const from = iso(new Date(last.getTime() - (n - 1) * DAY_MS));
   const to = iso(last);
   const block = (source: "google_search" | "metrika", site: Record<string, number | null>, share: number): ContributionBlock => {

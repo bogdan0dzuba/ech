@@ -1522,6 +1522,7 @@ function scopeInfo(v: Record<string, unknown>): MetricScopeInfo {
     ...(v.articles !== undefined ? { articles: nonNegOrNull(v.articles) } : {}),
     ...(v.not_covered !== undefined ? { not_covered: nonNegOrNull(v.not_covered) } : {}),
     ...(v.data_from !== undefined ? { data_from: isoDay(v.data_from) } : {}),
+    ...(v.data_to !== undefined ? { data_to: isoDay(v.data_to) } : {}),
   };
 }
 
@@ -1838,11 +1839,13 @@ function contributionBlock(v: unknown): ContributionBlock | null {
     site: ok ? nonNegMap(v.site) : {},
     share: ok ? shareMap(v.share) : {},
     ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+    ...(v.days_missing !== undefined ? { days_missing: nonNegOrNull(v.days_missing) } : {}),
+    ...(typeof v.zero_days === "number" && Number.isInteger(v.zero_days) && v.zero_days >= 0 ? { zero_days: v.zero_days } : {}),
   };
 }
 
 /** Вклад статей Echo AI (решение 864). Незнакомое значение = нет данных; строка «лучших статей» без адреса отбрасывается. */
-export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
+export function normalizeArticlesContribution(raw: unknown, period: AnalyticsPeriod): ArticlesContribution {
   const r = asObj(raw);
   const num = (x: unknown) => { const n = finiteOrNull(x); return n !== null && n >= 0 ? n : null; };
   const top = (Array.isArray(r.top) ? r.top.filter(isRec) : [])
@@ -1852,7 +1855,10 @@ export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod
       impressions: num(t.impressions), clicks: num(t.clicks), visits: num(t.visits), leads: num(t.leads),
     }));
   return {
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
+    ...(isRec(r.range) && isoDay(r.range.from) && isoDay(r.range.to) ? { range: { from: isoDay(r.range.from)!, to: isoDay(r.range.to)! } } : {}),
+    ...(r.data_from !== undefined ? { data_from: isoDay(r.data_from) } : {}),
+    ...(r.data_to !== undefined ? { data_to: isoDay(r.data_to) } : {}),
     status: r.status === "ok" ? "ok" : "no_data",
     reason: strOrNull(r.reason),
     google_search: contributionBlock(r.google_search),
@@ -2820,8 +2826,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (opts?.source && opts.source !== "all") q.set("source", opts.source);
       return normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?${q}`), days);
     },
-    getArticlesContribution: async (period: MetricPeriod) =>
-      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
+    getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
+      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),

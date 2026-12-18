@@ -4,13 +4,13 @@
 (`echo_api.gh_guard`): repo_protected (репозиторий продукта по номеру) и repo_not_allowed (репозиторий аккаунта под
 охраной вне разрешенного списка). Строки прежнего кода проходят новый CHECK так же, как старый.
 
-Номер 0089 назначил координатор 18.12.2026 (0088 у PR 937, оперативные числа); пока PR 937 не влит, родитель 0087.
+Номер 0089 назначил координатор 18.12.2026 (0088 у PR 937, оперативные числа); родитель 0088.
 Перед слиянием родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: строки с новыми причинами получают причину forbidden (доступ остается needs_action, клиент видит «нужно
 действие»), CHECK возвращается прежний.
 
 Revision ID: 0089
-Revises: 0087
+Revises: 0088
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -18,7 +18,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = '0089'
-down_revision: Union[str, Sequence[str], None] = '0087'
+down_revision: Union[str, Sequence[str], None] = '0088'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

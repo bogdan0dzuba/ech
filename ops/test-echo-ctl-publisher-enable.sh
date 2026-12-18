@@ -23,17 +23,17 @@ FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
 SEC=$(printf 'k%.0s' {1..43}); printf 'ECHO_MARKER_SECRET=%s\n' "$SEC" > "$ETC/publisher.env"
 : > "$T/etc-systemd/echo-publisher.service"; : > "$T/etc-systemd/echo-publisher.timer"
 timeout() { shift 2; "$@"; }
-SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive
+SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0
 systemctl() {
   echo "systemctl $*" >> "$T/calls"
   case "$1" in
     start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
-    enable) [[ $SC_ENABLE_RC != 0 ]] || { SC_TIMER_ENABLED=enabled; SC_TIMER_ACTIVE=active; }; return "$SC_ENABLE_RC" ;;
-    disable) [[ $SC_ENABLE_RC != 0 ]] || { SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive; }; return "$SC_ENABLE_RC" ;;
+    enable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=enabled; SC_TIMER_ACTIVE=active; fi; return "$SC_ENABLE_RC" ;;
+    disable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive; fi; return "$SC_ENABLE_RC" ;;
     is-enabled) echo "$SC_TIMER_ENABLED" ;;
     is-active) echo "$SC_TIMER_ACTIVE" ;;
     show) case "$3" in
-        ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
+        ActiveState) echo "$SC_ACTIVE" ;; ExecMainCode) echo "$SC_CODE" ;; ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
       esac ;;
   esac
 }
@@ -89,7 +89,10 @@ for fn in publisher_run publisher_enable; do
   mv "$ROOT/current/api" "$T/api.off"; [[ "$(run $fn)" == 3 ]] || fail "$fn: нет релиза"; mv "$T/api.off" "$ROOT/current/api"
   for u in service timer; do
     mv "$T/etc-systemd/echo-publisher.$u" "$T/unit.off"; [[ "$(run $fn)" == 3 ]] || fail "$fn: нет unit $u"
-    grep -q 'systemctl start\|systemctl enable' "$T/calls" && fail "$fn: действие без unit-файла $u"; mv "$T/unit.off" "$T/etc-systemd/echo-publisher.$u"
+    grep -q 'systemctl start\|systemctl enable' "$T/calls" && fail "$fn: действие без unit-файла $u"
+    ln -s "$T/unit.off" "$T/etc-systemd/echo-publisher.$u"; [[ "$(run $fn)" == 3 ]] || fail "$fn: unit $u симлинком принят"
+    grep -q 'systemctl start\|systemctl enable' "$T/calls" && fail "$fn: действие при unit $u симлинком"
+    rm -f "$T/etc-systemd/echo-publisher.$u"; mv "$T/unit.off" "$T/etc-systemd/echo-publisher.$u"
   done
   mv "$ETC/publisher.env" "$T/env.off"; [[ "$(run $fn)" == 3 ]] || fail "$fn: нет publisher.env"
   : > "$ETC/publisher.env"; [[ "$(run $fn)" == 3 ]] || fail "$fn: пустой publisher.env принят"
@@ -114,6 +117,12 @@ bad_enable() {  # bad_enable ОПИСАНИЕ: enable отказывает ко�
 SC_INV=''; bad_enable "не было прохода"; SC_INV=0123456789abcdef0123456789abcdef
 SC_RESULT=exit-code; bad_enable "последний проход с ошибкой"; SC_RESULT=success
 SC_STATUS=1; bad_enable "статус не 0"; SC_STATUS=0
+# проход еще идет: systemd при запуске сразу показывает новый InvocationID, Result=success, ExecMainStatus=0, но служба activating и главный процесс не завершен
+SC_ACTIVE=activating SC_CODE=0; bad_enable "проход еще идет (activating)"
+SC_ACTIVE=activating SC_CODE=1; bad_enable "служба activating"
+SC_ACTIVE=inactive SC_CODE=0; bad_enable "главный процесс не завершен (ExecMainCode=0)"
+SC_ACTIVE='' SC_CODE=''; bad_enable "состояние службы неизвестно"
+SC_ACTIVE=inactive SC_CODE=1
 QUEUE=${QUEUE/restore_hold no/restore_hold yes}; bad_enable "запрет после восстановления"; QUEUE=${QUEUE/restore_hold yes/restore_hold no}
 QUEUE=${QUEUE/alerts_overdue no/alerts_overdue yes}; bad_enable "просроченные оповещения"; QUEUE=${QUEUE/alerts_overdue yes/alerts_overdue no}
 QUEUE=${QUEUE/attention_unknown_needs_human 0/attention_unknown_needs_human 2}; bad_enable "публикации ждут решения"; QUEUE=${QUEUE/attention_unknown_needs_human 2/attention_unknown_needs_human 0}
@@ -122,6 +131,8 @@ QUEUE=${QUEUE/restore_hold no/}; bad_enable "нет строки restore_hold"; 
 QUEUE=$'restore_hold no\nalerts_overdue no'; bad_enable "нет строки attention (релиз без PR 688)"
 QUEUE=$'restore_hold no\nalerts_pending 0 oldest_age_s - max_tries 0\nattention_unknown_needs_human 0\nattention_failed 0\nalerts_overdue no'
 SC_ENABLE_RC=1; [[ "$(run publisher_enable)" == 1 ]] || fail "enable: сбой systemctl: код не 1"; SC_ENABLE_RC=0
+SC_NOCHANGE=1; [[ "$(run publisher_enable)" == 1 ]] || fail "enable: код 0 без смены состояния таймера принят"; SC_NOCHANGE=0
+grep -q 'включен (каждые' "$T/log" && fail "enable: сообщил о включении при неизменном таймере"
 SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive
 
 # 6. publisher-disable
@@ -130,6 +141,12 @@ SC_TIMER_ENABLED=enabled SC_TIMER_ACTIVE=active
 grep -q '^systemctl disable --now echo-publisher.timer' "$T/calls" || fail "disable --now не вызван"
 grep -q 'systemctl stop echo-publisher.service\|kill' "$T/calls" && fail "disable остановил идущую службу"
 SC_ENABLE_RC=1; [[ "$(run publisher_disable)" == 1 ]] || fail "disable: сбой: код не 1"; SC_ENABLE_RC=0
+SC_NOCHANGE=1; [[ "$(run publisher_disable)" == 1 ]] || fail "disable: код 0, но таймер остался включенным, принят"; SC_NOCHANGE=0
+grep -q 'выключен$' "$T/log" && fail "disable: сообщил о выключении при включенном таймере"
+SC_TIMER_ENABLED=enabled SC_TIMER_ACTIVE=active
+mv "$T/etc-systemd/echo-publisher.timer" "$T/unit.off"; ln -s "$T/unit.off" "$T/etc-systemd/echo-publisher.timer"
+[[ "$(run publisher_disable)" == 3 ]] || fail "disable: unit-файл таймера симлинком принят"
+rm -f "$T/etc-systemd/echo-publisher.timer"; mv "$T/unit.off" "$T/etc-systemd/echo-publisher.timer"
 mv "$T/etc-systemd/echo-publisher.timer" "$T/unit.off"; [[ "$(run publisher_disable)" == 3 ]] || fail "disable: нет unit"; mv "$T/unit.off" "$T/etc-systemd/echo-publisher.timer"
 
 # 7. ветки команд: лишние аргументы, выход «еще идет» = 0

@@ -477,11 +477,16 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   # Условия: общие условия службы; последний проход службы закончился успешно (вручную publisher-run, первый прогон с журналом); публикатор не под запретом
   # после восстановления базы; нет недоставленных оповещений старше часа и публикаций, ждущих решения человека. Проверок по клиентам нет: публикатор сам
   # берет только согласованное и только у клиентов с выбранным каналом.
-  local q inv res st n
+  local q inv res st act code n
   publisher_preflight publisher-enable || return 3
   inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
   res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
   st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  # Пока проход идет, systemd уже показывает новый InvocationID, Result=success и ExecMainStatus=0 (итога еще нет): нужна остановленная служба и завершенный главный процесс.
+  act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
+  code=$(systemctl show -p ExecMainCode --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$act" == inactive && "$code" == 1 ]] \
+    || { log "publisher-enable: проход еще идет или не завершен (ActiveState=${act:0:20}): дождитесь итога и повторите; таймер не включен"; return 3; }
   [[ "$inv" =~ ^[0-9a-f]{32}$ && "$res" == success && "$st" == 0 ]] \
     || { log "publisher-enable: нет успешного прохода службы (сначала publisher-run, его итог Result=success ExecMainStatus=0): таймер не включен"; return 3; }
   q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
@@ -930,7 +935,6 @@ case "$cmd" in
   publisher-enable)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     trap '' PIPE
-    pq_work=""; trap 'rm -rf -- "${pq_work:-}"' EXIT; trap 'exit 1' HUP INT TERM
     rc=0; publisher_enable || rc=$?
     log "publisher-enable: код выхода $rc (0 таймер включен, 1 сбой systemctl, 3 условия не выполнены)"
     exit "$rc" ;;

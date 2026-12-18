@@ -42,6 +42,7 @@ DELETION_RULES: dict[str, Rule] = {
     "user_session": Rule(PERSON, "А", "сеансы входа"),
     "user_totp": Rule(PERSON, "А", "второй фактор входа"),
     "email_challenge": Rule(PERSON, "А", "коды входа по почте"),
+    "user_password": Rule(PERSON, "А", "постоянный пароль входа: зашифрованный хеш (решение 900)"),
     "access_grant": Rule(PERSON, "А", "допуск к регистрации по почте или логину"),
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
@@ -122,6 +123,7 @@ DELETION_RULES: dict[str, Rule] = {
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
+    "password_attempt": Rule(NOT_CLIENT_DATA, "К", "неверные попытки пароля: HMAC адреса и IP, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
     "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
@@ -153,8 +155,8 @@ DELETE_ORDER: tuple[str, ...] = (
 )
 
 # Данные человека удаляются в этом порядке; app_user последним (остальные ссылки на него обнуляет SET NULL).
-PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_challenge", "access_grant",
-                                 "app_user")
+PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_challenge", "user_password",
+                                 "access_grant", "app_user")
 
 
 def rule(table: str) -> Rule:

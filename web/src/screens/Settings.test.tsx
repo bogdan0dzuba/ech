@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -219,5 +219,61 @@ describe("настройки: подсказка про Google при отказ
   it("карточка Google стоит в настройках, когда Google настроен", async () => {
     await show({ ...yandexUser, google_available: true });
     expect(screen.getByRole("heading", { name: "Google: Search Console и GA4" })).toBeTruthy();
+  });
+});
+
+describe("настройки: защитные элементы и состав групп (Issue 865, П7)", () => {
+  const yaConnected = { provider: "yandex" as const, status: "connected" as const, scopes: ["metrika:read"], updated_at: null };
+  const owner: Me = { ...yandexUser, connections: [yaConnected] };
+
+  it("владелец: выход везде, отзыв доступа Яндекса и запрос удаления на месте; удаление данных последней карточкой, вне групп", async () => {
+    await show(owner);
+    expect(await screen.findByRole("button", { name: "Выйти на всех устройствах" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Отозвать доступ" })).toBeTruthy();
+    const del = await screen.findByRole("button", { name: "Запросить удаление данных" });
+    const root = document.querySelector(".scr-settings")!;
+    const last = root.lastElementChild as HTMLElement;
+    expect(last.contains(del)).toBe(true);
+    expect(last.classList.contains("grp")).toBe(false);
+    expect(within(last).getByRole("heading", { name: "Удаление данных" })).toBeTruthy();
+  });
+
+  it("группы: доступ к Яндексу среди доступов к сервисам, не среди входа; группы подписаны, карточки остаются h2", async () => {
+    await show(owner);
+    const group = (name: string) => screen.getByRole("group", { name });
+    const access = group("Доступы к сервисам");
+    expect(within(access).getByRole("heading", { name: "Яндекс ID", level: 2 })).toBeTruthy();
+    expect(within(access).getByRole("heading", { name: "Заявки на сайте", level: 2 })).toBeTruthy();
+    const login = group("Вход и безопасность");
+    expect(within(login).queryByRole("heading", { name: "Яндекс ID" })).toBeNull();
+    for (const h of ["Аккаунт", "Способы входа", "Сессии"]) expect(within(login).getByRole("heading", { name: h, level: 2 })).toBeTruthy();
+    const pub = group("Публикации и тариф");
+    for (const h of ["Публикации", "Тариф и статьи"]) expect(await within(pub).findByRole("heading", { name: h, level: 2 })).toBeTruthy();
+  });
+
+  it("участник: кнопки «Отозвать доступ» нет, остальные защитные элементы на месте", async () => {
+    await show({ ...owner, membership_role: "member" });
+    expect(await screen.findByRole("button", { name: "Выйти на всех устройствах" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Отозвать доступ" })).toBeNull();
+    // карточка удаления на месте и последняя, но заявку подает только владелец: кнопки нет, сказано почему
+    expect(await screen.findByRole("heading", { name: "Удаление данных" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Запросить удаление данных" })).toBeNull();
+    expect(screen.getByText("Заявку на удаление подает и отзывает только владелец клиента.")).toBeTruthy();
+  });
+
+  it("все карточки экрана на месте и удаление данных в конце (сайт WordPress)", async () => {
+    const wp: Me = { ...owner, site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null } };
+    await show(wp, "/settings", {
+      getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
+      getProbe: vi.fn().mockResolvedValue(null),
+      getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
+      getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
+      listLeadGoals: vi.fn().mockResolvedValue({ status: "no_goals", goals: [], chosen: [] }),
+    });
+    for (const h of ["Аккаунт", "Способы входа", "Сессии", "Яндекс ID", "Заявки на сайте", "Правки наших записей на сайте", "Тариф и статьи", "Публикации", "Подключение блога", "Удаление данных"])
+      expect((await screen.findAllByRole("heading", { name: h, level: 2 })).length, h).toBeGreaterThan(0);
+    const heads = [...document.querySelectorAll(".scr-settings h2")].map((h) => h.textContent);
+    expect(heads[heads.length - 1]).toBe("Удаление данных");
   });
 });

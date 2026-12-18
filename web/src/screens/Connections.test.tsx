@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -116,6 +116,20 @@ describe("экран «Подключения»", () => {
     expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
     // после сохранения фокус на заголовке строки сайта, а не на body
     await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));
+  });
+
+  it("полоса и счетчик «из M» совпадают по числу шагов: и без адреса сайта (сегмент сайта есть и текущий), и с адресом (его нет)", async () => {
+    const segments = () => [...document.querySelector(".progress")!.children];
+    const total = () => Number(/из (\d+)/.exec(document.querySelector("#c-summary")!.textContent ?? "")![1]);
+    await show({ ...baseMe, site: null });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(segments()).toHaveLength(total());
+    expect(segments()[0].className).toBe("on"); // первый шаг: адрес сайта, он же текущий
+    expect(segments().filter((c) => c.className === "ok")).toHaveLength(1); // Яндекс
+    cleanup();
+    await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(segments()).toHaveLength(total());
   });
 
   it("сводка и полоса: подключено N из M, текущий шаг раскрыт, сегменты скрыты от чтения с экрана", async () => {

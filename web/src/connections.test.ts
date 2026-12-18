@@ -46,6 +46,14 @@ describe("состояния сервисов на экране «Подключ
     for (const x of [v.metrika.note, v.webmaster.note, by(me({ connections: [ya()] })).metrika.note]) expect(x.length).toBeLessThanOrEqual(36);
   });
 
+  it("Яндекс подключен, сайта нет: Метрика и Вебмастер ждут сайт, а не «В процессе»", () => {
+    const v = by(me({ connections: [ya()] }));
+    for (const x of [v.metrika, v.webmaster]) {
+      expect(x.state).toBe("not_connected");
+      expect(x.note).toBe("Сначала нужен адрес сайта");
+    }
+  });
+
   it("порядок любой: Вебмастер подключен раньше Метрики и не зависит от нее", () => {
     const v = by(me({ connections: [ya()], site: site({ webmaster_host_id: "h1" }) }));
     expect(v.webmaster.state).toBe("connected");

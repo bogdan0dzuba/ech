@@ -46,10 +46,11 @@ export function positionComparable(curImpr: number | null | undefined, prevImpr:
 
 /**
  * Заметная доля изменения, %: меньше нее изменение показывается нейтрально. Та же граница, что у блока «Что изменилось»
- * (NOTABLE_PCT в app/echo_api/insights.py, PR 871), чтобы цвет плитки не спорил с выводом блока.
+ * (NOTABLE_PCT блока из PR 871: docs/WHAT-CHANGED.md, app/echo_api/insights.py после его слияния), чтобы цвет плитки
+ * счетного показателя не спорил с выводом блока.
  */
 export const NOTABLE_PCT = 10;
-/** Изменение средней позиции, которое называем: не меньше 1,0 (решение 163, п. 3; insights.py). */
+/** Изменение средней позиции, которое называем: не меньше 1,0 по сырой разнице (решение 163, п. 3; правило блока PR 871). */
 export const MIN_POSITION_DELTA = 1;
 
 /**
@@ -98,10 +99,11 @@ export function deltaView(d: DeltaInput): DeltaView {
     if (d.impressions && !positionComparable(d.impressions.cur, d.impressions.prev)) {
       return { text: "мало показов", title: `Позицию сравниваем при ${MIN_POSITION_IMPRESSIONS} показах и больше в обоих периодах.`, trend: "neutral" };
     }
-    const diff = Math.round((cur - prev) * 10) / 10;
+    const raw = cur - prev;
+    const diff = Math.round(raw * 10) / 10; // округление только для текста: порог по сырой разнице, как у блока выводов
     const title = `было ${ru(prev, 1)}, стало ${ru(cur, 1)}`;
     if (diff === 0) return { text: "без изменений", title, trend: "neutral" };
-    const trend = Math.abs(diff) >= MIN_POSITION_DELTA ? better(diff > 0) : "neutral";
+    const trend = Math.abs(raw) >= MIN_POSITION_DELTA ? better(raw > 0) : "neutral";
     return { text: sgn(diff, 1), title: `${title}${d.lowerIsBetter ? "; чем меньше, тем выше в выдаче" : ""}`, trend };
   }
   if (d.kind === "pct") {

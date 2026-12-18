@@ -27,7 +27,7 @@
   --muted: #5e5e64;
   --faint: #6a6a70;
   /* Второй ряд графика (прошлый период), мини-график невыбранной плитки */
-  --chart-soft: #a3a9ba;
+  --chart-soft: #858b9d;
   /* Акцент Echo */
   --accent: #2146e0;
   --accent-ink: #ffffff;
@@ -68,7 +68,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #101012; --surface: #1a1a1d; --surface-2: #222226; --side: #17171a; --hover: #2a2a2f; --hover-2: #313137;
-    --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #5f6578;
+    --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #6a7085;
     --accent: #7d94ff; --accent-ink: #0d1016; --accent-soft: #1d2650;
     --ok: #4cc28a; --ok-soft: #12301f; --warn: #e3ab3e; --warn-soft: #33270e; --crit: #f07563; --crit-soft: #3a1914;
     --adm-bg: #26272c; --adm-fg: #a6abb8; --adm-ico: #8d93a3; --adm-hover: #2f3036;
@@ -82,7 +82,7 @@
 }
 :root[data-theme="dark"] {
   --bg: #101012; --surface: #1a1a1d; --surface-2: #222226; --side: #17171a; --hover: #2a2a2f; --hover-2: #313137;
-  --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #5f6578;
+  --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #6a7085;
   --accent: #7d94ff; --accent-ink: #0d1016; --accent-soft: #1d2650;
   --ok: #4cc28a; --ok-soft: #12301f; --warn: #e3ab3e; --warn-soft: #33270e; --crit: #f07563; --crit-soft: #3a1914;
   --adm-bg: #26272c; --adm-fg: #a6abb8; --adm-ico: #8d93a3; --adm-hover: #2f3036;

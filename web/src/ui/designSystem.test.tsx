@@ -38,6 +38,16 @@ describe("deltaView: цвет по направлению и колебания�
     expect(deltaView({ key: "avg_position", kind: "dec", prev: 9.1, cur: 9.6, lowerIsBetter: true, impressions: imp }).trend).toBe("neutral");
     expect(deltaView({ key: "avg_position", kind: "dec", prev: 12, cur: 5, lowerIsBetter: true, impressions: { prev: 10, cur: 500 } })).toMatchObject({ text: "мало показов", trend: "neutral" });
   });
+  it("порог позиции по сырой разнице: 0,96 серое, хотя в тексте «+1»", () => {
+    const imp = { prev: 400, cur: 500 };
+    for (const cur of [5.95, 5.96, 5.99]) {
+      const d = deltaView({ key: "avg_position", kind: "dec", prev: 5, cur, lowerIsBetter: true, impressions: imp });
+      expect(d.trend).toBe("neutral");
+      expect(d.text).toBe("+1");
+    }
+    expect(deltaView({ key: "avg_position", kind: "dec", prev: 5, cur: 6, lowerIsBetter: true, impressions: imp }).trend).toBe("bad");
+    expect(deltaView({ key: "avg_position", kind: "dec", prev: 6, cur: 5, lowerIsBetter: true, impressions: imp }).trend).toBe("good");
+  });
 });
 
 describe("мини-график и ряды графика", () => {

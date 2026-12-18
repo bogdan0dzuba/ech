@@ -144,6 +144,9 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
+  type FinCommerceSummary,
+  type FinanceStatus,
   type FinTx,
   type PaymentInput,
   type PaymentState,
@@ -1092,6 +1095,37 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     created_at: str(o.created_at),
     last_login_at: strOrNull(o.last_login_at),
     payment: normalizePaymentState(o.payment),
+    commerce: normalizeFinCommerce(o.commerce),
+  };
+}
+
+const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free"];
+
+export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const st = FINANCE_STATUSES.find((s) => s === o.finance_status);
+  if (!st) return null; // незнакомый статус: «нет данных», а не догадка
+  return {
+    finance_status: st,
+    price_minor: intOrNull(o.price_minor),
+    paid_until: strOrNull(o.paid_until),
+    days_paid_left: intOrNull(o.days_paid_left),
+    next_payment_on: strOrNull(o.next_payment_on),
+    last_paid_on: strOrNull(o.last_paid_on),
+  };
+}
+
+export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    paying: countOr0(o.paying),
+    mrr_minor: countOr0(o.mrr_minor),
+    avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: countOr0(o.expected_30d_minor),
+    price_missing: countOr0(o.price_missing),
+    internal: countOr0(o.internal),
   };
 }
 
@@ -1108,6 +1142,7 @@ export function normalizeFinClients(raw: unknown): FinClientList {
     upcoming: countOr0(r.upcoming),
     no_data: countOr0(r.no_data),
     today: str(r.today),
+    commerce: normalizeFinCommerceSummary(r.commerce),
     items: r.items.map((x) => normalizeFinClientBase(asObj(x))),
   };
 }

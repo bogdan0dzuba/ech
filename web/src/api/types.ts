@@ -1605,6 +1605,29 @@ export interface FinClient {
   created_at: string;
   last_login_at: string | null;
   payment: PaymentState;
+  /** Финансовый статус и договорные условия (решение 945, п. 4). null: сервер не прислал (старая версия). */
+  commerce?: FinCommerce | null;
+}
+/** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
+export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free";
+export interface FinCommerce {
+  finance_status: FinanceStatus;
+  /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */
+  price_minor: number | null;
+  paid_until: string | null;
+  days_paid_left: number | null;
+  next_payment_on: string | null;
+  last_paid_on: string | null;
+}
+/** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
+export interface FinCommerceSummary {
+  paying: number;
+  mrr_minor: number;
+  /** null: нет ни одного платного пакета с ценой (не ноль). */
+  avg_minor: number | null;
+  expected_30d_minor: number;
+  price_missing: number;
+  internal: number;
 }
 export interface FinClientList {
   total: number;
@@ -1616,6 +1639,7 @@ export interface FinClientList {
   upcoming: number;
   no_data: number;
   today: string;
+  commerce: FinCommerceSummary | null;
   items: FinClient[];
 }
 export interface FinTx {

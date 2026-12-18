@@ -99,7 +99,9 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(screen.getByTestId("home-split").textContent).toMatch(/Статьи Echo AI: 64 \(7,9%\).*Остальные страницы сайта: 748/);
     expect(screen.getByTestId("home-done").textContent).toContain("Вышла статья на сайте");
     expect(screen.getByTestId("home-next").textContent).toContain("По плану до 03.01 осталось 2 статьи");
-    expect(screen.getByTestId("home-top").textContent).toContain("визиты из поиска 28, заявки 2");
+    // цели-заявки не выбраны: у лучших статей только визиты, без заявок
+    expect(screen.getByTestId("home-top").textContent).toContain("визиты из поиска 28");
+    expect(screen.getByTestId("home-top").textContent).not.toContain("заявки");
     // визиты Метрики называются визитами, клики поиска кликами: слово «переходы» на экране не смешивает методики
     expect(tile("visits")!.textContent).toContain("Визиты из поиска через статьи");
     expect(document.body.textContent).not.toMatch(/Переходы/);
@@ -175,6 +177,63 @@ describe("Главная: что сделал Echo AI и результат ст
     await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28()) });
     expect(await screen.findByTestId("home-calm")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
+  });
+
+  it("выводы не загрузились: не пишем «ничего не нужно», а говорим «нет данных» (приемка С4)", async () => {
+    await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28()), getInsights: vi.fn().mockRejectedValue(new Error("boom")) });
+    expect(await screen.findByTestId("home-need-unknown")).toBeTruthy();
+    expect(screen.queryByTestId("home-calm")).toBeNull();
+  });
+
+  it("заявки всего сайта без числа: причина со ссылкой, не «0» (приемка F8)", async () => {
+    await show(base, {
+      getHomeResults: vi.fn().mockResolvedValue(res28()),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) =>
+        Promise.resolve(s === "goals" ? ok(s, p, { visits_no_robots: 1561, leads: null }) : ok(s, p, { clicks: 576 }))),
+    });
+    await waitFor(() => expect(tile("site_leads")?.textContent).toContain("цели-заявки не отмечены"));
+    expect(tile("site_leads")!.textContent).not.toMatch(/\b0\b/);
+    expect(within(tile("site_leads")!).getByRole("link").getAttribute("href")).toBe("/settings");
+  });
+
+  it("цели-заявки не выбраны: у лучших статей заявок нет вовсе, даже нулем (приемка F9)", async () => {
+    await show(base, {
+      getHomeResults: vi.fn().mockResolvedValue(res28((r) => {
+        r.results.articles.metrika!.values.leads = null;
+        r.results.articles.metrika!.leads_reason = "not_chosen";
+        r.results.articles.top[0].leads = 0;
+      })),
+    });
+    await waitFor(() => expect(screen.getByTestId("home-top")).toBeTruthy());
+    expect(screen.getByTestId("home-top").textContent).not.toContain("заявки");
+  });
+
+  it("нет вышедших статей: плитки Метрики показывают причину, а не числа (приемка F21)", async () => {
+    await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28((r) => { r.results.articles.reason = "no_articles"; })) });
+    await waitFor(() => expect(tile("visits")).toBeTruthy());
+    expect(tile("visits")!.textContent).not.toContain("64");
+    expect(tile("leads")!.textContent).not.toMatch(/\b3\b/);
+  });
+
+  it("честные оговорки на месте: рост сайта не приписывается, статьи входят в число сайта, «на сайте N», «до начала работы» (F12, F15, F17, F24, F25)", async () => {
+    await show(base, {
+      getHomeResults: vi.fn().mockResolvedValue(res28((r) => {
+        r.work.published = { period: 4, site: 3, total: 6 };
+        r.work.improved = { status: "ok", reason: null, period: 1, total: 2 };
+        r.history = [{ month: "2026-11", published: 2, cumulative: 3, before: 1 }, { month: "2026-12", published: 3, cumulative: 6, before: null }];
+      })),
+    });
+    await waitFor(() => expect(tile("published")).toBeTruthy());
+    const sum = screen.getByRole("heading", { name: "Работа и результаты" }).closest("section")!;
+    expect(sum.textContent).toContain("рост остального сайта нам не приписывается");
+    const split = screen.getByTestId("home-split");
+    fireEvent.click(within(split).getByRole("button"));
+    expect(split.textContent).toContain("входят в это число, а не добавляются");
+    expect(tile("published")!.textContent).toContain("на сайте 3");
+    expect(tile("improved")!.querySelector(".kpi-value, .hm-value, strong")?.textContent ?? tile("improved")!.textContent).toContain("1");
+    expect(tile("improved")!.textContent).toContain("всего 2");
+    expect(document.body.textContent).toContain("1 до начала работы");
+    await waitFor(() => expect(screen.getByTestId("home-top").textContent).toContain("визиты из поиска 28, заявки 2"));
   });
 
   it("«Нужно от вас» одним блоком: цели-заявки из выводов и правки, ждущие согласия; спокойной строки нет", async () => {

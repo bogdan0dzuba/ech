@@ -51,7 +51,7 @@ export function Done({ data }: { data: HomeResults }) {
  * «Дальше»: сколько статей выпустим в месяце, очередь утвержденных статей, доработка. Последняя строка: нужно ли что-то
  * от клиента; если нет, прямо пишем, что Echo AI продолжает работу сам.
  */
-export function Next({ data, needCount }: { data: HomeResults; needCount: number | null }) {
+export function Next({ data, needCount, needFailed = false }: { data: HomeResults; needCount: number | null; needFailed?: boolean }) {
   const p = data.planned;
   const month = monthText(p.month);
   return (
@@ -72,6 +72,11 @@ export function Next({ data, needCount }: { data: HomeResults; needCount: number
       {needCount === 0 && (
         <p className="hm-calm" data-testid="home-calm">
           От вас сейчас ничего не нужно: Echo AI продолжает работу сам.
+        </p>
+      )}
+      {needFailed && (
+        <p className="small muted" data-testid="home-need-unknown">
+          Нужно ли что-то от вас: нет данных, часть сведений не загрузилась.
         </p>
       )}
     </Section>

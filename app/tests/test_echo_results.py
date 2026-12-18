@@ -50,9 +50,10 @@ def at(day: date, hour=9):
     return datetime(day.year, day.month, day.day, hour, 0, tzinfo=UTC)
 
 
-def index_row(db, cid, pid, state):
+def index_row(db, cid, pid, state, status="ok"):
     db.add(ArticleResult(publication_id=pid, source=ar.SOURCE_INDEX, span="index", client_id=cid,
-                         subject="https:example.ru:443", status="ok", state=state))
+                         subject="https:example.ru:443", status=status, state=state if status == "ok" else None,
+                         error=None if status == "ok" else "http_500"))
     db.commit()
 
 
@@ -89,6 +90,21 @@ def test_published_counts_articles_once_and_only_in_window(web, db, genv, ggw, s
     assert view(db, cid, "90")["work"]["published"] == {"period": 2, "site": 2, "total": 2}
 
 
+def test_one_window_rule_for_period_and_site(web, db, genv, ggw, started_on):  # noqa: F811
+    """Статья вышла в Telegram до окна, а на сайте в окне: она статья периода и «на сайте» (одно правило), строка
+    «Выполнено» стоит на дне выхода в окне; «на сайте» никогда не больше числа периода."""
+    cid = gworld(web, db, ggw)
+    aid = new_article(db, cid, slug="late-site", variants=(variant("tg"),))
+    for channel, day in (("tg", TODAY - timedelta(days=40)), ("site", TODAY - timedelta(days=3))):
+        row = pub(db, aid, channel)
+        row.status, row.url, row.published_at = "published", "https://example.ru/late-site/", at(day)
+    db.commit()
+    body = view(db, cid)
+    assert body["work"]["published"] == {"period": 1, "site": 1, "total": 1}
+    assert [(d["kind"], d["day"]) for d in body["done"]] == [("published", (TODAY - timedelta(days=3)).isoformat())]
+    assert body["history"][-1]["cumulative"] == 1
+
+
 def test_no_articles_is_a_real_zero_but_start_without_date_is_no_data(web, db, genv, ggw, started_on):  # noqa: F811
     cid = gworld(web, db, ggw)
     body = view(db, cid)
@@ -114,17 +130,31 @@ def test_start_period_counts_from_start_date(web, db, genv, ggw, started_on):  #
     assert view(db, cid, "start")["reason"] == "too_early"
 
 
+def test_start_next_month_with_published_article_does_not_fail(web, db, genv, ggw, started_on):  # noqa: F811
+    """Тариф начинается в следующем месяце (service_package разрешает дату в будущем), а статья уже вышла: ответ
+    есть при любом периоде, пути «с начала» нет (работа еще не началась), число статей периода как есть."""
+    cid = gworld(web, db, ggw)
+    published(db, cid, "early", TODAY - timedelta(days=4))
+    started_on["day"] = date(2027, 1, 1)
+    for period in ("28", "90", "start"):
+        body = view(db, cid, period)
+        assert body["history"] == []
+    assert view(db, cid)["work"]["published"]["period"] == 1
+    assert view(db, cid, "start")["reason"] == "too_early"
+
+
 # ---- в поиске -------------------------------------------------------------------------------------------------------
 
 def test_yandex_in_search_from_webmaster_state(web, db, gw, genv, ggw, started_on):  # noqa: F811
     cid = gworld(web, db, ggw)
     a = published(db, cid, "a", TODAY - timedelta(days=30))
     b = published(db, cid, "b", TODAY - timedelta(days=20))
-    published(db, cid, "c", TODAY - timedelta(days=2))
+    c = published(db, cid, "c", TODAY - timedelta(days=2))
     y = view(db, cid)["work"]["in_search"]["yandex"]
     assert y["status"] == "no_data" and y["reason"] == "not_checked_yet" and y["in_search"] is None
     index_row(db, cid, a, "in_search")
     index_row(db, cid, b, "not_in_search")
+    index_row(db, cid, c, None, status="error")  # ответ Вебмастера с ошибкой: не «в поиске» и не «проверена»
     y = view(db, cid)["work"]["in_search"]["yandex"]
     assert (y["status"], y["in_search"], y["checked"], y["total"]) == ("ok", 1, 2, 3)
     site_of(db, cid).webmaster_host_id = None
@@ -141,8 +171,11 @@ def test_google_shown_counts_only_answered_spans_of_selected_site(web, db, genv,
     google_row(db, cid, a, "after28", 12)
     google_row(db, cid, b, "after7", None, status="no_rows")
     google_row(db, cid, c, "after7", 50, subject="https://other.example/")  # чужой ресурс Search Console
+    d = published(db, cid, "d", TODAY - timedelta(days=40))
+    google_row(db, cid, d, "after7", 0)  # проверена, но ни одного показа: не «показывалась»
+    google_row(db, cid, d, "after28", 0)
     g = view(db, cid)["work"]["in_search"]["google"]
-    assert (g["status"], g["shown"], g["checked"], g["total"]) == ("ok", 1, 2, 3)
+    assert (g["status"], g["shown"], g["checked"], g["total"]) == ("ok", 1, 3, 4)
     hidden = view(db, cid, hide=True)["work"]["in_search"]["google"]
     assert hidden["reason"] == "support_hidden" and hidden["shown"] is None and hidden["checked"] is None
 
@@ -200,6 +233,8 @@ def test_yandex_clicks_off_by_default_then_only_final_days(web, db, genv, ggw, s
     db.commit()
     y = view(db, cid)["results"]["yandex"]
     assert (y["status"], y["clicks"], y["impressions"], y["days"], y["days_total"]) == ("partial", 6, 14, 2, 28)
+    # окно чисел сервисов кончается на 3 дня раньше окна работ (как у вклада статей), а не сегодня
+    assert (y["from"], y["to"]) == ((last - timedelta(days=27)).isoformat(), last.isoformat())
 
 
 # ---- вклад статей, динамика, выполненное ---------------------------------------------------------------------------
@@ -235,6 +270,7 @@ def test_done_lists_publications_edits_and_plan_newest_first(web, db, genv, ggw,
     published(db, cid, "old", TODAY - timedelta(days=50))
     db.add(SiteEditSetting(site_id=site_of(db, cid).id, client_id=cid, enabled=True))
     edit(db, cid, a, day=TODAY - timedelta(days=3))
+    edit(db, cid, a, day=TODAY - timedelta(days=45), field="excerpt")  # правка вне окна в «Выполнено» не идет
     body = view(db, cid)
     assert [(d["kind"], d["day"]) for d in body["done"]] == [
         ("published", (TODAY - timedelta(days=1)).isoformat()), ("improved", (TODAY - timedelta(days=3)).isoformat()),
@@ -258,11 +294,14 @@ def test_planned_month_queue_and_revising(web, db, genv, ggw, started_on):  # no
     pub(db, waiting).status = "awaiting"
     rev = new_article(db, cid, slug="rev")
     db.get(Article, rev).status = "revision_requested"
+    stuck = new_article(db, cid, slug="stuck")
+    pub(db, stuck).status = "failed"  # сбой выхода: статья еще в очереди, «готовим к выходу», а не пропадает
     db.commit()
     p = view(db, cid)["planned"]
     assert p["month"]["due"] == 4 and p["month"]["published"] == 1 and p["month"]["remaining"] == 3
-    states = {q["state"] for q in p["queue"]}
-    assert states == {"scheduled", "awaiting_merge"} and p["queue_total"] == 2 and p["revising"] == 1
+    states = [q["state"] for q in p["queue"]]
+    assert sorted(states) == ["awaiting_merge", "in_progress", "scheduled"] and p["queue_total"] == 3
+    assert p["revising"] == 1
     assert p["queue"][0]["after"] == (TODAY + timedelta(days=4)).isoformat()
     assert sched is not None
 
@@ -284,6 +323,67 @@ def test_route_isolation_and_support(web, db, gw, genv, ggw, started_on, monkeyp
     assert theirs["work"]["published"]["total"] == 1 and theirs["work"]["in_search"]["yandex"]["in_search"] is None
     from echo_api import support
     assert "/api/home/results" in support.ALLOWED_GET
+
+
+def test_other_client_data_never_changes_the_answer(web, db, genv, ggw, started_on, monkeypatch):  # noqa: F811
+    """Изоляция (Issue #865, приемка «сломай» С2): у второго клиента есть все виды данных ответа (выходы, состояние
+    в Вебмастере и Google, правки verified и proposed, план, дни Яндекса окончательные за все окно, очередь, сбой
+    выхода, доработка, пакет), и ответ первого клиента при любом периоде остается тем же целиком."""
+    from test_publisher import make_client
+
+    from echo_api.models import Strategy
+    monkeypatch.setenv(ar.QA_FLAG, "1")
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    cid = gworld(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=60)
+    mine = published(db, cid, "mine", TODAY - timedelta(days=20))
+    index_row(db, cid, mine, "in_search")
+    db.add(SiteEditSetting(site_id=site_of(db, cid).id, client_id=cid, enabled=True))
+    db.add(YandexQaDay(client_id=cid, day=TODAY - timedelta(days=5), subject="s", read_age=9, impressions=1, clicks=1))
+    db.add(ArticleSearchDay(publication_id=mine, day=TODAY - timedelta(days=5), client_id=cid, subject="s",
+                            impressions=2, clicks=1))
+    db.commit()
+    before = {p: view(db, cid, p) for p in ("28", "90", "start")}
+    assert before["28"]["results"]["yandex"]["status"] == "partial"
+
+    other = make_client(db, slug="other", site="https://other.ru")
+    osite = site_of(db, other)
+    osite.webmaster_host_id, osite.gsc_site_url = "https:example.ru:443", "sc-domain:example.ru"  # тот же объект
+    db.add(SiteEditSetting(site_id=osite.id, client_id=other, enabled=True))
+    db.add(ServicePackage(client_id=other, plan_title="Другой", articles_per_month=9, term_months=6,
+                          started_on=TODAY - timedelta(days=5)))
+    db.commit()
+    theirs = [published(db, other, "t%d" % i, TODAY - timedelta(days=i + 1), url="https://other.ru/t%d/" % i)
+              for i in range(3)]
+    for pid in theirs:
+        index_row(db, other, pid, "in_search")
+        google_row(db, other, pid, "after7", 40)
+        edit(db, other, pid, day=TODAY - timedelta(days=2))
+        edit(db, other, pid, status="proposed")
+    for i in range(30):  # все дни окна окончательны у второго клиента
+        day = TODAY - timedelta(days=3 + i)
+        db.add(YandexQaDay(client_id=other, day=day, subject="s", read_age=20, impressions=50, clicks=9))
+        db.add(ArticleSearchDay(publication_id=theirs[0], day=day, client_id=other, subject="s",
+                                impressions=50, clicks=9))
+    db.add(Strategy(client_id=other, site_id=osite.id, site_url="https://other.ru", version=1, veto_sha="0",
+                    inputs=[], result={}, plan_sha="1" * 64, approved_at=at(TODAY - timedelta(days=1)),
+                    approved_sha="1" * 64))
+    new_article(db, other, slug="their-queue", publish_after=at(TODAY + timedelta(days=2)))
+    waiting = new_article(db, other, slug="their-pr")
+    pub(db, waiting).status = "awaiting"
+    failed = new_article(db, other, slug="their-failed")
+    pub(db, failed).status = "failed"
+    rev = new_article(db, other, slug="their-rev")
+    db.get(Article, rev).status = "revision_requested"
+    db.commit()
+
+    for p in ("28", "90", "start"):
+        assert view(db, cid, p) == before[p], p
+    # второй клиент свои данные видит: проверка, что они вообще попали в выборку
+    t = view(db, other)
+    assert t["work"]["published"]["period"] == 3 and t["work"]["improved"]["period"] == 3
+    assert t["planned"]["queue_total"] == 3 and t["planned"]["revising"] == 1 and t["planned"]["edits_waiting"] == 3
+    assert [d["kind"] for d in t["done"]].count("plan_approved") == 1
 
 
 def test_no_causal_or_promise_words(web, db, genv, ggw, started_on):  # noqa: F811

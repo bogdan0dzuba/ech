@@ -133,7 +133,9 @@ export default function Home() {
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
-  const needCount = needResolved ? (need ? 1 : 0) + extra.length : null;
+  // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error");
+  const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
       Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
@@ -274,7 +276,7 @@ export default function Home() {
             {res && (
               <div className="hm-pair">
                 <Done data={res} />
-                <Next data={res} needCount={needCount} />
+                <Next data={res} needCount={needCount} needFailed={needFailed} />
               </div>
             )}
             {res && (

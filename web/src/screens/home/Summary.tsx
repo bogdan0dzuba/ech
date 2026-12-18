@@ -117,6 +117,8 @@ function SplitBar({ split }: { split: { ours: number; rest: number; share: numbe
 export function TopOfPeriod({ data }: { data: HomeResults | undefined }) {
   const top = data?.results.articles.top.slice(0, 3) ?? [];
   if (!top.length) return null;
+  // заявки только по отмеченным целям: без выбранных целей числа заявок у статей не показываем вовсе (и не ноль)
+  const leadsKnown = data?.results.articles.metrika?.leads_reason !== "not_chosen";
   const n = (v: number | null) => (v === null ? "нет данных" : v.toLocaleString("ru-RU"));
   return (
     <Section title="Лучшие статьи периода" aside={<Link className="small" to="/analytics">Все страницы</Link>}>
@@ -128,7 +130,7 @@ export function TopOfPeriod({ data }: { data: HomeResults | undefined }) {
             </a>
             <span className="hm-list-meta">
               визиты из поиска {n(t.visits)}
-              {t.leads !== null ? `, заявки ${n(t.leads)}` : ""}
+              {leadsKnown && t.leads !== null ? `, заявки ${n(t.leads)}` : ""}
               {t.clicks !== null ? `, клики Google ${n(t.clicks)}` : ""}
             </span>
           </li>

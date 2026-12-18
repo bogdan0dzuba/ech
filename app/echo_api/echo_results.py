@@ -86,11 +86,13 @@ def _published(db: Session, client_id) -> list:
 
 
 def _articles(pubs: list) -> dict:
-    """По статье: первый день выхода (любой канал), каналы, адрес на сайте, заголовок."""
+    """По статье: первый день выхода (любой канал), дни выхода по каналам, каналы, адрес на сайте, заголовок."""
     out = {}
     for aid, ch, url, day, title in pubs:
-        a = out.setdefault(aid, {"day": day, "channels": set(), "url": None, "title": title, "site_day": None})
+        a = out.setdefault(aid, {"day": day, "days": {}, "channels": set(), "url": None, "title": title,
+                                 "site_day": None})
         a["day"] = min(a["day"], day)
+        a["days"][ch] = min(a["days"].get(ch, day), day)
         a["channels"].add(ch)
         if ch == "site":
             a["url"], a["site_day"] = url, day
@@ -102,9 +104,20 @@ def _work_published(arts: dict, span) -> dict:
     if isinstance(span, str):
         return {"period": None, "site": None, "total": total}
     first, last = span
-    inside = [a for a in arts.values() if first <= a["day"] <= last]
-    site = sum(1 for a in arts.values() if a["site_day"] is not None and first <= a["site_day"] <= last)
+    # одно правило для обоих чисел: статья периода вышла в окне хотя бы в одном канале; «на сайте» это ее часть,
+    # вышедшая в окне на сайт (статья в Telegram до окна и на сайте в окне идет в оба числа)
+    inside = [a for a in arts.values() if _in_window(a, first, last)]
+    site = sum(1 for a in inside if a["site_day"] is not None and first <= a["site_day"] <= last)
     return {"period": len(inside), "site": site, "total": total}
+
+
+def _in_window(a: dict, first: date, last: date) -> bool:
+    return any(first <= d <= last for d in a["days"].values())
+
+
+def _window_day(a: dict, first: date, last: date) -> date:
+    """Первый день выхода статьи внутри окна (в «Выполнено» строка ставится на него)."""
+    return min(d for d in a["days"].values() if first <= d <= last)
 
 
 def _yandex_gate(site: Site | None, conn) -> str | None:
@@ -245,8 +258,8 @@ def _history(arts: dict, start: date | None, today: date) -> list:
     До начала работы вышедшее идет в первый месяц как «до начала»: не теряется и не выдается за работу периода."""
     days = sorted(a["day"] for a in arts.values())
     first = start or (days[0] if days else None)
-    if first is None:
-        return []
+    if first is None or (first.year, first.month) > (today.year, today.month):
+        return []  # работа еще не началась (service_package разрешает дату начала в будущем): пути с начала нет
     months = []
     y, m = first.year, first.month
     while (y, m) <= (today.year, today.month):
@@ -272,9 +285,9 @@ def _done(db: Session, client_id, site: Site | None, arts: dict, span) -> tuple[
     first, last = span
     items = []
     for a in arts.values():
-        if first <= a["day"] <= last:
-            items.append({"kind": "published", "day": a["day"].isoformat(), "title": a["title"], "url": a["url"],
-                          "channels": sorted(a["channels"])})
+        if _in_window(a, first, last):
+            items.append({"kind": "published", "day": _window_day(a, first, last).isoformat(), "title": a["title"],
+                          "url": a["url"], "channels": sorted(a["channels"])})
     titles = {}
     for pid, at, field in db.execute(select(SiteEdit.publication_id, SiteEdit.verified_at, SiteEdit.field)
                                      .where(SiteEdit.client_id == client_id, SiteEdit.status == "verified",

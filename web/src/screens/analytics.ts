@@ -1,5 +1,5 @@
 import type { ChartSeries } from "../ui/LineChart";
-import type { HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
+import type { AnalyticsPeriod, DateRange, HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
 import { reasonByCode, reasonText } from "./siteHealth";
 import { pctAllowed, smallBase, smallBaseText } from "../change";
 
@@ -10,6 +10,12 @@ export type System = "all" | "yandex" | "google";
 export type ChartMetric = "clicks" | "impressions" | "visits";
 
 export const PERIOD_LABEL: Record<MetricPeriod, string> = { "28": "28 дней", "90": "90 дней", start: "С начала работы" };
+/** Подпись периода «Аналитики»: свой диапазон датами. */
+export function periodLabel(period: AnalyticsPeriod, range?: DateRange | null): string {
+  if (period !== "custom") return PERIOD_LABEL[period];
+  const d = (x: string) => x.split("-").reverse().join(".");
+  return range ? `С ${d(range.from)} по ${d(range.to)}` : "Свои даты";
+}
 export const SYSTEM_LABEL: Record<System, string> = { all: "Все системы", yandex: "Яндекс", google: "Google" };
 export const CHART_METRIC_LABEL: Record<ChartMetric, string> = { clicks: "Переходы", impressions: "Показы", visits: "Посещения" };
 

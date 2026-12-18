@@ -18,7 +18,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
-import { demoContribution, demoInsights, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
@@ -43,6 +43,9 @@ import {
   type Reconciliation,
   type AdminGrantResult,
   type AdminInvite,
+  type ClientInvite,
+  type ClientInviteInput,
+  type ClientInviteList,
   type AdminTeam,
   type AdminSection,
   type AdminUser,
@@ -1526,6 +1529,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
   const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 12 * 3600_000).toISOString());
+  // Приглашения клиентов (раздел «Клиенты»): только в памяти вкладки, как настоящий сервер их не хранит в демо.
+  let clientInvites: ClientInvite[] = [];
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -2310,10 +2315,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
-    async getMetricPeriods(source, period) {
+    async getMetricPeriods(source, period, opts) {
       need();
       await delay(120);
-      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period);
+      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period, opts);
+    },
+    async getChartMarkers(period, range) {
+      need();
+      await delay(100);
+      return demoMarkers({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getInsights(period) {
       need();
@@ -2330,10 +2340,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return demoSeries({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, weeks);
     },
-    async getTrafficSources(days) {
+    async getTrafficSources(days, opts) {
       need();
       await delay(120);
-      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
+      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days, opts);
     },
     async getArticlesContribution(period) {
       need();
@@ -3067,6 +3077,54 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async totpDisable(code: string): Promise<void> {
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+    },
+    async listClientInvites(): Promise<ClientInviteList> {
+      need();
+      if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
+      await delay(120);
+      return {
+        items: clientInvites.map((i) => ({ ...i })),
+        can_set_plan: true,
+        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3 }],
+        ttl_days: 14,
+        fresh_until: teamFreshUntil(),
+        strict_fresh_until: freshUntil(),
+        signup_closed: false,
+      };
+    },
+    async createClientInvite(input: ClientInviteInput): Promise<ClientInvite> {
+      needFresh();
+      await delay();
+      const email = input.email.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(email)) throw new ApiRequestError("invalid_email", 400);
+      if (clientInvites.some((i) => i.email === email && i.status === "invited")) throw new ApiRequestError("already_invited", 409);
+      const at = Date.now();
+      const item: ClientInvite = {
+        id: `ci${at}`, email, company: input.company?.trim() || null,
+        site_url: input.site_url?.trim() ? `https://${input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}` : null,
+        plan_title: input.plan_id ? "Старт" : null, status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
+        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
+        mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
+        resend_after: new Date(at + 10 * 60_000).toISOString(),
+      };
+      clientInvites = [item, ...clientInvites];
+      return { ...item };
+    },
+    async resendClientInvite(inviteId: string): Promise<ClientInvite> {
+      needFresh();
+      await delay();
+      const i = clientInvites.find((x) => x.id === inviteId);
+      if (!i) throw new ApiRequestError("not_found", 404);
+      if (i.resend_after && Date.parse(i.resend_after) > Date.now()) throw new ApiRequestError("resend_too_soon", 429);
+      const at = Date.now();
+      Object.assign(i, { status: "invited", mail_count: i.mail_count + 1, mail_sent_at: new Date(at).toISOString(), resend_after: new Date(at + 10 * 60_000).toISOString(), expires_at: new Date(at + 14 * 86_400_000).toISOString(), mail_status: "accepted", can_resend: i.mail_count + 1 < 5 });
+      return { ...i };
+    },
+    async cancelClientInvite(inviteId: string) {
+      needFresh();
+      await delay();
+      if (!clientInvites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
+      clientInvites = clientInvites.filter((i) => i.id !== inviteId);
     },
     async cancelAdminInvite(inviteId: string) {
       needFresh();

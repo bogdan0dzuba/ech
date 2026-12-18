@@ -34,6 +34,7 @@ from echo_api import (
     audit_routes,
     auth_routes,
     blog_routes,
+    client_invite_routes,
     clients_routes,
     crypto,
     deletion_routes,
@@ -190,6 +191,7 @@ app.include_router(admin_routes.router)
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
+app.include_router(client_invite_routes.router)  # приглашения клиентов из раздела «Клиенты» (миграция 0083)
 app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)

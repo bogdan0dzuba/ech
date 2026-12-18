@@ -43,7 +43,7 @@ DELETION_RULES: dict[str, Rule] = {
     "user_totp": Rule(PERSON, "А", "второй фактор входа"),
     "email_challenge": Rule(PERSON, "А", "коды входа по почте"),
     "user_password": Rule(PERSON, "А", "постоянный пароль входа: зашифрованный хеш (решение 900)"),
-    "access_grant": Rule(PERSON, "А", "допуск к регистрации по почте или логину"),
+    "access_grant": Rule(PERSON, "А", "допуск к регистрации и приглашения по почте или логину: адрес, компания, сайт"),
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
     # Б. Клиент, сайты, стратегия

@@ -18,6 +18,9 @@
 - нет строк в ответе Google = «нет данных»: ноль не пишется; пишется только отметка проверки (код no_rows, без
   чисел, на экране не сбой), экран говорит «Google пока не вернул данных за период» с датой проверки; прежние числа
   того же объекта остаются со своей датой;
+- строка с нулем показов (так Search Console отвечает за ресурс без показов, решение 876) это нули Google: показы и
+  клики 0, а CTR и средней позиции нет (None, не 0 и не первое место), а не сбой проверки чисел; при показах больше 0
+  позиция обязательна и не меньше 1, иначе ответ непонятен (google_api.gsc_row, search_numbers);
 - сбой пишется кодом из закрытого списка site_health.ERROR_CODES (без текста ответа и без токенов); прежние числа и
   их дата остаются. Статус подключения collector не решает: «нужно действие» ставит только проверка живости
   (token_health) и отказ в обновлении токена; 401 от API у сборщика один раз приводит к обновлению токена и повтору;
@@ -61,20 +64,28 @@ def _midnight(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
+def search_numbers(total: dict, position: bool) -> dict:
+    """Строка Search Console (общий поиск или генеративный) в числах кабинета: CTR в процентах (Google отдает долю).
+    Показов 0: Google прислал строку, в которой ничего не было (так он отвечает за ресурс без показов). Показы и клики
+    это нули самого Google, а CTR и позиции без показов нет: None («нет данных»), а не 0 и не первое место (строку
+    уже проверил google_api.gsc_row: при показах позиция есть и не меньше 1). Одно правило для итогов за период
+    (сборщик) и для чисел по дням (metric_days)."""
+    shows = total["impressions"]
+    out = {"impressions": shows, "clicks": total["clicks"], "ctr": round(total["ctr"] * 100, 2) if shows > 0 else None}
+    if position:
+        pos = total.get("avg_position")
+        out["avg_position"] = round(pos, 2) if shows > 0 and pos is not None else None
+    return out
+
+
 def _fetch(api, source: str, token: str, subject: str, start: str, end: str):
     """Одно чтение числами (белый список: gsc_totals, ga4_totals). None = нет строк."""
     if source == "google_search":
         total = api.gsc_totals(token, subject, start, end)
-        if total is None:
-            return None
-        return {"impressions": total["impressions"], "clicks": total["clicks"],
-                "ctr": round(total["ctr"] * 100, 2),  # Google отдает долю, показываем проценты
-                "avg_position": round(total["avg_position"], 2)}
+        return None if total is None else search_numbers(total, position=True)
     if source == "google_genai":
         total = api.gsc_generative_totals(token, subject, start, end)
-        if total is None:
-            return None
-        return {"impressions": total["impressions"], "clicks": total["clicks"], "ctr": round(total["ctr"] * 100, 2)}
+        return None if total is None else search_numbers(total, position=False)
     total = api.ga4_totals(token, subject, start, end)
     return None if total is None else {"sessions": total["sessions"], "users": total["users"]}
 

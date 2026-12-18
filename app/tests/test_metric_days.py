@@ -910,3 +910,89 @@ def test_closed_or_unknown_source_has_no_days(web, db, client):
     assert md.hide_google(body)["days"] == []
     assert md.hide_google(dict(body, status="ok"))["days"] == []
     assert md.hide_google(dict(body, source="goals"))["days"] == body["days"]  # Яндекс не скрывается
+
+
+# ---- новый клиент без накопленной статистики (решение 876, echo-ai.tech 18.12.2026) --------------------------------
+
+def _gsc_site(web, db, ggw):  # noqa: F811
+    sign_in(web)
+    connect(web, None, ggw)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url="sc-domain:example.ru"))
+    db.commit()
+    return cid
+
+
+def test_gsc_zero_days_with_position_zero_are_zero_days_not_rejected_batch(web, db, gw, genv, ggw):  # noqa: F811
+    """Search Console отдает за ресурс без показов строки дней из нулей с позицией 0: раньше позиция 0 (меньше 1)
+    отклоняла всю пачку дней (MetricError), и «Аналитика» писала «еще не собраны». Теперь это нули Google без CTR и
+    позиции, а дни без строки до первой строки остаются «проверено, чисел нет» (решение 805)."""
+    cid = _gsc_site(web, db, ggw)
+    end = today() - timedelta(days=md.DAY_SOURCES["google_search"])
+    first_row = end - timedelta(days=4)
+
+    def reply(method, url, headers, body=None):
+        if body.get("scope") == "generativeAi":
+            return {}
+        return {"rows": [{"keys": [(first_row + timedelta(days=i)).isoformat()], "impressions": 0, "clicks": 0,
+                          "ctr": 0, "position": 0} for i in range(5)]}
+
+    counts = md.collect_client(session_factory(), cid, None, (ggw, ga.GoogleApi(request=reply)), Budget(60))
+    assert counts["rejected"] == 0 and counts["ok"] == 1
+    got = days_rows(db, cid, "google_search")
+    assert got[end].data == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
+    assert got[first_row - timedelta(days=1)].data == {}  # до первой строки Google: не ноль
+    p = periods(web, "google_search")
+    assert p["reason"] == "history_short" and p["data_from"] == first_row.isoformat()
+
+
+def test_metrika_window_without_visits_says_the_same_on_health_and_analytics(web, db, client, gw):
+    """Метрика за окно не насчитала визитов: «Здоровье сайта» и «Аналитика» говорят одно и то же
+    (metrika_no_visits), а не «0 визитов, данные свежие» против «числа по дням еще не собраны»."""
+    started = now()
+    with session_factory()() as s:
+        sh.record_error(s, client, "goals", str(COUNTER), "no_rows", started_at=started)
+        s.commit()
+    counts = run_client(db, client, gw, FakeYandex(days={}))  # отчет по дням тоже без строк
+    assert counts["empty_response"] == 1 and days_rows(db, client) == {}
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["goals"]
+    assert (health["status"], health["reason"], health["items"]) == ("no_data", "metrika_no_visits", [])
+    for period in ("28", "90"):
+        p = periods(web, "goals", period)
+        assert (p["status"], p["reason"], p["current"]) == ("no_data", "metrika_no_visits", None)
+
+
+def test_google_no_rows_without_days_is_own_reason_and_hidden_from_support(web, db, gw, genv, ggw):  # noqa: F811
+    cid = _gsc_site(web, db, ggw)
+    with session_factory()() as s:
+        sh.record_error(s, cid, "google_search", "sc-domain:example.ru", "no_rows", started_at=now())
+        s.commit()
+    p = periods(web, "google_search")
+    assert (p["status"], p["reason"]) == ("no_data", "google_no_rows")
+    hidden = md.hide_google(p)
+    assert (hidden["status"], hidden["reason"], hidden["current"]) == ("no_data", "support_hidden", None)
+
+
+def test_gsc_day_with_impressions_but_without_position_rejects_the_answer_not_the_period_position():
+    """Приемка «сломай» PR 876, С3: день с показами и позицией 0 или без позиции не дает молча «позиции нет» у
+    всего периода: ответ непонятен (unavailable), диапазон читается снова."""
+    d = date(2026, 12, 1)
+    for row in ({"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833},
+                {"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833, "position": 0}):
+        api = ga.GoogleApi(request=lambda *a, row=row, **k: {"rows": [row]})
+        with pytest.raises(ga.ApiError) as e:
+            md._google_days(api, "google_search", "t", "sc-domain:example.ru", d, d)
+        assert e.value.code == "unavailable"
+
+
+def test_generative_days_have_no_position_and_bad_ctr_is_refused():
+    d = date(2026, 12, 1)
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": [d.isoformat()], "impressions": 0, "clicks": 0,
+                                                          "ctr": 0}]})
+    got = md._google_days(api, "google_genai", "t", "sc-domain:example.ru", d, d)
+    assert got[d] == {"impressions": 0, "clicks": 0, "ctr": None}  # ключа позиции у генеративного замера нет
+    neg = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": [d.isoformat()], "impressions": 5, "clicks": 0,
+                                                          "ctr": -0.1, "position": 3}]})
+    with pytest.raises(ga.ApiError) as e:
+        neg.gsc_daily("t", "sc-domain:example.ru", d.isoformat(), d.isoformat())
+    assert e.value.code == "unavailable"

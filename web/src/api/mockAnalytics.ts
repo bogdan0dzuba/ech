@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { ArticlesContribution, ContributionBlock, Connection, InsightChange, Insights, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -172,47 +172,136 @@ function demoDays(source: MetricDaySource, from: string, endIndex: number, lengt
   });
 }
 
-export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, period: MetricPeriod): MetricPeriods {
+/** Индекс дня даты YYYY-MM-DD в демо-истории (последний собранный день = START_BACK). */
+function dayIndex(day: string): number {
+  return START_BACK - Math.round((lastDay().getTime() - Date.parse(`${day}T00:00:00Z`)) / DAY_MS);
+}
+
+const SCOPE_TEXT: Record<string, string> = {
+  other_basis: "Для остальных страниц это число не считается: у сайта и у статей оно считается по-разному.",
+  monitoring_not_enabled: "Показы и клики Яндекса по адресам статей пока не собираются.",
+  custom_range: "Для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней и период с начала работы.",
+  no_page_split: "Этот показатель по страницам сайта не собирается, поэтому для выбранной группы его нет.",
+};
+
+/** Ответ под фильтром групп, как analytics_scope.apply_scope: чисел всего сайта нет, неподдерживаемое сказано явно. */
+function demoScoped(st: MockAnalyticsState, body: MetricPeriods, source: MetricDaySource, period: AnalyticsPeriod, scope: Exclude<MetricScope, "all">): MetricPeriods {
+  const info: MetricScopeInfo = { key: scope, supported: true, reason: null, text: null, basis: null, unsupported_metrics: [] };
+  const out: MetricPeriods = { ...body, status: "no_data", reason: null, metrics: [], current: null, previous: null, changes: null, compare_reason: null, no_control: null, days: [], previous_days: [], baseline: null, scope: info };
+  const unsupported = (reason: string): MetricPeriods => ({ ...out, reason: "scope_unsupported", scope: { ...info, supported: false, reason, text: SCOPE_TEXT[reason] ?? null } });
+  const empty = (reason: string): MetricPeriods => ({ ...out, reason, scope: { ...info, reason, text: SCOPE_TEXT[reason] ?? null } });
+  if (source === "google_genai" || source === "google_traffic") return unsupported("no_page_split");
+  // Яндекс по адресам статей: флаг сбора выключен (решение 154), как на рабочем сервере сейчас
+  if (source === "search") return scope === "rest" ? unsupported("other_basis") : empty("monitoring_not_enabled");
+  if (period === "custom") return unsupported("custom_range");
+  const closed = gate(st, source);
+  if (closed) return { ...out, ...closed };
+  const c = demoContribution({ ...st, support: false }, period);
+  const b = source === "google_search" ? c.google_search : c.metrika;
+  if (!b || b.status !== "ok") return empty(b?.reason ?? c.reason ?? "not_collected_yet");
+  const part = (k: string) => (scope === "echo" ? b.values[k] ?? null : b.site[k] != null && b.values[k] != null ? (b.site[k] as number) - (b.values[k] as number) : null);
+  const values: Record<string, number | null> = source === "google_search"
+    ? scope === "echo" ? { impressions: part("impressions"), clicks: part("clicks") } : { clicks: part("clicks") }
+    : { visits_organic: part("visits"), leads: part("leads") };
+  return { ...out, status: "ok", current: { from: b.from!, to: b.to!, days: Math.round((Date.parse(b.to!) - Date.parse(b.from!)) / DAY_MS) + 1, values }, compare_reason: "no_previous_snapshot", scope: { ...info, basis: source === "google_search" ? "search_console_by_page" : "metrika_search_visits" } };
+}
+
+/** Сравнение с исходным срезом (analytics_scope.baseline_block): средний месяц периода против среза до начала работы. */
+function demoBaseline(source: MetricDaySource, cur: MetricWindow, base: MetricWindow | null): MetricBaseline {
+  const out: MetricBaseline = { status: "no_data", reason: null, from: null, to: null, values: null, current: null, changes: null };
+  if (source !== "search" && source !== "goals") return { ...out, reason: "no_baseline_source" };
+  if (cur.days < 28) return { ...out, reason: "too_short" };
+  if (!base) return { ...out, reason: "no_baseline" };
+  const month: MetricWindow = { ...cur, values: Object.fromEntries(Object.entries(cur.values).map(([k, v]) => [k, v == null || k === "avg_position" || k === "ctr" ? v : Math.round((v * 30) / cur.days)])) };
+  return { status: "ok", reason: null, from: base.from, to: base.to, values: base.values, current: month.values, changes: changes(source, month, base) };
+}
+
+export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, period: AnalyticsPeriod, opts: { range?: DateRange; scope?: MetricScope } = {}): MetricPeriods {
   const meta = TITLES[source];
   const body: MetricPeriods = {
     source, title: meta.title, origin: meta.origin, period, status: "no_data", reason: null, metrics: meta.metrics,
     current: null, previous: null, changes: null, compare_reason: null, no_control: null, days: [], previous_days: [],
   };
+  if (opts.scope && opts.scope !== "all") return demoScoped(st, body, source, period, opts.scope);
   const closed = gate(st, source);
   if (closed) return { ...body, ...closed };
   const last = lastDay();
-  const endIndex = START_BACK;
   const win = (end: number, len: number): MetricWindow => ({
-    from: iso(new Date(last.getTime() - (endIndex - end + len - 1) * DAY_MS)),
-    to: iso(new Date(last.getTime() - (endIndex - end) * DAY_MS)),
+    from: iso(new Date(last.getTime() - (START_BACK - end + len - 1) * DAY_MS)),
+    to: iso(new Date(last.getTime() - (START_BACK - end) * DAY_MS)),
     days: len,
     values: windowSum(source, end, len),
   });
-  if (period === "start") {
-    // работа началась 120 дней назад; исходный срез есть только у Яндекса и Метрики (как у сервера)
-    const len = 120;
-    const cur = win(endIndex, len);
-    for (const k of Object.keys(cur.values)) {
-      const v = cur.values[k];
-      if (v != null && k !== "avg_position" && k !== "ctr") cur.values[k] = Math.round((v * 30) / len);
-    }
-    const scaled: MetricWindow = { ...cur, scale: "month", days_missing: 0, days_empty: 0, days_backfilled: 30 };
-    body.days = demoDays(source, cur.from, endIndex, len);
-    if (source !== "search" && source !== "goals") return { ...body, status: "ok", current: scaled, compare_reason: "no_baseline", no_control: true };
-    const base = win(endIndex - len, 28);
+  // исходный срез: 28 дней до начала работы (120 дней назад), на средний месяц; есть только у Яндекса и Метрики
+  const startLen = 120;
+  const baseWin = (): MetricWindow => {
+    const base = win(START_BACK - startLen, 28);
     for (const k of Object.keys(base.values)) {
       const v = base.values[k];
       if (v != null && k !== "avg_position" && k !== "ctr") base.values[k] = Math.round((v * 30) / 28 * 0.7);
     }
-    return { ...body, status: "ok", current: scaled, previous: base, changes: changes(source, scaled, base), no_control: true };
-  }
-  const n = period === "90" ? 90 : 28;
-  const cur = { ...win(endIndex, n), days_missing: 0, days_empty: 0, days_backfilled: n === 90 ? 40 : 0 };
-  const prev = win(endIndex - n, n);
-  return {
-    ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev),
-    days: demoDays(source, cur.from, endIndex, n), previous_days: demoDays(source, prev.from, endIndex - n, n),
+    return base;
   };
+  const hasBase = source === "search" || source === "goals";
+  if (period === "start") {
+    const cur = win(START_BACK, startLen);
+    for (const k of Object.keys(cur.values)) {
+      const v = cur.values[k];
+      if (v != null && k !== "avg_position" && k !== "ctr") cur.values[k] = Math.round((v * 30) / startLen);
+    }
+    const scaled: MetricWindow = { ...cur, scale: "month", days_missing: 0, days_empty: 0, days_backfilled: 30 };
+    body.days = demoDays(source, cur.from, START_BACK, startLen);
+    if (!hasBase) return { ...body, status: "ok", current: scaled, compare_reason: "no_baseline", no_control: true, baseline: demoBaseline(source, scaled, null) };
+    const base = baseWin();
+    return { ...body, status: "ok", current: scaled, previous: base, changes: changes(source, scaled, base), no_control: true, baseline: { status: "ok", reason: null, from: base.from, to: base.to, values: base.values, current: scaled.values, changes: changes(source, scaled, base) } };
+  }
+  let n: number;
+  let end: number;
+  if (period === "custom") {
+    if (!opts.range) throw new ApiRequestError("bad_range", 422);
+    end = dayIndex(opts.range.to);
+    n = dayIndex(opts.range.to) - dayIndex(opts.range.from) + 1;
+    if (n < 1 || n > 366 || end > START_BACK + 1) throw new ApiRequestError(n > 366 ? "range_too_long" : "bad_range", 422);
+    // дни раньше демо-истории или еще не собранные: итога нет (incomplete_period), дни пропуском, не нулем
+    if (end - n + 1 < 1 || end > START_BACK) {
+      const from = opts.range.from;
+      const days: MetricDay[] = Array.from({ length: n }, (_, i) => {
+        const idx = end - n + 1 + i;
+        const day = iso(new Date(Date.parse(`${from}T00:00:00Z`) + i * DAY_MS));
+        return idx < 1 || idx > START_BACK ? { day, state: "missing" as const, values: null } : demoDays(source, day, idx, 1)[0];
+      });
+      return { ...body, status: "no_data", reason: "incomplete_period", days, baseline: null };
+    }
+  } else {
+    n = period === "90" ? 90 : 28;
+    end = START_BACK;
+  }
+  const cur = { ...win(end, n), days_missing: 0, days_empty: 0, days_backfilled: n === 90 ? 40 : 0 };
+  const prevOk = end - 2 * n + 1 >= 1;
+  const prev = prevOk ? win(end - n, n) : null;
+  const curStart = end - n + 1;
+  const base = hasBase && curStart >= START_BACK - startLen ? baseWin() : null;
+  const bl = hasBase && !base ? { status: "no_data" as const, reason: "before_baseline", from: null, to: null, values: null, current: null, changes: null } : demoBaseline(source, cur, base);
+  return {
+    ...body, status: "ok", current: cur, previous: prev, changes: prev ? changes(source, cur, prev) : null, compare_reason: prev ? null : "no_previous_period",
+    days: demoDays(source, cur.from, end, n), previous_days: prev ? demoDays(source, prev.from, end - n, n) : [], baseline: bl,
+  };
+}
+
+/** Отметки графика (GET /api/site/health/markers): выход статей и одна проверенная правка заголовка. */
+export function demoMarkers(st: MockAnalyticsState, period: AnalyticsPeriod, range?: DateRange): ChartMarkers {
+  const last = lastDay();
+  const body: ChartMarkers = { status: "ok", reason: null, from: null, to: null, markers: [], truncated: false };
+  if (!st.site || st.scenario === "fresh" || st.scenario === "empty") return body;
+  const n = period === "90" ? 90 : period === "start" ? 120 : 28;
+  const from = period === "custom" && range ? range.from : iso(new Date(last.getTime() - (n - 1) * DAY_MS));
+  const to = period === "custom" && range ? range.to : iso(last);
+  const titles = ["Сколько стоит ремонт кухни под ключ", "Как выбрать подрядчика: чек-лист", "Сроки ремонта ванной по этапам", "Смета на ремонт: образец", "Ошибки при приемке ремонта"];
+  const all: ChartMarkers["markers"] = titles.map((title, i) => ({
+    kind: "publication", day: iso(new Date(last.getTime() - (20 + i * 9) * DAY_MS)), title, url: `https://example.ru/blog/statya-${i + 1}`, article_id: `demo-art-${i + 1}`, field: null,
+  }));
+  all.push({ kind: "optimization", day: iso(new Date(last.getTime() - 12 * DAY_MS)), title: titles[1], url: "https://example.ru/blog/statya-2", article_id: "demo-art-2", field: "title" });
+  return { ...body, from, to, markers: all.filter((m) => m.day >= from && m.day <= to).sort((a, b) => (a.day < b.day ? -1 : 1)) };
 }
 
 export function demoSeries(st: MockAnalyticsState, source: string, weeks: number): MetricSeries {
@@ -264,9 +353,11 @@ const AI_ROWS: [string, string, number][] = [
   ["deepseek", "DeepSeek", 1],
 ];
 
-export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): TrafficSources {
+export function demoTrafficSources(st: MockAnalyticsState, win: 28 | 90, opts: { range?: DateRange; source?: "all" | "yandex" | "google" } = {}): TrafficSources {
+  const days = opts.range ? dayIndex(opts.range.to) - dayIndex(opts.range.from) + 1 : win;
+  const engine = opts.source ?? "all";
   const body: TrafficSources = {
-    status: "no_data", reason: null, days, period: null, previous_period: null, previous_reason: null, data_from: null, fetched_at: null,
+    status: "no_data", reason: null, days, engine, period: null, previous_period: null, previous_reason: null, data_from: null, fetched_at: null,
     leads: null, leads_text: null, rows: [], ai: [], total: null,
     notes: ["Заявка считается один раз, по источнику визита, в котором она случилась.", "Только цели, отмеченные как заявки."],
   };
@@ -281,23 +372,29 @@ export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): Traff
     const ch = (a: number | null, b: number | null) => (a === null || b === null ? { delta: null, pct: null } : { delta: a - b, pct: b > 0 ? Math.round(((a - b) * 1000) / b) / 10 : null });
     return { key, label, visits, leads, previous: { visits: pv, leads: pl }, change: { visits: ch(visits, pv), leads: ch(leads, pl) } };
   };
-  const last = lastDay();
+  const last = opts.range ? new Date(`${opts.range.to}T00:00:00Z`) : lastDay();
+  // окно со днями, которых нет в собранных: incomplete_window без чисел, не частичная сумма (как у сервера)
+  if (opts.range && (dayIndex(opts.range.to) > START_BACK || dayIndex(opts.range.from) < 1)) return { ...body, reason: "incomplete_window" };
   const first = new Date(last.getTime() - (days - 1) * DAY_MS);
   const prevLast = new Date(first.getTime() - DAY_MS);
   const rows = TRAFFIC_ROWS.map(([key, label, v, l]) => line(key, label, v, l));
   const totalV = TRAFFIC_ROWS.reduce((s, r) => s + r[2], 0);
   const totalL = TRAFFIC_ROWS.reduce((s, r) => s + r[3], 0);
-  return {
+  const full: TrafficSources = {
     ...body,
     status: "ok",
     period: { from: iso(first), to: iso(last) },
     previous_period: { from: iso(new Date(prevLast.getTime() - (days - 1) * DAY_MS)), to: iso(prevLast) },
-    fetched_at: `${iso(new Date(last.getTime() + DAY_MS))}T03:00:00Z`,
+    fetched_at: `${iso(new Date(lastDay().getTime() + DAY_MS))}T03:00:00Z`,
     leads: "ok",
     rows,
     ai: AI_ROWS.map(([key, label, v]) => line(key, label, v, key === "chatgpt" ? 1 : 0)),
     total: line("total", "Все источники", totalV, totalL),
   };
+  if (engine === "all") return full;
+  // фильтр системы (решение 879): только строка поиска этой системы, итог это она же
+  const mine = rows.filter((r) => r.key === (engine === "yandex" ? "search_yandex" : "search_google"));
+  return { ...full, rows: mine, ai: [], total: mine[0] ?? null };
 }
 
 /**

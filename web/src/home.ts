@@ -55,6 +55,8 @@ const SHORT_REASON: Record<string, string> = {
   too_early: "Меньше 28 дней с начала работы",
   start_before_history: "Начало работы раньше собранной истории: средний месяц не посчитать",
   incomplete_period: "За этот период чисел нет",
+  metrika_no_visits: "Метрика пока не зафиксировала визитов",
+  google_no_rows: "Google пока не вернул данных",
   support_hidden: "Числа Google скрыты в режиме поддержки",
   site_missing: "Адрес сайта не указан",
   google_scope_not_granted: "Доступ к Search Console не выдан",

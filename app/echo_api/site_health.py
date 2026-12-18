@@ -153,7 +153,8 @@ ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_
                          "quota_exceeded", "not_found", "forbidden",
                          # Google (google_metrics): код ApiError.code, без текста ответа
                          "unavailable", "scope_missing", "app_unavailable",
-                         # Google ответил, но строк нет (новый сайт, ресурс без сеансов): проверка была, числа нет
+                         # Google ответил, но строк нет (новый сайт, ресурс без сеансов), или Метрика за окно не
+                         # насчитала ни одного визита (решение 876): проверка была, числа нет
                          "no_rows"})
 GOOGLE_KEYS = ("google_search", "google_genai", "google_traffic")
 GENAI_NOTE = ("Отдельный замер генеративного поиска Google: с показами и кликами поиска выше он не складывается. "
@@ -699,19 +700,30 @@ def _google_gate(key: str, spec: dict, site: Site, gconn) -> dict | None:
     return None
 
 
-def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict) -> dict:
-    """Google ответил без строк за период: проверка была (дата в note), числа нет. Это не сбой и не ноль.
-    Без прежних чисел: «нет данных» с причиной google_no_rows. С прежними: они показаны со своей датой, свежесть
-    по ним (устареют сами), в note сказано, что последняя проверка вернула пустой ответ."""
+# Сервис ответил без строк за период (отметка проверки no_rows): причина на экране по источнику (решение 876)
+NO_ROWS_REASON = {"goals": "metrika_no_visits", **{k: "google_no_rows" for k in GOOGLE_KEYS}}
+NO_ROWS_LAST = {"goals": "Последняя проверка Метрики (%s) визитов за период не нашла: показаны прежние числа с их "
+                         "датой.",
+                **{k: "Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой."
+                   for k in GOOGLE_KEYS}}
+
+
+def _no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict) -> dict:
+    """Сервис ответил без строк за период (Google без строк, Метрика без единого визита за окно): проверка была (дата
+    в note), числа нет. Это не сбой и не ноль. Без прежних чисел: «нет данных» с причиной NO_ROWS_REASON
+    (google_no_rows, metrika_no_visits). С прежними: они показаны со своей датой, свежесть по ним (устареют сами),
+    в note сказано, что последняя проверка вернула пустой ответ."""
     title, origin = spec["title"], spec["origin"]
     checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
+    if key == "goals" and not (isinstance(row.data, dict) and (row.data.get("visits") or 0) > 0):
+        has_data = False  # прежний 0 визитов (код до решения 876 писал его числом) это тоже «визитов не зафиксировано»
     if not has_data:
-        return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
+        return _source(key, title, origin, "no_data", reason=NO_ROWS_REASON[key], note="Проверено: " + checked)
     old = data_old(spec, row)
     # note общий у источника (примечание отдельного замера) и свой у пустого ответа: передаются одним словарем, иначе
     # TypeError «два значения note» превращал источник в error/internal; оба примечания сохраняются
     over = dict(common)
-    own = "Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked
+    own = NO_ROWS_LAST[key] % checked
     over["note"] = own if not common.get("note") else "%s %s" % (own, common["note"])
     return _source(key, title, origin, "stale" if old else "ok", **over)
 
@@ -801,7 +813,6 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         return closed
     needs = spec["needs"]
     yandex = needs in ("webmaster", "metrika")
-    google = needs in GOOGLE_NEEDS
     row = db.get(SiteMetric, (client_id, key))
     if (row is None or row.subject != subject_of(key, site)) and key in _first_collect_keys(client_id):
         # первый сбор этого источника идет сейчас (first_collect): «собираем», а не «чисел нет до завтра»
@@ -844,8 +855,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         common["note"] = GENAI_NOTE
     if yandex and conn is not None and conn.status == "needs_action":
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
-    if row.status == "error" and row.error == "no_rows" and google:
-        return _google_no_rows(key, spec, row, has_data, common)
+    if row.status == "error" and row.error == "no_rows" and key in NO_ROWS_REASON:
+        return _no_rows(key, spec, row, has_data, common)
     if row.status == "error":
         code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
         return _source(key, title, origin, "error", reason=code, **common)

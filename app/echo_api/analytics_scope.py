@@ -244,7 +244,12 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
         return _empty(out, "monitoring_not_enabled")
     cur = body.get("current")
     if cur is None:
-        return _empty(out, body.get("reason") or "not_collected_yet")
+        # источник закрыт или сбор не шел: статус и причина сайта (не подключен, нет прав, сбой, идет первый сбор),
+        # чтобы экран сказал причину и способ решения, а не общее «нет данных» (приемка PR 908, Д2)
+        st = body.get("status")
+        keep = st if st in ("not_connected", "action_required", "error", "pending") else "no_data"
+        reason = body.get("reason") or ("not_connected" if st == "not_connected" else "not_collected_yet")
+        return _empty(out, reason, keep)
     first, last = date.fromisoformat(cur["from"]), date.fromisoformat(cur["to"])
     n = (last - first).days + 1
     prev_first = first - timedelta(days=n)

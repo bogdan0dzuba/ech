@@ -40,6 +40,7 @@ const NO_DATA: Record<string, string> = {
   gsc_not_selected: "сайт в Google Search Console не выбран",
   ga4_not_selected: "ресурс Google Analytics 4 не выбран",
   google_no_rows: "Google не вернул данных за период (это не ноль)",
+  metrika_no_visits: "Метрика не зафиксировала визитов за период (это не ноль)",
   support_hidden: "числа Google в режиме поддержки скрыты",
   host_not_selected: "сайт в Вебмастере не выбран",
   counter_not_selected: "счетчик Метрики не выбран",

@@ -356,6 +356,13 @@ class PickTests(unittest.TestCase):
                 api.jobs[5] = jobs
             self.assertEqual(self.pick(api)[:2], ("false", 0), (mod, jobs))
 
+    def test_cancelled_run_with_green_required_is_not_green(self):
+        # отменен после обязательных заданий (шли необязательные): не проверен, как и в условии пробуждения verify
+        api = PickApi([C, B, A], {B})
+        api.runs[C] = [ci_run(C, 5, conclusion="cancelled")]
+        self.assertEqual(self.pick(api)[:2], ("ok", B))
+        self.assertEqual(g.ci_main_state(api, REPO, C), "not")
+
     def test_non_required_failure_does_not_block(self):
         self.assertEqual(self.pick(PickApi([C, A], {C}))[:2], ("ok", C))
 
@@ -423,6 +430,12 @@ class DeployStageNewerTests(unittest.TestCase):
         self.assertEqual(self.decide()[:2], ("true", 0))
 
     def test_newer_not_green_goes(self):
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+
+    def test_newer_cancelled_ci_does_not_skip(self):
+        # CI вершины C отменен после обязательных заданий: события для C нет, поэтому B не пропускается
+        self.api.runs[C] = [ci_run(C, 5, conclusion="cancelled")]
         self.newer_files = [{"filename": "web/src/Page.tsx"}]
         self.assertEqual(self.decide()[:2], ("true", 0))
 

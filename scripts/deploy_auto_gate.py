@@ -249,8 +249,11 @@ class Unknown(Exception):
 def ci_main_state(api, repo, sha):
     """Состояние CI main коммита по запуску «Проверки приложения» от push в main этого репозитория (решение 932 (3)).
 
-    'green': в последней попытке последнего такого запуска все обязательные задания success; 'not': упали, идут,
-    отменены, пропущены, нет задания или нет запуска. Отметки проверок от pull_request не смотрятся. Сбой API: Unknown.
+    'green': последний такой запуск завершен и не отменен, в его последней попытке все обязательные задания success;
+    'not': упали, идут, отменены (весь запуск или задание), пропущены, нет задания или нет запуска. Отмененный запуск
+    не проверен, даже если обязательные задания успели пройти: такой запуск и не будит выкат (решение 932 (1)), иначе
+    перепроверка перед переключением пропустила бы ожидающий выкат ради коммита, для которого запуска нет.
+    Отметки проверок от pull_request не смотрятся. Сбой API: Unknown.
     """
     try:
         data = api("repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=main&per_page=20"
@@ -265,7 +268,7 @@ def ci_main_state(api, repo, sha):
     if not own:
         return "not"
     run = max(own, key=lambda r: (r.get("run_number") or 0, r.get("created_at") or ""))
-    if run.get("status") != "completed":
+    if run.get("status") != "completed" or run.get("conclusion") == "cancelled":
         return "not"
     try:
         jobs = api("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run.get("id"))).get("jobs")

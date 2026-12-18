@@ -113,6 +113,8 @@ class FakeApi:
         self.calls.append(("GET", path))
         if path.endswith("/check-runs") and path not in self.responses:
             return {"check_runs": []}
+        if path.endswith("/statuses") and path not in self.responses:
+            return []
         if path in self.responses:
             r = self.responses[path]
             if isinstance(r, Exception):
@@ -125,8 +127,8 @@ class FakeApi:
         return r[key] if key else r
 
     def post(self, path, body):
-        self.calls.append(("POST", path, body))
         self.next_id += 1
+        self.calls.append(("POST", path, body, self.next_id))
         return {"id": self.next_id}
 
     def patch(self, path, body):
@@ -764,6 +766,8 @@ class ReviewRoundTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
+    """Итог пишется статусом коммита «Приемка» (решение 852), не check run."""
+
     def setup_api(self, comments, head=HEAD, pr=None, files_=("docs/X.md",), later_head=None):
         pr = pr or pr_data(head=head)
         seq = [pr, pr_data(head=later_head or head)]
@@ -779,77 +783,119 @@ class RunTest(unittest.TestCase):
         rep = g.Reporter(api, "https://example/run/1")
         return g.evaluate_pr(api, 7, "main", rep)
 
-    def test_begin_in_progress_then_success(self):
+    def statuses(self, api):
+        return [c for c in api.calls if c[0] == "POST" and "/statuses/" in c[1]]
+
+    def test_begin_pending_then_success_status(self):
         api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)])
         self.run_pr(api)
-        kinds = [c[0] for c in api.calls if c[0] != "GET"]
-        self.assertEqual(kinds, ["POST", "PATCH"])
-        post, patch = [c for c in api.calls if c[0] != "GET"]
-        self.assertEqual(post[2]["name"], "Приемка")
-        self.assertEqual(post[2]["status"], "in_progress")
-        self.assertEqual(post[2]["head_sha"], HEAD)
-        self.assertEqual((patch[2]["status"], patch[2]["conclusion"]), ("completed", "success"))
+        self.assertEqual([c[0] for c in api.calls if c[0] != "GET"], ["POST", "POST"])
+        begin, final = self.statuses(api)
+        self.assertEqual(begin[1], "/repos/o/r/statuses/%s" % HEAD)
+        self.assertEqual((begin[2]["context"], begin[2]["state"], begin[2]["description"]), ("Приемка", "pending", g.BEGIN))
+        self.assertEqual((final[2]["context"], final[2]["state"]), ("Приемка", "success"))
+        self.assertEqual(final[2]["target_url"], "https://example/run/1")
+        self.assertLessEqual(len(final[2]["description"]), 140)
+        self.assertFalse([c for c in api.calls if c[0] == "POST" and "check-runs" in c[1]])  # check run больше не создается
 
-    def test_pending_stays_in_progress_without_conclusion(self):
+    def test_success_without_auto_merge_says_so(self):
+        good = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
+        api = self.setup_api(good)
+        self.run_pr(api)
+        self.assertIn("автослияние не было включено", self.statuses(api)[-1][2]["description"])
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "success")  # не блокирует: это подсказка, не условие
+        pr = pr_data()
+        pr["auto_merge"] = {"merge_method": "squash"}
+        api = self.setup_api(good, pr=pr)
+        self.run_pr(api)
+        self.assertNotIn("автослияние", self.statuses(api)[-1][2]["description"])
+
+    def test_pending_result_is_pending_status_not_begin(self):
         api = self.setup_api([])
         self.run_pr(api)
-        patch = [c for c in api.calls if c[0] == "PATCH"][0]
-        self.assertEqual(patch[2]["status"], "in_progress")
-        self.assertNotIn("conclusion", patch[2])
+        final = self.statuses(api)[-1]
+        self.assertEqual(final[2]["state"], "pending")
+        self.assertNotEqual(final[2]["description"], g.BEGIN)
+        self.assertIn("ждет приемки", final[2]["description"])
 
-    def test_failure_conclusion(self):
+    def test_failure_status(self):
         api = self.setup_api([verdict_comment(1, "сломай", "CHANGES REQUESTED")])
         self.run_pr(api)
-        patch = [c for c in api.calls if c[0] == "PATCH"][0]
-        self.assertEqual(patch[2]["conclusion"], "failure")
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "failure")
+
+    def test_long_title_is_cut_to_status_limit(self):
+        rep = g.Reporter(FakeApi(), "u")
+        rep.finish(HEAD, 1, g.Result("pending", "x" * 500))
+        self.assertEqual(len(rep.api.calls[-1][2]["description"]), 140)
 
     def test_head_changed_during_calculation_writes_nothing_final(self):
         api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)], later_head="c" * 40)
         out = self.run_pr(api)
         self.assertIn("сменился", out)
-        self.assertEqual([c for c in api.calls if c[0] == "PATCH"], [])
+        self.assertEqual([c[2]["description"] for c in self.statuses(api)], [g.BEGIN])
 
-    def test_api_failure_marks_check_failed_and_raises(self):
+    def test_api_failure_marks_status_failed_and_raises(self):
         api = self.setup_api([])
         api.responses["/repos/o/r/issues/7/comments"] = g.ApiError("down")
         with self.assertRaises(g.ApiError):
             self.run_pr(api)
-        patch = [c for c in api.calls if c[0] == "PATCH"][0]
-        self.assertEqual(patch[2]["conclusion"], "failure")
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "failure")
 
     def test_draft_is_evaluated_normally_with_a_note(self):
         api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)], pr=pr_data(draft=True))
-        self.run_pr(api)
-        patch = [c for c in api.calls if c[0] == "PATCH"][0]
-        self.assertEqual(patch[2]["conclusion"], "success")  # слияние черновика невозможно и без ворот
-        self.assertIn("черновике", patch[2]["output"]["summary"])
+        out = self.run_pr(api)
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "success")  # слияние черновика невозможно и без ворот
+        self.assertIn("черновике", out)
 
-    def test_each_calculation_makes_its_own_check_run(self):
-        """Расчеты не делят проверку: чужую незавершенную не берут (иначе один завершит ее зеленой поверх красного итога другого)."""
-        key = "/repos/o/r/commits/%s/check-runs" % HEAD
-        api = self.setup_api([])
-        api.responses[key] = {"check_runs": [{"id": 55, "name": "Приемка", "status": "in_progress", "app": {"id": 15368}}]}
-        self.run_pr(api)
-        self.assertEqual(len([c for c in api.calls if c[0] == "POST"]), 1)
-        self.assertNotIn("/check-runs/55", "".join(c[1] for c in api.calls if c[0] == "PATCH"))
-
-    def test_two_overlapping_calculations_latest_wins(self):
-        """Расчет X прочитал два APPROVED, потом пришел CHANGES REQUESTED, расчет Y видит его: у каждого своя проверка,
-        итог Y создан позже, завершение X после Y его не перекрывает (последней считается созданная позже)."""
+    def test_newer_calculation_wins_over_later_finish(self):
+        """Расчет X прочитал два APPROVED, потом пришел CHANGES REQUESTED, расчет Y начат позже и видит его. Y пишет
+        failure, X заканчивает последним, но не пишет: есть BEGIN новее его. Итог за начатым последним."""
         good = [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)]
         bad = good + [verdict_comment(3, "сломай", "CHANGES REQUESTED", session=S3, time="2026-12-16T12:00:00Z")]
         api = self.setup_api(good)
         rep = g.Reporter(api, "u")
+        key = "/repos/o/r/commits/%s/statuses" % HEAD
+        api.responses[key] = lambda: [{"id": c[3], "context": c[2]["context"], "description": c[2]["description"]}
+                                      for c in reversed(self.statuses(api))]
         x = rep.begin(HEAD)
         gate_x = g.Gate(api, pr_data(), files("docs/X.md"), [{"sha": HEAD, "commit": {"message": "x"}}], good)
         y = rep.begin(HEAD)
         gate_y = g.Gate(api, pr_data(), files("docs/X.md"), [{"sha": HEAD, "commit": {"message": "x"}}], bad)
-        rep.finish(y, gate_y.evaluate())
-        rep.finish(x, gate_x.evaluate())
-        self.assertNotEqual(x, y)
-        created = [c for c in api.calls if c[0] == "POST"]
-        self.assertEqual(len(created), 2)  # создана позже именно проверка Y, ее результат failure
-        self.assertEqual([c[2]["conclusion"] for c in api.calls if c[0] == "PATCH"], ["failure", "success"])
+        self.assertGreater(y, x)
+        self.assertTrue(rep.finish(HEAD, y, gate_y.evaluate()))
+        self.assertFalse(rep.finish(HEAD, x, gate_x.evaluate()))
+        self.assertEqual([c[2]["state"] for c in self.statuses(api)], ["pending", "pending", "failure"])
+
+    def test_foreign_context_or_final_status_does_not_stop_writing(self):
+        api = FakeApi({"/repos/o/r/commits/%s/statuses" % HEAD: [
+            {"id": 900, "context": "Другая", "description": g.BEGIN},
+            {"id": 901, "context": "Приемка", "description": "приемка набрана: уровень «полный»"}]})
+        self.assertTrue(g.Reporter(api, "u").finish(HEAD, 5, g.Result("success", "ok")))
+
+    def test_legacy_check_runs_are_retired_as_neutral(self):
+        """Прежние check run «Приемка» (in_progress и failure) закрываются neutral: оба источника с одним именем должны
+        проходить; зеленые, чужие по приложению и чужие по имени не трогаются."""
+        key = "/repos/o/r/commits/%s/check-runs" % HEAD
+        api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)])
+        api.responses[key] = {"check_runs": [
+            {"id": 51, "name": "Приемка", "status": "in_progress", "conclusion": None, "app": {"id": 15368}},
+            {"id": 52, "name": "Приемка", "status": "completed", "conclusion": "failure", "app": {"id": 15368}},
+            {"id": 53, "name": "Приемка", "status": "completed", "conclusion": "success", "app": {"id": 15368}},
+            {"id": 54, "name": "Приемка", "status": "in_progress", "conclusion": None, "app": {"id": 999}},
+            {"id": 55, "name": "backend", "status": "in_progress", "conclusion": None, "app": {"id": 15368}}]}
+        self.run_pr(api)
+        patched = [c for c in api.calls if c[0] == "PATCH"]
+        self.assertEqual([c[1] for c in patched], ["/repos/o/r/check-runs/51", "/repos/o/r/check-runs/52"])
+        for c in patched:
+            self.assertEqual((c[2]["status"], c[2]["conclusion"]), ("completed", "neutral"))
+
+    def test_legacy_retire_failure_does_not_break_calculation(self):
+        key = "/repos/o/r/commits/%s/check-runs" % HEAD
+        api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)])
+        api.responses[key] = g.ApiError("403")
+        out = self.run_pr(api)
+        self.assertEqual(self.statuses(api)[-1][2]["state"], "success")
+        self.assertIn("не прочитаны", out)
 
     def test_truncated_file_list_means_full_level(self):
         pr = pr_data(body="Уровень приемки: легкий")
@@ -907,7 +953,8 @@ class WorkflowTest(unittest.TestCase):
     def test_least_privilege_and_no_pr_code(self):
         self.assertEqual(self.doc["permissions"], {})
         job = self.doc["jobs"]["gate"]
-        self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read", "checks": "write"})
+        self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read", "checks": "write",
+                                            "statuses": "write"})
         for step in job["steps"]:
             if "uses" in step:
                 self.assertEqual(step["with"]["ref"], "${{ github.event.repository.default_branch }}")
@@ -932,6 +979,7 @@ class WorkflowTest(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("check-runs", text, path.name)
+            self.assertNotIn("/statuses", text, path.name)  # статус коммита «Приемка» (решение 852)
             self.assertNotIn("review_gate", text.replace("test_review_gate", ""), path.name)
             for job_id, job in yaml.safe_load(text).get("jobs", {}).items():
                 for name in (job_id, str(job.get("name", ""))):

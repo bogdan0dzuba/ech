@@ -340,6 +340,10 @@ def test_single_field_is_offered_as_replace():
     ("price_note", "Монтаж: от 7 500 руб\nЧистка: от 900 руб", "replace", "Монтаж: от 7 500 руб",
      "Монтаж: от 8 000 руб", "Монтаж: от 8 000 руб\nЧистка: от 900 руб"),
     ("sources", "https://vent.example/", "add", None, "/ceny", "https://vent.example/\nhttps://vent.example/ceny"),
+    ("regions", "Тула, Москва, Московская область", "replace", "Москва, Московская область", "Пермь", "Тула, Пермь"),
+    ("regions", "Москва, Московская область, Тула", "remove", "Москва, Московская область", None, "Тула"),
+    ("regions", "Тула, Пермь", "remove", "тула", None, "Пермь"),
+    ("audience", "Компании, Склады", "add", None, "склады", "Компании, Склады"),
 ])
 def test_change_text_touches_only_the_changed_value(field, current, action, old, new, expect):
     assert cd.change_text(field, current, action, old, new, "https://vent.example") == expect
@@ -350,3 +354,28 @@ def test_change_text_touches_only_the_changed_value(field, current, action, old,
 def test_change_text_without_old_value_is_stale(field, current, action):
     with pytest.raises(cd.StaleChange):
         cd.change_text(field, current, action, "Пермь", "Тула")
+
+
+def test_overlay_never_cuts_client_input_to_the_limit():
+    """Н3 приемки: предел поля срезает только нетронутые элементы системы, ввод клиента фон не стирает."""
+    data = cd.start({}, "h", "https://h", 0)
+    for k in range(50):
+        data, _a, _b = cd.apply_ops(data, {}, {}, [
+            {"op": "add", "field": "competitors", "item_id": "nh%d" % k, "value": "Скрытая %d" % k},
+            {"op": "remove", "field": "competitors", "item_id": "nh%d" % k}])
+    for k in range(cd.MAX_ITEMS):
+        data, _a, _b = cd.apply_ops(data, {}, {}, [
+            {"op": "add", "field": "competitors", "item_id": "nv%d" % k, "value": "Фирма %d" % k}])
+    out, _ = cd.overlay(data, [fact("competitors", "Конкурент с сайта", path="/")], 5)
+    texts = [i["text"] for i in items(out, "competitors")]
+    assert len(texts) == cd.MAX_ITEMS and "Конкурент с сайта" not in texts
+
+
+def test_set_text_with_new_ids_keeps_the_limit():
+    """Н4 приемки: новые id кабинета в set_text тоже упираются в предел видимых элементов."""
+    data = cd.start({}, "h", "https://h", 0)
+    ops = [{"op": "set_text", "field": "competitors", "item_id": "ns%d" % k, "value": "Фирма %d" % k}
+           for k in range(cd.MAX_ITEMS + 1)]
+    with pytest.raises(cd.DraftError) as e:
+        cd.apply_ops(data, {}, {}, ops)
+    assert (e.value.code, e.value.limit) == ("too_long", cd.MAX_ITEMS)

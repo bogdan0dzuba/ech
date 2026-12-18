@@ -333,8 +333,24 @@ def overlay(data: dict, facts, version: int, *, skip_fields=()) -> tuple[dict, b
             changed = True  # нетронутые элементы, которых в новом запуске нет, уходят
         if [i.get("id") for i in result] != [i.get("id") for i in items]:
             changed = True
-        out["fields"][field] = result[:MAX_ITEMS]
+        out["fields"][field] = _cap(result)
     return out, changed
+
+
+def _cap(items: list) -> list:
+    """Не больше MAX_ITEMS видимых: лишнее срезается только из нетронутых элементов системы с конца, ввод клиента,
+    анкета и подтвержденное фоном не теряются."""
+    extra = sum(1 for i in items if visible(i)) - MAX_ITEMS
+    if extra <= 0:
+        return items
+    out = list(items)
+    for item in reversed(items):
+        if extra <= 0:
+            break
+        if visible(item) and _untouched_system(item):
+            out.remove(item)
+            extra -= 1
+    return out
 
 
 def build(facts, brief_data: dict, previous: dict | None, answers: dict, *, version: int = 1, host: str = "",
@@ -446,8 +462,7 @@ def change_text(field: str, current: str, action: str, old_text, new_text, origi
             raise StaleChange(field)
         return new
     if field in COMMA_FIELDS:
-        parts = [p.strip() for p in current.split(",") if p.strip()]
-        return ", ".join(_edit_list(parts, action, old_text, new, lambda p: p))
+        return _comma_edit(current, action, old_text, new)
     lines = current.split("\n")
     bullet = field == "services"
 
@@ -475,6 +490,28 @@ def change_text(field: str, current: str, action: str, old_text, new_text, origi
                 continue
             lines[n] = (PRIORITY_PREFIX + ", ".join(parts)) if parts else ""
     return "\n".join(ln for ln in lines if ln.strip()).strip()
+
+
+def _segment(value: str):
+    """Значение целиком между запятыми или краями текста: «Москва, Московская область» находится и с запятой внутри."""
+    return re.compile(r"(^|,\s*)" + re.escape(one_line(value)) + r"(?=\s*,|\s*$)", re.I)
+
+
+def _comma_edit(current: str, action: str, old_text, new: str) -> str:
+    if action == "add":
+        if not new or _segment(new).search(current):
+            return current
+        return (current + ", " + new) if current else new
+    found = _segment(old_text or "").search(current) if one_line(old_text or "") else None
+    if found is None:  # запись отличается регистром или «ё»: по частям с нормализацией
+        parts = [p.strip() for p in current.split(",") if p.strip()]
+        return ", ".join(_edit_list(parts, action, old_text, new, lambda p: p))
+    head = current[:found.start()] + found.group(1)
+    tail = current[found.end():]
+    if action == "replace":
+        return head + new + tail
+    out = re.sub(r"\s*,\s*,\s*", ", ", head + tail)
+    return re.sub(r"^\s*,\s*|\s*,\s*$", "", out).strip()
 
 
 def _edit_list(parts, action, old_text, new, key):
@@ -669,7 +706,10 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
             if item_id is None or new_id:
                 if field in SINGLE_FIELDS and any(visible(i) for i in items):
                     raise DraftError("bad_value", field)
+                if text and sum(1 for i in items if visible(i)) >= MAX_ITEMS:
+                    raise DraftError("too_long", field, MAX_ITEMS)
                 if text:
+                    _trim_hidden(items)
                     items.append(_client_item(field, text, used, n, new_id))
                 continue
             item = _find(items, item_id, field)

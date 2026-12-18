@@ -580,3 +580,52 @@ def test_writer_refuses_support_even_past_support_restrict(monkeypatch):
     with pytest.raises(HTTPException) as e:
         routes.writer(cur, get_settings())
     assert e.value.status_code == 403
+
+
+def test_accepted_replace_of_unseen_single_field_sticks(owner, db, tools):
+    """Н1 приемки: стиль из свернутого «Дополнительно» не подтверждали; принятая замена пишется в анкету и в черновик,
+    следующее подтверждение с раскрытым блоком ее не откатывает."""
+    confirm_all(owner)  # MAIN без tone
+    tools.facts = [f if f["field"] != "tone" else fact("tone", "Дружелюбно и просто", ["Мы рядом"],
+                                                       status="suggested", path="/") for f in tools.facts]
+    refresh(owner, db)
+    ch = [c for c in changes(owner) if c["field"] == "tone"]
+    assert [c["action"] for c in ch] == ["replace"]
+    decide(owner, [ch[0]["id"]])
+    assert brief_data(db)["tone"] == "Дружелюбно и просто"
+    s = get(owner)
+    assert [(i["text"], i["status"]) for i in items(s, "tone")] == [("Дружелюбно и просто", "confirmed")]
+    assert confirm(owner, s["version"], s["version"], seen=MAIN + ["tone"]).status_code == 200
+    assert brief_data(db)["tone"] == "Дружелюбно и просто"
+
+
+def test_accepted_replace_of_price_with_conflict(owner, db, tools):
+    """Н2 приемки: цена с противоречием не подтверждалась (в анкете ее нет); замена принимается, плашка уходит."""
+    tools.facts.append(fact("price_note", "Монтаж: от 9 000 руб за точку", path="/montazh", sensitive=True,
+                            group="монтаж"))
+    refresh(owner, db)
+    s = get(owner)
+    assert confirm(owner, s["version"], s["version"]).json()["left"] == ["price_note"]
+    tools.facts = [f for f in tools.facts if f["field"] != "price_note"] + [
+        fact("price_note", "Монтаж: от 9 500 руб за точку", path="/ceny", sensitive=True, group="монтаж")]
+    refresh(owner, db)
+    ch = [c for c in changes(owner) if c["field"] == "price_note"]
+    assert [c["action"] for c in ch] == ["replace"]
+    decide(owner, [ch[0]["id"]])
+    assert brief_data(db)["price_note"] == "Монтаж: от 9 500 руб за точку"
+    assert not changes(owner) and get(owner)["changes_pending"] == 0
+    assert [(i["text"], i["conflict"]) for i in items(get(owner), "price_note")] == [
+        ("Монтаж: от 9 500 руб за точку", None)]
+
+
+def test_decide_refuses_when_brief_field_changed_elsewhere(owner, db, tools):
+    """Н5 приемки: поле анкеты изменили прежней формой после построения черновика: decide отвечает field_changed."""
+    confirm_all(owner)
+    tools.facts.append(fact("regions", "Пермь", path="/kontakty"))
+    refresh(owner, db)
+    perm = next(c for c in changes(owner) if c["new_text"] == "Пермь")
+    owner.put("/api/brief", json={"data": {**brief_data(db), "regions": "Тула"}}, headers=H)
+    r = owner.post("/api/company-profile/changes/decide", json={"version": get(owner)["version"], "ids": [perm["id"]],
+                                                                "accept": True}, headers=H)
+    assert (r.status_code, r.json()["error"], r.json()["field"]) == (409, "field_changed", "regions")
+    assert brief_data(db)["regions"] == "Тула"

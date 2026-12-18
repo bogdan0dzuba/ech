@@ -39,6 +39,13 @@ describe("состояния сервисов на экране «Подключ
     expect(by(me({ connections: [ya()], site: site({ webmaster_host_id: "h1" }) })).webmaster.note).toBe("Сайт выбран");
   });
 
+  it("что осталось выбрать названо и короткое: заметка закрытой строки на компьютере идет в одну строку шириной 250 px (около 36 знаков)", () => {
+    const v = by(me({ connections: [ya()], site: site() }));
+    expect(v.metrika.note).toBe("Осталось выбрать счетчик Метрики");
+    expect(v.webmaster.note).toBe("Осталось выбрать сайт в Вебмастере");
+    for (const x of [v.metrika.note, v.webmaster.note, by(me({ connections: [ya()] })).metrika.note]) expect(x.length).toBeLessThanOrEqual(36);
+  });
+
   it("порядок любой: Вебмастер подключен раньше Метрики и не зависит от нее", () => {
     const v = by(me({ connections: [ya()], site: site({ webmaster_host_id: "h1" }) }));
     expect(v.webmaster.state).toBe("connected");

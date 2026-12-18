@@ -157,7 +157,7 @@ function viaYandex(me: Me, picked: boolean, what: string): { state: ConnState; n
   if (st === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
   if (st === "connected") {
     if (picked) return { state: "connected", note: "" };
-    return { state: "in_progress", note: me.site ? `Яндекс подключен, осталось выбрать ${what}` : `Яндекс подключен, осталось указать сайт и выбрать ${what}` };
+    return { state: "in_progress", note: me.site ? `Осталось выбрать ${what}` : "Сначала укажите адрес сайта" }; // короткая фраза: заметка закрытой строки на компьютере в одну строку шириной 250 px; «Яндекс подключен» уже сказано строкой «Доступ к Яндексу»
   }
   return { state: "not_connected", note: me.site ? "Нужен доступ к Яндексу: подключите Яндекс ID" : "Нужны доступ к Яндексу и адрес сайта" };
 }
@@ -191,7 +191,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и на чем он сделан. От этого зависят остальные подключения. Одного адреса для публикации мало: доступ к сайту подключается ниже.",
+    about: "Адрес сайта и на чем он сделан. От этого зависят остальные подключения. Одного адреса для публикации мало: способ публикации подключается ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
     badge: SITE_LABEL,

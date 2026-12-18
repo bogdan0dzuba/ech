@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
-import type { Api, ArticleReading } from "../../api/types";
+import { ApiRequestError, type Api, type ArticleReading } from "../../api/types";
 import ReaderBehavior from "./ReaderBehavior";
 import { reading, sharesOf, week } from "./readingFixture";
 
@@ -106,6 +106,17 @@ describe("как читают статью", () => {
   it("ошибка загрузки: сообщение и повтор, карточка не падает", async () => {
     show(new Error("boom"));
     expect(await screen.findByText("Не удалось загрузить чтение статьи")).toBeTruthy();
+  });
+
+  it("режим поддержки: чтение закрыто, сказано словами и без кнопки повтора", async () => {
+    show(new ApiRequestError("support_forbidden", 403));
+    const el = await vi.waitFor(() => {
+      const found = document.querySelector('[data-state="support"]');
+      if (!found) throw new Error("ждем блок");
+      return found;
+    });
+    expect(el.textContent).toContain("В режиме поддержки чтение статьи не показывается");
+    expect(screen.queryByRole("button", { name: /Повторить/ })).toBeNull();
   });
 
   it("метод API отсутствует: ошибка в блоке, а не обвал", async () => {

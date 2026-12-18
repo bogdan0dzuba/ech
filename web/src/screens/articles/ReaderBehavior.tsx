@@ -1,5 +1,5 @@
 import { useApi } from "../../api/context";
-import type { ArticleReading, ReadingMarkup, ReadingShare, ReadingWeek } from "../../api/types";
+import { ApiRequestError, type ArticleReading, type ReadingMarkup, type ReadingShare, type ReadingWeek } from "../../api/types";
 import { errorText } from "../../errors";
 import { Hint } from "../../ui/Hint";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
@@ -17,6 +17,14 @@ export default function ReaderBehavior({ articleId }: { articleId: string }) {
   // sync-ошибку (метода нет) превращаем в отказ запроса: блок показывает ошибку, карточка не падает
   const q = useAsync(() => Promise.resolve().then(() => api.getArticleReading(articleId)), [api, articleId]);
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем, как читают статью" />;
+  if (q.status === "error" && q.error instanceof ApiRequestError && q.error.code === "support_forbidden") {
+    // в режиме «поддержка» чтение статьи закрыто (решение 886): повтор ничего не изменит, кнопки нет
+    return (
+      <p className="small muted" data-slot="reader-behavior" data-state="support">
+        В режиме поддержки чтение статьи не показывается. Это не ноль, а закрытый раздел.
+      </p>
+    );
+  }
   if (q.status === "error") return <ErrorState title="Не удалось загрузить чтение статьи" hint={errorText(q.error)} onRetry={q.retry} />;
   return <Body r={q.data} />;
 }

@@ -824,7 +824,8 @@ export interface ReadingGoalsPeriod {
 }
 /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
 export interface ArticleReading {
-  publication_id: string;
+  /** null: у статьи нет вышедшей записи на сайте (reason not_published). */
+  publication_id: string | null;
   title: string | null;
   url: string | null;
   published_on: string | null;

@@ -89,7 +89,10 @@ import {
   type PackageEvent,
   type PackageView,
   type ServicePlan,
+  type PlanStage,
   type StrategyPageIndex,
+  type StrategyPlanItem,
+  type StrategyPlanView,
   type StrategyReview,
   type GenerationInputPreview,
   type TopicsInputPreview,
@@ -2331,6 +2334,39 @@ function pageIndex(raw: unknown): StrategyPageIndex | null {
     lost: count(o.lost), cut: o.cut === true };
 }
 
+const PLAN_STAGES: PlanStage[] = ["topic", "queued", "preparing", "review", "revision", "approved", "awaiting", "problem", "published", "rejected", "withdrawn", "page_update"];
+
+/** Плановые даты и этапы тем (приоритет 3 владельца 18.12.2026). Нет блока или он битый: null, экран показывает план без дат («нет данных»).
+ * Незнакомый этап пропускаем целиком: вместо догадки о состоянии статьи темы не показываем статус. */
+function planView(raw: unknown): StrategyPlanView | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const sch = o.schedule && typeof o.schedule === "object" && !Array.isArray(o.schedule) ? (o.schedule as Record<string, unknown>) : {};
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const items: StrategyPlanItem[] = [];
+  for (const x of Array.isArray(o.items) ? o.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const i = x as Record<string, unknown>;
+    if (!PLAN_STAGES.includes(i.stage as PlanStage) || !str(i.key)) continue;
+    const kind = i.date_kind === "plan" || i.date_kind === "article" || i.date_kind === "published" ? i.date_kind : null;
+    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url) });
+  }
+  return {
+    schedule: {
+      status: str(sch.status, "no_data"),
+      reason: strOrNull(sch.reason),
+      basis: sch.basis === "approved" || sch.basis === "preview" ? sch.basis : null,
+      from: strOrNull(sch.from),
+      per_month: num(sch.per_month),
+      window_days: num(sch.window_days),
+      lead_days: num(sch.lead_days),
+    },
+    items,
+    reserve: strings(o.reserve),
+    swap: o.swap === true,
+  };
+}
+
 export function normalizeStrategy(raw: unknown): StrategyState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -2359,6 +2395,8 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       vetoed_now: v ? { reason: strOrNull(v.reason), at: strOrNull(v.at) } : null,
       page_check: str(o.page_check),
       pages_checked: count(o.pages_checked),
+      note: isObj(o.note) && str(o.note.text) ? { text: str(o.note.text), at: strOrNull(o.note.at) } : null,
+      pinned: isObj(o.pinned) ? { replaces: strOrNull(o.pinned.replaces) } : null,
     };
   };
   let strategy: StrategyState["strategy"] = null;
@@ -2385,6 +2423,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       generation: isObj(s.generation)
         ? { state: s.generation.state === "handed" ? "handed" : "waiting", handed_at: s.generation.state === "handed" ? strOrNull(s.generation.handed_at) : null }
         : null,
+      plan: planView(s.plan),
       result: {
         built_at: strOrNull(res.built_at),
         site_url: strOrNull(res.site_url),
@@ -2718,7 +2757,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     current: strOrNull(r.current),
     plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
-      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev) })),
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), client_note: strOrNull(t.client_note) })),
   };
 }
 
@@ -3232,6 +3271,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectStrategyTopic: async (key: string, reason: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/reject", { key, reason })),
     restoreStrategyTopic: async (key: string) => normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/restore", { key })),
+    noteStrategyTopic: async (key: string, text: string) => normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/note", { key, text })),
+    swapStrategyTopic: async (key: string, withKey: string) =>
+      normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/swap", { key, with_key: withKey })),
     approveStrategy: async (version: number, planSha: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),

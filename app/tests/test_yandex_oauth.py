@@ -12,8 +12,10 @@ from unittest import mock
 
 class T(unittest.TestCase):
     def setUp(self):
-        os.environ['YANDEX_CLIENT_ID'] = 'cid'
-        os.environ['YANDEX_CLIENT_SECRET'] = 'SECRET-VALUE'
+        # patch.dict возвращает os.environ к прежнему виду после теста, в том числе pop и записи OAUTH_STATE_KEY внутри тестов (Issue 1002)
+        patcher = mock.patch.dict(os.environ, {'YANDEX_CLIENT_ID': 'cid', 'YANDEX_CLIENT_SECRET': 'SECRET-VALUE'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def started(self, now=1000, store=None, session='sess-1'):
         self.store = store or y.MemoryNonceStore()

@@ -189,6 +189,7 @@ import {
   type MetricChange,
   type MetricDaySource,
   type MetricPeriod,
+  type MetricDay,
   type MetricPeriods,
   type MetricPoint,
   type MetricSeries,
@@ -1284,7 +1285,27 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     changes,
     compare_reason: strOrNull(r.compare_reason),
     no_control: r.no_control === true ? true : r.no_control === false ? false : null,
+    ...(typeof r.data_from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.data_from) ? { data_from: r.data_from } : {}),
+    days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.days) : [],
   };
+}
+
+/**
+ * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
+ * (values null, state missing), а не ноль. Дни по порядку, без повторов.
+ */
+function metricDays(v: unknown): MetricDay[] {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  const out: MetricDay[] = [];
+  for (const d of v) {
+    if (!isRec(d) || typeof d.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.day) || seen.has(d.day)) continue;
+    seen.add(d.day);
+    const values = d.state === "ok" && isRec(d.values) ? numMap(d.values) : null;
+    const has = values !== null && Object.values(values).some((x) => x !== null);
+    out.push({ day: d.day, state: has ? "ok" : d.state === "empty" ? "empty" : "missing", values: has ? values : null });
+  }
+  return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
 /** Ряд по дням. Точка без чисел или с битыми числами = пропуск (values null), а не ноль. */

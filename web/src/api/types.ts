@@ -1637,6 +1637,19 @@ export interface MetricPeriods {
   no_control: boolean | null;
   /** reason history_short: первый день периода, с которого у сервиса есть числа (YYYY-MM-DD). */
   data_from?: string;
+  /**
+   * Ряд графика за тот же период, что и числа (Issue #808): по точке на каждый день current.from..current.to (у «с
+   * начала» и при too_early: с даты начала). Есть и при неполном периоде (incomplete_period, history_short): итога нет,
+   * а дни с числами видны. Пусто, если источник закрыт или дней нет.
+   */
+  days?: MetricDay[];
+}
+
+/** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
+export interface MetricDay {
+  day: string;
+  state: "ok" | "empty" | "missing";
+  values: Record<string, number | null> | null;
 }
 
 /**

@@ -105,6 +105,9 @@ describe("задание ИИ-агенту на подключение", () => {
     expect(t).toContain('только с body "markdown"');
     expect(t).toContain(probeFileMarkdown());
     expect(t).not.toContain("generator всегда");
+    // запреты тела markdown совпадают с repo_format (Issue 925): вставки кода и группы {...} вне кода
+    expect(t).toContain("без HTML, без {{, {%, {#, <%, ${ и без групп {...} вне кода");
+    expect(t).toContain("HTML, {{, {%, {#, <%, ${ и группы {...} вне кода в тексте статьи Echo AI не пишет");
     // свой сборщик (как site/build.mjs echo-ai.tech экранирует HTML): формат custom + markdown, а не правка сборщика
     const own = t.slice(t.indexOf("3б. Свой сборщик"), t.indexOf("4. Выкладка"));
     expect(own).toContain("это не повод его менять");

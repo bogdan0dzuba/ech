@@ -226,7 +226,8 @@ def markdown_body(markdown: str) -> str:
     знаки (кроме перевода строки и табуляции) отклоняются до любого запроса к репозиторию. Сырой HTML тоже: mdrender и
     site/lib/blog.mjs его экранируют, а сборщик клиента (Astro и другие) пропустил бы как есть, и на сайте вышел бы
     другой текст, чем согласован (правило «один текст для людей и роботов»). И литералы шаблонизатора `{{`, `{%`, `{#`
-    (решение 809 (5)). Текст не чистится: правка изменила бы согласованную статью."""
+    (решение 809 (5)), вставки кода `<%`, `${` и списки атрибутов `{...}` вне кода (Issue 925). Текст не чистится: правка
+    изменила бы согласованную статью."""
     text = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if not text.strip():
         raise FormatError("no_markdown")
@@ -236,6 +237,8 @@ def markdown_body(markdown: str) -> str:
         raise FormatError("raw_html")
     if _template_syntax(text, markdown=True):
         raise FormatError("template_syntax")
+    if _attr_list(text):
+        raise FormatError("attr_list")
     if _unsafe_link(text):
         raise FormatError("unsafe_link")
     return text
@@ -257,11 +260,38 @@ def _unsafe_link(text: str) -> bool:
     return bad(_LINKS_MD.parse(text))
 
 
-_TEMPLATE_TAGS = ("{{", "{%", "{#")
+# {{ {% {#: Liquid, Jinja, Nunjucks, Hugo, Vue; <%: EJS, ERB; ${: шаблонные строки JS (Issue 925, приемка «сломай» PR 924)
+_TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
+# Список атрибутов {...} (attr_list Python-Markdown, в том числе из extra; kramdown; pandoc): в конце заголовка, сразу после
+# элемента или строкой после абзаца он становится атрибутом (`{: onclick="..." }`), а mdrender показывает его текстом.
+_ATTR_RE = re.compile(r"\{[^{}\n\x01]*[^{}\s\x01:][^{}\n\x01]*\}")
+
+
+def _attr_list(text: str) -> bool:
+    """Группа `{...}` в тексте статьи вне кода (Issue 925). Проверяется текст каждого абзаца, заголовка и ячейки после
+    разбора markdown целиком (разметка внутри не разрывает группу: `{ *a* }` тоже отклоняется), код внутри строки
+    заменен разделителем: в коде такая группа инертна. Сущности и `\\{` разбор уже снял, поэтому обходов через них нет."""
+    def inline_text(children) -> str:
+        out = []
+        for ch in children or ():
+            if ch.type in ("text", "text_special"):
+                out.append(ch.content)
+            elif ch.type in ("softbreak", "hardbreak"):
+                out.append("\n")
+            elif ch.type == "code_inline":
+                out.append("\x01")
+            elif ch.children:
+                out.append(inline_text(ch.children))
+        return "".join(out)
+    try:
+        tokens = _LINKS_MD.parse(text)
+    except Exception:  # noqa: BLE001 - не разобралось: не пропускаем
+        return True
+    return any(tok.type == "inline" and _ATTR_RE.search(inline_text(tok.children)) for tok in tokens)
 
 
 def _template_syntax(text: str, *, markdown: bool = False) -> bool:
-    """Литералы шаблонизаторов (Liquid, Jinja, Nunjucks, Hugo, Vue) где угодно, включая блоки кода: сборщик клиента
+    """Литералы шаблонизаторов (Liquid, Jinja, Nunjucks, Hugo, Vue) и вставки кода (EJS, ERB, шаблонные строки JS) где угодно, включая блоки кода: сборщик клиента
     может прогонять шаблоном исходный текст до разбора markdown или готовый HTML после (решение 809 (5),
     docs/PUBLISHING.md раздел 4). Проверяются исходник, исходник со снятыми сущностями HTML, и для markdown еще HTML
     после разбора (`\\{\\{` и `{&#123;` дают `{{` только там) и он же со снятыми сущностями."""

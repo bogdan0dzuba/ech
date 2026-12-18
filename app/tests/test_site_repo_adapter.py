@@ -146,11 +146,30 @@ def test_markdown_body_written_as_in_content_file():
                                       ("![схема](data:image/png;base64,AAAA)", "unsafe_link"),
                                       ("Текст [x][r]\n\n[r]: vbscript:msgbox", "unsafe_link"),
                                       ("Текст <javascript:alert(1)>", "unsafe_link"),
-                                      ("Текст [x](//evil.example/a)", "unsafe_link")])
+                                      ("Текст [x](//evil.example/a)", "unsafe_link"),
+                                      # вставки кода и списки атрибутов (Issue 925, приемка «сломай» PR 924)
+                                      ("Текст <%= process.env.X %>", "template_syntax"),
+                                      ("```\n<% echo %>\n```", "template_syntax"),
+                                      ("Цена ${price}", "template_syntax"), ("Текст &#36;{x}", "template_syntax"),
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\" }", "attr_list"),
+                                      ("## Раздел {: onmouseover=\"alert(1)\" }", "attr_list"),
+                                      ("[ссылка](https://example.com/){: onclick=\"alert(1)\" }", "attr_list"),
+                                      ("Текст *выделение*{.c}", "attr_list"), ("Абзац\n\n{: .c}", "attr_list"),
+                                      ("Текст {onclick=x}", "attr_list"), ("Текст \\{: .c }", "attr_list"),
+                                      ("| a |\n| --- |\n| b {: .c } |", "attr_list"),
+                                      ("Текст { *a* }", "attr_list")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
     assert e.value.code == code
+
+
+@pytest.mark.parametrize("ok", ["Код `{: .c }` в строке", "```\n{\"a\": 1}\n```", "Скобки {} и { } пустые",
+                                "Процент 5% и знак < 3"])
+def test_markdown_body_allows_inert_braces(ok):
+    # код и пустые скобки инертны у любого сборщика: такие статьи не отклоняются
+    fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=ok)
+
 
 
 @pytest.mark.parametrize("field", ["title", "description"])

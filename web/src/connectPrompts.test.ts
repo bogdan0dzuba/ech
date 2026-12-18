@@ -10,6 +10,9 @@ import {
   handoffLink,
   parseHandoffHash,
   probeFile,
+  probeFileMarkdown,
+  ATTR_PROBE,
+  BRACES_PROBE,
   selfSteps,
   TEMPLATE_PROBE,
   type ConnectContext,
@@ -96,12 +99,33 @@ describe("задание ИИ-агенту на подключение", () => {
   it("договор канала совпадает с repo_format: кавычки, тело HTML, без .mdx, H1 из заголовка", () => {
     const t = agentConnectPrompt(LIDA);
     expect(t).toContain("каждое значение строкой в двойных кавычках");
-    expect(t).toContain("Тело статьи: HTML без пустых строк");
+    expect(t).toContain("html: HTML без пустых строк");
+    // формат PR 919: свой сборщик с телом markdown (repo_format.GENERATORS, BODIES)
+    expect(t).toContain('"custom" (свой сборщик из .md с шапкой YAML');
+    expect(t).toContain('только с body "markdown"');
+    expect(t).toContain(probeFileMarkdown());
+    expect(t).not.toContain("generator всегда");
+    // свой сборщик (как site/build.mjs echo-ai.tech экранирует HTML): формат custom + markdown, а не правка сборщика
+    const own = t.slice(t.indexOf("3б. Свой сборщик"), t.indexOf("4. Выкладка"));
+    expect(own).toContain("это не повод его менять");
+    expect(own).not.toContain("изменение");
+    expect(t.indexOf("Hugo, Jekyll и Eleventy этим способом пока не подключаются")).toBeLessThan(t.indexOf("3б. Свой сборщик"));
+    expect(t).toContain('тело "markdown" только у настоящего Astro');
+    // проба ловит attr_list и вставки, в обоих текстах; пробы ограничены метками
+    for (const text of [t, developerSpec(LIDA)]) {
+      expect(text).toContain(`${ATTR_PROBE} видн`);
+      expect(text).toContain(`${BRACES_PROBE}`);
+      expect(text).toContain('class="echo-proverka"');
+      expect(text).toContain("attr_list");
+      expect(text.split("НАЧАЛО ПРОБНОГО ФАЙЛА").length).toBe(3);
+      expect(text.split("КОНЕЦ ПРОБНОГО ФАЙЛА").length).toBe(3);
+    }
+    expect(developerSpec(LIDA)).toContain('body: "html" или "markdown"');
     expect(t).toContain("Файлы .mdx не поддерживаются");
     expect(t).toContain("Заголовка H1 в теле нет");
     expect(t).toContain("Пуш в ветки echo/* сайт выкладывать не должен");
     expect(t).toContain(`показывают ${TEMPLATE_PROBE} знак в знак`);
-    expect(t).toContain("такой сайт этим способом подключать нельзя");
+    expect(t).toContain("в таком виде подключать нельзя (текст статьи исполнился бы как код сборки)");
     expect(t).toContain("нажимает «Install», затем «Authorize»");
     // чтение договора сервером еще не везде включено: текст не выдает план за сделанное
     expect(t).toContain("формат по нему вводит команда Echo AI");
@@ -119,6 +143,24 @@ describe("пробный файл и образец договора", () => {
     // проверка шаблонизатора (решение 847 (2)): литералы в абзаце и в блоке кода
     expect(body.split(TEMPLATE_PROBE).length).toBe(3);
     expect(TEMPLATE_PROBE).toBe("{{ echo }} {% echo %} {# echo #} {{< echo >}}");
+  });
+
+  it("пробный файл markdown: шапка как у HTML, тело без HTML и без {{ {% {# (их отклоняет repo_format)", () => {
+    const f = probeFileMarkdown();
+    const end = f.indexOf("\n---\n", 4); // таблица markdown тоже содержит ---, поэтому не split
+    const head = f.slice(4, end);
+    const body = f.slice(end + 5);
+    expect(head).toContain('title: "Проверка Echo AI: заголовок с \\"кавычками\\" и двоеточием"');
+    expect(body).toContain("| Показатель | Значение |");
+    expect(body).not.toMatch(/<[a-z]/i);
+    expect(body).not.toMatch(/\{\{|\{%|\{#/);
+    // attr_list срабатывает в конце заголовка, сразу после элемента и отдельной строкой после абзаца (приемка «сломай» PR 924)
+    expect(body).toContain(`## Проверка разметки ${ATTR_PROBE}`);
+    expect(body).toContain(`*выделением*${ATTR_PROBE}`);
+    expect(body).toContain(`Абзац перед строкой атрибутов.\n${ATTR_PROBE}\n`);
+    expect(body).toContain(`\`\`\`\n${ATTR_PROBE} ${BRACES_PROBE}\n\`\`\``);
+    expect(ATTR_PROBE).toBe("{: .echo-proverka }");
+    expect(BRACES_PROBE).toBe("<% echo %> ${echo}");
   });
 
   it("образец договора разбирается как JSON и проходит правила формата", () => {
@@ -141,7 +183,7 @@ describe("ТЗ разработчику", () => {
     expect(t).not.toContain("WordPress\n");
     expect(t).not.toContain("3. Выбор способа");
     expect(developerSpec({ ...LIDA, method: null, engine: null })).toContain("3. Выбор способа");
-    expect(t).toContain("4.2. Проверить совместимость");
+    expect(t).toContain("4.2. Определить вид сборщика");
     expect(t).toContain("Checks и Commit statuses на чтение, без Workflows");
     expect(t).not.toMatch(ASKS_SECRET);
     const w = developerSpec(WP);

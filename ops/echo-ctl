@@ -448,9 +448,9 @@ publisher_cond_why() {  # причина отказа по условию слу
   [[ "$nd" =~ ^(yes|no)$ ]] || nd=неизвестно
   log "publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): $nd"
   # Что systemd сам назвал невыполненным (строка вида «ConditionPathExists=/путь was not met»)
-  st=$(systemctl status --no-pager --full "$PB_UNIT" 2>/dev/null || true)
+  st=$(systemctl status --no-pager --full --lines=0 "$PB_UNIT" 2>/dev/null || true)   # --lines=0: журнал службы (вывод прошлых проходов) не читается
   while IFS= read -r l; do
-    [[ "$l" =~ ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})\ was\ not\ met ]] && log "publisher-run: systemd: не выполнено ConditionPathExists=${BASH_REMATCH[1]}"
+    [[ "$l" =~ ^[^A-Za-z]*ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})\ was\ not\ met[[:space:]]*$ ]] && log "publisher-run: systemd: не выполнено ConditionPathExists=${BASH_REMATCH[1]}"
   done <<< "$st"
   # Условия загруженной службы (systemctl cat показывает файл, а не загруженное: сверка с тем, что видит echo-ctl)
   c=$(systemctl cat "$PB_UNIT" 2>/dev/null || true)

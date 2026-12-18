@@ -1,0 +1,103 @@
+"""Репозитории продукта Echo AI не привязываются и в них не пишется (решение 895, (1); SITE-REPO-ISOLATION, 3)."""
+import httpx
+import pytest
+from fake_github import REPO, TOKEN, FakeGitHub
+from test_github_app import INSTALL, appenv, back, callback, fake, start  # noqa: F401 - фикстуры
+from test_github_app import owner_with_site as app_owner_with_site
+from test_github_app import row as app_row
+from test_repo_routes import URL, H, Remote, confirm_format, connect, owner_with_site, row, saved_nothing, unlimit
+from test_site_repo_adapter import channel, item
+
+from echo_api import gh_guard, repo_access
+from echo_api import github_app as app_gh
+from echo_api.main import app
+from echo_api.publishing.github_repo import AccessProblem, GitHubClient, check_access
+
+ECH, OWNER = 1488787173, 90786425
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for name in ("ECHO_GH_GUARDED_ACCOUNTS", "ECHO_GH_GUARDED_REPO_IDS", "ECHO_GH_PROTECTED_REPO_IDS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_verdict_rules(monkeypatch):
+    v = gh_guard.verdict
+    assert v(ECH, 1) == "repo_protected"  # ech в любом аккаунте, в том числе после переноса
+    assert v(42, OWNER) == "repo_not_allowed"  # аккаунт владельца ech под охраной по умолчанию
+    assert v(42, 5001) is None
+    assert v(None, 5001) == v(42, None) == v(True, 5001) == v(0, 5001) == "repo_not_allowed"  # номер не прочитан
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "42, x, -1")
+    assert v(42, OWNER) is None and v(43, OWNER) == "repo_not_allowed"
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "42,%d" % ECH)
+    assert v(ECH, OWNER) == "repo_protected"  # запрет сильнее разрешения
+    monkeypatch.setenv("ECHO_GH_PROTECTED_REPO_IDS", "42")
+    assert v(42, OWNER) == "repo_protected"
+    monkeypatch.setenv("ECHO_GH_GUARDED_ACCOUNTS", "5001")
+    assert v(7, 5001) == "repo_not_allowed"
+    # пустая и неверная переменная защиту не выключают
+    monkeypatch.setenv("ECHO_GH_GUARDED_ACCOUNTS", "")
+    monkeypatch.setenv("ECHO_GH_PROTECTED_REPO_IDS", "all")
+    assert v(ECH, 1) == "repo_protected" and v(9, OWNER) == "repo_not_allowed"
+
+
+def _gh(repo_id, owner_id):
+    gh = FakeGitHub()
+    gh.repo_id, gh.owner_id = repo_id, owner_id
+    return gh
+
+
+def test_check_access_refuses_product_repos():
+    for repo_id, owner_id, reason in ((ECH, OWNER, "repo_protected"), (ECH, 5001, "repo_protected"),
+                                      (42, OWNER, "repo_not_allowed"), (7001, 5001, None)):
+        client = GitHubClient(TOKEN, REPO, transport=_gh(repo_id, owner_id).transport())
+        assert check_access(client, "").problem == reason
+
+
+def test_channel_does_not_write_into_product_repo():
+    """Список охраны мог измениться после подключения: канал сверяет номера перед каждой записью."""
+    gh, problems = _gh(42, OWNER), []
+    with pytest.raises(AccessProblem) as e:
+        channel(gh, problems=problems).publish(item())
+    assert e.value.reason == "repo_not_allowed" and problems == ["repo_not_allowed"]
+    assert set(gh.branches) == {"main"} and not gh.prs  # ни ветки, ни файла, ни PR
+
+
+@pytest.fixture
+def remote(web):
+    r = Remote()
+    app.dependency_overrides[repo_access.get_checker] = lambda: repo_access.Checker(transport=httpx.MockTransport(r))
+    yield r
+    app.dependency_overrides.pop(repo_access.get_checker, None)
+
+
+def test_token_connect_to_product_repo_is_refused_and_recheck_flags_it(web, db, remote):
+    owner_with_site(web)
+    remote.gh.repo_id = ECH
+    r = connect(web)
+    assert r.status_code == 422 and r.json()["error"] == "repo_protected"
+    assert saved_nothing(db)
+    remote.gh.repo_id = 7001
+    unlimit(db)
+    assert connect(web).status_code == 200
+    confirm_format(db)
+    unlimit(db)
+    remote.gh.owner_id = OWNER  # репозиторий перенесли в аккаунт под охраной
+    j = web.post(URL + "/check", headers=H).json()
+    assert j["status"] == "needs_action" and j["reason"] == "repo_not_allowed"
+    assert row(db).reason == "repo_not_allowed"
+
+
+def test_candidates_mark_guarded_and_callback_names_reason(web, db, fake, monkeypatch):  # noqa: F811
+    fake.installs[INSTALL]["owner_id"] = OWNER
+    got = app_gh.Gateway(transport=fake.transport()).candidates(fake.codes["good"])
+    assert [(c.repo, c.guard) for c in got] == [(REPO, "repo_not_allowed")]
+    app_owner_with_site(web)
+    assert back(callback(web, start(web))) == {"connect_error": "repo_not_allowed", "provider": "github"}
+    assert app_row(db) is None or app_row(db).status == "revoked"
+    # разрешенный список открывает репозиторий статей в аккаунте под охраной; ответ GET репозитория тоже из аккаунта
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", str(got[0].repository_id))
+    fake.gh.owner_id = OWNER
+    assert back(callback(web, start(web)))["connected"] == "github"
+    assert app_row(db).status == "active"

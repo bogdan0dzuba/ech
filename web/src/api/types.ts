@@ -3131,6 +3131,8 @@ export interface Api {
   getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
+  /** GET /api/analysis (решение 958): этапы анализа бизнеса и сайта с состоянием и причиной. Только чтение. */
+  getAnalysis(): Promise<AnalysisState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
   /** GET /api/company-profile (решение 935): состояние «О компании»; без побочных действий. 404 feature_off: выключатель не включен для клиента. */
@@ -3721,4 +3723,24 @@ export class ApiRequestError extends Error {
   ) {
     super(code);
   }
+}
+
+/** Этап анализа бизнеса и сайта (GET /api/analysis, решение 958, app/echo_api/client_analysis.py). */
+export const ANALYSIS_KEYS = ["site", "company", "pages", "tech", "demand", "sources", "competitors", "directions"] as const;
+export type AnalysisKey = (typeof ANALYSIS_KEYS)[number];
+export const ANALYSIS_STATES = ["done", "partial", "running", "queued", "waiting", "action", "failed", "off"] as const;
+export type AnalysisStageState = (typeof ANALYSIS_STATES)[number];
+export interface AnalysisStage {
+  key: AnalysisKey;
+  state: AnalysisStageState;
+  /** Код причины (client_analysis.REASONS) или null у готового этапа. Незнакомый код экран показывает общими словами. */
+  reason: string | null;
+  at: string | null;
+  /** Счетчики без значений клиента: pages, items, high, queries, topics, brief, candidates и т. п. */
+  detail: Record<string, unknown>;
+}
+export interface AnalysisState {
+  stages: AnalysisStage[];
+  /** Сайты, которые нейросети называют в ответах на вопросы клиента (кандидаты в конкуренты, не проверены). */
+  candidates: { host: string; answers: number }[];
 }

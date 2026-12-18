@@ -3794,7 +3794,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       c.slug = slug;
       return { slug, previous };
     },
-    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    // Облачный бриф клиента (Issue #96): в демо только просмотр, одобрение и выгрузка без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {
       needSuper();
       await delay(120);

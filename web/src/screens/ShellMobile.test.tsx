@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -95,6 +95,19 @@ describe("шапка телефона", () => {
   });
 });
 
+describe("«Меню» в админке", () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+  });
+  it("разделы «Управления» и «Работы по сайту» лежат в листе: «Меню» подсвечено", async () => {
+    for (const path of ["/admin/clients", "/health"]) {
+      document.body.innerHTML = "";
+      await show(path);
+      expect(bar().getByRole("button", { name: "Меню" }).className, path).toContain("active");
+    }
+  });
+});
+
 describe("вкладки раздела «Статьи»", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();
@@ -109,19 +122,44 @@ describe("вкладки раздела «Статьи»", () => {
     const tabs = within(screen.getByRole("navigation", { name: "Статьи" }));
     expect(tabs.getAllByRole("link").map((a) => a.textContent)).toEqual(["На согласовании и в работе", "План месяца", "Вышли"]);
     expect(tabs.getByRole("link", { name: "План месяца" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.queryByRole("button", { name: /Прокрутить вкладки/ })).toBeNull(); // помещаются: стрелок нет
+    expect(document.querySelector(".stabs-arrow")).toBeNull(); // помещаются: стрелок нет
+  });
+
+  it("после перехода внутри раздела активная вкладка снова прокручивается в вид", async () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+    Object.defineProperty(HTMLElement.prototype, "offsetLeft", { configurable: true, get: () => 200 });
+    const scrollTo = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollTo as unknown as typeof HTMLElement.prototype.scrollTo;
+    await show("/published");
+    scrollTo.mockClear();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Статьи" })).getByRole("link", { name: "План месяца" }));
+    await screen.findByText("план");
+    expect(scrollTo).toHaveBeenCalledWith({ left: 176 });
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetLeft;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTo;
   });
 
   it("не помещаются: справа стрелка, после прокрутки появляется и левая", async () => {
     Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 600 });
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
     await show("/articles");
-    expect(screen.getByRole("button", { name: "Прокрутить вкладки вправо" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Прокрутить вкладки влево" })).toBeNull();
+    // стрелки скрыты от чтения с экрана и вне порядка Tab: на краю кнопка исчезает, фокус бы потерялся
+    const arrow = (side: "l" | "r") => document.querySelector<HTMLButtonElement>(`.stabs-arrow.${side}`);
+    await waitFor(() => expect(arrow("r")).not.toBeNull());
+    const right = arrow("r")!;
+    expect(right.getAttribute("tabindex")).toBe("-1");
+    expect(arrow("l")).toBeNull();
     const list = screen.getByRole("navigation", { name: "Статьи" });
+    const scrollBy = vi.fn();
+    list.scrollBy = scrollBy;
+    fireEvent.click(right);
+    expect(scrollBy.mock.calls[0][0].left).toBeGreaterThan(0); // вправо это плюс
     list.scrollLeft = 120;
     fireEvent.scroll(list);
-    expect(await screen.findByRole("button", { name: "Прокрутить вкладки влево" })).toBeTruthy();
+    await waitFor(() => expect(arrow("l")).not.toBeNull());
+    fireEvent.click(arrow("l")!);
+    expect(scrollBy.mock.calls[1][0].left).toBeLessThan(0);
     expect(list.parentElement?.getAttribute("data-left")).toBe("true");
   });
 });

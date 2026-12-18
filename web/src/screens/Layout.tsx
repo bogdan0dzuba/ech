@@ -359,7 +359,10 @@ export default function Layout() {
   const project = me.client.name;
   // Открыт раздел, которого нет на нижней панели (Нейросети, Настройки): подсвечиваем «Меню», чтобы было видно, где человек
   const onSection = (it: NavItem) => (it.end ? loc.pathname === it.to : loc.pathname === it.to || loc.pathname.startsWith(`${it.to}/`)) || (it.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ?? false);
-  const inMore = CLIENT_NAV.some((it) => !MOBILE_NAV.includes(it.to) && onSection(it));
+  const inMore =
+    CLIENT_NAV.some((it) => !MOBILE_NAV.includes(it.to) && onSection(it)) ||
+    // «Работа по сайту» и «Управление» лежат только в листе «Меню»
+    [...WORK_NAV, ...ADMIN_NAV].some((it) => onSection(it));
   const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">

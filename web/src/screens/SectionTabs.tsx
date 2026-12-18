@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 
 /**
  * Вкладки раздела («Статьи», «Настройки»): ссылки на адреса вкладок, а не переключатель состояния, поэтому старые
@@ -14,6 +14,7 @@ export interface SectionTab {
 export function SectionTabs({ tabs, label }: { tabs: SectionTab[]; label: string }) {
   const ref = useRef<HTMLElement>(null);
   const [edge, setEdge] = useState({ left: false, right: false });
+  const path = useLocation().pathname;
 
   useEffect(() => {
     const el = ref.current;
@@ -23,18 +24,23 @@ export function SectionTabs({ tabs, label }: { tabs: SectionTab[]; label: string
     el.addEventListener("scroll", measure, { passive: true });
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     ro?.observe(el);
-    const active = el.querySelector<HTMLElement>('[aria-current="page"]');
-    // scrollIntoView двигает и саму страницу; тут нужна только полоса вкладок
-    if (active && el.scrollWidth > el.clientWidth) el.scrollTo?.({ left: Math.max(0, active.offsetLeft - 24) });
     return () => {
       el.removeEventListener("scroll", measure);
       ro?.disconnect();
     };
   }, [tabs.length]);
 
+  // Активная вкладка в виду и после перехода внутри раздела (раздел при этом не перемонтируется).
+  // scrollIntoView двигает и саму страницу; тут нужна только полоса вкладок.
+  useEffect(() => {
+    const el = ref.current;
+    const active = el?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (el && active && el.scrollWidth > el.clientWidth) el.scrollTo?.({ left: Math.max(0, active.offsetLeft - 24) });
+  }, [path]);
+
   const nudge = (dir: 1 | -1) => ref.current?.scrollBy?.({ left: dir * Math.max(120, (ref.current?.clientWidth ?? 0) * 0.6), behavior: "smooth" });
   const arrow = (dir: 1 | -1) => (
-    <button type="button" className={`stabs-arrow ${dir < 0 ? "l" : "r"}`} aria-label={dir < 0 ? "Прокрутить вкладки влево" : "Прокрутить вкладки вправо"} onClick={() => nudge(dir)}>
+    <button type="button" tabIndex={-1} aria-hidden="true" aria-label={dir < 0 ? "Прокрутить вкладки влево" : "Прокрутить вкладки вправо"} className={`stabs-arrow ${dir < 0 ? "l" : "r"}`} onClick={() => nudge(dir)}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
         <path d={dir < 0 ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} />
       </svg>

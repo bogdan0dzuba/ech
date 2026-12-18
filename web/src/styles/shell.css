@@ -26,7 +26,7 @@
   .app .sheet > .row-between:first-child { position: sticky; top: 0; z-index: 2; flex-wrap: nowrap; background: var(--side); padding: calc(12px + env(safe-area-inset-top, 0px)) 0 8px; }
   .app .sheet .nav a { min-height: 48px; }
   .app .sheet .btn.sm { min-height: 44px; }
-  .app .proj-item, .app .proj-form .btn { min-height: 48px; }
+  .app .proj-item, .app .sheet .proj-form .btn.sm { min-height: 48px; }
   .app .proj-form input { font-size: 16px; min-height: 44px; }
   .app .acct { min-height: 56px; }
 

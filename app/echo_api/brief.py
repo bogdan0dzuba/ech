@@ -137,34 +137,55 @@ def get(db: Session, client_id) -> Brief | None:
 
 
 def save(db: Session, client_id, user_id, patch) -> Brief:
-    """Слить часть в бриф клиента. client_id только из сессии вызывающего.
+    """Слить часть в бриф клиента и зафиксировать. client_id только из сессии вызывающего.
 
     Строка блокируется (FOR UPDATE), чтобы две одновременные правки разных полей не затерли друг друга.
-    Первое сохранение одновременно из двух вкладок: проигравший повторяет попытку один раз.
+    Первое сохранение одновременно из двух вкладок: проигравший повторяет вставку один раз (apply, точка сохранения).
     """
-    patch = clean(patch)
-    for attempt in (1, 2):
-        row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update())
-        data = dict(row.data) if row else {}
-        for key, value in patch.items():
-            if value:
-                data[key] = value
-            else:
-                data.pop(key, None)
-        if sum(len(v) for v in data.values()) > MAX_TOTAL:
-            raise BriefError("too_large", None, MAX_TOTAL)
-        if row is None:
-            row = Brief(client_id=client_id, data=data)
+    row = apply(db, client_id, user_id, patch)
+    db.commit()
+    return row
+
+
+def locked(db: Session, client_id) -> Brief:
+    """Строка анкеты под блокировкой FOR UPDATE; нет строки: вставляется пустая. Вставка идет в точке сохранения
+    (SAVEPOINT): если ту же первую строку одновременно вставила другая вкладка, откатывается только вставка, а не
+    транзакция вызывающего (черновик «О компании» и журнал), и строка читается заново под блокировкой. Без commit."""
+    row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if row is not None:
+        return row
+    try:
+        with db.begin_nested():
+            row = Brief(client_id=client_id, data={})
             db.add(row)
-        row.data, row.updated_at, row.updated_by = data, now(), user_id
-        try:
-            db.commit()
-            return row
-        except IntegrityError:
-            db.rollback()
-            if attempt == 2:
-                raise
-    raise RuntimeError("недостижимо")
+            db.flush()
+        return row
+    except IntegrityError:
+        row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update()
+                        .execution_options(populate_existing=True))
+        if row is None:
+            raise
+        return row
+
+
+def apply(db: Session, client_id, user_id, patch, row: Brief | None = None) -> Brief:
+    """То же, что save, но без commit: часть транзакции вызывающего (подтверждение «О компании» пишет анкету, черновик и
+    журнал одним commit, docs/COMPANY-PROFILE.md, раздел 8.3). Проверки и пределы те же (clean, MAX_TOTAL)."""
+    patch = clean(patch)
+    if row is None:
+        row = locked(db, client_id)
+    data = dict(row.data or {})
+    for key, value in patch.items():
+        if value:
+            data[key] = value
+        else:
+            data.pop(key, None)
+    if sum(len(v) for v in data.values()) > MAX_TOTAL:
+        raise BriefError("too_large", None, MAX_TOTAL)
+    row.data, row.updated_at, row.updated_by = data, now(), user_id
+    db.flush()
+    return row
 
 
 def cloud_view(data: dict) -> dict:

@@ -48,14 +48,9 @@ def covered_until(pkg: ServicePackage, periods) -> date | None:
     return None if cur == pkg.started_on else cur - timedelta(days=1)
 
 
-def paid_until(pkg: ServicePackage, periods) -> date | None:
-    """«Оплачено до» по договору: непрерывная оплата с первого дня пакета, не дальше его последнего дня."""
-    end = covered_until(pkg, periods)
-    return None if end is None else min(end, sp.last_day(pkg))
-
-
 def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods, on: date) -> dict:
-    """Финансовые поля одной строки: статус, оплачено до, дней осталось, следующий платеж."""
+    """Финансовые поля одной строки: статус, оплачено до (covered_until, не дальше последнего дня пакета), дней
+    осталось, следующий платеж."""
     covered = covered_until(pkg, periods) if pkg is not None else None
     last = sp.last_day(pkg) if pkg is not None else None
     until = min(covered, last) if covered is not None else None

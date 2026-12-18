@@ -178,7 +178,7 @@ describe("normalizeInsights", () => {
 describe("вклад статей за свои даты", () => {
   it("вклад статей: свои даты как period=custom с from и to; поля days_missing, data_from и range разбираются", async () => {
     const urls: string[] = [];
-    const body = { period: "custom", status: "no_data", reason: "days_missing", range: { from: "2026-11-01", to: "2026-11-14" }, data_from: "2026-11-03",
+    const body = { period: "custom", status: "no_data", reason: "days_missing", range: { from: "2026-11-01", to: "2026-11-14" }, data_from: "2026-11-03", data_to: "2026-11-12",
       metrika: { source: "Яндекс Метрика", status: "no_data", reason: "days_missing", days_missing: 2, values: { visits: 5 } }, google_search: null, top: [] };
     const api = createHttpApi("https://api.test", (async (u: string) => {
       urls.push(String(u));
@@ -189,6 +189,7 @@ describe("вклад статей за свои даты", () => {
     expect([q.get("period"), q.get("from"), q.get("to")]).toEqual(["custom", "2026-11-01", "2026-11-14"]);
     expect(c.range).toEqual({ from: "2026-11-01", to: "2026-11-14" });
     expect(c.data_from).toBe("2026-11-03");
+    expect(c.data_to).toBe("2026-11-12");
     expect(c.metrika!.days_missing).toBe(2);
     expect(c.metrika!.values).toEqual({}); // числа только у ok: неполная сумма не попадает на экран
   });

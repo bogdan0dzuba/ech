@@ -571,11 +571,12 @@ describe("Аналитика", () => {
 
   it("«Материалы Echo AI» за свои даты: суммы дней; недостающие дни названы словами, не ноль; дни до первой статьи", async () => {
     const state = st();
-    let mode: "ok" | "missing" = "ok";
+    let mode: "ok" | "missing" | "not_final" = "ok";
     const contrib = vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => {
       const c = demoContribution(state, p, r);
       if (p !== "custom") return c;
-      if (mode === "ok") return { ...c, data_from: r!.from };
+      if (mode === "ok") return { ...c, data_from: r!.from, data_to: r!.to };
+      if (mode === "not_final") return { ...c, status: "no_data" as const, reason: "range_not_final", metrika: null, google_search: null, top: [] };
       const miss = { ...c.metrika!, status: "no_data" as const, reason: "days_missing", values: {}, site: {}, share: {}, days_missing: 2 };
       return { ...c, status: "no_data" as const, reason: "days_missing", metrika: miss, google_search: { ...miss, source: "Google Search Console" }, top: [] };
     });
@@ -594,11 +595,17 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("metrika", "visits")).toBeTruthy());
     expect(notes()).not.toMatch(/для своего диапазона/);
     expect(notes()).toMatch(/со дня выхода первой статьи/);
+    expect(notes()).toMatch(/данные последних дней сервисы еще уточняют/);
     mode = "missing";
     fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10) } });
     fireEvent.submit(form);
     await waitFor(() => expect(notes()).toMatch(/еще собираются по дням/));
     expect(val("metrika", "visits")).toBeNull();
+    // весь диапазон в последних днях: честная причина, а не «добавятся в ближайшие запуски»
+    mode = "not_final";
+    fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 1 * 86_400_000).toISOString().slice(0, 10) } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(notes()).toMatch(/последних трех дней сервисы еще уточняют/));
   });
 
   it("вклад статей перезапрашивается при смене периода", async () => {

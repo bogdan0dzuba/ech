@@ -3,12 +3,12 @@
 Только расширяющая: две новые таблицы, существующие не меняются; прежний код (откат релиза) их не читает и не пишет.
 Откат (downgrade) удаляет обе таблицы: дни пересоберутся сборщиком echo_api.article_days из Search Console и Метрики.
 
-Номер 0087 (решение 934; очередь координатора 18.12: 0082 PR 886, 0084 PR 900, 0085 PR 917, 0086 команда). Родитель здесь 0085
-(голова main на 18.12.2026 13:30 UTC); перед слиянием родитель = голова main на момент слияния, голова одна
-(docs/COORDINATION.md, раздел 6).
+Номер 0087 (решение 934; в main 0083 PR 894, 0084 PR 886, 0085 PR 900, 0086 PR 917). Родитель здесь 0086
+(client_site_off, PR 917, голова main на 18.12.2026 13:58 UTC); перед слиянием родитель = голова main на момент
+слияния, голова одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0087
-Revises: 0085
+Revises: 0086
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0087'
-down_revision: Union[str, Sequence[str], None] = '0085'
+down_revision: Union[str, Sequence[str], None] = '0086'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

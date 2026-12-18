@@ -66,6 +66,8 @@ REASONS = {
     "before_first_article": "Прежний период начат до выхода первой статьи Echo AI, сравнивать его не с чем.",
     "days_not_final": "Яндекс еще пересматривает данные последних дней: числа по статьям появятся, когда дни станут "
                       "окончательными.",
+    "range_not_final": "Данные последних трех дней сервисы еще уточняют: числа по статьям за эти даты появятся, когда "
+                       "дни станут окончательными.",
     "no_articles": "У сайта пока нет вышедших статей Echo AI.",
     "days_missing": "Числа статей по дням за эти даты еще собираются: сбор идет раз в сутки, недостающие дни "
                     "добавятся в ближайшие запуски. Неполную сумму не показываем.",
@@ -230,6 +232,8 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
                         previous_reason="no_previous_snapshot")
     if got.get("data_from"):
         out["scope"]["data_from"] = got["data_from"]  # свои даты начаты до выхода первой статьи: дни до нее не наши
+    if got.get("data_to"):
+        out["scope"]["data_to"] = got["data_to"]  # свои даты по «сегодня»: сумма по data_to
     out["current"] = {"from": block["from"], "to": block["to"], "days": (date.fromisoformat(block["to"]) -
                                                                          date.fromisoformat(block["from"])).days + 1,
                       "values": values}

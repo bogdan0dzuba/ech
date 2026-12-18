@@ -1519,6 +1519,7 @@ function scopeInfo(v: Record<string, unknown>): MetricScopeInfo {
     ...(v.articles !== undefined ? { articles: nonNegOrNull(v.articles) } : {}),
     ...(v.not_covered !== undefined ? { not_covered: nonNegOrNull(v.not_covered) } : {}),
     ...(v.data_from !== undefined ? { data_from: isoDay(v.data_from) } : {}),
+    ...(v.data_to !== undefined ? { data_to: isoDay(v.data_to) } : {}),
   };
 }
 
@@ -1815,6 +1816,7 @@ export function normalizeArticlesContribution(raw: unknown, period: AnalyticsPer
     period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
     ...(isRec(r.range) && isoDay(r.range.from) && isoDay(r.range.to) ? { range: { from: isoDay(r.range.from)!, to: isoDay(r.range.to)! } } : {}),
     ...(r.data_from !== undefined ? { data_from: isoDay(r.data_from) } : {}),
+    ...(r.data_to !== undefined ? { data_to: isoDay(r.data_to) } : {}),
     status: r.status === "ok" ? "ok" : "no_data",
     reason: strOrNull(r.reason),
     google_search: contributionBlock(r.google_search),

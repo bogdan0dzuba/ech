@@ -285,6 +285,8 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
   // свои даты начаты до выхода первой статьи: дни до нее не наши, суммы с первой статьи
   if (c?.data_from) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям с ${fmtDate(c.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
+  // свои даты по «сегодня»: последние три дня сервисы еще уточняют, сумма по последний окончательный день (решение 934)
+  if (c?.data_to) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям по ${fmtDate(c.data_to)}: данные последних дней сервисы еще уточняют.`, connect: false });
   // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
   const y = yandex.status === "ready" ? yandex.data : null;
   // у каждой статьи есть день вне охвата чтения (not_covered == articles): полной суммы нет, итог «нет данных», не 0;

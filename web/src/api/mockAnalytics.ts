@@ -407,9 +407,14 @@ export function demoContribution(st: MockAnalyticsState, period: AnalyticsPeriod
   const body: ArticlesContribution = { period, status: "no_data", reason: null, google_search: null, metrika: null, top: [], ...(custom ? { range: custom, data_from: null } : {}) };
   if (!st.site) return { ...body, reason: "site_missing" };
   if (st.scenario === "fresh" || st.scenario === "empty") return { ...body, reason: "no_articles" };
-  const last = custom ? new Date(`${custom.to}T00:00:00Z`) : lastDay();
-  // свои даты: сумма дней, как у сервера (article_days); демо-числа той же формулы, что у периодов
-  const n = custom ? dayIndex(custom.to) - dayIndex(custom.from) + 1 : period === "90" ? 90 : period === "start" ? 120 : 28;
+  // свои даты: сумма дней, как у сервера (article_days, решение 934); конец позже последнего окончательного дня
+  // обрезается по нему с пометкой data_to; демо-числа той же формулы, что у периодов
+  const final = lastDay();
+  const asked = custom ? new Date(`${custom.to}T00:00:00Z`) : final;
+  const last = asked > final ? final : asked;
+  if (custom && last < new Date(`${custom.from}T00:00:00Z`)) return { ...body, reason: "range_not_final" };
+  if (custom && last < asked) body.data_to = iso(last);
+  const n = custom ? dayIndex(iso(last)) - dayIndex(custom.from) + 1 : period === "90" ? 90 : period === "start" ? 120 : 28;
   const from = iso(new Date(last.getTime() - (n - 1) * DAY_MS));
   const to = iso(last);
   const block = (source: "google_search" | "metrika", site: Record<string, number | null>, share: number): ContributionBlock => {

@@ -1926,6 +1926,8 @@ export interface MetricScopeInfo {
   articles?: number | null;
   not_covered?: number | null;
   data_from?: string | null;
+  /** Свои даты по «сегодня» у вклада статей (решение 934): сумма по этот день, последние дни не окончательные. */
+  data_to?: string | null;
 }
 /**
  * Сравнение с исходным срезом (решение 85, 879, п. 3): values исходный срез на средний месяц, current числа периода на
@@ -2144,10 +2146,14 @@ export interface ContributionTop {
   leads: number | null;
 }
 export interface ArticlesContribution {
-  /** custom: свои даты суммой дней (остаток Issue 865), они в range; data_from: диапазон начат до выхода первой статьи. */
+  /**
+   * custom: свои даты суммой дней (решение 934), они в range; data_from: диапазон начат до выхода первой статьи;
+   * data_to: диапазон кончается позже последнего окончательного дня, сумма по data_to.
+   */
   period: AnalyticsPeriod;
   range?: DateRange;
   data_from?: string | null;
+  data_to?: string | null;
   /** ok: есть числа хоть одного источника; иначе reason (no_articles, not_collected_yet, start_unknown, too_early...). */
   status: "ok" | "no_data";
   reason: string | null;

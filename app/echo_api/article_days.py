@@ -9,14 +9,20 @@ Console по странице за день (итог сайта той же о�
 Сбор: в том же суточном запуске, после снимков периода, тем же токеном и пределом времени клиента. Дни от выхода
 первой статьи (не раньше KEEP_DAYS до последнего дня) по последний день «сегодня минус LAG_DAYS», новые первыми; за
 прогон не больше CALLS_PER_RUN вызовов на источник (остальное в следующие прогоны). День перечитывается, только если
-сменились объект (сайт или счетчик), набор статей, вышедших к этому дню, или набор целей-заявок; данные старше
-LAG_DAYS окончательные (Search Console читается с dataState final). Строки старше KEEP_DAYS удаляются.
+сменились объект (сайт или счетчик), набор статей, вышедших к этому дню, или набор целей-заявок (у дня хранится
+набор, с которым читали, даже если цели в счетчике уже нет); день Search Console без строк, прочитанный раньше
+REFRESH_DAYS после себя, перечитывается каждый запуск (данные дня могут прийти позже LAG_DAYS). Строки старше
+KEEP_DAYS удаляются.
 
 Ответ за диапазон: день считается, только если он собран для нынешнего объекта и нынешнего набора статей. Нет хотя
 бы одного дня: числа нет (days_missing, сколько дней не хватает), неполная сумма не показывается. День без строк
-Search Console у сайта: если есть собранный более поздний день со строками, показов в этот день не было (Google не
-присылает дни без показов, данные окончательные), он считается нулем и пересчитан в zero_days; без более позднего
-дня это «нет данных». Дни до выхода первой статьи не наши: диапазон начинается с data_from.
+Search Console у сайта: если раньше него есть день со строками (в днях вклада или в дневной истории сайта Google) и
+позже него собранный день со строками, показов в этот день не было (Google не присылает дни без показов, данные
+окончательные), он считается нулем и пересчитан в zero_days (решение 805: ноль только между днями с числами); иначе
+это «нет данных»; пустой день, прочитанный раньше REFRESH_DAYS после себя, тоже «нет данных» до повторного чтения.
+Дни до выхода первой статьи не наши: диапазон начинается с data_from. Последние LAG_DAYS дней не окончательные и не
+собираются: диапазон по «сегодня» считается по последний окончательный день (data_to), диапазон целиком в них дает
+причину range_not_final.
 
 Правила как у article_contribution: нет данных не ноль, клиенты изолированы по client_id, числа Google пишутся под
 блокировкой подключения и стираются при отключении Google, в режиме «поддержка» скрыты, значения в журнал не пишутся."""
@@ -25,30 +31,35 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution as ac
 from echo_api import article_results, crypto, lead_goals, service_hold
 from echo_api import connections as conns
 from echo_api import google_api as ga
+from echo_api import site_health as sh
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import Budget, ClientTimeout
-from echo_api.models import ArticleDay, ArticleDayPage, Site, now
+from echo_api.models import ArticleDay, ArticleDayPage, Site, SiteMetricHistory, now
 
 log = logging.getLogger("echo_api.article_days")
 
 KEEP_DAYS = 400  # дней храним: свой диапазон до 366 дней (analytics_scope.CUSTOM_MAX) с запасом
 CALLS_PER_RUN = 120  # вызовов на источник за прогон: догрузка истории растягивается на несколько прогонов
-_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set")
+# день Google без строк перечитывается, пока он моложе REFRESH_DAYS на момент чтения: данные дня могут прийти позже
+# (как metric_days.REFRESH_DAYS); нулем он может стать только после чтения не раньше REFRESH_DAYS после самого дня
+REFRESH_DAYS = 7
+_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set", "site_impressions")
 
 
 def calls_per_day(source: str, pages: list) -> int:
-    """Вызовов на один день: Google итог сайта и по запросу на PAGES_PER_CALL статей, Метрика один отчет."""
+    """Вызовов на один день: Google итог сайта и по запросу на PAGES_PER_CALL статей, Метрика не меньше двух
+    (цели счетчика и отчет; страниц отчета может быть больше)."""
     if source == "google_search":
         return 1 + max(1, -(-len(pages) // ga.PAGES_PER_CALL))
-    return 1
+    return 2
 
 
 def span(pages: list, today: date) -> tuple[date, date] | None:
@@ -70,11 +81,19 @@ def due(row, subject: str, pages: list, leads_set, at: datetime, source: str) ->
         return True
     if row.pages_fp != ac.fingerprint(pages):
         return True
+    if source == "google_search":
+        # день без строк, прочитанный раньше REFRESH_DAYS после самого дня: Google мог еще не отдать его, читаем снова
+        return row.site_impressions is None and fresh_read(row.fetched_at, row.day)
     return source == "metrika" and row.leads_set != leads_set
 
 
+def fresh_read(fetched_at: datetime, day: date) -> bool:
+    """День прочитан раньше, чем через REFRESH_DAYS после него: пустой ответ Google еще не окончательный."""
+    return (fetched_at.date() - day).days < REFRESH_DAYS
+
+
 def save(db: Session, client_id, source: str, day: date, subject: str, pages: list, got: dict,
-         started: datetime) -> None:
+         started: datetime, asked_set=None) -> None:
     """Заменить день целиком. Транзакцию не фиксирует."""
     row = db.get(ArticleDay, (client_id, source, day), populate_existing=True)
     if row is None:
@@ -85,7 +104,9 @@ def save(db: Session, client_id, source: str, day: date, subject: str, pages: li
     row.pages_fp, row.articles = ac.fingerprint(pages), len(pages)
     row.site_impressions, row.site_clicks = site.get("impressions"), site.get("clicks")
     row.site_visits, row.site_leads = site.get("visits"), site.get("leads")
-    row.leads_set = got.get("leads_set") if row.site_leads is not None else None
+    # набор целей, с которым читали (asked_set), даже если заявок нет (цель удалена в счетчике): иначе день не совпадал
+    # бы с выбранным набором и перечитывался каждый запуск; заявок у такого дня нет (site_leads NULL)
+    row.leads_set = got.get("leads_set") if row.site_leads is not None else asked_set
     db.flush()
     db.execute(delete(ArticleDayPage).where(ArticleDayPage.client_id == client_id, ArticleDayPage.source == source,
                                             ArticleDayPage.day == day))
@@ -146,7 +167,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
         site = db.scalar(select(Site).where(Site.client_id == client_id))
         lead_ids = lead_goals.chosen(site) if site is not None else []
         current_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
-        rows = {(r.source, r.day): SimpleNamespace(**{k: getattr(r, k) for k in _DUE_FIELDS})
+        rows = {(r.source, r.day): SimpleNamespace(day=r.day, **{k: getattr(r, k) for k in _DUE_FIELDS})
                 for r in db.scalars(select(ArticleDay).where(ArticleDay.client_id == client_id))}
         db.rollback()
     keep = span(pages, today)
@@ -209,7 +230,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 if not ac._still_same(db, client_id, source, subject):
                     counts["day_skipped"] += 1
                     break
-                save(db, client_id, source, day, subject, win, got, started)
+                save(db, client_id, source, day, subject, win, got, started,
+                     current_set if source == "metrika" else None)
                 db.commit()
                 counts["day_ok"] += 1
             day -= timedelta(days=1)
@@ -219,7 +241,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
 # ---------- ответ за свой диапазон ----------
 
 def _block(source: str, subject: str | None, reason: str | None, pages: list, first: date, last: date,
-           rows: dict, page_rows: list, leads_set) -> dict:
+           rows: dict, page_rows: list, leads_set, earliest: date | None = None) -> dict:
     """Блок вклада за first..last суммой дней, в форме article_contribution._block (period custom)."""
     keys = ("impressions", "clicks") if source == "google_search" else ("visits", "leads")
     body = {"source": ac.ORIGIN[source], "status": "no_data", "reason": reason, "from": None, "to": None,
@@ -240,12 +262,14 @@ def _block(source: str, subject: str | None, reason: str | None, pages: list, fi
     missing = len(days) - len(good)
     zero_days = 0
     if source == "google_search" and not missing:
-        # день без строк Google у сайта: ноль, если есть собранный более поздний день со строками (данные окончательные)
+        # день без строк Google у сайта: ноль только между днями со строками (решение 805): раньше него есть день со
+        # строками (earliest: дни вклада или дневная история сайта Google), позже него собранный день со строками
         later = max((d for d, r in rows.items() if r.fetched_at is not None and r.site_impressions is not None
                      and r.subject == (subject or "")[:300]), default=None)
         for d in days:
             if good[d].site_impressions is None:
-                if later is not None and later > d:
+                if (earliest is not None and earliest < d and later is not None and later > d
+                        and not fresh_read(good[d].fetched_at, d)):
                     zero_days += 1
                 else:
                     missing += 1
@@ -259,14 +283,13 @@ def _block(source: str, subject: str | None, reason: str | None, pages: list, fi
         for k in keys:
             v = getattr(r, "site_" + k)
             if v is None and source == "google_search":
-                v = 0  # день без строк при более позднем дне со строками: показов не было (zero_days)
+                v = 0  # день без строк между днями со строками: показов не было (zero_days, решение 805)
             site[k] = None if v is None or site[k] is None else site[k] + v
     values = {k: 0 for k in keys}
-    for p in page_rows:
-        if p.day in good:
-            for k in keys:
-                v = getattr(p, k)
-                values[k] = None if v is None or values[k] is None else values[k] + v
+    for p in page_rows:  # уже суммы статей за дни диапазона (_page_sums); сюда доходим, только если собраны все дни
+        for k in keys:
+            v = getattr(p, k)
+            values[k] = None if v is None or values[k] is None else values[k] + v
     if source == "metrika":
         if site["leads"] is None or any(good[d].leads_set != leads_set for d in days):
             site["leads"] = values["leads"] = None
@@ -293,11 +316,18 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
         return body
     start = max(first, min(p[2] for p in win))  # дни до выхода первой статьи не наши
     body["data_from"] = start.isoformat() if start > first else None
+    # последние LAG_DAYS дней не окончательные и не собираются (как у снимков периода): диапазон до «сегодня» считается
+    # по последний окончательный день, экран это называет (data_to); весь диапазон в них: чисел пока нет
+    final = now().date() - timedelta(days=ac.LAG_DAYS)
+    end = min(last, final)
+    body["data_to"] = end.isoformat() if end < last else None
+    if end < start:
+        body["reason"] = "range_not_final"
+        return body
+    last = end
     # дни после last тоже: по ним видно, что у Google уже есть более поздние окончательные данные (zero_days)
     day_rows = list(db.scalars(select(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.day >= start)))
-    page_rows = list(db.scalars(select(ArticleDayPage).where(ArticleDayPage.client_id == client_id,
-                                                             ArticleDayPage.day >= start,
-                                                             ArticleDayPage.day <= last)))
+    page_rows = _page_sums(db, client_id, start, last)
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
     g_reason = ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE))
@@ -307,16 +337,19 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     g_rows = [p for p in page_rows if p.source == "google_search"]
     m_rows = [p for p in page_rows if p.source == "metrika"]
     google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,
-                    by["google_search"], g_rows, None)
+                    by["google_search"], g_rows, None,
+                    _google_earliest(db, client_id, site.gsc_site_url if site else None) if g_reason is None else None)
     metrika = _block("metrika", str(site.metrika_counter_id or "") if site else None,
                      ac._metrika_gate(site, conns.get(db, client_id)), pages, start, last, by["metrika"], m_rows,
                      leads_set)
     if hide_google and google["status"] == "ok":
+        # режим «поддержка» (решение 110): от Google не остается ни чисел, ни дат, ни счета нулевых дней
         google = dict(google, status="no_data", reason="support_hidden", values={k: None for k in google["values"]},
-                      site={k: None for k in google["site"]}, share={k: None for k in google["share"]})
+                      site={k: None for k in google["site"]}, share={k: None for k in google["share"]},
+                      **{"from": None, "to": None}, fetched_at=None, articles=None, zero_days=None)
     body.update(google_search=google, metrika=metrika)
-    body["top"] = ac._top(db, client_id, win, _sum_pages(g_rows) if google["status"] == "ok" else [],
-                          _sum_pages(m_rows) if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)
+    body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],
+                          m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)
     if google["status"] == "ok" or metrika["status"] == "ok":
         body["status"] = "ok"
     else:
@@ -325,14 +358,33 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     return body
 
 
-def _sum_pages(rows: list) -> list:
-    """Строки дней одной статьи в одну строку (для лучших статей периода)."""
-    out = {}
-    for p in rows:
-        s = out.setdefault(p.publication_id, SimpleNamespace(publication_id=p.publication_id, impressions=0, clicks=0,
-                                                             visits=0, leads=0))
-        s.impressions += p.impressions
-        s.clicks += p.clicks
-        s.visits += p.visits
-        s.leads = None if p.leads is None or s.leads is None else s.leads + p.leads
-    return list(out.values())
+def _google_earliest(db: Session, client_id, subject: str | None) -> date | None:
+    """Самый ранний день со строками Search Console у сайта: день вклада с итогом сайта или день дневной истории
+    (site_metric_history, grain day) с показами. До него дни без строк остаются «нет данных», а не нулем (решение 805:
+    до первой строки сервиса чисел нет, ресурс могли добавить позже)."""
+    if not subject:
+        return None
+    a = db.scalar(select(func.min(ArticleDay.day)).where(
+        ArticleDay.client_id == client_id, ArticleDay.source == "google_search", ArticleDay.subject == subject[:300],
+        ArticleDay.fetched_at.is_not(None), ArticleDay.site_impressions.is_not(None)))
+    hist = db.scalars(select(SiteMetricHistory).where(
+        SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == "google_search",
+        SiteMetricHistory.subject == sh.norm_subject(subject), SiteMetricHistory.grain == "day")
+        .order_by(SiteMetricHistory.day))
+    b = next((r.day for r in hist if isinstance(r.data, dict) and isinstance(r.data.get("impressions"), int)
+              and not isinstance(r.data.get("impressions"), bool) and r.data["impressions"] > 0), None)
+    return min((d for d in (a, b) if d is not None), default=None)
+
+
+def _page_sums(db: Session, client_id, first: date, last: date) -> list:
+    """Числа каждой статьи за first..last суммой в базе (строка на источник и статью, а не на день: при сотнях статей
+    за год строк дней сотни тысяч). Заявки статьи None, если хоть у одного ее дня их нет."""
+    q = (select(ArticleDayPage.source, ArticleDayPage.publication_id,
+                func.sum(ArticleDayPage.impressions), func.sum(ArticleDayPage.clicks),
+                func.sum(ArticleDayPage.visits), func.sum(ArticleDayPage.leads),
+                func.count().filter(ArticleDayPage.leads.is_(None)))
+         .where(ArticleDayPage.client_id == client_id, ArticleDayPage.day >= first, ArticleDayPage.day <= last)
+         .group_by(ArticleDayPage.source, ArticleDayPage.publication_id))
+    return [SimpleNamespace(source=src, publication_id=pid, impressions=int(imp or 0), clicks=int(cl or 0),
+                            visits=int(vis or 0), leads=None if no_leads else int(leads or 0))
+            for src, pid, imp, cl, vis, leads, no_leads in db.execute(q)]

@@ -38,6 +38,7 @@ from echo_api import (
     client_analysis_routes,
     client_invite_routes,
     clients_routes,
+    company_profile_routes,
     crypto,
     deletion_routes,
     echo_results_routes,
@@ -188,6 +189,7 @@ app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели �
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_pages_routes.router)  # /api/site/pages: страницы сайта по Метрике (решение 872)
+app.include_router(company_profile_routes.router)  # /api/company-profile: «О компании» с автозаполнением (решение 935)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)

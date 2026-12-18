@@ -28,7 +28,13 @@
 - строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
   (числа, без имен и адресов);
 - строка `analysis` (решение 958): восемь этапов анализа бизнеса и сайта (`client_analysis.KEYS`) как
-  `этап=состояние/причина`, только коды из закрытых списков, без чисел и адресов.
+  `этап=состояние/причина`, только коды из закрытых списков, без чисел и адресов;
+- строки `cycle`, `cycle articles`, `cycle pubs` и `cycle blocked` (поручение владельца 18.12, направление 6;
+  `client_progress`, решение 950, полный перечень кодов в docs/decisions/950.md): ход работы от пакета до вышедших
+  статей. В `cycle` коды шагов (остановка, пакет и источник потолка, бриф, страницы, набор тем, решения по темам,
+  план, ymyl, передача в подготовку статей), в `cycle articles` и `cycle pubs` статьи и публикации канала site по
+  статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
+  строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку.
 """
 import os
 import re
@@ -40,6 +46,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import client_analysis, repo_access
+from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import publish_connection as pc
@@ -317,6 +324,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["days"] = _days(db, client.id)
     out["fresh"] = _fresh(db, client.id)
     out["analysis"] = _analysis(db, client.id)
+    out["cycle"] = _cycle(db, client)
     return out
 
 
@@ -330,6 +338,49 @@ def _analysis(db: Session, client_id) -> list[tuple[str, str, str]]:
         return []
     return [(k, _code(one[k]["state"], ANALYSIS_STATES), _code(one[k]["reason"], client_analysis.REASONS))
             for k in client_analysis.KEYS]
+
+
+LINE_MAX = 300  # предел строки в ops/echo-ctl: длиннее отвергает весь вывод
+
+
+def _fit(line: str) -> str:
+    """Строка cycle длиннее предела ops/echo-ctl заменяется пометкой: иначе сводка пропала бы у всех клиентов."""
+    return line if len(line) <= LINE_MAX else line.split(":", 1)[0] + ": too_long"
+
+
+_COUNT = re.compile(r"[a-z_]{1,40}:\d{1,6}")
+
+
+def _compound(value) -> str:
+    """Код из частей через точку (fix_metrika.token_rejected): каждая часть проверяется как код."""
+    if value is None or value == "":
+        return "-"
+    return ".".join(_code(part) for part in str(value).split(".")[:3])
+
+
+def _cycle(db: Session, client: Client) -> dict:
+    """Ход работы клиента (client_progress, поручение 18.12, направление 6): пакет, бриф, страницы, набор тем, план,
+    ymyl, передача в подготовку статей, статьи и публикации по статусам, шаги, которые мешают дальше, и кто действует.
+    Только коды из закрытых наборов и числа; свой сбой не роняет остальную сводку клиента."""
+    try:
+        codes = progress.build(db, client)["codes"]
+    except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+    blocked = "-" if codes["blocked"] == "-" else ",".join(
+        "%s/%s" % (_code(k), _code(w)) for k, w in (x.split("/", 1) for x in codes["blocked"].split(",")))
+
+    def counts(text: str) -> str:
+        return ",".join(x if _COUNT.fullmatch(x) else "other" for x in text.split(",")) if text != "0" else "0"
+
+    apm = codes["articles_per_month"]
+    return {"service": _code(codes["service"]), "blocked": blocked,
+            "package": _code(codes["package"], ("none", "active", "ended")),
+            "cap": _code(codes["cap"]), "per_month": str(apm) if isinstance(apm, int) else "-",
+            "brief": _code(codes["brief"]), "pages": _code(codes["pages"]),
+            "topics": _code(codes["topics"], ("none", "loaded", "stale")), "review_left": int(codes["review_left"]),
+            "plan": _code(codes["plan"]), "ymyl_left": int(codes["ymyl_left"]), "handoff": _compound(codes["handoff"]),
+            "articles": counts(codes["articles"]), "pubs": counts(codes["pubs"])}
 
 
 def _members(db: Session, client_id) -> dict:
@@ -546,10 +597,22 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
                                                                     d.get("missing", "-"), extra))
         if v.get("analysis"):
-            lines.append("  analysis: " + " ".join("%s=%s/%s" % a for a in v["analysis"]))
+            lines.append(_fit("  analysis: " + " ".join("%s=%s/%s" % a for a in v["analysis"])))
         for f in v.get("fresh", []):
             lines.append("  fresh %s: status=%s reason=%s days=%s today=%s fetched=%s last_error=%s" % (
                 f["key"], f["status"], f["reason"], f["days"], f["today"], f["fetched"], f["last_error"]))
+        c = v.get("cycle")
+        if c is not None and "error" in c:
+            lines.append("  cycle: failed (%s)" % c["error"])
+        elif c is not None:
+            # четыре строки: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
+            lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s topics=%s "
+                              "review_left=%d plan=%s ymyl_left=%d handoff=%s" % (
+                                  c["service"], c["package"], c["cap"], c["per_month"], c["brief"], c["pages"],
+                                  c["topics"], c["review_left"], c["plan"], c["ymyl_left"], c["handoff"])))
+            lines.append(_fit("  cycle articles: %s" % c["articles"]))
+            lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
+            lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

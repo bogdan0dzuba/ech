@@ -1,0 +1,169 @@
+name: Блог echo-ai.tech
+
+# Новые статьи echo-ai.tech без выката продукта (решение 895, часть 5б; docs/SITE-REPO-ISOLATION.md, раздел 3).
+# Раз в 15 минут: вершина main закрытого echo-ai-blog (ключ только на чтение ECHO_BLOG_READ_KEY), решение сервера по каждому
+# файлу (наш blob SHA, одобрено человеком или держится в «Ждет решения»), проверка и сборка страниц кодом текущего релиза
+# в задании без секретов, выкладка site-live-set (сервер заново сверяет код релиза и решения, сравнение с заменой).
+# Ничего не изменилось (страницы уже «текущий код + тот же перечень»): выход без сборки. Одобрение удержанного файла
+# меняет перечень и тоже дает сборку. Своя очередь site-live, не deploy-production: синхронизация не вытесняет
+# ожидающий выкат или откат. Стоп-кран выката deploy-freeze ее не останавливает (код она не меняет, а после отката без
+# нее статьи отдавали бы 404); свой стоп-кран blog-freeze: новое не читается, выложенный перечень собирается под текущий код.
+on:
+  schedule:
+    - cron: '4-59/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-live
+  cancel-in-progress: false
+
+env:
+  SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/runner/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15
+
+jobs:
+  fetch:
+    name: Вершина echo-ai-blog и решение сервера
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      go: ${{ steps.cmp.outputs.go }}
+      code: ${{ steps.cmp.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/site-live
+            scripts/content-repo
+          sparse-checkout-cone-mode: false
+      - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/site-live/freeze.sh
+      - name: SSH и ключ чтения echo-ai-blog (секреты не печатаются)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          ECHO_BLOG_READ_KEY: ${{ secrets.ECHO_BLOG_READ_KEY }}
+        run: scripts/site-live/ssh-setup.sh
+      - name: Вершина echo-ai-blog и решение сервера по файлам
+        id: fetch
+        run: |
+          rc=0
+          scripts/site-live/fetch.sh "$RUNNER_TEMP/blog" || rc=$?
+          # 2: на сервере еще нет части 5а (системное обновление не применено): запуск без действий, не сбой
+          if [ "$rc" = 2 ]; then echo "absent=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit "$rc"
+      - name: Нужна ли сборка
+        id: cmp
+        if: ${{ steps.fetch.outputs.absent != '1' }}
+        run: scripts/site-live/need-build.sh "$RUNNER_TEMP/blog/meta"
+      - name: Дерево статей заданию сборки (артефакт на 1 сутки)
+        if: ${{ steps.cmp.outputs.go == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blog-tree
+          path: ${{ runner.temp }}/blog
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    name: Проверка статей и сборка страниц (без секретов)
+    needs: fetch
+    if: ${{ needs.fetch.outputs.go == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # код сайта и разбор статей того релиза, под который идет сборка (текущий на сервере); скрипты из main
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.fetch.outputs.code }}
+          persist-credentials: false
+          sparse-checkout: |
+            .nvmrc
+            site
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts/site-live
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Зависимости сборщика
+        working-directory: site
+        run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: blog-tree
+          path: ${{ runner.temp }}/blog
+      - name: Проверка статей и сборка site-live
+        env:
+          CODE: ${{ needs.fetch.outputs.code }}
+          SITE_INDEX: ${{ vars.SITE_INDEX }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
+          CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
+          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
+          METRIKA_ID: ${{ vars.METRIKA_ID }}
+        run: bash tools/scripts/site-live/build.sh site "$RUNNER_TEMP/blog" "$CODE" "$RUNNER_TEMP/site-live"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-live
+          path: ${{ runner.temp }}/site-live
+          retention-days: 1
+          if-no-files-found: error
+
+  deliver:
+    name: Выкладка на сервер
+    needs: [fetch, build]
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/site-live
+            scripts/content-repo
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-live
+          path: ${{ runner.temp }}/site-live
+      - name: SSH (секреты не печатаются)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: scripts/site-live/ssh-setup.sh
+      - name: Выкладка (сравнение с заменой на сервере) и проверка /site-version.txt
+        run: |
+          rc=0
+          scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
+          # 3: известная причина сервера (выкат сменил код, другой запуск выложил блог, решение сменилось): соберет следующий круг
+          [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
+      - name: Вершина echo-ai-blog не прошла проверку (выложен прежний перечень)
+        run: |
+          # решение 1001 (7): страницы из выложенного перечня, но новая статья не выходит: запуск красный до исправления файла
+          if [ -f "$RUNNER_TEMP/site-live/fallback" ]; then
+            echo "::error::$(head -c 300 "$RUNNER_TEMP/site-live/fallback"): исправьте или снимите файл в echo-ai-blog (причина в журнале задания сборки)"
+            exit 1
+          fi

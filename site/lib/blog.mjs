@@ -159,6 +159,9 @@ ${list}
 // заголовка (slugify здесь и _slugify в app/echo_api/publishing/mdrender.py дают только a-z, 0-9 и дефис), поэтому
 // «## Article» сохраняет свою ссылку #article, а имя блока одно у всех статей и не меняется при правках текста.
 export const ARTICLE_BODY_ID = 'echo_article';
+// Версия разметки границы статьи: 1 до блока echo_article (@id ...#article без элемента), 2 с ним. Смена версии
+// начинает новую серию чтения Метрики (дочтения, прокрутка): данные разных версий не смешивать.
+export const ARTICLE_MARKUP_VERSION = 2;
 
 export function postPage(p) {
   const url = abs(`/blog/${p.slug}/`);

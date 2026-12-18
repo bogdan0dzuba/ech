@@ -105,6 +105,7 @@ REASONS = {
     "google_window_not_collected": "страницы и запросы Google еще не собираются (снимки вклада статей и Search Console "
                                    "по запросам и страницам)",
     "too_young": "статья младше 28 дней: рано судить",
+    "not_covered": "статья не входила в чтение Яндекса хотя бы за один день окна (другой сайт, нет адреса): не ноль",
     "position_unknown": "у страницы нет средней позиции",
     "clicks_unknown": "у запроса нет числа кликов",
     "empty_key": "в запросе нет значимых слов",
@@ -441,8 +442,10 @@ def rule_site_drop(ctx, out: dict) -> None:
 
 def _article_window(ctx) -> dict:
     """Показы, клики и позиция Яндекса по адресам наших статей за 28 дней по воскресенье. {"reason": код} если окно
-    считать нельзя; иначе {"pages": {publication_id: {...}}, "known": [(id, день выхода)]}. Окно годится, только если
-    каждый из 28 дней прочитан целиком и окончательно (article_results.final_days)."""
+    считать нельзя; иначе {"pages": {publication_id: {...}}, "covered": {publication_id: дней со строкой},
+    "known": [(id, день выхода)]}. Окно годится, только если каждый из 28 дней прочитан целиком и окончательно
+    (article_results.final_days). Статья со строкой не за каждый день окна в чтениях участвовала не всегда (вне охвата:
+    другой сайт, нет адреса, правило судит по ней не может), см. _article_rules."""
     closed = ctx.gate("search")
     if closed is not None:
         return {"reason": _closed_reason(closed)}
@@ -458,12 +461,13 @@ def _article_window(ctx) -> dict:
     if any(first + timedelta(days=i) not in qa or qa[first + timedelta(days=i)] < final for i in range(WINDOW_DAYS)):
         return {"reason": "days_not_final"}
     mine = {pid for pid, _ in known}
-    acc = {}
+    acc, covered = {}, {}
     for row in ctx.db.scalars(select(ArticleSearchDay).where(
             ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= first,
             ArticleSearchDay.day <= ctx.end)):
         if row.publication_id not in mine:
             continue
+        covered[row.publication_id] = covered.get(row.publication_id, 0) + 1
         slot = acc.setdefault(row.publication_id, {"impressions": 0, "clicks": 0, "weighted": 0.0, "pos_known": True})
         slot["impressions"] += row.impressions
         slot["clicks"] += row.clicks
@@ -475,7 +479,7 @@ def _article_window(ctx) -> dict:
     for slot in acc.values():
         slot["position"] = (round(slot["weighted"] / slot["impressions"], 2)
                             if slot["impressions"] > 0 and slot["pos_known"] else None)
-    return {"pages": acc, "known": known, "unknown": unknown, "from": first, "to": ctx.end}
+    return {"pages": acc, "covered": covered, "known": known, "unknown": unknown, "from": first, "to": ctx.end}
 
 
 def _query_groups(ctx) -> dict:
@@ -553,7 +557,7 @@ def _article_rules(ctx, win: dict, out: dict) -> None:
     near, low, none = (out[("near_top", "yandex")], out[("low_ctr", "yandex")], out[("no_impressions", "yandex")])
     for res in (near, low, none):
         res.mark("article")
-    young = unknown_pos = 0
+    young = unknown_pos = outside = 0
 
     def refs(pid) -> list:
         return [{"table": "article_search_day", "publication_id": str(pid), "from": win["from"].isoformat(),
@@ -561,10 +565,14 @@ def _article_rules(ctx, win: dict, out: dict) -> None:
 
     for pid, day in win["known"]:
         age = (ctx.end - day).days
+        if age >= min(YOUNG_DAYS, NO_IMPRESSIONS_AGE) and win["covered"].get(pid, 0) < WINDOW_DAYS:
+            # статья не участвовала в чтении хотя бы одного дня окна: ее нули и суммы не доказаны (вне охвата)
+            outside += 1
+            continue
         slot = win["pages"].get(pid)
         shows = slot["impressions"] if slot else 0
         if age >= NO_IMPRESSIONS_AGE and shows == 0:
-            # день прочитан целиком и строки статьи нет: Яндекс не показывал адрес, это не «нет данных»
+            # каждый день окна прочитан целиком, статья в каждом чтении участвовала, показов нет: это не «нет данных»
             none.found.append(_finding("no_impressions", "yandex", "client", "article", str(pid),
                                        {"age_days": age, "published_on": day.isoformat(), "impressions": 0,
                                         "window_days": WINDOW_DAYS}, refs(pid), age))
@@ -591,6 +599,9 @@ def _article_rules(ctx, win: dict, out: dict) -> None:
             res.skip("articles", "too_young", young)
         if unknown_pos:
             res.skip("articles", "position_unknown", unknown_pos)
+    if outside:
+        for res in (near, low, none):
+            res.skip("articles", "not_covered", outside)
     if win["unknown"]:
         none.skip("articles", "date_unknown", win["unknown"])
 

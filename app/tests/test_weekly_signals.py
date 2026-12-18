@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from helpers import ORIGIN
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from test_support_mode import go as support_go
 from test_support_mode import setup_two
 from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
@@ -38,6 +38,7 @@ from echo_api.models import (
     ArticleResult,
     ArticleSearchDay,
     Client,
+    Publication,
     Site,
     SiteMetric,
     SiteMetricHistory,
@@ -113,6 +114,21 @@ def final_window(db, cid, monkeypatch, first=date(2026, 11, 30), last=date(2026,
     for i in range((last - first).days + 1):
         db.add(YandexQaDay(client_id=cid, day=first + timedelta(days=i), subject=HOST, read_at=NOW, read_age=age,
                            impressions=0, clicks=0))
+    db.commit()
+
+
+def cover(db, cid, first=date(2026, 11, 30), last=date(2026, 12, 27)):
+    """Каждая вышедшая статья клиента участвовала в чтении каждого дня окна: строка дня с нулями, где строки еще нет
+    (так пишет record_search; нет строки = вне охвата, #863)."""
+    have = set(db.execute(select(ArticleSearchDay.publication_id, ArticleSearchDay.day).where(
+        ArticleSearchDay.client_id == cid)).all())
+    for pid in db.scalars(select(Publication.id).where(Publication.client_id == cid,
+                                                       Publication.status == "published")):
+        for i in range((last - first).days + 1):
+            day = first + timedelta(days=i)
+            if (pid, day) not in have:
+                db.add(ArticleSearchDay(publication_id=pid, day=day, client_id=cid, subject=HOST, impressions=0,
+                                        clicks=0, position=None, read_at=NOW))
     db.commit()
 
 
@@ -351,6 +367,7 @@ def test_article_rules_fire_on_the_threshold_and_not_next_to_it(db, full, monkey
         shows(db, full, ids[slug], impressions, clicks, pos)
     young = add_published(db, full, "young", date(2026, 12, 20))
     shows(db, full, young, 100, 0, 9.0)
+    cover(db, full)
     build(full)
     by_slug = {str(v): k for k, v in ids.items()}
     near = {by_slug[s] for s in subjects(db, full, "near_top")}
@@ -372,10 +389,65 @@ def test_no_impressions_needs_28_days_and_fully_read_window_and_missing_row_is_z
     near = add_published(db, full, "near", date(2026, 11, 30))  # 27 дней
     shown = add_published(db, full, "shown", date(2026, 10, 2))
     shows(db, full, shown, 1, 0, 30.0)
+    cover(db, full)
     build(full)
     assert subjects(db, full, "no_impressions") == {str(old), str(edge)}
     assert str(near) not in subjects(db, full, "no_impressions")
     assert rows_of(db, full, rule="no_impressions")[0].numbers["impressions"] == 0
+
+
+def test_201st_article_outside_the_read_is_not_counted_as_no_impressions(db, full, monkeypatch):
+    """Исследование article-pilot-20261218, раздел 11 (#863): 201 статья, в чтениях участвовали только 200 новых
+    (как при прежнем потолке MAX_PAGES). Самая старая (у нее наибольший вес) не получает ложного «нет показов», а
+    считается «вне охвата»; остальные 200 судятся по своим нулям."""
+    final_window(db, full, monkeypatch)
+    ids = [add_published(db, full, "a%03d" % i, date(2026, 6, 1) + timedelta(days=i)) for i in range(201)]
+    oldest = ids[0]
+    cover(db, full)
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.publication_id == oldest))
+    db.commit()
+    build(full)
+    assert str(oldest) not in subjects(db, full, "no_impressions")
+    assert len(rows_of(db, full, rule="no_impressions")) == 10  # 200 статей с доказанными нулями, вывод урезан
+    for rule in ("no_impressions", "near_top", "low_ctr"):
+        rec = record(db, full, rule, "yandex")
+        assert rec["status"] == "counted"
+        assert {"subject": "articles", "reason": "not_covered", "count": 1} in rec["skipped"]
+
+
+def test_changing_composition_needs_every_day_of_the_window(db, full, monkeypatch):
+    """Состав чтений меняется: статья без строки хотя бы за один день окна (адрес появился позже, другой сайт) не
+    судится, ни по нулям, ни по показам; статья без адреса и статья другого сайта строк не получают вовсе."""
+    final_window(db, full, monkeypatch)
+    late = add_published(db, full, "late", date(2026, 10, 1))
+    shown = add_published(db, full, "shown", date(2026, 10, 2))
+    whole = add_published(db, full, "whole", date(2026, 10, 3))
+    cover(db, full)
+    shows_day = date(2026, 12, 20)
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.publication_id.in_([late, shown]),
+                                              ArticleSearchDay.day == date(2026, 11, 30)))
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.publication_id == shown,
+                                              ArticleSearchDay.day == shows_day))
+    db.commit()
+    shows(db, full, shown, 100, 0, 9.0, day=shows_day)  # было бы near_top и low_ctr, но день 30.11 не покрыт
+    build(full)
+    assert subjects(db, full, "no_impressions") == {str(whole)}
+    assert subjects(db, full, "near_top") == set() and subjects(db, full, "low_ctr") == set()
+    for rule in ("no_impressions", "near_top", "low_ctr"):
+        assert {"subject": "articles", "reason": "not_covered", "count": 2} in record(db, full, rule, "yandex")["skipped"]
+
+
+def test_week_sum_of_article_shows_says_how_many_articles_were_outside_the_read(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    inside = add_published(db, full, "inside", date(2026, 10, 1))
+    add_published(db, full, "outside", date(2026, 10, 2))
+    db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == full))
+    db.commit()
+    for i in range(7):
+        shows(db, full, inside, 3, 1, 5.0, day=W0 + timedelta(days=i))
+    build(full)
+    body = parts_of(db, full)["articles"].body["yandex"]
+    assert body == {"status": "ok", "impressions": 21, "clicks": 7, "articles": 2, "not_covered": 1}
 
 
 def test_window_with_one_unread_day_is_not_counted_not_zero(db, full, monkeypatch):
@@ -400,6 +472,7 @@ def test_one_rule_with_30_findings_does_not_push_out_the_others(db, full, monkey
         add_published(db, full, "o%02d" % i, date(2026, 9, 1) + timedelta(days=i))
     top = add_published(db, full, "top", date(2026, 10, 1))
     shows(db, full, top, 30, 1, 12.0)
+    cover(db, full)
     build(full)
     quiet = rows_of(db, full, rule="no_impressions")
     assert len(quiet) == 10 and [r.place for r in quiet] == list(range(1, 11))
@@ -485,6 +558,7 @@ def test_yandex_disconnect_erases_query_findings_only(db, full, monkeypatch):
     final_window(db, full, monkeypatch)
     put_queries(db, full)
     add_published(db, full, "old", date(2026, 10, 1))
+    cover(db, full)
     build(full)
     kinds = {r.subject_kind for r in rows_of(db, full)}
     assert kinds == {"query", "article"}
@@ -642,6 +716,7 @@ def test_rebuild_replaces_signals_of_the_week_and_stays_in_one_client(db, full, 
     add_published(db, full, "old", date(2026, 10, 1))
     other = db.scalar(select(Client.id).where(Client.id != full)) if db.scalar(select(func.count()).select_from(
         Client)) > 1 else None
+    cover(db, full)
     build(full)
     before = [(r.rule, r.system, r.place, r.subject) for r in rows_of(db, full)]
     assert before
@@ -654,6 +729,7 @@ def test_rebuild_replaces_signals_of_the_week_and_stays_in_one_client(db, full, 
 def test_signals_of_one_client_are_not_visible_to_another(db, full, monkeypatch):
     final_window(db, full, monkeypatch)
     add_published(db, full, "old", date(2026, 10, 1))
+    cover(db, full)
     build(full)
     stranger = uuid.uuid4()
     assert wr.week_view(db, stranger, W0) is None

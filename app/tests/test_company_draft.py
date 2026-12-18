@@ -417,7 +417,7 @@ STATES = [
      PRICE_OLD + "\n" + "Чистка: от 900 руб", ("replace", "p", PRICE_OLD), PRICE_NEW + "\nЧистка: от 900 руб"),
     ("подтверждено, правка клиента без подтверждения", "price_note",
      [_it("p", "Монтаж: от 7 000 руб", "suggested", "client", ctext=PRICE_OLD, group="g")],
-     PRICE_OLD, ("replace", "p", "Монтаж: от 7 000 руб"), PRICE_NEW),
+     PRICE_OLD, ("replace", "p", PRICE_OLD), PRICE_NEW),
     ("противоречие, не подтверждалось", "price_note",
      [_it("p", PRICE_OLD, "needs_input", ctext=None, conflict=[{"text": PRICE_OLD}, {"text": "x"}]),
       _it("q", "Чистка: от 900 руб")],
@@ -432,19 +432,34 @@ STATES = [
      "Продаем вентиляторы оптом", ("replace", "c", "Продаем вентиляторы оптом"), "Монтаж вентиляции"),
     ("одиночное, правка клиента без подтверждения", "company",
      [_it("c", "Моя правка", "suggested", "client", ctext="Старое описание")], "Старое описание",
-     ("replace", "c", "Моя правка"), "Монтаж вентиляции"),
+     ("replace", "c", "Старое описание"), "Монтаж вентиляции"),
     ("одиночное, не подтверждалось", "tone", [_it("t", "Спокойно", "suggested", "system", ctext=None)], "",
      ("replace", "t", "Спокойно"), "Дружелюбно"),
     ("удаление подтвержденного", "regions", [_it("r", "Челябинск"), _it("s", "Тула")], "Челябинск, Тула",
      ("remove", "r", "Челябинск"), "Тула"),
     ("удаление, правка клиента без подтверждения", "regions",
      [_it("r", "Челябинская обл.", "suggested", "client", ctext="Челябинск"), _it("s", "Тула")], "Челябинск, Тула",
-     ("remove", "r", "Челябинская обл."), "Тула"),
+     ("remove", "r", "Челябинск"), "Тула"),
     ("удаление неподтвержденного", "regions", [_it("r", "Пермь", "found", ctext=None), _it("s", "Тула")], "Тула",
      ("remove", "r", "Пермь"), "Тула"),
     ("добавление при правке клиента рядом", "services",
      [_it("a", "Монтаж"), _it("b", "Сервис и ремонт", "suggested", "client", ctext="Обслуживание")],
      "- Монтаж\n- Обслуживание", ("add", None, None), "- Монтаж\n- Обслуживание\n- Чистка"),
+]
+STALE = "change_stale"
+STATES += [
+    # карточка построена на другом основании, чем нынешнее: 409, ничего не меняется
+    ("после карточки клиент подтвердил другую цену", "price_note", [_it("p", "Монтаж: от 7 000 руб", group="g")],
+     "Монтаж: от 7 000 руб", ("replace", "p", PRICE_OLD), STALE),
+    ("после карточки клиент правил неподтвержденное", "tone", [_it("t", "Строго", "suggested", "client", ctext=None)],
+     "", ("replace", "t", "Спокойно"), STALE),
+    ("после карточки анкету изменили и выбрали черновик, значения там нет", "regions",
+     [_it("r", "Челябинск", ctext=None), _it("s", "Тула", ctext=None)], "Омск", ("remove", "r", "Челябинск"), STALE),
+    ("подтвержденного значения в анкете нет", "regions", [_it("r", "Челябинск")], "Тула",
+     ("replace", "r", "Челябинск"), STALE),
+    ("значение в несколько строк пропало из анкеты", "price_note",
+     [_it("p", PRICE_OLD + "\n" + "Монтаж: от 9 000 руб", group="g")], "Чистка: от 900 руб",
+     ("replace", "p", PRICE_OLD + "\n" + "Монтаж: от 9 000 руб"), STALE),
 ]
 NEW = {"price_note": PRICE_NEW, "regions": "Пермь", "company": "Монтаж вентиляции", "tone": "Дружелюбно",
        "services": "Чистка"}
@@ -457,6 +472,12 @@ def test_accept_state_table(name, field, its, brief_text, change, expect):
     data["fields"][field] = copy.deepcopy(its)
     ch = {"id": "ch1", "field": field, "action": action, "item_id": item_id, "old_text": old,
           "new_text": None if action == "remove" else NEW[field], "sources": []}
+    if expect == STALE:
+        with pytest.raises(cd.StaleChange):
+            cd.accept(data, {field: brief_text}, [ch], version=2)
+        assert data["fields"][field] == its
+        return
+    assert not cd.outdated(data, ch)
     out, texts = cd.accept(data, {field: brief_text}, [ch], version=2)
     assert texts[field] == expect
     assert _parts(field, _brief_of(out, field)) == _parts(field, texts[field])  # анкета = подтвержденное черновика
@@ -499,3 +520,40 @@ def test_change_text_replaces_value_of_several_lines():
     both = "Монтаж: от 7 500 руб\nМонтаж: от 9 000 руб"
     assert cd.change_text("price_note", both + "\nЧистка: от 900 руб", "replace", both, "Монтаж: от 9 500 руб") == (
         "Монтаж: от 9 500 руб\nЧистка: от 900 руб")
+
+
+def test_keep_draft_after_other_tab_keeps_values_still_in_brief():
+    """Р2 приемки: анкету поправили в другой вкладке (строку дописали), клиент выбрал «оставить черновик». Цена,
+    которая в анкете осталась, остается подтвержденной; принятая затем замена меняет ее, а не дописывает вторую."""
+    data = {"fields": {f: [] for f in cd.PROFILE_FIELDS}}
+    data["fields"]["price_note"] = [_it("p", PRICE_OLD, group="g"), _it("q", "Чистка: от 900 руб")]
+    other_tab = PRICE_OLD + "\nВыезд замерщика бесплатно"
+    data, _a, base = cd.apply_ops(data, {}, {}, [{"op": "rebase", "field": "price_note", "keep": "draft"}],
+                                  brief_data={"price_note": other_tab})
+    by_id = {i["id"]: i for i in data["fields"]["price_note"]}
+    assert (cd.confirmed_text(by_id["p"]), cd.confirmed_text(by_id["q"])) == (PRICE_OLD, None)
+    ch = {"id": "c", "field": "price_note", "action": "replace", "item_id": "p", "old_text": cd.basis_of(by_id["p"]),
+          "new_text": PRICE_NEW}
+    _out, texts = cd.accept(data, {"price_note": other_tab}, [ch], version=2)
+    assert texts["price_note"] == PRICE_NEW + "\nВыезд замерщика бесплатно"
+
+
+def test_card_shows_brief_value_as_basis():
+    """Карточка замены показывает и хранит значение из анкеты (основание), а не неподтвержденную правку клиента."""
+    data = confirmed(cd.build(FACTS, {}, None, {}, version=1, host="h"))
+    for i in data["fields"]["price_note"]:
+        i["ctext"] = i["text"]
+    pid = items(data, "price_note")[0]["id"]
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "set_text", "field": "price_note", "item_id": pid,
+                                                "value": "Монтаж: от 7 000 руб за точку"}])
+    got = cd.diff(data, [fact("price_note", "Монтаж: от 9 500 руб за точку", path="/ceny", sensitive=True,
+                              group="монтаж")], {"/ceny"})
+    rep = next(c for c in got if c["action"] == "replace")
+    assert rep["old_text"] == "Монтаж: от 7 500 руб за точку"
+
+
+def test_in_text_for_single_field_is_whole_value():
+    assert cd.in_text("company", "Монтаж вентиляции", "монтаж вентиляции")
+    assert not cd.in_text("company", "Монтаж вентиляции", "Монтаж")
+    assert cd.in_text("regions", "Тула, Москва, Московская область", "Москва, Московская область")
+    assert not cd.in_text("price_note", "Чистка: от 900 руб", "Монтаж: от 7 500 руб")

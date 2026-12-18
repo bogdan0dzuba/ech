@@ -24,7 +24,7 @@ import uuid
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -71,9 +71,9 @@ REASON_TEXT = {
 class ServiceError(Exception):
     """Ответ маршрута: status, тело."""
 
-    def __init__(self, status: int, body: dict):
+    def __init__(self, status: int, body: dict, stale=None):
         super().__init__(body.get("error"))
-        self.status, self.body = status, body
+        self.status, self.body, self.stale = status, body, stale
 
 
 # ---------------------------------------------------------------- сайт и хост
@@ -543,6 +543,7 @@ def patch(db: Session, client_id, user_id, version: int, ops: list) -> dict:
         row.version += 1
         row.updated_at, row.updated_by = now(), user_id
         row.first_opened_at = row.first_opened_at or now()
+        _supersede_outdated(db, client_id, data)  # правка или «оставить черновик» могли сменить основание карточек
         db.commit()
         return {"version": row.version, "saved_at": _iso(row.updated_at)}
     except BaseException:
@@ -602,13 +603,12 @@ def _write_changes(db, client_id, user_id, row: CompanyProfileDraft, rows) -> tu
         if current.get(field, "") != (row.base or {}).get(field, ""):
             raise ServiceError(409, {"error": "field_changed", "field": field, "brief_value": current.get(field, ""),
                                      "draft_value": (row.base or {}).get(field, "")})
-    changes = [{"id": str(c.id), "field": c.field, "action": c.action, "item_id": c.item_id, "old_text": c.old_text,
-                "new_text": c.new_text, "sources": c.sources} for c in rows]
+    changes = [_change_dict(c) for c in rows]
     try:
         data, texts = cd.accept(row.data, current, changes, version=row.version + 1,
                                 origin=row.data.get("origin") or "")
     except cd.StaleChange as e:
-        raise ServiceError(409, {"error": "change_stale", "id": str(e.args[0])}) from None
+        raise ServiceError(409, {"error": "change_stale", "id": str(e.args[0])}, stale=e.args[0]) from None
     row.data = data
     patch_ = {f: v for f, v in texts.items() if v != current.get(f, "")}
     if patch_:
@@ -627,6 +627,20 @@ def _write_changes(db, client_id, user_id, row: CompanyProfileDraft, rows) -> tu
         base[field] = cd.norm((brief_row.data or {}).get(field) or "")
     row.base = base
     return sorted(patch_), before, after
+
+
+def _change_dict(c: CompanyProfileChange) -> dict:
+    return {"id": str(c.id), "field": c.field, "action": c.action, "item_id": c.item_id, "old_text": c.old_text,
+            "new_text": c.new_text, "sources": c.sources}
+
+
+def _supersede_outdated(db: Session, client_id, data: dict) -> None:
+    """Ждущие предложения, чья цель уже на другом основании (cd.outdated), уходят: карточка не висит и не применится к
+    значению, которого клиент в ней не видел. Следующий обход посчитает предложения заново."""
+    for c in db.scalars(select(CompanyProfileChange).where(CompanyProfileChange.client_id == client_id,
+                                                           CompanyProfileChange.status == "pending")).all():
+        if cd.outdated(data, _change_dict(c)):
+            c.status = "superseded"
 
 
 def _journal(db, client_id, user_id, fields, before, after, data, answers, action, extra=None) -> None:
@@ -698,6 +712,7 @@ def confirm(db: Session, client_id, user_id, version: int, seen_version: int, op
         row.updated_at, row.updated_by = at, user_id
         row.confirmed_at, row.confirmed_by = at, user_id
         row.first_opened_at = row.first_opened_at or at
+        _supersede_outdated(db, client_id, data)
         _journal(db, client_id, user_id, written, before, after, data, row.answers, "company_profile.confirm",
                  {"left": len(left), "new_items": len(new_items)})
         db.commit()
@@ -733,6 +748,7 @@ def decide(db: Session, client_id, user_id, version: int, ids: list, accept: boo
             c.status, c.decided_at, c.decided_by = ("accepted" if accept else "rejected"), at, user_id
         row.version += 1
         row.updated_at, row.updated_by = at, user_id
+        _supersede_outdated(db, client_id, row.data)
         if accept and rows:
             _journal(db, client_id, user_id, written, before, after, row.data, row.answers,
                      "company_profile.change_decide", {"accepted": len(rows)})
@@ -741,6 +757,15 @@ def decide(db: Session, client_id, user_id, version: int, ids: list, accept: boo
                             action="company_profile.change_decide", detail={"rejected": len(rows)}))
         db.commit()
         return {"version": row.version, "fields": written, "decided": len(rows)}
+    except ServiceError as e:
+        db.rollback()
+        if e.stale is not None:  # устаревшая карточка уходит отдельной записью: плашка не остается навсегда
+            db.execute(update(CompanyProfileChange).where(CompanyProfileChange.client_id == client_id,
+                                                          CompanyProfileChange.id == uuid.UUID(str(e.stale)),
+                                                          CompanyProfileChange.status == "pending")
+                       .values(status="superseded"))
+            db.commit()
+        raise
     except BaseException:
         db.rollback()
         raise

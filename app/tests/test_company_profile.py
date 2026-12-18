@@ -654,3 +654,108 @@ def test_accept_over_unconfirmed_client_edit_of_confirmed_values(owner, db, tool
     s = get(owner)
     assert confirm(owner, s["version"], s["version"]).status_code == 200
     assert brief_data(db) == data
+
+
+def _price_card(owner, db, tools, value="Монтаж: от 9 500 руб за точку"):
+    tools.facts = [f for f in tools.facts if f["field"] != "price_note"] + [
+        fact("price_note", value, path="/ceny", sensitive=True, group="монтаж")]
+    refresh(owner, db)
+    ch = [c for c in changes(owner) if c["field"] == "price_note"]
+    assert [c["action"] for c in ch] == ["replace"]
+    return ch[0]
+
+
+def test_card_outdated_by_later_confirm_goes_away(owner, db, tools):
+    """Р3 приемки: карточка «заменить 7 500 на 9 500» ждет, клиент сам подтверждает 7 000: карточка уходит, ее
+    принятие ничего не меняет."""
+    confirm_all(owner)
+    card = _price_card(owner, db, tools)
+    assert card["old_text"] == "Монтаж: от 7 500 руб за точку"
+    s = get(owner)
+    pid = items(s, "price_note")[0]["id"]
+    v = patch(owner, s["version"], [{"op": "set_text", "field": "price_note", "item_id": pid,
+                                     "value": "Монтаж: от 7 000 руб за точку"}]).json()["version"]
+    assert [c["id"] for c in changes(owner)] == [card["id"]]  # правка без подтверждения: основание в анкете то же
+    assert confirm(owner, v, v).status_code == 200
+    assert changes(owner) == [] and get(owner)["changes_pending"] == 0
+    r = owner.post("/api/company-profile/changes/decide", json={"version": get(owner)["version"], "ids": [card["id"]],
+                                                                "accept": True}, headers=H)
+    assert r.status_code == 404 and brief_data(db)["price_note"] == "Монтаж: от 7 000 руб за точку"
+
+
+def test_stale_card_is_409_and_leaves(owner, db, tools, monkeypatch):
+    """Устаревшая карточка, которую не успели убрать (основание сменилось в той же транзакции): 409 change_stale,
+    анкета не меняется, карточка уходит, плашка не висит."""
+    confirm_all(owner)
+    card = _price_card(owner, db, tools)
+    monkeypatch.setattr(cps, "_supersede_outdated", lambda *a: None)  # будто карточку не убрали при подтверждении
+    s = get(owner)
+    pid = items(s, "price_note")[0]["id"]
+    v = patch(owner, s["version"], [{"op": "set_text", "field": "price_note", "item_id": pid,
+                                     "value": "Монтаж: от 7 000 руб за точку"}]).json()["version"]
+    assert confirm(owner, v, v).status_code == 200
+    before = brief_data(db)
+    r = owner.post("/api/company-profile/changes/decide", json={"version": get(owner)["version"], "ids": [card["id"]],
+                                                                "accept": True}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "change_stale", "id": card["id"]})
+    assert brief_data(db) == before and changes(owner) == []
+
+
+def test_other_tab_brief_edit_then_keep_draft_then_accept(owner, db, tools):
+    """Р2 приемки, несколько вкладок: в другой вкладке анкету поправили (PUT /api/brief), здесь выбрали «оставить
+    черновик», потом приняли новую цену с сайта. В анкете одна цена позиции, строка другой вкладки цела, подтверждение
+    ничего не откатывает."""
+    confirm_all(owner)
+    cur = brief_data(db)["price_note"]
+    assert owner.put("/api/brief", json={"data": {"price_note": cur + "\nВыезд замерщика бесплатно"}},
+                     headers=H).status_code == 200
+    s = get(owner)
+    r = confirm(owner, s["version"], s["version"])
+    assert (r.status_code, r.json()["error"]) == (409, "field_changed")
+    assert patch(owner, s["version"], [{"op": "rebase", "field": "price_note", "keep": "draft"}]).status_code == 200
+    card = _price_card(owner, db, tools)
+    decide(owner, [card["id"]])
+    assert brief_data(db)["price_note"] == "Монтаж: от 9 500 руб за точку\nВыезд замерщика бесплатно"
+    s = get(owner)
+    assert confirm(owner, s["version"], s["version"]).status_code == 200
+    assert "7 500" not in brief_data(db)["price_note"]
+
+
+def test_two_tabs_accept_and_confirm_race_is_version_conflict(owner, db, tools):
+    """Две вкладки на одной версии: одна принимает карточку, вторая подтверждает старое: 409 version_conflict, анкета
+    с принятым значением."""
+    confirm_all(owner)
+    card = _price_card(owner, db, tools)
+    v = get(owner)["version"]
+    assert owner.post("/api/company-profile/changes/decide", json={"version": v, "ids": [card["id"]], "accept": True},
+                      headers=H).status_code == 200
+    r = confirm(owner, v, v)
+    assert (r.status_code, r.json()["error"]) == (409, "version_conflict")
+    assert brief_data(db)["price_note"] == "Монтаж: от 9 500 руб за точку"
+
+
+def test_edit_of_unconfirmed_target_retires_its_card(owner, db, tools):
+    """Карточка про неподтвержденный стиль построена на его тексте; клиент сам поправил стиль: карточка уходит."""
+    confirm_all(owner)  # без tone
+    tools.facts = [f if f["field"] != "tone" else fact("tone", "Дружелюбно и просто", ["Мы рядом"],
+                                                       status="suggested", path="/") for f in tools.facts]
+    refresh(owner, db)
+    card = next(c for c in changes(owner) if c["field"] == "tone")
+    s = get(owner)
+    assert patch(owner, s["version"], [{"op": "set_text", "field": "tone", "item_id": card["item_id"],
+                                        "value": "Строго и коротко"}]).status_code == 200
+    assert changes(owner) == []
+
+
+def test_accepting_one_card_retires_other_card_on_same_value(owner, db, tools):
+    confirm_all(owner)
+    card = _price_card(owner, db, tools)
+    other = CompanyProfileChange(client_id=uuid.UUID(cid_of(owner)), field="price_note", action="replace",
+                                 item_id=card["item_id"], old_text=card["old_text"],
+                                 new_text="Монтаж: от 9 900 руб за точку", sources=[], status="pending")
+    db.add(other)
+    db.commit()
+    decide(owner, [card["id"]])
+    db.expire_all()
+    assert db.get(CompanyProfileChange, other.id).status == "superseded"
+    assert changes(owner) == []

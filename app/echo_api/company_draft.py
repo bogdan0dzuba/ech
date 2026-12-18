@@ -406,7 +406,7 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                 target = next((i for i in live if item.get("group") and i.get("group") == item["group"]
                                and i.get("origin") in (SITE, CLIENT)), None)
             if target is not None:
-                change = {"field": field, "action": "replace", "item_id": target["id"], "old_text": target["text"],
+                change = {"field": field, "action": "replace", "item_id": target["id"], "old_text": basis_of(target),
                           "new_text": item["text"], "sources": item["sources"]}
             else:
                 change = {"field": field, "action": "add", "item_id": None, "old_text": None,
@@ -420,7 +420,7 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                 continue
             if item.get("key") in new_keys or (item.get("group") and item["group"] in new_groups):
                 continue
-            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": item["text"],
+            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": basis_of(item),
                         "new_text": None, "sources": item.get("sources") or []})
     result, sigs = [], set()
     for change in out:
@@ -507,6 +507,36 @@ def confirmed_text(item: dict | None):
     return item.get("text") if item.get("status") == CONFIRMED or item.get("origin") == BRIEF else None
 
 
+def basis_of(item: dict) -> str:
+    """Основание предложения для элемента: его значение в анкете, а если его там нет, текущий текст черновика.
+    Предложение применяется, только пока основание то же (`accept`)."""
+    ct = confirmed_text(item)
+    return ct if ct is not None else item.get("text", "")
+
+
+def in_text(field: str, current: str, value: str) -> bool:
+    """Значение есть в тексте поля анкеты (тем же поиском, что у change_text)."""
+    if not one_line(value or ""):
+        return False
+    if field in SINGLE_FIELDS:
+        return _same(current or "", value)
+    try:
+        change_text(field, current or "", "replace", value, value)
+    except StaleChange:
+        return False
+    return True
+
+
+def outdated(data: dict, change: dict) -> bool:
+    """Предложение устарело: его цель в черновике уже на другом основании (клиент подтвердил другое значение, анкету
+    изменили и выбрали черновик, элемент убран и подтвержден без него)."""
+    if change.get("action") == "add" or not change.get("item_id"):
+        return False
+    target = next((i for i in data.get("fields", {}).get(change.get("field"), []) if i.get("id") == change["item_id"]),
+                  None)
+    return target is not None and not _same(basis_of(target), change.get("old_text") or "")
+
+
 def accept(data: dict, current: dict, changes, *, version: int, origin: str = "") -> tuple:
     """Принятые предложения (раздел 6.4): новый текст полей анкеты и черновик. Анкета меняется относительно своего
     текущего текста (подтвержденного), черновик получает принятое значение в элементе-цели. Одна таблица для любой
@@ -517,7 +547,8 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
     - цели в анкете нет (стиль из свернутого блока, цена с противоречием, свой неподтвержденный ввод): замена
       дописывает новое значение, удаление анкету не меняет;
     - цели нет и в черновике: ищется прежний текст предложения, принятое значение входит в черновик новым элементом.
-    Подтвержденного значения в анкете уже нет: StaleChange(id предложения). Возвращает (data, {поле: текст})."""
+    Основание предложения (`old_text`, см. basis_of) не совпадает с нынешним основанием цели (`outdated`) или
+    подтвержденного значения в анкете уже нет: StaleChange(id предложения). Возвращает (data, {поле: текст})."""
     data = copy.deepcopy(data)
     used = _all_ids(data)
     texts = {}
@@ -526,6 +557,8 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
         items = data.setdefault("fields", {}).setdefault(field, [])
         text_ = texts.get(field, norm(current.get(field) or ""))
         target = next((i for i in items if i.get("id") == c.get("item_id")), None) if c.get("item_id") else None
+        if c["action"] != "add" and outdated(data, c):
+            raise StaleChange(c.get("id"))  # основание предложения не то, на котором оно строилось
         old = confirmed_text(target) if target is not None else c.get("old_text")
         new = c.get("new_text") or ""
         try:
@@ -847,8 +880,9 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
                 raise DraftError("bad_value", field)
             current = norm((brief_data or {}).get(field) or "")
             base[field] = current
-            for item in fields.get(field, []):
-                item["ctext"] = None  # анкета теперь другая: прежние подтвержденные значения в ней не ищутся
+            for item in fields.get(field, []):  # анкета другая: подтвержденным остается только то, что в ней есть
+                if confirmed_text(item) is not None and not in_text(field, current, confirmed_text(item)):
+                    item["ctext"] = None
             if keep == "brief":
                 fields[field] = [_brief_item(field, current, 0)] if current else []
                 for qid, f in QUESTION_FIELD.items():

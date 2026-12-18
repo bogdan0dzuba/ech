@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    account_switch,
     client_slug,
     connections,
     crypto,
@@ -62,6 +63,7 @@ def _login(request: Request, db: Session, settings: Settings):
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    account_switch.check_header(request, user)  # вкладка под прежним аккаунтом после смены аккаунта: 409
     return raw, user, sess, touched
 
 

@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import account_switch
 from echo_api import auth_service as svc
 from echo_api import connections, crypto, first_collect
 from echo_api import support as support_mod
@@ -110,12 +111,12 @@ def callback(
                                                                         collect_deps))
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
-                               svc.device_label(request.headers.get("user-agent")))
+                               svc.device_label(request.headers.get("user-agent")), request)
     _clear_flow(result)
     return result
 
 
-def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None) -> Response:
+def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, request=None) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     try:
@@ -136,6 +137,8 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None) -> 
     stored = _store_login_tokens(db, user, info, tokens)
     response = _back(settings) if stored else _back_connect(settings, "storage")
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    if request is not None:  # прежний аккаунт этого браузера остается доступен сменой аккаунта (account_switch)
+        account_switch.after_login(request, response, db, user, raw, settings)
     return response
 
 

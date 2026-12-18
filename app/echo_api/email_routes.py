@@ -12,6 +12,7 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import account_switch
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import mail, mfa, passwords
@@ -175,6 +176,7 @@ def login_verify(
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(row.email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     response.delete_cookie(LOGIN_FLOW_COOKIE, path=LOGIN_PATH)
+    account_switch.after_login(request, response, db, user, raw, settings)  # прежний аккаунт браузера не теряется
     return response
 
 
@@ -249,6 +251,7 @@ def login_password(
     response = JSONResponse({"ok": True})
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
+    account_switch.after_login(request, response, db, user, raw, settings)  # прежний аккаунт браузера не теряется
     return response
 
 

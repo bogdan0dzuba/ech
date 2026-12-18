@@ -114,8 +114,9 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
     db.commit()
 
 
-def end_open(db: Session, admin_user_id) -> int:
-    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта) и пишет support.end. Без commit."""
+def end_open(db: Session, admin_user_id, reason: str = "logout") -> int:
+    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта, смена аккаунта в браузере: reason
+    account_switch) и пишет support.end. Без commit."""
     admin = db.get(AppUser, admin_user_id)
     rows = db.scalars(select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
                                                    SupportSession.ended_at.is_(None))).all()
@@ -123,5 +124,5 @@ def end_open(db: Session, admin_user_id) -> int:
         sess.ended_at = now()
         db.add(PlatformAuditLog(actor_user_id=admin_user_id, actor_role=admin.platform_role if admin else "admin",
                                 action="support.end", object_id=str(sess.client_id),
-                                detail={"support_session_id": str(sess.id), "reason": "logout"}))
+                                detail={"support_session_id": str(sess.id), "reason": reason}))
     return len(rows)

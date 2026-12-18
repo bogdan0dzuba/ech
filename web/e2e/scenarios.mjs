@@ -883,6 +883,43 @@ export const scenarios = {
     await noYo("операции");
     await shot("32-admin-finance-operations");
   },
+  async adminTablesWidths({ page, check, go, noYo }) {
+    // «Клиенты» (12 колонок) и «Оплаты клиентов»: на любой ширине окна без горизонтальной прокрутки рамки таблицы и без
+    // кнопок и подписей, вылезших за рамку; поля строки подписаны (карточки), шапка таблицы не показывается дважды.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const widths = [375, 768, 1024, 1280, 1440, 1920];
+    for (const [path, head, hold] of [
+      ["/admin/clients", "Клиенты", "ВентПром (демо)"],
+      ["/admin/finance/payments", "Финансы", "ВентПром (демо)"],
+    ]) {
+      await go(path);
+      await page.getByRole("heading", { name: head, level: 1 }).waitFor();
+      await page.getByText(hold).first().waitFor();
+      for (const w of widths) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await page.waitForTimeout(150);
+        const r = await page.evaluate(() => {
+          const bad = [];
+          let docOver = document.documentElement.scrollWidth - window.innerWidth;
+          for (const wrap of document.querySelectorAll(".table-wrap")) {
+            const wr = wrap.getBoundingClientRect();
+            if (wrap.scrollWidth > wrap.clientWidth + 1) bad.push(`рамка прокручивается ${wrap.scrollWidth} > ${wrap.clientWidth}`);
+            for (const el of wrap.querySelectorAll("button, a, input, td")) {
+              const e = el.getBoundingClientRect();
+              if (e.width > 0 && (e.right > wr.right + 1 || e.left < wr.left - 1)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку на ${Math.round(e.right - wr.right)} px`);
+            }
+          }
+          const labels = [...document.querySelectorAll("table.t-cards td")].filter((td) => !td.getAttribute("data-label")).length;
+          return { docOver, bad, labels };
+        });
+        check(r.docOver <= 1, `${path} на ${w} px: горизонтальная прокрутка страницы ${r.docOver} px`);
+        check(r.bad.length === 0, `${path} на ${w} px: ${r.bad.slice(0, 3).join("; ")}`);
+        check(r.labels === 0, `${path}: ячейки без подписи data-label: ${r.labels}`);
+      }
+      await noYo(path);
+    }
+  },
   async adminReauth({ page, check, go, start, noYo, shot }) {
     // Изменения без свежего кода: плашка с полем кода из приложения (Issue #64), нового входа не нужно
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)

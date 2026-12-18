@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from echo_api import connections, crypto, site_health
+from echo_api import connections, crypto, first_collect, site_health
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, current, owner
@@ -119,8 +119,11 @@ def add_site(
     db: Session = Depends(get_db),
     gateway: YandexGateway = Depends(get_gateway),
     api: YandexApi = Depends(get_api),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
-    """Добавить сайт клиента в его Вебмастер (повтор безопасен: «уже добавлен» не ошибка) и получить код."""
+    """Добавить сайт клиента в его Вебмастер (повтор безопасен: «уже добавлен» не ошибка) и получить код. Сайт уже
+    подтвержден в аккаунте клиента: ставится первый сбор чисел Вебмастера (first_collect; права сборщик читает сам)."""
     site = _site_or_409(db, cur)
     url, before = site.url, site.webmaster_host_id
     conn, token, used = _token(db, cur, gateway)
@@ -136,7 +139,10 @@ def add_site(
     except ApiError as e:
         _fail(e, db, conn, used, gateway)
     _alive(db, conn)
-    return _save(db, site, url, host_id, host_id, result)
+    view = _save(db, site, url, host_id, host_id, result)
+    if result["state"] == "VERIFIED":
+        first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
+    return view
 
 
 @router.post("/check")
@@ -145,8 +151,11 @@ def check(
     db: Session = Depends(get_db),
     gateway: YandexGateway = Depends(get_gateway),
     api: YandexApi = Depends(get_api),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
-    """Прочитать у Яндекса состояние подтверждения (для сайта, выбранного или добавленного ранее)."""
+    """Прочитать у Яндекса состояние подтверждения (для сайта, выбранного или добавленного ранее). Права подтверждены и
+    сводка прочитана: ставится первый сбор чисел Вебмастера (first_collect), без ожидания суточного сбора."""
     site = _site_or_409(db, cur)
     if not site.webmaster_host_id:
         raise HTTPException(409, "no_host")
@@ -163,8 +172,10 @@ def check(
     view = _save(db, site, url, host_id, host_id, result)
     # Кнопка делает два первых чтения сборщика (права по списку сайтов, затем сводка сайта, решение 132) и запоминает
     # отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора. Поиск и диагностику
-    # читает только суточный сбор.
+    # читает сборщик: после удачного чтения сразу первым сбором (first_collect, решение 840), дальше суточный сбор.
     view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
+    if view["read"] == "ok":
+        first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
     return view
 
 
@@ -214,8 +225,11 @@ def verify(
     gateway: YandexGateway = Depends(get_gateway),
     api: YandexApi = Depends(get_api),
     placer: wm.Placer | None = Depends(wm.get_placer),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
-    """Запустить проверку выбранным способом. Код клиент уже разместил по инструкции (или его кладет `placer`)."""
+    """Запустить проверку выбранным способом. Код клиент уже разместил по инструкции (или его кладет `placer`).
+    Яндекс ответил «подтверждено»: ставится первый сбор чисел Вебмастера (first_collect; права сборщик читает сам)."""
     if body.method not in VERIFY_METHODS:
         raise HTTPException(422, "bad_method")
     site = _site_or_409(db, cur)
@@ -248,4 +262,7 @@ def verify(
     except ApiError as e:
         _fail(e, db, conn, used, gateway)
     _alive(db, conn)
-    return _save(db, site, url, host_id, host_id, result)
+    view = _save(db, site, url, host_id, host_id, result)
+    if result["state"] == "VERIFIED":
+        first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
+    return view

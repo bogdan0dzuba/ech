@@ -1,0 +1,343 @@
+"""Первый сбор чисел сразу после подключения источника (first_collect): постановка по событиям кабинета, задание
+клиента теми же сборщиками, состояние «собираем» в кабинете, пределы. Яндекс и Google не вызываются: поддельные API."""
+import uuid
+from collections import Counter
+from datetime import timedelta
+
+import pytest
+from helpers import sign_in, state_of
+from sqlalchemy import select
+from test_connections import connect_start
+from test_google import connect as google_connect
+from test_google import ggw  # noqa: F401 - фикстура подмены шлюза Google
+from test_metrika_collect import World
+from test_resource_match import H, attach, client_of, gapi, genv, put_google, put_site, yapi  # noqa: F401
+from test_webmaster_collect import HOST, SITE, FakeWm
+
+from echo_api import first_collect as fc
+from echo_api import site_health as sh
+from echo_api.database import session_factory
+from echo_api.main import app
+from echo_api.models import Client, Connection, Site, SiteMetric, now
+
+
+class Spy:
+    """Поток заданий, который только запоминает задания: выполнить их тест решает сам (run)."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        self.jobs.append(fn)
+
+    def run(self):
+        jobs, self.jobs = self.jobs, []
+        for fn in jobs:
+            fn()
+
+
+class Deps:
+    """Сеть задания для тестов: Метрика из World, Вебмастер из FakeWm, Google по желанию."""
+
+    def __init__(self, gw, yandex_api=None, google=None):
+        self.gw, self.yandex_api, self._google = gw, yandex_api, google
+        self.made = Counter()
+
+    def factory(self):
+        return session_factory()
+
+    def yandex(self):
+        self.made["yandex"] += 1
+        return self.gw, self.yandex_api
+
+    def google(self):
+        self.made["google"] += 1
+        return self._google
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("ECHO_FIRST_COLLECT", "on")  # в остальных тестах выключено (conftest)
+    yield
+    fc._pending.clear()
+    fc._running.clear()
+
+
+@pytest.fixture
+def spy(web, on, gw):
+    s = Spy()
+    app.dependency_overrides[fc.get_runner] = lambda: s
+    return s
+
+
+def queued(cid):
+    return set(fc._pending.get(uuid.UUID(str(cid)), set()))
+
+
+def source(web, key):
+    return next(s for s in web.get("/api/site/health").json()["sources"] if s["key"] == key)
+
+
+# ---- постановка по событиям кабинета ---------------------------------------------------------------------------
+
+
+def test_new_counter_schedules_metrika_once_same_counter_does_not(web, db, gw, yapi, spy):  # noqa: F811
+    sign_in(web)
+    cid = client_of(web)
+    attach(db, cid)
+    assert put_site(web).status_code == 200  # сайт без счетчика: собирать нечего
+    assert spy.jobs == [] and queued(cid) == set()
+    assert put_site(web, counter=11).status_code == 200
+    assert len(spy.jobs) == 1 and queued(cid) == {"metrika"}
+    spy.jobs.clear()
+    fc._pending.clear()
+    assert put_site(web, counter=11).status_code == 200  # тот же счетчик: повторного сбора нет
+    assert spy.jobs == [] and queued(cid) == set()
+    assert put_site(web, counter=13).status_code == 200  # другой счетчик (зеркало): новый объект, сбор
+    assert queued(cid) == {"metrika"}
+
+
+def test_refused_counter_schedules_nothing(web, db, gw, yapi, spy):  # noqa: F811
+    sign_in(web)
+    attach(db, client_of(web))
+    assert put_site(web, counter=12).status_code == 422  # счетчик другого сайта: ничего не сохранено и не собирается
+    assert spy.jobs == []
+
+
+def test_switch_off_schedules_nothing(web, db, gw, yapi, spy, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")
+    sign_in(web)
+    attach(db, client_of(web))
+    assert put_site(web, counter=11).status_code == 200
+    assert spy.jobs == []
+
+
+def test_google_choice_schedules_google_only_on_change(genv, web, db, gw, gapi, spy):  # noqa: F811
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    cid = client_of(web)
+    attach(db, cid, google=True)
+    assert put_google(web, {"gsc_site_url": "sc-domain:example.ru"}).status_code == 200
+    assert queued(cid) == {"google"} and len(spy.jobs) == 1
+    fc._pending.clear()
+    assert put_google(web, {"gsc_site_url": "sc-domain:example.ru"}).status_code == 200  # тот же выбор
+    assert queued(cid) == set()
+    assert put_google(web, {"gsc_site_url": ""}).status_code == 200  # снятие выбора: собирать нечего
+    assert queued(cid) == set()
+
+
+def test_yandex_connect_schedules_yandex_sources(web, db, gw, spy):
+    sign_in(web)
+    cid = client_of(web)
+    url = connect_start(web)
+    r = web.get("/auth/yandex/callback", params={"code": "c2", "state": state_of(url)})
+    assert "connected=1" in r.headers["location"]
+    assert queued(cid) == {"metrika", "webmaster"}
+
+
+def test_yandex_connect_refused_schedules_nothing(web, db, gw, spy):
+    sign_in(web)
+    url = connect_start(web)
+    r = web.get("/auth/yandex/callback", params={"error": "access_denied", "state": state_of(url)})
+    assert "connect_error=denied" in r.headers["location"]
+    assert spy.jobs == []
+
+
+def test_google_connect_schedules_google(genv, web, db, gw, ggw, spy):  # noqa: F811
+    sign_in(web)
+    cid = client_of(web)
+    r = google_connect(web)
+    assert "connect_error" not in r.headers["location"]
+    assert queued(cid) == {"google"}
+
+
+def test_second_schedule_while_waiting_merges_sources(on):
+    spy, cid = Spy(), uuid.uuid4()
+    assert fc.schedule(cid, ("metrika",), spy)
+    assert fc.schedule(cid, ("google", "nonsense"), spy)
+    assert len(spy.jobs) == 1 and fc._pending[cid] == {"metrika", "google"}
+    assert fc.collecting_keys(cid) == frozenset({"goals", *sh.GOOGLE_KEYS})
+    assert fc.collecting_keys(uuid.uuid4()) == frozenset()  # другой клиент ничего не видит
+
+
+def test_queue_limit_and_broken_runner_do_not_raise(on, monkeypatch):
+    monkeypatch.setattr(fc, "MAX_PENDING", 2)
+    spy = Spy()
+    assert fc.schedule(uuid.uuid4(), ("metrika",), spy) and fc.schedule(uuid.uuid4(), ("metrika",), spy)
+    assert not fc.schedule(uuid.uuid4(), ("metrika",), spy)  # очередь полна: ждет суточного прогона
+
+    class Broken:
+        def submit(self, fn):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    fc._pending.clear()
+    cid = uuid.uuid4()
+    assert not fc.schedule(cid, ("metrika",), Broken())
+    assert cid not in fc._pending  # не повис «собираем» навсегда
+    fc.safely(cid, ("metrika",), Broken())  # маршрутам не бросает
+
+
+# ---- задание: те же сборщики, кабинет видит «собираем», потом числа ---------------------------------------------
+
+
+def test_job_collects_metrika_and_cabinet_shows_pending_then_numbers(web, db, gw, yapi, spy):  # noqa: F811
+    sign_in(web)
+    cid = client_of(web)
+    attach(db, cid)
+    world = World()
+    world.add(11, "SECRET-ACCESS-TOKEN-123", visits=320, human=300)
+    deps = Deps(gw, world.api())
+    app.dependency_overrides[fc.get_deps] = lambda: deps
+    assert put_site(web, counter=11).status_code == 200
+    goals = source(web, "goals")
+    assert goals["status"] == "pending" and goals["reason"] == "first_collect" and goals["items"] == []
+    days = web.get("/api/site/health/periods", params={"source": "goals", "period": "28"}).json()
+    assert (days["status"], days["reason"]) == ("pending", "first_collect")
+    other = Client(name="Другой", slug="o-" + uuid.uuid4().hex[:6])  # изоляция: у другого клиента «собираем» нет
+    db.add(other)
+    db.flush()
+    db.add(Site(client_id=other.id, url="https://example.ru", engine="wordpress", metrika_counter_id=11))
+    db.commit()
+    theirs = next(s for s in sh.build(db, other.id)["sources"] if s["key"] == "goals")
+    assert theirs["status"] != "pending" and theirs.get("reason") != "first_collect"
+    assert source(web, "indexing")["reason"] != "first_collect"  # Вебмастер в задании не стоит
+    spy.run()
+    goals = source(web, "goals")
+    assert goals["status"] == "ok" and {i["key"]: i["value"] for i in goals["items"]}["visits_no_robots"] == 300
+    assert fc.collecting_keys(uuid.UUID(cid)) == frozenset()  # задание закончилось: «собираем» снято
+    assert deps.made == Counter(yandex=1)  # Google не запрашивался: его в задании нет
+    days = web.get("/api/site/health/periods", params={"source": "goals", "period": "28"}).json()
+    assert days["reason"] != "first_collect"
+
+
+def test_recent_success_of_the_same_object_is_not_collected_again(db, gw, on):
+    world = World()
+    world.add(111, "TOKEN-A", visits=10)
+    from test_metrika_collect import make_client
+
+    cid = make_client(db)
+    deps = Deps(gw, world.api())
+    first = fc.run_client(cid, {"metrika"}, deps)
+    assert first["metrika_ok"] == 1
+    calls = len(world.calls)
+    again = fc.run_client(cid, {"metrika"}, deps)
+    assert again["metrika_recent"] == 1 and "metrika_ok" not in again
+    assert all("/stat/v1/data" not in c[1] or "dimensions" in c[2] for c in world.calls[calls:])  # итоги не читались
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid)
+               .values(attempted_at=now() - fc.RECENT_OK - timedelta(minutes=1)))
+    db.commit()
+    assert fc.run_client(cid, {"metrika"}, deps)["metrika_ok"] == 1  # давно: снова собирается
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid)
+               .values(status="error", error="forbidden", attempted_at=now()))
+    db.commit()
+    assert fc.run_client(cid, {"metrika"}, deps)["metrika_ok"] == 1  # недавний сбой не мешает: права могли выдать
+
+
+def test_webmaster_job_reads_numbers_without_sitemap(web, db, gw, on):
+    sign_in(web)
+    conn = db.scalar(select(Connection))
+    cid = conn.client_id
+    db.add(Site(client_id=cid, url=SITE, engine="wordpress", webmaster_host_id=HOST))  # права еще не проверены
+    db.commit()
+    api = FakeWm()
+    counts = fc.run_client(cid, {"webmaster"}, Deps(gw, api))
+    assert counts["webmaster_rights_verified"] == 1 and counts["webmaster_sitemap_later"] == 1
+    db.expire_all()
+    for key in ("indexing", "search", "diagnostics"):
+        assert db.get(SiteMetric, (cid, key)).status == "ok", key
+    assert not any(c[0] in ("submit", "sitemaps") for c in api.calls)  # карта сайта суточному сбору
+
+
+def test_service_hold_and_missing_google_keys(db, gw, on, monkeypatch):
+    from test_metrika_collect import make_client
+
+    cid = make_client(db)
+    deps = Deps(gw, World().api(), google=None)
+    counts = fc.run_client(cid, {"google"}, deps)
+    assert counts["google_not_configured"] == 1 and deps.made["yandex"] == 0
+    monkeypatch.setattr(fc.service_hold, "held_in", lambda factory, client_id, level: True)
+    assert fc.run_client(cid, {"metrika"}, deps) == Counter(service_hold=1)
+
+
+def test_job_survives_collector_crash_and_clears_state(db, gw, on, monkeypatch):
+    from test_metrika_collect import make_client
+
+    cid = make_client(db)
+
+    def boom(*a, **kw):
+        raise RuntimeError("TOKEN-A in message")
+
+    monkeypatch.setattr(fc.metrika_collect, "collect_client", boom)
+    spy = Spy()
+    assert fc.schedule(cid, ("metrika",), spy, Deps(gw, World().api()))
+    assert "goals" in fc.collecting_keys(cid)
+    spy.run()
+    assert fc.collecting_keys(cid) == frozenset()
+
+
+def test_key_off_stops_the_job(db, gw, on, monkeypatch):
+    from test_metrika_collect import make_client
+
+    cid = make_client(db)
+
+    def no_key(*a, **kw):
+        raise fc.crypto.KeyUnavailable()
+
+    monkeypatch.setattr(fc.metrika_collect, "collect_client", no_key)
+    counts = fc.run_client(cid, {"metrika", "webmaster"}, Deps(gw, FakeWm()))
+    assert counts["key_unavailable"] == 1 and not any(k.startswith("webmaster") for k in counts)
+
+
+def test_job_limit_stops_new_sources(db, gw, on):
+    from test_metrika_collect import make_client
+
+    cid = make_client(db)
+    ticks = iter([0.0] + [fc.JOB_LIMIT + 1.0] * 50)
+    counts = fc.run_client(cid, {"metrika", "webmaster"}, Deps(gw, World().api()), clock=lambda: next(ticks))
+    assert counts["metrika_not_started"] == 1 and counts["webmaster_not_started"] == 1
+    assert counts["days_not_started"] == 1
+
+
+# ---- Вебмастер: добавление, проверка и подтверждение прав ставят сбор только при подтвержденном сайте -------------
+
+
+@pytest.fixture
+def wmfake(web):
+    from test_webmaster import FakeWebmaster
+
+    from echo_api.yandex_api import get_api
+
+    f = FakeWebmaster()
+    app.dependency_overrides[get_api] = lambda: f
+    return f
+
+
+def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy, wmfake):
+    from test_webmaster import ready, reset_limit
+
+    from echo_api.yandex_api import ApiError
+
+    ready(web)
+    cid = client_of(web)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # сайт не подтвержден: сбора нет
+    assert queued(cid) == set()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] is None
+    assert queued(cid) == set()
+    reset_limit(db)
+    wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+    wmfake.error["summary"] = ApiError("forbidden", detail="access_forbidden")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "refused"  # отказ: сбора нет
+    assert queued(cid) == set()
+    reset_limit(db)
+    wmfake.error.clear()
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/verify", json={"method": "META_TAG"}, headers=H).status_code == 200
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # уже подтвержден в аккаунте клиента
+    assert queued(cid) == {"webmaster"}

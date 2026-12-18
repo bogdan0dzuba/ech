@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, resource_match
+from echo_api import connections, crypto, first_collect, resource_match
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
@@ -75,8 +75,11 @@ def callback(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     gateway: GoogleGateway = Depends(get_google_gateway),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
-    result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway)
+    result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
+                     lambda client_id: first_collect.safely(client_id, first_collect.GOOGLE, collector, collect_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     return result
 
@@ -89,7 +92,8 @@ def _peek_project(state: str):
     return ref[len(g.REF_PREFIX):]
 
 
-def _finish(request, query, nonce, db, settings, gateway) -> Response:
+def _finish(request, query, nonce, db, settings, gateway, connected=None) -> Response:
+    """connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
@@ -120,6 +124,8 @@ def _finish(request, query, nonce, db, settings, gateway) -> Response:
         return _back(settings, "storage")
     except y.OAuthError:
         return _back(settings, "oauth_failed")
+    if connected is not None:
+        connected(client.id)
     return _back(settings)
 
 
@@ -307,6 +313,8 @@ def put_site_google(
     db: Session = Depends(get_db),
     gateway: GoogleGateway = Depends(get_google_gateway),
     api: GoogleApi = Depends(get_google_api),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
     """Выбрать сайт Search Console и ресурс GA4. Непереданное поле не меняется, пустая строка или null снимает выбор.
     Сайт Search Console должен относиться к сайту клиента (тот же домен; свойство домена покрывает поддомены).
@@ -314,7 +322,8 @@ def put_site_google(
     409 resource_in_other_project (уже в другом проекте этого аккаунта), 409 not_connected, ga4_not_granted (нет права
     GA4) и resource_unverifiable (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча
     не снимается. Новый или другой ресурс GA4 без ga4_consent=true: 422 ga4_consent_required (GA4 необязателен и
-    подключается только после явного согласия клиента, решение 802)."""
+    подключается только после явного согласия клиента, решение 802). Новый или другой выбор ставит первый сбор чисел
+    Google (first_collect)."""
     site = _site(db, cur.client.id)
     if site is None:
         raise HTTPException(409, "no_site")
@@ -367,10 +376,15 @@ def put_site_google(
         if resource_match.ga4_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")
+    fresh = (("gsc_site_url" in fields and gsc_value is not None and gsc_value != site.gsc_site_url)
+             or ("ga4_property_id" in fields and ga4_value is not None and ga4_value != site.ga4_property_id))
     if "gsc_site_url" in fields:
         site.gsc_site_url = gsc_value
     if "ga4_property_id" in fields:
         site.ga4_property_id = ga4_value
     site.updated_at = now()
     db.commit()
-    return _site_view(site, db)
+    view = _site_view(site, db)
+    if fresh:
+        first_collect.safely(cur.client.id, first_collect.GOOGLE, collector, collect_deps)
+    return view

@@ -787,6 +787,12 @@ def gate(key: str, site: Site | None, conn, gconn=None) -> dict | None:
     return None
 
 
+def _first_collect_keys(client_id) -> frozenset:
+    from echo_api import first_collect  # first_collect импортирует сборщики, а они этот модуль
+
+    return first_collect.collecting_keys(client_id)
+
+
 def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
@@ -797,6 +803,9 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     yandex = needs in ("webmaster", "metrika")
     google = needs in GOOGLE_NEEDS
     row = db.get(SiteMetric, (client_id, key))
+    if (row is None or row.subject != subject_of(key, site)) and key in _first_collect_keys(client_id):
+        # первый сбор этого источника идет сейчас (first_collect): «собираем», а не «чисел нет до завтра»
+        return _source(key, title, origin, "pending", reason="first_collect")
     if row is None:
         return _source(key, title, origin, "no_data", reason="not_collected_yet")
     if row.subject != subject_of(key, site):

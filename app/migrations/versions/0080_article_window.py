@@ -3,20 +3,21 @@
 Только расширяющая: две новые таблицы, существующие не меняются; прежний код (откат релиза) их не читает и не пишет.
 Откат (downgrade) удаляет обе таблицы: снимки пересоберутся следующим сбором из Search Console и Метрики.
 
-Номер 0065 назначил координатор 16.12.2026 (0063 у PR #683, 0064 у PR #680). Родитель пока 0062 (голова main), после
-влития соседей ставится голова main, при слиянии сверить: голова одна (docs/COORDINATION.md, раздел 6).
+Номер 0080, родитель 0078 (голова main на 18.12.2026 09:00 UTC; 0079 держит открытый PR #849). Перенос PR #717 на
+переписанную историю main (решение 161). Перед слиянием родитель = голова main на момент слияния, голова одна
+(docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0065
-Revises: 0062
-Create Date: 2026-12-16
+Revision ID: 0080
+Revises: 0078
+Create Date: 2026-12-18
 """
 from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0065'
-down_revision: Union[str, Sequence[str], None] = '0062'
+revision: str = '0080'
+down_revision: Union[str, Sequence[str], None] = '0078'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -13,6 +13,9 @@
 Сверка по номерам, а не по именам: переименование и перенос не открывают репозиторий. Пустые переменные защиту не
 выключают, а только добавляют номера. Неверное значение переменной (не число) пропускается, а не открывает доступ.
 Номера аккаунтов и репозиториев клиентов в публичный `ech` не пишутся (решение 83): только в `/etc/echo/api.env`.
+Исключение: собственный закрытый репозиторий статей Echo AI `echo-ai-blog` (решение 895, вариант 1 владельца
+18.12.2026) разрешен в коде, как зашит и `ech`: это наш репозиторий, а не клиента, и блог echo-ai.tech не ждет
+правки сервера.
 """
 import os
 import re
@@ -20,6 +23,8 @@ import re
 # публичные номера GitHub: аккаунт владельца репозитория `ech` и сам `ech` (GET /repos/bogdan0dzuba/ech: owner.id, id)
 DEFAULT_GUARDED_ACCOUNTS = frozenset({90786425})
 DEFAULT_PROTECTED_REPOS = frozenset({1488787173})
+# закрытый репозиторий статей echo-ai.tech `bogdan0dzuba/echo-ai-blog` (GET /repos/...: id), один разрешенный в коде
+DEFAULT_ALLOWED_REPOS = frozenset({1502175425})
 PROTECTED = "repo_protected"
 NOT_ALLOWED = "repo_not_allowed"
 REASONS = (PROTECTED, NOT_ALLOWED)
@@ -41,7 +46,7 @@ def protected_repos() -> frozenset[int]:
 
 def allowed_repos() -> frozenset[int]:
     # запрет сильнее разрешения: номер `ech` в разрешенном списке ничего не открывает
-    return _ids("ECHO_GH_GUARDED_REPO_IDS") - protected_repos()
+    return (DEFAULT_ALLOWED_REPOS | _ids("ECHO_GH_GUARDED_REPO_IDS")) - protected_repos()
 
 
 def verdict(repository_id, owner_id) -> str | None:

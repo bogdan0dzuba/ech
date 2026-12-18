@@ -13,7 +13,7 @@ from echo_api import github_app as app_gh
 from echo_api.main import app
 from echo_api.publishing.github_repo import AccessProblem, GitHubClient, check_access
 
-ECH, OWNER = 1488787173, 90786425
+ECH, OWNER, BLOG = 1488787173, 90786425, 1502175425
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +28,10 @@ def test_verdict_rules(monkeypatch):
     assert v(42, OWNER) == "repo_not_allowed"  # аккаунт владельца ech под охраной по умолчанию
     assert v(42, 5001) is None
     assert v(None, 5001) == v(42, None) == v(True, 5001) == v(0, 5001) == "repo_not_allowed"  # номер не прочитан
+    assert v(BLOG, OWNER) is None  # echo-ai-blog разрешен в коде (вариант 1 владельца): без правки сервера
+    monkeypatch.setenv("ECHO_GH_PROTECTED_REPO_IDS", str(BLOG))
+    assert v(BLOG, OWNER) == "repo_protected"  # запрет сильнее и этого разрешения
+    monkeypatch.delenv("ECHO_GH_PROTECTED_REPO_IDS")
     monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "42, x, -1")
     assert v(42, OWNER) is None and v(43, OWNER) == "repo_not_allowed"
     monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "42,%d" % ECH)

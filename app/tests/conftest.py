@@ -13,7 +13,8 @@ from echo_api.publishing.restore_guard import IDENTITY_SQL
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, "
-    "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
+    "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "
+    "platform_audit_log, platform_secret, "
     "wp_credential, repo_access, tg_channel, publication, article_variant, article_media, article, audit_log, "
     "deletion_request, "
     "brief_export, "

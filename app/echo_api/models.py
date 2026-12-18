@@ -134,7 +134,10 @@ class UserSession(Base):
     """Серверная сессия. В базе только sha256 токена из cookie."""
 
     __tablename__ = "user_session"
-    __table_args__ = (Index("ix_user_session_user", "user_id"),)
+    __table_args__ = (
+        Index("ix_user_session_user", "user_id"),
+        CheckConstraint("method IN ('yandex', 'email', 'password', 'merge')", name="ck_user_session_method"),
+    )
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
@@ -144,6 +147,10 @@ class UserSession(Base):
     # когда в этой сессии последний раз введен код TOTP (Issue #64, миграция 0030). У админа без него админка
     # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
     mfa_at: Mapped[datetime | None] = _ts(nullable=True)
+    # способ, которым открыт сеанс, и грубое название устройства из User-Agent («Chrome, Windows»): только для списка
+    # сеансов в настройках (Issue #889, миграция 0084). Сам User-Agent и IP не храним. null: сеанс открыт до 0084
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class UserTotp(Base):
@@ -174,6 +181,33 @@ class UserTotp(Base):
     blocked_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now, onupdate=now)
+
+
+class UserPassword(Base):
+    """Постоянный пароль для входа по почте (Issue #889, миграция 0084). Одна строка на человека, только при
+    подтвержденной почте. hash_enc: строка argon2id (PHC) зашифрована TOKEN_ENC_KEY (AAD: id человека): утекшая база
+    без ключа не дает перебирать пароли. Строка уходит вместе с человеком (слияние, удаление): пароль не переносится."""
+
+    __tablename__ = "user_password"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    hash_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    set_at: Mapped[datetime] = _ts(default=now)
+
+
+class PasswordAttempt(Base):
+    """Неверная попытка пароля (Issue #889): для пределов на адрес и IP. Адреса и IP нет, только HMAC (16 байт,
+    ключ OAUTH_STATE_KEY). Строки считаются одинаково для адреса с аккаунтом и без него: предел не выдает аккаунт.
+    Старше суток удаляются при попытках."""
+
+    __tablename__ = "password_attempt"
+    __table_args__ = (
+        Index("ix_password_attempt_email_at", "email_mac", "created_at"),
+        Index("ix_password_attempt_ip_at", "ip_hash", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    email_mac: Mapped[bytes] = mapped_column(LargeBinary(16))
+    ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class SupportSession(Base):

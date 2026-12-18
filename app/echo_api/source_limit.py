@@ -151,6 +151,11 @@ class Sessions:
             with self._lock:
                 self._drop(self._key(raw))
 
+    def forget_hash(self, key: bytes) -> None:
+        """Снять одну сессию по SHA-256 cookie (завершение одного сеанса в настройках, Issue #889)."""
+        with self._lock:
+            self._drop(key)
+
     def forget_user(self, user_id) -> None:
         """Снять приоритет у всех сессий пользователя (выход везде, отключение, удаление)."""
         with self._lock:

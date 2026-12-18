@@ -77,7 +77,7 @@ export default function AnalysisSteps() {
         </ul>
       )}
       {data && data.candidates.length > 0 && (
-        <p className="small muted">
+        <p className="small muted" style={{ overflowWrap: "anywhere" }}>
           Сайты из ответов нейросетей по вашей теме (это кандидаты, не проверенные конкуренты): {data.candidates.map((c) => c.host).join(", ")}.
         </p>
       )}

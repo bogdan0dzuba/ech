@@ -35,7 +35,8 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                "/api/strategy",  # стратегия сайта: поддержка только читает (docs/STRATEGY.md, раздел 6)
                "/api/package",  # тариф и пакет статей клиента, только чтение (Issue #601; цен в ответе нет)
                "/api/reports/weekly",  # недельный отчет клиенту (Issue #719): части Google без чисел (решение 110)
-               "/api/home/results")  # результаты Echo AI для Главной (Issue #865): числа Google скрыты (решение 110)
+               "/api/home/results",  # результаты Echo AI для Главной (Issue #865): числа Google скрыты (решение 110)
+               "/api/analysis")  # этапы анализа (решение 958): у Google только состояния, без чисел (решение 110)
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)
 

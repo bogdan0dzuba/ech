@@ -220,14 +220,20 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
     return c
 
 
+def _orphan():
+    """SQL-условие «запуск оборван без результата»: служба перезапускалась во время проверки (решение 958), строка
+    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный."""
+    return (SitePlan.running.is_(True)) & (SitePlan.result.is_(None)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+
+
 def waiting(db: Session, client_id, site: Site | None) -> bool:
-    """Первая диагностика этого адреса еще не запускалась: строки плана нет или она относится к другому адресу.
-    Запущенная раньше (в том числе кнопкой) и закончившаяся «нет данных» диагностика этого адреса ожидающей не считается:
-    повтор только по кнопке (Issue #439)."""
+    """Первая диагностика этого адреса еще не запускалась: строки плана нет, она относится к другому адресу или запуск
+    оборван без результата (решение 958). Запущенная раньше (в том числе кнопкой) и закончившаяся «нет данных»
+    диагностика этого адреса ожидающей не считается: повтор только по кнопке (Issue #439)."""
     if site is None:
         return False
-    url = db.scalar(select(SitePlan.site_url).where(SitePlan.client_id == client_id))
-    return url is None or url != site.url
+    row = db.execute(select(SitePlan.site_url, _orphan()).where(SitePlan.client_id == client_id)).first()
+    return row is None or row[0] != site.url or bool(row[1])
 
 
 def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Claim | None:
@@ -258,18 +264,20 @@ def after_save(db: Session, client_id, tools, runner, settings) -> None:
 SWEEP_INTERVAL = 300  # секунд между проходами досылки (решение 958)
 SWEEP_FIRST = 60  # первый проход после запуска службы: выкат не должен совпасть с пачкой обходов
 SWEEP_BATCH = 20  # клиентов за проход; остальных возьмет следующий проход
+SWEEP_RUNS = WORKERS  # запусков за проход: остальные слоты процесса (MAX_PENDING) остаются кнопке владельца
 _sweeper_lock = threading.Lock()
 _sweeper: threading.Thread | None = None
 
 
 def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
-    """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет или она
-    относится к другому адресу. Полностью остановленные (service_hold FULL: удаление, отключенный сайт) не берутся.
-    Порядок постоянный (по id клиента): каждый ждущий получает запуск за несколько проходов."""
+    """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет, она
+    относится к другому адресу или запуск оборван без результата. Полностью остановленные (service_hold FULL: удаление,
+    отключенный сайт) не берутся. Сначала те, у кого строки нет, затем по давности прошлого запуска: клиент, которого
+    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно."""
     q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
-         .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url),
+         .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url) | _orphan(),
                 service_hold.not_held(Site.client_id, service_hold.FULL))
-         .order_by(Site.client_id).limit(limit))
+         .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id).limit(limit))
     return list(db.scalars(q))
 
 
@@ -277,7 +285,7 @@ def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) 
     """Один проход досылки (решение 958): ставит первую диагностику клиентам, у которых автозапуск при сохранении сайта
     не прошел (процесс был занят, сбой, служба перезапускалась), чтобы анализ начинался без возврата клиента в кабинет.
     Те же лимиты, что у кнопки и автозапуска: PLAN_INTERVAL, замок домена, потолок процесса. Процесс занят: проход
-    кончается, остальные ждут следующего. Возвращает счетчики исходов (в журнал без адресов и имен)."""
+    кончается, остальные ждут следующего; больше SWEEP_RUNS запусков за проход не ставится. Возвращает счетчики исходов (в журнал без адресов и имен)."""
     tools = tools or get_tools()
     runner = runner or get_runner()
     factory = factory or session_factory()
@@ -285,6 +293,8 @@ def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) 
     with factory() as db:
         ids = waiting_ids(db, limit)
     for cid in ids:
+        if seen["run"] >= SWEEP_RUNS:
+            break
         try:
             with factory() as db:
                 site = db.scalar(select(Site).where(Site.client_id == cid))
@@ -344,6 +354,8 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
+    if auto and site is not None and row.running and not fresh and row.result is None:
+        out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
     out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)

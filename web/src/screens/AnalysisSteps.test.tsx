@@ -11,7 +11,7 @@ const stage = (over: Partial<AnalysisStage>): AnalysisStage => ({ key: "site", s
 
 // причины из app/echo_api/client_analysis.py (REASONS): у каждой есть текст для клиента
 const SERVER_REASONS = [
-  "no_site", "site_pending", "plan_queued", "plan_running", "plan_failed", "crawl_partial", "index_reading", "index_none",
+  "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "crawl_partial", "index_reading", "index_none",
   "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
   "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
   "sources_none", "sources_partial", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",

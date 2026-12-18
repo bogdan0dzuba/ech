@@ -300,3 +300,191 @@ def test_directions_follow_topic_set_and_strategy(web, db, gw, monkeypatch):
     r = admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("стол раскладной")))
     assert r.status_code == 201, r.text
     assert one(db, cid)["directions"]["reason"] == "strategy_stale"  # набор тем сменился после сборки
+
+
+def test_support_mode_reads_stages_without_google_numbers(web, db, gw, monkeypatch):
+    """Решение 958 и 110: поддержка читает этапы (иначе на Главной ошибка), чисел Google в ответе нет."""
+    from test_support_mode import go, setup_two
+    admin, _petr, cid = setup_two(web, gw, monkeypatch)
+    assert admin.post("/api/support/start", json=go(cid), headers=H).status_code == 200
+    r = admin.get("/api/analysis")
+    assert r.status_code == 200, r.text
+    src = {s["key"]: s for s in r.json()["stages"]}["sources"]
+    assert set(src["detail"]) <= {"metrika", "webmaster", "gsc", "ga4"}
+    assert all(v in ("ok", "stale", "waiting", "todo", "problem", "off") for v in src["detail"].values())
+
+
+# ---- правки приемки «сломай» (У1-У5) ------------------------------------------------------------------------------
+
+
+def _sites(db, n):
+    out = []
+    for i in range(n):
+        c = new_client(db, name="Клиент %d" % i)
+        add_site(db, c, url="https://shop%d.ru" % i, webmaster_host_id=None)
+        out.append(c)
+    return out
+
+
+def test_orphan_run_after_restart_is_picked_by_sweep(web, db, gw, monkeypatch):
+    """У1: служба перезапустилась во время проверки: строка running без результата. Этап «в очереди» и правда: досылка
+    и /auto его подбирают, а не оставляют вечно."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    assert svc.waiting_ids(db) == []  # идет: не ждет
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert one(db, cid)["site"]["state"] == "queued" and svc.waiting_ids(db) == [cid]
+    assert web.get("/api/site/plan").json()["waiting"] is True  # кабинет тоже попросит запуск
+    t = FakeTools()
+    seen = svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())
+    assert seen["run"] == 1 and t.probe_calls == ["https://shop.ru"] and one(db, cid)["site"]["state"] == "done"
+
+
+def test_stopped_client_is_off_not_queued(db):
+    """У2: остановленного клиента досылка не берет, поэтому и этап не обещает «запустится сама»."""
+    c = new_client(db)
+    add_site(db, c)
+    db.execute(text("UPDATE client SET site_off_at = now() WHERE id = :c"), {"c": c.id})
+    db.commit()
+    s = one(db, c.id)
+    assert (s["site"]["state"], s["site"]["reason"]) == ("off", "service_held")
+    assert s["tech"]["state"] == "off" and s["pages"]["state"] == "off"
+    assert svc.waiting_ids(db) == []
+
+
+def test_sql_error_in_one_stage_spares_the_rest_and_other_clients(db, monkeypatch):
+    """У3: настоящая ошибка SQL в одном этапе откатывает только его точку сохранения."""
+    a, b = new_client(db), new_client(db, name="Второй")
+    add_site(db, a)
+    db.add(Brief(client_id=a.id, data={"competitors": "Лотос"}))
+    db.commit()
+
+    def broken(db_, cid, row):
+        db_.execute(text("SELECT 1/0"))
+    monkeypatch.setattr(ca, "_company_stage", broken)
+    s = ca.stages(db, [a.id, b.id])
+    assert s[a.id]["company"]["state"] == "failed" and s[a.id]["company"]["detail"]["error"] == "DataError"
+    assert s[a.id]["competitors"]["state"] == "done" and s[a.id]["directions"]["reason"] == "topic_set_missing"
+    assert s[b.id]["site"]["reason"] == "no_site"
+    out = summary(db)
+    assert "summary failed" not in out and out.count("  analysis: ") == 2
+    assert "company=failed/-" in out
+
+
+def test_candidates_are_isolated_between_clients(db):
+    """У5 (M3): ответы нейросетей другого клиента в кандидаты не попадают."""
+    a, b = new_client(db), new_client(db, name="Второй")
+    add_site(db, a)
+    add_site(db, b, url="https://other.ru")
+    _probe(db, b, [{"host": "rival-b.ru", "class": "other"}])
+    assert ca._candidates(db, a.id, datetime.now(UTC)) == (False, [])
+    assert one(db, a.id)["competitors"]["reason"] == "ai_probe_off"
+    assert ca._candidates(db, b.id, datetime.now(UTC))[1] == [("rival-b.ru", 1)]
+
+
+def test_plan_of_previous_address_is_not_done_for_new_site(web, db, gw, auto):
+    """У5 (M10): план прежнего адреса не считается изучением нового сайта."""
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    db.execute(text("UPDATE site SET url = 'https://new-shop.ru'"))
+    db.commit()
+    s = one(db, cid)
+    assert s["site"]["state"] == "queued" and s["tech"]["state"] == "waiting"
+
+
+def test_index_reading_makes_pages_partial(web, db, gw, auto):
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    db.execute(text("UPDATE site_index SET running = true"))
+    db.commit()
+    p = one(db, cid)["pages"]
+    assert (p["state"], p["reason"]) == ("partial", "index_reading") and p["detail"]["pages"] > 0
+
+
+def test_error_with_kept_snapshot_is_partial(db):
+    c = new_client(db)
+    add_site(db, c)
+    db.add(WmQuery(client_id=c.id, host_id=HOST, status="error", error="rate_limited",
+                   rows=[{"query": "x", "shows": 1}], fetched_at=datetime.now(UTC)))
+    db.commit()
+    d = one(db, c.id)["demand"]
+    assert (d["state"], d["reason"], d["detail"]["queries"]) == ("partial", "wm_error", 1)
+
+
+def test_sweep_stops_on_busy_and_rechecks_and_caps_runs(db, monkeypatch):
+    """У5 (M6, M7): занятый процесс кончает проход (одна попытка, а не по каждому); клиент, которого успели запустить,
+    повторно не берется; больше SWEEP_RUNS запусков за проход нет."""
+    clients = _sites(db, 3)
+    held = 0
+    while svc.try_acquire():
+        held += 1
+    try:
+        seen = svc.sweep_once(tools=FakeTools(), runner=svc.InlineRunner(), factory=session_factory())
+        assert seen["busy"] == 1 and seen["run"] == 0
+    finally:
+        for _ in range(held):
+            svc.release()
+    t = FakeTools()
+    seen = svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())
+    assert seen["run"] == svc.SWEEP_RUNS == 2 and len(t.probe_calls) == 2
+    done = [c.id for c in clients if db.scalar(select(SitePlan).where(SitePlan.client_id == c.id))]
+    monkeypatch.setattr(svc, "waiting_ids", lambda db_, limit=20: done)  # список устарел, пока шел проход
+    t2 = FakeTools()
+    assert not any(svc.sweep_once(tools=t2, runner=svc.InlineRunner(), factory=session_factory()).values())
+    assert t2.probe_calls == []
+
+
+def test_start_sweeper_once_and_lifespan_starts_it(monkeypatch):
+    """У5 (M4, M5): второй вызов поток не множит; служба при запуске зовет досылку со своими настройками."""
+    import threading
+
+    from fastapi.testclient import TestClient
+    stop = threading.Event()
+    monkeypatch.setattr(svc, "_sweep_loop", lambda interval, first: stop.wait(5))
+    monkeypatch.setattr(svc, "_sweeper", None)
+
+    class S:
+        site_auto_plan = True
+    try:
+        assert svc.start_sweeper(S()) is True and svc.start_sweeper(S()) is False
+        assert svc._sweeper.name == "site-plan-sweep" and svc._sweeper.daemon
+    finally:
+        stop.set()
+        svc._sweeper.join(2)
+    calls = []
+    monkeypatch.setattr(svc, "start_sweeper", lambda settings: calls.append(settings.site_auto_plan) or False)
+    with TestClient(app):
+        pass
+    assert len(calls) == 1  # служба при запуске один раз просит досылку; включена ли она, решает start_sweeper
+
+
+def test_sweep_loop_waits_before_first_pass(monkeypatch):
+    """У5 (M11): первый проход не сразу после запуска службы."""
+    sleeps, passes = [], []
+
+    def fake_sleep(sec):
+        sleeps.append(sec)
+        if len(sleeps) >= 2:
+            raise SystemExit
+    monkeypatch.setattr(svc.time, "sleep", fake_sleep)
+    monkeypatch.setattr(svc, "sweep_once", lambda: passes.append(len(sleeps)) or {})
+    with pytest.raises(SystemExit):
+        svc._sweep_loop(300, 60)
+    assert sleeps == [60, 300] and passes == [1]
+
+
+def test_numbers_line_codes_only_even_for_unknown_reason(db, monkeypatch):
+    """У5 (M8): причина не из закрытого списка в строку не попадает как есть."""
+    c = new_client(db)
+    add_site(db, c)
+    monkeypatch.setattr(ca, "stages", lambda db_, ids, auto: {
+        ids[0]: {k: {"state": "done", "reason": "Секрет lida-ai.ru" if k == "site" else None} for k in ca.KEYS}})
+    line = [ln for ln in summary(db).splitlines() if ln.startswith("  analysis: ")][0]
+    assert "site=done/other" in line and line.isascii()

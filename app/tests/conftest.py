@@ -195,6 +195,7 @@ def env(monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
+    monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
     monkeypatch.setenv("ECHO_FRESH_NUMBERS", "off")  # оперативные числа (фон, первый сбор): только их тесты
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)

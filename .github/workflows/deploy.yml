@@ -150,14 +150,17 @@ jobs:
           npm ci
           npm test
           npm run build
-      - name: Тесты и сборка кабинета (web/, боевой клиент без демо-API)
+      - name: Сборка кабинета (web/, боевой клиент без демо-API)
         working-directory: web
         # коммит сборки: кабинет сверяет его с /version.txt релиза и после выката загружается заново (решение 939)
         env:
           VITE_APP_VERSION: ${{ steps.rev.outputs.sha }}
         run: |
           npm ci
-          npm test
+          # На автовыкате frontend уже проверил этот коммит. Вручную можно выбрать старую версию CI.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            npm test
+          fi
           npm run build
           npm run check:bundle
       - uses: actions/setup-python@v5

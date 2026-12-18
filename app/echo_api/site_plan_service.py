@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -149,7 +149,7 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
         if tries >= INTERRUPT_RETRIES:
             log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
     elif own is not None and own.site_url != url and interrupted(own.result) > 0:
-        values["result"] = None  # метка обрывов прежнего адреса новому адресу не переходит
+        values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
     slot = db.scalar(
         insert(SitePlan).values(client_id=client_id, **values)
         .on_conflict_do_update(index_elements=[SitePlan.client_id], set_=values)
@@ -251,7 +251,7 @@ def interrupted_plan(url: str, tries: int) -> dict:
     """Метка обрывов: «нет данных» с причиной простыми словами. Пока идет повтор, экран показывает «идет проверка»; если
     повтор тоже оборвется, клиент видит эту причину, а после предела автоповтор не ставится, остается кнопка."""
     if tries < INTERRUPT_RETRIES:
-        reason = "Прошлая проверка сайта прервалась, проверяем сайт заново"
+        reason = "Прошлая проверка сайта прервалась, повторим ее автоматически"
     else:
         reason = "Проверка сайта несколько раз подряд прервалась. Запустите ее заново кнопкой или напишите нам"
     plan = site_plan.failed(url, reason)
@@ -265,7 +265,8 @@ def _orphan():
     INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца."""
     marks = SitePlan.result["interrupted"].as_integer()
     return ((SitePlan.running.is_(True)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
-            & ((SitePlan.result.is_(None)) | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
+            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null")
+               | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
 
 
 def waiting(db: Session, client_id, site: Site | None) -> bool:

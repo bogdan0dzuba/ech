@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import pii, site_health, site_index, webmaster_queries
+from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api.models import (
@@ -99,7 +99,8 @@ def _veto_sha(vetoes: dict) -> str:
 
 def _plan_row(db: Session, client_id, site: Site) -> dict:
     row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
-    if row is None or row.result is None:
+    if row is None or row.result is None or site_plan_service.interrupted(row.result) > 0:
+        # метка обрывов первой диагностики (решение 969) не план: настоящего итога проверки еще нет
         return {"plan": None, "reason": "plan_missing", "finished_at": None}
     if row.site_url != site.url:
         return {"plan": None, "reason": "plan_other_site", "finished_at": _iso(row.finished_at)}

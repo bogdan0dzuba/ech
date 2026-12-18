@@ -12,6 +12,7 @@ from test_site_plan_api import FakeTools, H, Hold, save_site
 
 from echo_api import client_analysis as ca
 from echo_api import site_plan_service as svc
+from echo_api import strategy_service
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, Brief, Client, Site, SitePlan, WmQuery
@@ -362,11 +363,14 @@ def test_orphan_retries_stop_after_limit_and_button_still_runs(web, db, gw, monk
     crash()
     for tries in range(1, svc.INTERRUPT_RETRIES + 1):
         assert svc.waiting_ids(db) == [cid] and one(db, cid)["site"]["state"] == "queued"
+        assert web.get("/api/site/plan").json()["waiting"] is True  # кабинет тоже попросит повтор, пока он остался
         seen = svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())
         assert seen["run"] == 1
         db.expire_all()
         assert svc.interrupted(db.scalar(select(SitePlan.result).where(SitePlan.client_id == cid))) == tries
         assert one(db, cid)["site"]["state"] == "running"  # пока идет повтор, метка не превращает его в сбой
+        assert strategy_service._plan_row(db, cid, db.scalar(select(Site).where(Site.client_id == cid)))["reason"] == \
+            "plan_missing"  # метка обрывов для стратегии не план
         crash()
     assert svc.waiting_ids(db) == []
     site = one(db, cid)["site"]
@@ -403,8 +407,28 @@ def test_interrupt_mark_does_not_follow_new_address(web, db, gw, monkeypatch):
     db.expire_all()
     row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
     assert row.site_url == "https://other.ru" and row.result is None
+    assert db.scalar(text("SELECT result IS NULL FROM site_plan"))  # SQL NULL, а не JSON null
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))  # новый адрес тоже оборвался
+    db.commit()
+    assert svc.waiting_ids(db) == [cid] and one(db, cid)["site"]["state"] == "queued"
+    t = FakeTools()
+    assert svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())["run"] == 1
+    assert t.probe_calls == ["https://other.ru"] and one(db, cid)["site"]["state"] == "done"
     assert svc.retry_left(None) and not svc.retry_left({"interrupted": svc.INTERRUPT_RETRIES})
     assert not svc.retry_left({"status": "ok"}) and svc.interrupted({"interrupted": True}) == 0
+
+
+def test_json_null_result_counts_as_empty(web, db, gw, monkeypatch):
+    """Строка с JSON null в result (так писал сброс метки до правки) оборванной считается, как SQL NULL."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    db.execute(text("UPDATE site_plan SET result = 'null'::jsonb, started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert svc.waiting_ids(db) == [cid] and web.get("/api/site/plan").json()["waiting"] is True
 
 
 def test_stopped_client_is_off_not_queued(db):

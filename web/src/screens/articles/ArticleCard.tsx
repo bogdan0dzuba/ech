@@ -24,12 +24,12 @@ const SPAN_ROWS: { span: "before28" | "before7" | "after7" | "after28"; label: s
 ];
 
 /** Подробная карточка статьи по запросу (Issue 865, раздел «Статьи»). Грузится, когда клиент раскрыл строку. */
-export default function ArticleCard({ articleId }: { articleId: string }) {
+export default function ArticleCard({ articleId, initialSystem }: { articleId: string; initialSystem?: System }) {
   const api = useApi();
   const q = useAsync(() => api.getArticleCard(articleId), [api, articleId]);
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем подробности статьи" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить подробности" hint={errorText(q.error)} onRetry={q.retry} />;
-  return <CardBody card={q.data} />;
+  return <CardBody card={q.data} initialSystem={initialSystem} />;
 }
 
 function Block({ title, hint, children, id }: { title: string; hint?: string; children: React.ReactNode; id?: string }) {
@@ -44,7 +44,7 @@ function Block({ title, hint, children, id }: { title: string; hint?: string; ch
   );
 }
 
-function CardBody({ card }: { card: Card }) {
+function CardBody({ card, initialSystem }: { card: Card; initialSystem?: System }) {
   const link = safeHttps(card.url);
   const item = card.results.item;
   return (
@@ -64,7 +64,7 @@ function CardBody({ card }: { card: Card }) {
       {card.results.reason === "withdrawn" && <p className="small">Статья снята с публикации, числа по ней больше не собираем.</p>}
       {card.results.reason === "not_in_collection" && <p className="small">Эту статью мы пока не включили в сбор чисел поиска: данные по ней не собираются, это не ноль.</p>}
       <div className="acard-grid">
-        {item ? <SearchBlock card={card} /> : null}
+        {item ? <SearchBlock card={card} initialSystem={initialSystem} /> : null}
         {Object.keys(card.periods).length ? <PeriodsBlock periods={card.periods} /> : null}
         <Block title="Как читают статью" id="reader-behavior">
           <ReaderSlot articleId={card.article_id} />
@@ -87,9 +87,9 @@ function CardBody({ card }: { card: Card }) {
 
 // ---------- показы, переходы, позиция ----------
 
-function SearchBlock({ card }: { card: Card }) {
+function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: System }) {
   const item = card.results.item!;
-  const [system, setSystem] = useState<System>(card.results.google === "ok" || card.results.yandex !== "ok" ? "google" : "yandex");
+  const [system, setSystem] = useState<System>(initialSystem ?? (card.results.google === "ok" || card.results.yandex !== "ok" ? "google" : "yandex"));
   const state = systemState({ google: card.results.google, yandex: card.results.yandex, min_age_days: card.results.min_age_days, items: [] }, system);
   const { shown, more } = item.too_early ? { shown: [], more: 0 } : updatesDuring(item);
   const fetched = Object.values(item.windows).map((w) => w.fetched_at).filter((d): d is string => !!d).sort().at(-1) ?? null;
@@ -192,7 +192,7 @@ function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
     return typeof v === "number" ? `${v.toLocaleString("ru-RU")}% от ${of} сайта` : null;
   };
   return (
-    <Block title="Визиты, заявки и клики за период" hint="Снимки по периодам, не по дням: считаем по адресу статьи. Визиты это люди, пришедшие из поиска на эту страницу, роботы не входят. Достижения целей и визиты с целью не равны принятым заявкам: «заявкой» мы называем только подтвержденное.">
+    <Block title="Визиты, цели и клики за период" hint="Снимки по периодам, не по дням: считаем по адресу статьи. Визиты это люди, пришедшие из поиска на эту страницу, роботы не входят. Достижения целей и визиты с целью не равны принятым заявкам: «заявкой» мы называем только подтвержденное.">
       <div className="acard-tools">
         <Segmented label="Период" size="sm" value={p} onChange={setP} options={(["28", "90", "start"] as const).map((k) => ({ id: k, label: PERIOD_TEXT[k] }))} />
       </div>

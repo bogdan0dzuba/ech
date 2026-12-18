@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -181,6 +181,20 @@ describe("вышедшие материалы", () => {
       await userEvent.click(screen.getByRole("button", { name: "по переходам" }));
       const titles = [...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent);
       expect(titles).toEqual(["Вторая с числами", "Первая без чисел"]);
+    });
+
+    it("«Вышло статей» считает разные статьи, а не публикации по каналам; карточка берет систему из списка", async () => {
+      const two: PublishedList = { site_host: "v.example", items: [
+        list.items[0], { ...list.items[0], channel: "dzen", manual: true },
+      ] };
+      show(two, { google: "ok", yandex: "ok", min_age_days: 14, items: [item()] }, vi.fn().mockResolvedValue(card()));
+      await screen.findAllByText("Расчет воздухообмена");
+      expect(tile("published")).toMatch(/^Вышло статей1/);
+      await userEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+      await userEvent.click(screen.getAllByRole("button", { name: /Подробнее/ })[0]);
+      await screen.findByRole("region", { name: "В поиске: показы и переходы" });
+      const sys = within(document.querySelector(".arow-detail") as HTMLElement).getByRole("group", { name: "Система поиска" });
+      expect(within(sys).getByRole("button", { name: "Яндекс" }).getAttribute("aria-pressed")).toBe("true");
     });
 
     it("подробности по запросу: карточка грузится только после нажатия", async () => {

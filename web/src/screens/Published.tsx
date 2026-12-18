@@ -73,7 +73,7 @@ export function PublishedList() {
   return (
     <div className="stack">
       <KpiRow label="Итоги по вышедшим статьям">
-        <KpiTile label="Вышло статей" value={fmtInt(items.length)} foot="на сайте и в каналах" data={{ metric: "published" }} />
+        <KpiTile label="Вышло статей" value={fmtInt(new Set(items.map((i) => i.article_id)).size)} foot="разных статей, на сайте и в каналах" data={{ metric: "published" }} />
         <KpiTile
           label="В поиске Яндекса"
           value={known.length ? `${inYandex} из ${known.length}` : "нет данных"}
@@ -161,7 +161,7 @@ export function PublishedList() {
                 </div>
                 {isOpen && (
                   <div className="arow-detail" id={`${uid}-${key}`}>
-                    <ArticleCard articleId={it.article_id} />
+                    <ArticleCard articleId={it.article_id} initialSystem={sys} />
                   </div>
                 )}
               </li>

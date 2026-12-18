@@ -72,7 +72,7 @@ describe("карточка статьи", () => {
 
   it("за период: визиты, цели, клики и показы с источником и датами; цели не выбраны это не ноль", async () => {
     show(card());
-    const s = await screen.findByRole("region", { name: "Визиты, заявки и клики за период" });
+    const s = await screen.findByRole("region", { name: "Визиты, цели и клики за период" });
     const tile = (m: string) => s.querySelector(`[data-metric="${m}"]`)!.textContent!;
     expect(tile("visits")).toContain("22");
     expect(tile("visits")).toContain("Яндекс Метрика");
@@ -117,7 +117,7 @@ describe("карточка статьи", () => {
     await screen.findByRole("region", { name: "Что менялось" });
     expect(screen.getByText("Еще не вышла")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "В поиске: показы и переходы" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Визиты, заявки и клики за период" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Визиты, цели и клики за период" })).toBeNull();
   });
 
   it("вне сбора Search Console и снятая: объяснение, а не нули", async () => {

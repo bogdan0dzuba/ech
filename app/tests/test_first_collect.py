@@ -81,7 +81,7 @@ def source(web, key):
 # ---- постановка по событиям кабинета ---------------------------------------------------------------------------
 
 
-def test_new_counter_schedules_metrika_once_same_counter_does_not(web, db, gw, yapi, spy):
+def test_new_counter_schedules_metrika_once_same_counter_does_not(web, db, gw, yapi, spy):  # noqa: F811
     sign_in(web)
     cid = client_of(web)
     attach(db, cid)
@@ -97,14 +97,14 @@ def test_new_counter_schedules_metrika_once_same_counter_does_not(web, db, gw, y
     assert queued(cid) == {"metrika"}
 
 
-def test_refused_counter_schedules_nothing(web, db, gw, yapi, spy):
+def test_refused_counter_schedules_nothing(web, db, gw, yapi, spy):  # noqa: F811
     sign_in(web)
     attach(db, client_of(web))
     assert put_site(web, counter=12).status_code == 422  # счетчик другого сайта: ничего не сохранено и не собирается
     assert spy.jobs == []
 
 
-def test_switch_off_schedules_nothing(web, db, gw, yapi, spy, monkeypatch):
+def test_switch_off_schedules_nothing(web, db, gw, yapi, spy, monkeypatch):  # noqa: F811
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")
     sign_in(web)
     attach(db, client_of(web))
@@ -112,7 +112,7 @@ def test_switch_off_schedules_nothing(web, db, gw, yapi, spy, monkeypatch):
     assert spy.jobs == []
 
 
-def test_google_choice_schedules_google_only_on_change(genv, web, db, gw, gapi, spy):
+def test_google_choice_schedules_google_only_on_change(genv, web, db, gw, gapi, spy):  # noqa: F811
     sign_in(web)
     assert put_site(web).status_code == 200
     cid = client_of(web)
@@ -180,7 +180,7 @@ def test_queue_limit_and_broken_runner_do_not_raise(on, monkeypatch):
 # ---- задание: те же сборщики, кабинет видит «собираем», потом числа ---------------------------------------------
 
 
-def test_job_collects_metrika_and_cabinet_shows_pending_then_numbers(web, db, gw, yapi, spy):
+def test_job_collects_metrika_and_cabinet_shows_pending_then_numbers(web, db, gw, yapi, spy):  # noqa: F811
     sign_in(web)
     cid = client_of(web)
     attach(db, cid)
@@ -296,3 +296,48 @@ def test_job_limit_stops_new_sources(db, gw, on):
     counts = fc.run_client(cid, {"metrika", "webmaster"}, Deps(gw, World().api()), clock=lambda: next(ticks))
     assert counts["metrika_not_started"] == 1 and counts["webmaster_not_started"] == 1
     assert counts["days_not_started"] == 1
+
+
+# ---- Вебмастер: добавление, проверка и подтверждение прав ставят сбор только при подтвержденном сайте -------------
+
+
+@pytest.fixture
+def wmfake(web):
+    from test_webmaster import FakeWebmaster
+
+    from echo_api.yandex_api import get_api
+
+    f = FakeWebmaster()
+    app.dependency_overrides[get_api] = lambda: f
+    return f
+
+
+def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy, wmfake):
+    from test_webmaster import ready, reset_limit
+
+    from echo_api.yandex_api import ApiError
+
+    ready(web)
+    cid = client_of(web)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # сайт не подтвержден: сбора нет
+    assert queued(cid) == set()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] is None
+    assert queued(cid) == set()
+    reset_limit(db)
+    wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+    wmfake.error["summary"] = ApiError("forbidden", detail="access_forbidden")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "refused"  # отказ: сбора нет
+    assert queued(cid) == set()
+    reset_limit(db)
+    wmfake.error.clear()
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/verify", json={"method": "META_TAG"}, headers=H).status_code == 200
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # уже подтвержден в аккаунте клиента
+    assert queued(cid) == {"webmaster"}

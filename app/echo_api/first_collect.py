@@ -1,4 +1,4 @@
-"""Первый сбор чисел сразу после подключения источника (решение первого сбора, docs/decisions/<номер PR>.md).
+"""Первый сбор чисел сразу после подключения источника (решение 840, docs/decisions/840.md).
 
 Зачем: числа «Здоровья сайта» и «Аналитики» собирает суточная служба echo-token-health (06:30 МСК). Клиент, который
 подключил Метрику, Вебмастер или Search Console днем, видел «чисел пока нет» до следующего утра. Теперь сервер сам
@@ -261,8 +261,8 @@ def _webmaster(factory, yandex, client_id, budget: Budget) -> Counter:
         return counts
     _, host_id, url = todo[0]
     inner = Counter()
-    FirstWebmasterRun(factory, yandex[0], yandex[1], None, client_id, host_id, url, lambda: datetime.now(UTC), inner, True,
-                     budget).run()
+    FirstWebmasterRun(factory, yandex[0], yandex[1], None, client_id, host_id, url, lambda: datetime.now(UTC), inner,
+                      True, budget).run()
     counts.update({"webmaster_" + k: v for k, v in inner.items()})
     return counts
 

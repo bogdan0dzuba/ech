@@ -1618,6 +1618,53 @@ export interface MetricWindow {
   /** month: счетные числа приведены к среднему месяцу (период start). */
   scale?: "month";
 }
+/** Одно изменение блока «Что изменилось» (docs/WHAT-CHANGED.md, раздел 4): наблюдение по числам, без причины. */
+export interface InsightChange {
+  /** volume: главный объем источника; leads: заявки; position: средняя позиция; indexing: страницы в поиске Яндекса. */
+  code: "volume" | "leads" | "position" | "indexing";
+  source: string;
+  system: "yandex" | "google";
+  metric: string;
+  label: string;
+  now: number;
+  before: number;
+  delta: number;
+  /** Процент только при базе не меньше порога; у позиции и индексации null. */
+  pct: number | null;
+  /** flat: в пределах обычных колебаний; small_base: база меньше порога, «было, стало» без процента. */
+  trend: "up" | "down" | "flat" | "small_base";
+  text: string;
+  from: string | null;
+  to: string | null;
+}
+
+/** Пункт «Что делать» (раздел 5): client нужно от клиента, check где посмотреть. Текст фиксирован каталогом правил. */
+export interface InsightAction {
+  code: string;
+  kind: "client" | "check";
+  system: "yandex" | "google";
+  text: string;
+  link: string | null;
+  link_text: string | null;
+}
+
+/** GET /api/site/health/insights: блок «Что изменилось и что делать» по тем же числам, что плитки периода. */
+export interface Insights {
+  period: MetricPeriod;
+  caption: string;
+  status: "ok" | "no_data";
+  changes: InsightChange[];
+  /** Источник подключен, но период не сравнить: причина словами (не «без изменений» и не ноль). */
+  /** status error: источник не читается (сбой или отказ сбора); тогда «ничего делать не нужно» не пишется. */
+  not_compared: { source: string; system: "yandex" | "google"; title: string; reason: string; status: "error" | "no_data"; text: string }[];
+  /** В эти даты: наши статьи и обновления поиска; text говорит, что совпадение по времени не причина. У start null. */
+  context: { articles_published: number; text: string | null } | null;
+  /** Все пункты каталога; экран показывает до трех по выбранной системе и пишет «и еще N». */
+  actions: InsightAction[];
+  google_hidden: boolean;
+  nothing_to_do: boolean;
+}
+
 export interface MetricPeriods {
   source: string;
   title: string;
@@ -2308,6 +2355,8 @@ export interface Api {
   getSiteHealth(): Promise<SiteHealth>;
   /** GET /api/site/health/periods: числа источника за 28 или 90 дней или «с начала» и сравнение. 422 not_daily_source, bad_period. */
   getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
+  /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */
+  getInsights(period: MetricPeriod): Promise<Insights>;
   /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */

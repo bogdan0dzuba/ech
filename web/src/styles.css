@@ -611,6 +611,18 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .an-tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .an-tile { background: var(--surface); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
 .an-val { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* «Что изменилось и что делать» (docs/WHAT-CHANGED.md) */
+.wc-grid { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.wc-h { font-size: 15px; margin: 0; }
+.wc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 14px; }
+.wc-list > li { display: flex; gap: 8px; align-items: baseline; }
+.wc-mark { flex: none; width: 1.2em; text-align: center; font-weight: 700; }
+.wc-up { color: var(--ok); }
+.wc-down { color: var(--crit); }
+.wc-flat { color: var(--muted); }
+.wc-actions > li { flex-direction: column; gap: 2px; }
+.wc-kind { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: none; }
+.wc-actions > li[data-kind="client"] .wc-kind { color: var(--warn); }
 .an-table th.an-group { text-align: left; font-weight: 600; color: var(--fg); white-space: normal; }
 @media (max-width: 520px) {
   .an-tilegrid { grid-template-columns: minmax(0, 1fr); }

@@ -11,6 +11,7 @@ import { LineChart } from "../ui/LineChart";
 import { PublishedList } from "./Published";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
+import { WhatChanged } from "./WhatChanged";
 import {
   CHART_METRIC_LABEL, blockedText, PERIOD_LABEL, SYSTEM_LABEL, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText,
   hasDays, hasNumbers, indexingLines, lineChangeText, periodNotes, periodRange, tilesFor, trafficBlocked, trafficNotes, windowValue,
@@ -179,6 +180,7 @@ function Overview({ period, system, google }: { period: MetricPeriod; system: Sy
   const tiles = tilesFor(system).filter((t) => (t.source === "google_search" ? google.gsc : t.source === "google_traffic" ? google.ga4 : true));
   return (
     <div className="stack-lg">
+      <WhatChanged period={period} system={system} />
       <div className="an-tilegrid">
         {tiles.map((t) => <SourceTiles key={t.source} t={t} q={bySource[t.source]} />)}
       </div>

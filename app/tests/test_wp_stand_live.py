@@ -411,6 +411,18 @@ def test_article_with_images_publishes_cover_and_inline_on_real_wordpress(db, pw
     assert inline["source_url"] in post["content"]["raw"] and inline["alt_text"] == "Схема подачи воздуха в цехе"
     assert httpx.get(inline["source_url"], verify=_ctx()).content == schema          # байты на сайте те же
     assert httpx.get(cover["source_url"], verify=_ctx()).content == hero
+    # публичная страница (то, что видит читатель): обложка и картинка в тексте стоят в разметке, адреса открываются
+    page = httpx.get(row.url, verify=_ctx(), timeout=30)
+    assert page.status_code == 200 and "echo-media:" not in page.text
+    body = page.text
+    assert "%s-hero" % slug in body and "%s-schema" % slug in body            # обложка (миниатюра) и картинка в тексте
+    assert 'alt="Приточная вентиляция в цехе"' in body and 'alt="Схема подачи воздуха в цехе"' in body
+    import re
+    srcs = re.findall(r'<img[^>]+src="([^"]+)"', body)
+    assert len(srcs) >= 2
+    for src in srcs:
+        got = httpx.get(src if src.startswith("http") else STAND + src, verify=_ctx(), timeout=30)
+        assert got.status_code == 200 and got.headers["content-type"].startswith("image/"), src
 
 
 def test_images_are_not_uploaded_twice_after_post_was_removed(db, pw, admin):

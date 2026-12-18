@@ -207,6 +207,36 @@ mkdir -p "$T/rel/kuhni/topics"; printf '{}\n' > "$T/rel/kuhni/topics/2026-12-17.
 ( set -e; CT_TOPICS=1; check_content_tree "$T/rel" ) >/dev/null 2>&1 || fail "набор тем отвергнут при CT_TOPICS=1"
 ( set -e; CT_TOPICS=0; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "набор тем принят при CT_TOPICS=0"
 rm -rf "$T/rel"; mkext "$C"
+# картинки статьи (Issue 806, решение 823): <основа>.media/<имя> проходит проверку состава только в снимке ech-content (CT_MEDIA=1), в релизе кода нет
+M1='mkdir -p "$d/content/kuhni/2026-12/01-a.media"; printf "PNG" > "$d/content/kuhni/2026-12/01-a.media/hero.png"; printf "PNG" > "$d/content/kuhni/2026-12/01-a.media/sxema-2.webp"'
+PRE=$M1 mkext "$C"; run "$C" "$now"
+[[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "картинки статьи в каталоге коммита отвергнуты"; }
+grep -q 'kuhni/2026-12/01-a.media/hero.png' "$T/py-calls" || fail "картинка не попала в снимок для импорта"
+noleak "картинки статьи"
+for bad in Hero.png hero.svg hero.gif hero.png.exe -hero.png 'x y.png' hero.PNG; do
+  PRE='mkdir -p "$d/content/kuhni/2026-12/01-a.media"; printf "PNG" > "$d/content/kuhni/2026-12/01-a.media/'"$bad"'"' mkext "$C"; : > "$LOG"; run "$C" "$now"
+  [[ $rc != 0 && ! -s $T/py-calls ]] || fail "недопустимое имя картинки принято: $bad"
+  noleak "имя картинки $bad"
+done
+PRE=$M1'; mkdir "$d/content/kuhni/2026-12/01-a.media/sub"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "вложенный каталог в .media принят"
+PRE=$M1'; ln -s /etc/hostname "$d/content/kuhni/2026-12/01-a.media/link.png"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка вместо картинки принята"
+PRE=$M1'; ln "$d/content/kuhni/2026-12/01-a.media/hero.png" "$d/content/kuhni/2026-12/01-a.media/twin.png"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "жесткая ссылка на картинку принята"
+PRE=$M1'; head -c 1100000 /dev/zero > "$d/content/kuhni/2026-12/01-a.media/big.png"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "картинка больше 1 МБ принята"
+PRE=$M1'; mkdir -p "$d/content/kuhni/2026-12/channels/01-a.media"; printf PNG > "$d/content/kuhni/2026-12/channels/01-a.media/h.png"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail ".media внутри channels принят"
+PRE='mkdir -p "$d/content/kuhni/media-no-month.media"; printf PNG > "$d/content/kuhni/media-no-month.media/h.png"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail ".media на уровне клиента принят"
+[[ "$(grep -c '^CT_MEDIA=0' "$here/echo-ctl")" == 1 ]] || fail "в echo-ctl нет глобального CT_MEDIA=0 (значение из окружения вызова не должно расширять проверку релиза)"
+mkdir -p "$T/rel/kuhni/2026-12/01-a.media"; printf PNG > "$T/rel/kuhni/2026-12/01-a.media/hero.png"
+( set -e; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "релиз кода принял картинки (CT_MEDIA не задан)"
+( set -e; CT_MEDIA=1; check_content_tree "$T/rel" ) >/dev/null 2>&1 || fail "картинка отвергнута при CT_MEDIA=1"
+( set -e; CT_MEDIA=0; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "картинка принята при CT_MEDIA=0"
+echo "OK: картинки статей"
+rm -rf "$T/rel"; mkext "$C"
 # миграции не на head и нет окружения python: отказ до снимка
 eval "$(declare -f run_py_as_echo | sed '1s/^run_py_as_echo/run_py_ok/')"
 run_py_as_echo() { [[ "$*" == *"alembic current"* ]] && { echo "abc123"; return 0; }; run_py_ok "$@"; }

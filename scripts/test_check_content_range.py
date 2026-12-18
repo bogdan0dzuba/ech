@@ -98,6 +98,39 @@ class Range(unittest.TestCase):
         self.assertEqual(self.run_check(self.base)[0], 1)
         self.assertEqual(self.run_check(self.base, "HEAD", "--counts-only")[0], 1)
 
+    def test_media_names_like_server_pack(self):
+        """Картинки статьи (Issue 806, решение 823): имя файла в <основа>.media/ как у упаковки, иначе тихий пропуск."""
+        self.put("content/c-1/2026-12/02-a.md", ART)
+        self.put("content/c-1/2026-12/02-a.media/hero.png", "PNG")
+        self.put("content/c-1/2026-12/02-a.media/b-2.webp", "PNG")
+        self.commit()
+        self.assertEqual(self.run_check()[0], 0)
+        for bad in ("content/c-1/2026-12/02-a.media/Hero.png", "content/c-1/2026-12/02-a.media/h.svg",
+                    "content/c-1/2026-12/02-a.media/h.gif", "content/c-1/2026-12/02-a.media/sub/h.png",
+                    "content/c-1/2026-12/02-a.media/_h.png", "content/c-1/2026-12/channels/02-a.media/h.png"):
+            self.put(bad, "PNG")
+            self.commit("плохое имя")
+            code, out = self.run_check()
+            self.assertEqual(code, 1, bad)
+            self.assertIn("картинки статьи", out)
+            (self.repo / bad).unlink()
+            self.commit("убрать")
+
+    def test_media_of_two_clients_in_one_commit_fail(self):
+        self.put("content/c-1/2026-12/02-a.media/hero.png", "PNG")
+        self.put("content/c-2/2026-12/02-a.media/hero.png", "PNG")
+        self.commit("два клиента")
+        self.assertEqual(self.run_check(self.base)[0], 1)
+
+    def test_media_symlink_fails(self):
+        p = self.repo / "content/c-1/2026-12/02-a.media/hero.png"
+        p.parent.mkdir(parents=True)
+        os.symlink("/etc/passwd", p)
+        self.commit("ссылка")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("режим 120000", out)
+
     def test_two_clients_in_one_squash_commit_fail_but_two_commits_pass(self):
         self.put("content/c-1/2026-12/02-a.md", ART)
         self.commit()

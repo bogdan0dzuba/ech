@@ -632,3 +632,43 @@ def test_manual_publication_refused_when_text_points_to_images_even_without_rows
     with pytest.raises(c.ManualError) as e:
         c.take_manual(db, cid, pub(db, aid).id, user_id=None, role="client", now=NOW)
     assert e.value.code == "media_manual_unsupported"
+
+
+# ---------- доставка на сервер (этап 3, решение 823) ----------
+
+def test_delivery_archive_carries_media_and_importer_reads_them_identically(tmp_path):
+    """Статья с картинками проходит весь путь доставки: упаковка ech-content, распаковка на сервере, чтение импортом.
+    Хеш статьи и байты картинок после пути те же, что в исходном каталоге (согласование не сбивается)."""
+    import importlib.util
+    import sys
+    import tarfile
+    from pathlib import Path
+
+    from echo_api.publishing.importer import parse_article
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    spec = importlib.util.spec_from_file_location("content_ext_pack", scripts / "content_ext_pack.py")
+    pack = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(scripts))
+    try:
+        spec.loader.exec_module(pack)
+    finally:
+        sys.path.remove(str(scripts))
+    schema, hero = image_bytes("WEBP"), image_bytes("PNG", color=(200, 30, 30))
+    src = tmp_path / "ech-content"
+    path = write_article(src, inline(), {"schema.webp": schema, "hero.png": hero}, cover="hero.png",
+                         cover_alt="Кухня в светлых тонах")
+    direct = parse_article(path, src / "content" / "kuhni")
+    files, _ = pack.select(src)
+    assert sorted(f.rsplit("/", 1)[1] for f in files if ".media/" in f) == ["hero.png", "schema.webp"]
+    archive = tmp_path / "a.tgz"
+    archive.write_bytes(pack.build(src, files, 1765700000))
+    dest = tmp_path / "server"
+    dest.mkdir()
+    with tarfile.open(archive) as t:
+        t.extractall(dest, filter="data")
+    moved = parse_article(dest / "content" / "kuhni" / "2026-12" / (STEM + ".md"), dest / "content" / "kuhni")
+    assert moved.content_sha256 == direct.content_sha256 and moved.html == direct.html
+    got = {(m.name, m.role): (m.sha256, m.alt) for m in moved.media}
+    assert got == {(m.name, m.role): (m.sha256, m.alt) for m in direct.media} and len(got) == 2
+    assert {m.name: m.data for m in moved.media} == {"schema.webp": schema, "hero.png": hero}

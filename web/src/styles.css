@@ -33,7 +33,7 @@
   --accent-ink: #ffffff;
   --accent-soft: #eef2ff;
   /* Смысловые цвета (только состояния) */
-  --ok: #1a7f4b;
+  --ok: #187a48;
   --ok-soft: #e8f5ee;
   --warn: #9a6200;
   --warn-soft: #fdf3dc;
@@ -634,7 +634,10 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* ===== Система дизайна кабинета (Issue 865, docs/DESIGN-SYSTEM.md) ===== */
 /* Переключатели: малый вариант и выключенный вариант без поддержки */
 .seg-sm button { padding: 4px 11px; font-size: 12.5px; }
-.seg button:disabled { cursor: not-allowed; opacity: .45; }
+.seg button[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.seg-wrap { display: inline-grid; gap: 4px; }
+.seg-why { font-size: 12.5px; color: var(--muted); max-width: 420px; }
+.seg-why:empty { display: none; }
 .seg button:not(:disabled):not([aria-pressed="true"]):hover { color: var(--fg); }
 
 /* Плоская секция: рамка, без серой подложки и вложенных карточек */
@@ -690,14 +693,14 @@ button.kpi:focus-visible { outline: 2px solid var(--accent); outline-offset: -2p
 .dchart svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dchart-axis { font-size: 11px; fill: var(--faint); font-variant-numeric: tabular-nums; }
 .dchart-mark { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
-.dchart-tip { position: absolute; top: 4px; transform: translateX(-50%); z-index: 5; pointer-events: none; min-width: 150px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.dchart-tip { position: absolute; top: 4px; z-index: 5; pointer-events: none; min-width: 150px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .dchart-tip-day { font-weight: 600; margin-bottom: 2px; }
 .dchart-tip-mark { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); color: var(--accent); }
 .dchart-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
 .dchart-key { display: inline-flex; align-items: center; gap: 6px; }
 .dchart-swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); }
 .dchart-swatch-prev { border-top: 2px dashed var(--chart-soft); }
-.dchart-swatch-gap { height: 10px; border: 1px solid var(--line-strong); background: repeating-linear-gradient(45deg, var(--line-strong) 0 2px, transparent 2px 5px); }
+.dchart-swatch-gap { height: 10px; border: 1px solid var(--chart-soft); background: repeating-linear-gradient(45deg, var(--chart-soft) 0 1.5px, transparent 1.5px 5px); }
 .dchart-swatch-mark { width: 9px; height: 9px; border: 2px solid var(--accent); border-radius: 50%; }
 .dchart-marks { margin-top: 8px; font-size: 13px; }
 .dchart-marks summary { cursor: pointer; color: var(--muted); }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { niceMax } from "./LineChart";
 
 /**
@@ -77,6 +77,11 @@ export function yScale(values: number[], lowerIsBetter: boolean, top: number, bo
 function useWidth(min = 280) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(640);
+  // ширина до первой отрисовки: без кадра шире экрана телефона
+  useLayoutEffect(() => {
+    const cw = ref.current?.clientWidth;
+    if (cw) setW(Math.max(min, Math.round(cw)));
+  }, [min]);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -91,6 +96,8 @@ export function DayChart(p: DayChartProps) {
   const id = useId();
   const [boxRef, W] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
+  // озвучивать подсказку только при управлении стрелками: при движении мыши чтение с экрана читало бы каждый день
+  const [kb, setKb] = useState(false);
   const H = p.height ?? 240;
   const n = p.days.length;
   const fmt = p.format ?? fmtInt;
@@ -110,10 +117,12 @@ export function DayChart(p: DayChartProps) {
     const r = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - r.left) / (r.width || 1)) * W;
     const i = Math.round((px - PAD.l) / (step || 1));
+    setKb(false);
     setHover(Math.max(0, Math.min(n - 1, i)));
   };
   const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
     if (!n) return;
+    setKb(true);
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
       const d = e.key === "ArrowRight" ? 1 : -1;
@@ -127,7 +136,9 @@ export function DayChart(p: DayChartProps) {
   const h = hover !== null && hover < n ? hover : null;
   const hv = h !== null ? p.current[h] : null;
   const hp = h !== null ? prev[h] ?? null : null;
-  const tipLeft = h !== null ? Math.min(Math.max(x(h), 90), W - 90) : 0;
+  // подсказка по другую сторону от выбранного дня, чтобы не закрывать линию рядом с ним
+  const tipRight = h !== null && x(h) > W / 2;
+  const tipStyle = h === null ? {} : tipRight ? { right: Math.max(4, W - x(h) + 12) } : { left: Math.min(x(h) + 12, W - 170) };
 
   return (
     <figure className="dchart" ref={boxRef}>
@@ -148,7 +159,7 @@ export function DayChart(p: DayChartProps) {
           <title id={`${id}-t`}>{p.ariaLabel}</title>
           <defs>
             <pattern id={`${id}-hatch`} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--line-strong, var(--line))" strokeWidth="2" />
+              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--chart-soft)" strokeWidth="1.5" />
             </pattern>
           </defs>
           {ticks.map((t) => (
@@ -169,7 +180,6 @@ export function DayChart(p: DayChartProps) {
                 y={PAD.t}
                 height={H - PAD.b - PAD.t}
                 fill={`url(#${id}-hatch)`}
-                opacity={0.6}
               />
             ))}
           {n > 0 &&
@@ -218,7 +228,7 @@ export function DayChart(p: DayChartProps) {
           )}
         </svg>
         {h !== null && (
-          <div className="dchart-tip" role="status" style={{ left: tipLeft }}>
+          <div className="dchart-tip" role={kb ? "status" : undefined} aria-live={kb ? "polite" : "off"} style={tipStyle} data-side={tipRight ? "left" : "right"}>
             <div className="dchart-tip-day">{dayShort(p.days[h])}</div>
             <div>
               {p.label}: <b>{hv === null ? "нет данных" : fmt(hv)}</b>

@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 /**
  * Переключатель из нескольких кнопок (период, система, вид). Общий для всех экранов кабинета (docs/DESIGN-SYSTEM.md).
  * Вариант без поддержки показывается выключенным, а причина уходит в подсказку и в текст рядом (Issue 865: «если
@@ -11,20 +13,36 @@ export interface SegOption<T extends string> {
 }
 
 export function Segmented<T extends string>({ label, value, options, onChange, size }: { label: string; value: T; options: SegOption<T>[]; onChange: (v: T) => void; size?: "sm" }) {
-  return (
+  // вариант без поддержки остается в фокусе (aria-disabled, а не disabled): нажатие и клавиатура показывают причину
+  // текстом под переключателем, а не только во всплывающем title, которого на телефоне нет
+  const [why, setWhy] = useState<string | null>(null);
+  const group = (
     <div className={`seg${size === "sm" ? " seg-sm" : ""}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.id}
           type="button"
           aria-pressed={value === o.id}
-          disabled={Boolean(o.unsupported)}
+          aria-disabled={o.unsupported ? true : undefined}
           title={o.unsupported}
-          onClick={() => onChange(o.id)}
+          onClick={() => {
+            if (o.unsupported) {
+              setWhy(why === o.unsupported ? null : o.unsupported);
+              return;
+            }
+            setWhy(null);
+            onChange(o.id);
+          }}
         >
           {o.label}
         </button>
       ))}
+    </div>
+  );
+  return (
+    <div className="seg-wrap">
+      {group}
+      <span className="seg-why" role="status">{why ?? ""}</span>
     </div>
   );
 }

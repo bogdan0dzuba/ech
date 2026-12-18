@@ -8,6 +8,7 @@ export function Hint({ children, label = "Как считаем" }: { children: 
   const [open, setOpen] = useState(false);
   const id = useId();
   const ref = useRef<HTMLSpanElement>(null);
+  const hovered = useRef(false);
   useEffect(() => {
     if (!open) return;
     const off = (e: Event) => {
@@ -21,8 +22,23 @@ export function Hint({ children, label = "Как считаем" }: { children: 
     };
   }, [open]);
   return (
-    <span className="hint" ref={ref} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className="hint-btn" aria-label={label} aria-expanded={open} aria-describedby={open ? id : undefined} onClick={() => setOpen((v) => !v)}>
+    // наведение открывает только мышью: касание шлет и mouseenter, и click, и подсказка тут же закрывалась бы (PR 878)
+    <span
+      className="hint"
+      ref={ref}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "mouse") return;
+        hovered.current = true;
+        setOpen(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== "mouse") return;
+        hovered.current = false;
+        setOpen(false);
+      }}
+    >
+      {/* нажатие после наведения мышью оставляет подсказку открытой; касание и клавиатура переключают */}
+      <button type="button" className="hint-btn" aria-label={label} aria-expanded={open} aria-describedby={open ? id : undefined} onClick={() => setOpen((v) => (hovered.current ? true : !v))}>
         ?
       </button>
       {open && (

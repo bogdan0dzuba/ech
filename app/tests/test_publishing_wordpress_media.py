@@ -13,7 +13,7 @@ from test_publishing_wordpress import (
 )
 
 from echo_api.publishing import media
-from echo_api.publishing.base import ArticlePayload, Image, NotSent, Outgoing, Rejected, Unknown
+from echo_api.publishing.base import ArticlePayload, Image, NotSent, Outgoing, Rejected, Unknown, UnknownNeedsHuman
 from echo_api.publishing.channels import WordPressChannel
 
 KEY = "echo-1-1"
@@ -42,6 +42,7 @@ class MediaWordPress(FakeWordPress):
         self.media = []
         self.fail_media = None      # None | 'connect' | 'timeout' | http-код | 'no_json'
         self.fail_search = None
+        self.search_result = None   # ответ поиска в медиатеке вместо настоящего (чужие файлы без нашей метки)
         self.post_overrides = {}    # изменения записи при создании (то, что сделал сайт)
 
     def __call__(self, request):
@@ -51,6 +52,8 @@ class MediaWordPress(FakeWordPress):
         if path.endswith("/media") and request.method == "GET":
             if self.fail_search:
                 return httpx.Response(self.fail_search, json={"code": "x"})
+            if self.search_result is not None:
+                return httpx.Response(200, json=self.search_result, headers={"X-WP-TotalPages": "1"})
             q = dict(request.url.params)
             hits = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self.media
                     if q.get("search", "") in m["description"]["raw"]]
@@ -199,6 +202,105 @@ def test_channel_supports_media_and_hands_images_to_adapter(wp):
     assert channel.supports_media is True
     fields = Outgoing.__dataclass_fields__
     assert "images" in fields and "markdown" in fields
+
+
+def test_channel_publish_uploads_images_and_substitutes_addresses(wp):
+    """Путь канал -> адаптер (мутация «images=()» раньше выживала): картинки доходят до загрузки, в записи нет echo-media:."""
+    hero = image("hero.jpg", role="cover", alt="Кухня в светлых тонах")
+    item = Outgoing(key=KEY, channel="site", slug=SLUG, title="Как выбрать кухню", body=article().html, published_on="2026-12-18",
+                    images=(hero, image("schema.webp")), markdown="текст")
+    res = WordPressChannel(make(wp), SITE).publish(item)
+    assert res.external_id == "10" and len(wp.media) == 2
+    post = wp.posts[-1]
+    assert "echo-media:" not in post["content"]["raw"] and post["featured_media"] == next(
+        m["id"] for m in wp.media if m["source_url"].endswith("hero.jpg"))
+    assert any(m["_body"] == DATA["schema.webp"] for m in wp.media)
+
+
+def test_site_changed_post_needs_human_with_post_address(wp):
+    wp.post_overrides = {"featured_media": 0}
+    with pytest.raises(UnknownNeedsHuman) as e:
+        make(wp).publish(article([image("schema.webp"), image("hero.jpg", role="cover", alt="Кухня в светлых тонах")]))
+    assert e.value.external_id == "10" and e.value.url
+
+
+def test_changed_inline_address_in_post_is_reported(wp):
+    """Снята сверка адресов картинок текста: сайт подменил текст записи, статья не «вышла»."""
+    wp.post_overrides = {"content": {"raw": "<p>текст без картинки</p>"}}
+    with pytest.raises(UnknownNeedsHuman):
+        make(wp).publish(article([image("schema.webp")]))
+
+
+def test_name_of_cover_mentioned_in_text_is_not_a_false_unknown(wp):
+    """Имя обложки в тексте обычными словами (не src) не считается картинкой текста: запись верная, исхода «неясно» нет."""
+    html = '<p>Ссылка вида echo-media:hero.jpg в тексте.</p><p><img src="echo-media:schema.webp" alt="Подпись картинки статьи"></p>'
+    res = make(wp).publish(article([image("schema.webp"), image("hero.jpg", role="cover", alt="Кухня в светлых тонах")], html=html))
+    assert res.external_id == "10"
+    assert "echo-media:hero.jpg" in wp.posts[-1]["content"]["raw"]      # слова остались как были
+
+
+def test_address_with_ampersand_is_not_a_false_unknown(wp):
+    """Адрес файла с & (плагин CDN) подставляется экранированным; сверка читает запись так же, а не ищет сырой адрес."""
+    orig = wp._upload
+
+    def upload(request):
+        orig(request)
+        wp.media[-1]["source_url"] += "?w=800&q=80"
+        return httpx.Response(201, json={k: v for k, v in wp.media[-1].items() if not k.startswith("_")})
+    wp._upload = upload
+    res = make(wp).publish(article([image("schema.webp")]))
+    assert res.external_id == "10" and "w=800&amp;q=80" in wp.posts[-1]["content"]["raw"]
+
+
+@pytest.mark.parametrize("code", [408, 425])
+def test_timeout_like_statuses_on_upload_are_not_sent(wp, code):
+    wp.fail_media = code
+    with pytest.raises(NotSent):
+        make(wp).publish(article([image("schema.webp")]))
+    assert wp.posts == []
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "//evil.example/x.png", "/wp-content/x.png", "https://a b/x.png"])
+def test_bad_address_in_upload_answer_is_not_trusted(wp, url):
+    orig = wp._upload
+
+    def upload(request):
+        orig(request)
+        return httpx.Response(201, json={"id": 100, "source_url": url})
+    wp._upload = upload
+    with pytest.raises(NotSent):
+        make(wp).publish(article([image("schema.webp")]))
+    assert wp.posts == []
+
+
+def test_two_articles_do_not_share_a_media_file(wp):
+    ad = make(wp)
+    ad.publish(article([image("schema.webp")]))
+    other = ArticlePayload(key="echo-1-2", slug="drugaya", title="Другая", html=article().html, images=(image("schema.webp"),))
+    ad.publish(other)
+    assert len(wp.media) == 2                                         # метка включает ключ статьи
+
+
+def test_search_hit_without_our_marker_is_not_used(wp):
+    """Поиск сайта вернул чужой файл без нашей метки в описании (поиск ищет подстроку): он не берется, грузим свой."""
+    wp.search_result = [{"id": 7, "alt_text": "", "description": {"raw": "что-то с ref:"}, "source_url": SITE + "/x.png"}]
+    res = make(wp).publish(article([image("schema.webp")]))
+    assert res.external_id == "10" and len(wp.media) == 1 and wp.media[0]["_body"] == DATA["schema.webp"]
+    assert "x.png" not in wp.posts[-1]["content"]["raw"]
+
+
+def test_corrected_alt_is_uploaded_again_not_left_with_old_caption(wp):
+    ad = make(wp)
+    ad.publish(article([image("schema.webp", alt="Старая подпись картинки")]))
+    wp.posts.clear()
+    ad.publish(article([image("schema.webp", alt="Новая подпись картинки")]))
+    assert [m["alt_text"] for m in wp.media] == ["Старая подпись картинки", "Новая подпись картинки"]
+
+
+def test_cover_alt_wins_when_name_is_cover_and_inline(wp):
+    both = [image("schema.webp", alt="Подпись в тексте статьи"), image("schema.webp", role="cover", alt="Подпись обложки статьи")]
+    make(wp).publish(article(both))
+    assert [m["alt_text"] for m in wp.media] == ["Подпись обложки статьи"]
 
 
 def test_search_failure_with_access_error_is_rejected(wp):

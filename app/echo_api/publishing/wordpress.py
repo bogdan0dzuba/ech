@@ -29,6 +29,7 @@
 import concurrent.futures
 import hashlib
 import hmac
+import html as htmllib
 import ipaddress
 import json
 import re
@@ -57,6 +58,7 @@ from .base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    UnknownNeedsHuman,
 )
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
@@ -367,12 +369,13 @@ class WordPressAdapter:
             # метке в описании), а MediaUnresolved публикатор переводит в failed до создания записи (docs/ARTICLE-MEDIA.md)
             deadline = self._clock() + TOTAL_DEADLINE
             files = {}
-            for img in article.images:
+            # обложка первой: если одно имя и обложка, и картинка текста, в медиатеку уходит подпись обложки (явно, а не по порядку строк)
+            for img in sorted(article.images, key=lambda i: i.role != media.COVER):
                 if img.name not in files:
                     files[img.name] = self._ensure_media(article, img, deadline)
             urls = {name: url for name, (_id, url) in files.items()}
-            inline = [n for n in files if "%s%s" % (media.SCHEME, n) in article.html]
-            html = media.substitute(article.html, {n: urls[n] for n in inline})
+            inline = media.names_in(article.html)  # те же ссылки, что заменяет substitute (src), а не любое упоминание имени в тексте
+            html = media.substitute(article.html, {n: urls[n] for n in inline if n in urls})
             cover = next((i for i in article.images if i.role == media.COVER), None)
             featured = files[cover.name][0] if cover is not None else None
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
@@ -389,15 +392,16 @@ class WordPressAdapter:
             raise err
         post = _post_result(status, headers, raw)
         if article.images:
-            self._verify_images(post, featured, [urls[n] for n in inline])
+            self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
         return post
 
     # --- картинки в медиатеке --------------------------------------------------------------------------------------
 
     def _media_token(self, key, img):
-        """Метка файла: HMAC от ключа статьи, имени и хеша байтов (замена картинки это новая метка). Лежит в описании файла
+        """Метка файла: HMAC от ключа статьи, имени, хеша байтов и подписи (замена картинки или исправленная подпись это новая метка, иначе остался бы файл со старым alt). Лежит в описании файла
         в медиатеке тем же комментарием, что метка записи: по ней повтор находит уже загруженный файл (без дубля)."""
-        return self._token("media:%s:%s:%s" % (key, img.name, img.sha256))
+        alt = hashlib.sha256(img.alt.encode("utf-8")).hexdigest()[:16]
+        return self._token("media:%s:%s:%s:%s" % (key, img.name, img.sha256, alt))
 
     def _media_call(self, method, route, deadline, **kw):
         """Вызов до создания записи: любой сбой связи или ответа 5xx это NotSent (записи нет), постоянные отказы Rejected."""
@@ -460,9 +464,12 @@ class WordPressAdapter:
         content = d.get("content")
         text = content.get("raw") if isinstance(content, dict) else None
         wrong = d.get("status") != "publish" or (featured is not None and d.get("featured_media") != featured)
-        wrong = wrong or (isinstance(text, str) and any(u not in text for u in inline_urls))
+        # в тело адрес подставлен экранированным (media.substitute): адрес с & (CDN-плагин) лежит там как &amp;
+        wrong = wrong or (isinstance(text, str) and any(htmllib.escape(u, quote=True) not in text for u in inline_urls))
         if wrong:
-            raise Unknown("запись создана, но на площадке отличается от отправленной (статус, обложка или картинки)")
+            # запись есть, а сверка по метке нашла бы ее и поставила «вышла» с тем же расхождением: сразу человеку (решение 823)
+            raise UnknownNeedsHuman("запись создана, но на площадке отличается от отправленной (статус, обложка или картинки)",
+                                    external_id=str(post.external_id), url=post.url or "")
 
     # --- сверка ----------------------------------------------------------------------------------------------------
 

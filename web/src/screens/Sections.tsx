@@ -1,5 +1,6 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { Outlet } from "react-router-dom";
 import { InTabs, PageHead } from "../ui/kit";
+import { SectionTabs } from "./SectionTabs";
 
 /**
  * Разделы с вкладками (решение 134, docs/SERVICE-CABINET.md, раздел 3): «Статьи» объединяют статьи на согласовании,
@@ -27,13 +28,7 @@ function Section({ title, tabs }: { title: string; tabs: Tab[] }) {
   return (
     <div className="stack-lg">
       <PageHead title={title} />
-      <nav className="tabs" aria-label={title}>
-        {tabs.map((t) => (
-          <NavLink key={t.to} to={t.to} end>
-            {t.label}
-          </NavLink>
-        ))}
-      </nav>
+      <SectionTabs tabs={tabs} label={title} />
       {/* заголовок экрана вкладки остается только для чтения с экрана: крупно его рисует раздел */}
       <InTabs.Provider value={true}>
         <div className="stack">

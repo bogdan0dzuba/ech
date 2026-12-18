@@ -13,6 +13,7 @@ import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
+import "../styles/shell.css"; // оболочка кабинета на телефоне (Issue 865): шапка, нижняя панель, лист «Меню»
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -37,6 +38,7 @@ export const ICONS = {
   ai: I("M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"),
   user: I("M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"),
   heart: I("M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21.2l7.7-7.7 1.1-1.1a5.5 5.5 0 0 0 0-7.8z"),
+  help: I("M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.5-3 4.5M12 17.5h.01"),
   out: I("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"),
 };
 
@@ -355,6 +357,14 @@ export default function Layout() {
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
+  // Открыт раздел, которого нет на нижней панели (Нейросети, Настройки): подсвечиваем «Меню», чтобы было видно, где человек
+  const onSection = (it: NavItem) => (it.end ? loc.pathname === it.to : loc.pathname === it.to || loc.pathname.startsWith(`${it.to}/`)) || (it.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ?? false);
+  // «Работа по сайту» и «Управление» лежат только в листе «Меню»; считаем по тем же правам, по которым пункты попадают в лист (см. Nav)
+  const hiddenItems: NavItem[] = [
+    ...(isAdmin(me.platform_role) || me.support ? WORK_NAV : []),
+    ...(isAdmin(me.platform_role) ? ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section))) : []),
+  ];
+  const inMore = CLIENT_NAV.some((it) => !MOBILE_NAV.includes(it.to) && onSection(it)) || hiddenItems.some(onSection);
   const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">
@@ -369,18 +379,19 @@ export default function Layout() {
       </aside>
       <div className="main">
         <div className="topbar">
-          <div className="row">
+          <div className="row tb-left">
             <button className="btn sm burger" onClick={() => setMenu(true)} aria-label="Открыть меню">
               {ICONS.more}
             </button>
-            <span className="small">
+            <span className="small tb-project">
               <b>{project}</b>
             </span>
           </div>
-          <div className="row">
+          <div className="row tb-right">
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
-            <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)}>
-              Нужна помощь
+            <Link className="btn sm tb-help" to={helpUrl(loc.pathname, loc.search)}>
+              {ICONS.help}
+              <span className="tb-help-lbl">Нужна помощь</span>
             </Link>
           </div>
         </div>
@@ -423,7 +434,7 @@ export default function Layout() {
             </NavLink>
           );
         })}
-        <button type="button" onClick={() => setMenu(true)} aria-haspopup="dialog">
+        <button type="button" className={inMore ? "active" : undefined} aria-current={inMore ? "true" : undefined} onClick={() => setMenu(true)} aria-haspopup="dialog">
           {ICONS.more}Меню
         </button>
       </nav>

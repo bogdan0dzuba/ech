@@ -472,6 +472,10 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 @container cx (min-width: 621px) {
   .cx-row.cx-partial, .cx-row.cx-long { grid-template-columns: 24px minmax(0, 1fr) 130px 132px; grid-template-areas: "ico name badge act" "ico note note note"; }
 }
+/* Список 621-760 px (окно около 1024 px при боковом меню): пятиколоночная сетка оставляла заметке 22 px, поэтому заметка идет второй строкой под названием, как у Google (замечание приемки PR 841). */
+@container cx (min-width: 621px) and (max-width: 760px) {
+  .cx-row { grid-template-columns: 24px minmax(0, 1fr) 130px 132px; grid-template-areas: "ico name badge act" "ico note note note"; }
+}
 @container cx (max-width: 620px) {
   .cx-row { grid-template-columns: 24px minmax(0, 1fr) auto auto; grid-template-areas: "ico name badge more" "ico note note note" "ico link link link"; padding: 12px 14px; gap: 2px 12px; }
   .cx-ico { align-self: start; }

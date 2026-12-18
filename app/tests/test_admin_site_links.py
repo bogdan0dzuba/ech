@@ -11,15 +11,23 @@ from test_site_links import ARTICLES, H, build, sample
 from test_site_plan_api import FakeTools, expire, run, save_site, tools  # noqa: F401 - фикстура tools
 
 from echo_api import site_plan_service as svc
-from echo_api.models import Article, Client, Publication, SitePlan
+from echo_api.models import Article, Client, Publication, Site, SitePlan
 from tests.fixtures import badseo_site as bad
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HDR = {"Origin": ORIGIN}
 
 
-def put_plan(db, cid, plan):
-    db.add(SitePlan(client_id=cid, host="bad.example", site_url=H, started_at=NOW, finished_at=NOW, running=False, result=plan))
+def put_plan(db, cid, plan, site_url=H, current=H):
+    """План клиента и его сайт. current: текущий адрес сайта (None: сайта нет); site_url: адрес, по которому собран план."""
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    if site is None and current is not None:
+        db.add(Site(client_id=cid, url=current, engine="other"))
+    elif site is not None and current is not None:
+        site.url = current
+    elif site is not None:
+        db.delete(site)
+    db.add(SitePlan(client_id=cid, host="bad.example", site_url=site_url, started_at=NOW, finished_at=NOW, running=False, result=plan))
     db.commit()
 
 
@@ -96,7 +104,8 @@ def test_admin_sees_links_and_suggestions_of_the_requested_client_only(web, db, 
     r = b.get("/api/admin/clients/%s/site-links" % a)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     body = r.json()
-    assert body["status"] == "ok" and body["site_url"] == H and body["partial"] is False
+    assert body["status"] == "ok", body
+    assert body["site_url"] == H and body["partial"] is False
     assert {x["id"]: x["state"] for x in body["articles"]} == {"a1": "ok", "a2": "no_inbound"}
     assert any(p["url"] == H + "/divany" and p["inbound"] == 1 for p in body["pages"])
     # подбор по теме
@@ -157,3 +166,37 @@ def test_old_plan_without_links_block_and_partial_plan_say_no_data(web, db, gw, 
     assert r["status"] == "no_data" and r["partial"] is True and r["pages"] == []
     s = b.get("/api/admin/clients/%s/site-links/suggest" % part, params={"topic": "диван"}).json()
     assert s["status"] == "no_data" and "неполный" in s["reason"]
+
+
+def test_after_the_site_address_changed_the_old_plan_is_not_offered_as_current(web, db, gw, monkeypatch):
+    """Решение 987: итог прежнего адреса, пока новый не проверен, планом нового сайта не считается ни в одном маршруте."""
+    b = boss(web, monkeypatch)
+    cid = make(db, "Сменил адрес")
+    plan, _ = build(articles=ARTICLES)
+    put_plan(db, cid, plan)
+    assert b.get("/api/admin/clients/%s/site-links" % cid).json()["status"] == "ok"
+    assert b.get("/api/admin/clients/%s/site-links/suggest" % cid, params={"topic": "диваны для гостиной"}).json()["status"] == "ok"
+    db.execute(Site.__table__.update().where(Site.client_id == cid).values(url="https://new.example"))
+    db.commit()
+    r = b.get("/api/admin/clients/%s/site-links" % cid).json()
+    assert r["status"] == "no_data" and "адрес сайта сменился" in r["reason"] and r["pages"] == [] and r["articles"] == []
+    s = b.get("/api/admin/clients/%s/site-links/suggest" % cid, params={"topic": "диваны для гостиной"}).json()
+    assert s["status"] == "no_data" and "адрес сайта сменился" in s["reason"] and s["pages"] == []
+    assert "bad.example" not in str(s) and "bad.example" not in str(r)
+    # по статье тоже: статья клиента проверяется, страницы прежнего сайта не предлагаются
+    make_published(db, client_row(db, cid), "Как выбрать диван", NOW, url=H + "/blog/vybor-divana")
+    article_id = db.scalar(select(Publication.article_id).where(Publication.client_id == cid))
+    s = b.get("/api/admin/clients/%s/site-links/suggest" % cid, params={"article_id": str(article_id)}).json()
+    assert s["status"] == "no_data" and s["pages"] == []
+
+
+def test_interrupted_marker_and_missing_site_are_no_data(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid, nosite = make(db, "Метка обрывов"), make(db, "Без сайта")
+    plan, _ = build()
+    put_plan(db, cid, {**plan, "interrupted": 1})
+    put_plan(db, nosite, plan, current=None)
+    for client in (cid, nosite):
+        r = b.get("/api/admin/clients/%s/site-links" % client).json()
+        assert r["status"] == "no_data" and r["pages"] == []
+        assert b.get("/api/admin/clients/%s/site-links/suggest" % client, params={"topic": "диван"}).json()["status"] == "no_data"

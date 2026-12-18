@@ -196,6 +196,9 @@ import {
   type MetricChange,
   type MetricDaySource,
   type MetricPeriod,
+  type Insights,
+  type InsightAction,
+  type InsightChange,
   type MetricDay,
   type MetricPeriods,
   type MetricPoint,
@@ -1380,6 +1383,44 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
   };
 }
 
+const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const system = (v: unknown): "yandex" | "google" => (v === "google" ? "google" : "yandex");
+const TRENDS = ["up", "down", "flat", "small_base"] as const;
+const CHANGE_CODES = ["volume", "leads", "position", "indexing"] as const;
+
+/** Выводы за период. Пункт без текста или без чисел отбрасывается: показывать нечего, «нет данных» не подменяем нулем. */
+export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights {
+  const r = asObj(raw);
+  if (!Array.isArray(r.changes) || !Array.isArray(r.actions)) throw new ApiRequestError("bad_response", 502);
+  const changes: InsightChange[] = r.changes.filter(isRec).flatMap((c) => {
+    const now = finite(c.now);
+    const before = finite(c.before);
+    const delta = finite(c.delta);
+    const trend = TRENDS.find((t) => t === c.trend);
+    const code = CHANGE_CODES.find((k) => k === c.code);
+    if (now === null || before === null || delta === null || !trend || !code || typeof c.text !== "string") return [];
+    return [{ code, source: str(c.source), system: system(c.system), metric: str(c.metric), label: str(c.label), now, before, delta,
+      pct: finite(c.pct), trend, text: c.text, from: strOrNull(c.from), to: strOrNull(c.to) }];
+  });
+  const actions: InsightAction[] = r.actions.filter(isRec).flatMap((a) =>
+    typeof a.text === "string" && (a.kind === "client" || a.kind === "check")
+      ? [{ code: str(a.code), kind: a.kind, system: system(a.system), text: a.text, link: strOrNull(a.link), link_text: strOrNull(a.link_text) }]
+      : []);
+  const ctx = isRec(r.context) ? { articles_published: finite(r.context.articles_published) ?? 0, text: strOrNull(r.context.text) } : null;
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    caption: str(r.caption),
+    status: r.status === "ok" ? "ok" : "no_data",
+    changes,
+    not_compared: (Array.isArray(r.not_compared) ? r.not_compared : []).filter(isRec).flatMap((m) =>
+      typeof m.text === "string" ? [{ source: str(m.source), system: system(m.system), title: str(m.title), reason: str(m.reason), status: m.status === "error" ? "error" as const : "no_data" as const, text: m.text }] : []),
+    context: ctx,
+    actions,
+    google_hidden: r.google_hidden === true,
+    nothing_to_do: r.nothing_to_do === true,
+  };
+}
+
 /**
  * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
  * (values null, state missing), а не ноль. Дни по порядку, без повторов.
@@ -2406,6 +2447,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: MetricPeriod) =>
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?source=${encodeURIComponent(source)}&period=${encodeURIComponent(period)}`), period),
+    getInsights: async (period: MetricPeriod) =>
+      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),

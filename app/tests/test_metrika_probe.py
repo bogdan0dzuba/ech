@@ -1,4 +1,4 @@
-"""Проба контентной аналитики Метрики на счетчике Лиды (Issue #857, решение 857, echo-ctl metrika-probe).
+"""Проба контентной аналитики Метрики на счетчике Лиды (Issue #857, решение 866, echo-ctl metrika-probe).
 
 Яндекс не вызывается: YandexApi получает поддельную функцию запроса (Metrika), которая отвечает по заранее заданным
 исходам по каждой пробе. Живых вызовов нет; формы ответов контентной аналитики по справочнику Метрики, на живом
@@ -407,3 +407,13 @@ def test_main_database_is_read_only(db, monkeypatch):
 def test_the_output_is_stable_json_serializable_codes(db):
     got = probe(Metrika())
     json.dumps([(r.label, r.ok, r.fields) for r in got])
+
+
+def test_scroll_and_read_slices_are_independent_of_each_other():
+    bad = (400, {"errors": [{"error_type": "invalid_parameter"}]})
+    got = by(probe(Metrika(s1=bad)))
+    assert dict(got["s1"].fields) == {"http": 400, "etype": "invalid_parameter"} and got["s2"].ok
+    got = by(probe(Metrika(s2=bad)))
+    assert got["s1"].ok and dict(got["s2"].fields)["http"] == 400
+    got = by(probe(Metrika(p0=bad)))  # без p0 не идут оба
+    assert dict(got["s1"].fields) == dict(got["s2"].fields) == {"skipped": "need_p0"}

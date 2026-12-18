@@ -222,7 +222,8 @@ run publisher_run >/dev/null
 SC_COND=yes SC_NOEXEC=0 JOURNAL_U='' JOURNAL=''
 # присоединение к идущему проходу: код start не 0 при joined итог не отменяет (проход мог закончиться успешно, а ожидание оборвать)
 SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes SC_START_RC=1 JOURNAL_U=$'Starting x\nFinished x.' JOURNAL=''
-[[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу при коде start 1: код не 0: $(cat "$T/log")"
+[[ "$(run publisher_run)" == 2 ]] || fail "присоединение к идущему проходу при коде start 1: код не 2: $(cat "$T/log")"
+grep -qxF 'publisher-run: итог по журналу службы: успешно' "$T/log" || fail "итог идущего прохода при коде start 1 отменен"
 SC_ACTIVE=inactive SC_START_RC=0 JOURNAL_U=''
 # релиз сменился во время прохода: отметка не пишется (проход шел на прежнем релизе)
 real_release=$(declare -f publisher_release)
@@ -255,7 +256,10 @@ fi
 JOURNAL_U=''
 # служба уже шла до вызова (повтор после кода 2, проход таймера): start ждет тот же проход, его итог показывается, код по Result
 SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes JOURNAL='claimed 3' JOURNAL_U=''
-[[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу: код не 0: $(cat "$T/log")"
+mark   # прежняя отметка снимается и при присоединении
+[[ "$(run publisher_run)" == 2 ]] || fail "присоединение к идущему проходу: код не 2: $(cat "$T/log")"
+[[ ! -e "$PB_OK" ]] || fail "отметка записана при присоединении к чужому проходу"
+grep -q 'проход начат не этой командой' "$T/log" || fail "нет пояснения про чужой проход"
 grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога идущего прохода"
 grep -q 'дождались прохода, начатого ранее' "$T/log" || fail "нет пояснения про идущий проход"
 grep -q 'запуск не подтвержден' "$T/log" && fail "идущий проход принят за отсутствие запуска"

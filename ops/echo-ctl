@@ -798,6 +798,8 @@ publisher_run() {  # publisher_run: один проход службы публ�
   else log "publisher-run: итог: ошибка или не подтвержден (журнал службы Failed=$JR_FAIL Finished=$JR_OK, код start $rc)"; fi
   for p in "${JR_COUNTERS[@]}"; do log "publisher-run: счетчик $p"; done
   [[ $ok == yes ]] || return 1
+  # Проход начат не этой командой (присоединились к идущему): релиз, на котором он начат, неизвестен (мог смениться между кодом 2 и повтором), отметка не пишется
+  if [[ $joined == yes ]]; then log "publisher-run: проход начат не этой командой: отметка успеха не записана; повторите publisher-run после его завершения"; return 2; fi
   if [[ "$rel_before" == unknown || "$(publisher_release)" != "$rel_before" ]]; then
     log "publisher-run: релиз сменился во время прохода (или не определен): отметка успеха не записана, повторите publisher-run"; return 1
   fi

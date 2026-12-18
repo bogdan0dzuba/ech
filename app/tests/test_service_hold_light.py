@@ -153,7 +153,8 @@ def test_indexnow_other_blog_is_still_notified(db):
 # ---------- генерация: сводка заданий ----------
 
 EXPECTED_GENERATION_CODE = {"request": "deletion_pending", "overdue": "deletion_pending",
-                            "approved": "deletion_pending", "suspended": "service_hold", "closed": "service_hold"}
+                            "approved": "deletion_pending", "suspended": "service_hold", "closed": "service_hold",
+                            "site_off": "service_hold"}
 
 
 @pytest.mark.parametrize("state", STATES)

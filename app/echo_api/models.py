@@ -93,6 +93,11 @@ class Client(Base):
     strategy_month_override_legacy: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     strategy_month_override_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_month_override_by"), nullable=True)
+    # сайт отключен владельцем проекта (решение о site_off, миграция 0085): обратимая пауза всей работы по клиенту
+    # (service_hold.SITE_OFF, полная ступень). Данные и доступы сохраняются; включает владелец одной кнопкой.
+    site_off_at: Mapped[datetime | None] = _ts(nullable=True)
+    site_off_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_site_off_by"), nullable=True)
 
 
 class AppUser(Base):

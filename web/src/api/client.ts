@@ -38,6 +38,7 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type SiteOff,
   type AiAnswerFlags,
   type AiRunRow,
   type AiQuestionAnswers,
@@ -268,6 +269,12 @@ export function normalizeProjectList(raw: unknown): ProjectList {
   return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
 }
 
+/** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 916 предв.). */
+export function normalizeSiteOff(raw: unknown): SiteOff {
+  const r = raw as { at?: unknown } | null | undefined;
+  return r && typeof r === "object" && typeof r.at === "string" && r.at !== "" ? { at: r.at } : null;
+}
+
 export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
@@ -284,7 +291,11 @@ export function normalizeMe(raw: unknown): Me {
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {
     user: user as Me["user"],
-    client: client as Me["client"],
+    // site_off только у отключенного сайта: работающий сайт дает прежнюю форму клиента без поля
+    client: (({ site_off: rawOff, ...rest }) => {
+      const off = normalizeSiteOff(rawOff);
+      return off ? { ...rest, site_off: off } : rest;
+    })(client) as Me["client"],
     // Нет списка (старый сервер) или режим «поддержка»: один проект, переключатель не показывается.
     projects: (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null),
     platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
@@ -2392,6 +2403,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
+    turnSiteOff: async () => normalizeSiteOff(asObj(await must<unknown>("POST", "/api/site/off")).site_off),
+    turnSiteOn: async () => normalizeSiteOff(asObj(await must<unknown>("POST", "/api/site/on")).site_off),
     startConnect: async (opts?: { webmasterAccess: "statistics" }) => {
       const body = opts?.webmasterAccess === "statistics" ? { webmaster_access: "statistics" } : undefined;
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start", body);

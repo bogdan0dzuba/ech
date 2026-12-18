@@ -695,3 +695,24 @@ def test_a_failing_adapter_does_not_stop_other_runs(db):
     REGISTRY.register(FakeProvider("good", price_kop=100))
     counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
     assert counts["failed"] == 2 and counts["done"] == 2
+
+
+def test_full_hold_gets_no_new_runs_and_planned_runs_wait(db, ready):
+    """Отключенный владельцем сайт (решение 916 предв.) и другие причины полной остановки: новых замеров нет,
+    назначенный замер не выполняется и остается назначенным; после включения выполняется."""
+    from datetime import UTC, datetime
+
+    from echo_api.models import Client
+    boss, cid = ready
+    provider = FakeProvider(price_kop=100)
+    REGISTRY.register(provider)
+    new_run(db, cid, planned=date(2026, 12, 28))
+    db.get(Client, cid).site_off_at = datetime.now(UTC)
+    db.commit()
+    counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
+    assert counts["planned"] == 0 and counts["service_hold"] == 1 and counts["done"] == 0 and provider.calls == []
+    assert db.scalar(select(AiProbeRun.status)) == "planned"
+    db.get(Client, cid).site_off_at = None
+    db.commit()
+    counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
+    assert counts["done"] >= 1 and counts["service_hold"] == 0

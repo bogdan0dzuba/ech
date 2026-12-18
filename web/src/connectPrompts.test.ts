@@ -11,6 +11,7 @@ import {
   parseHandoffHash,
   probeFile,
   probeFileMarkdown,
+  ATTR_PROBE,
   BRACES_PROBE,
   selfSteps,
   TEMPLATE_PROBE,
@@ -112,7 +113,8 @@ describe("задание ИИ-агенту на подключение", () => {
     expect(t).toContain('тело "markdown" только у настоящего Astro');
     // проба ловит attr_list и вставки, в обоих текстах; пробы ограничены метками
     for (const text of [t, developerSpec(LIDA)]) {
-      expect(text).toContain(`«${BRACES_PROBE}» в абзаце и в блоке кода`);
+      expect(text).toContain(`${ATTR_PROBE} видн`);
+      expect(text).toContain(`${BRACES_PROBE}`);
       expect(text).toContain('class="echo-proverka"');
       expect(text).toContain("attr_list");
       expect(text.split("НАЧАЛО ПРОБНОГО ФАЙЛА").length).toBe(3);
@@ -152,11 +154,13 @@ describe("пробный файл и образец договора", () => {
     expect(body).toContain("| Показатель | Значение |");
     expect(body).not.toMatch(/<[a-z]/i);
     expect(body).not.toMatch(/\{\{|\{%|\{#/);
-    // расширенный синтаксис и вставки (приемка «сломай» PR 924): в абзаце и в блоке кода
-    expect(body.split(BRACES_PROBE).length).toBe(3);
-    expect(BRACES_PROBE).toContain("{: .echo-proverka }");
-    expect(BRACES_PROBE).toContain("<% echo %>");
-    expect(BRACES_PROBE).toContain("${echo}");
+    // attr_list срабатывает в конце заголовка, сразу после элемента и отдельной строкой после абзаца (приемка «сломай» PR 924)
+    expect(body).toContain(`## Проверка разметки ${ATTR_PROBE}`);
+    expect(body).toContain(`*выделением*${ATTR_PROBE}`);
+    expect(body).toContain(`Абзац перед строкой атрибутов.\n${ATTR_PROBE}\n`);
+    expect(body).toContain(`\`\`\`\n${ATTR_PROBE} ${BRACES_PROBE}\n\`\`\``);
+    expect(ATTR_PROBE).toBe("{: .echo-proverka }");
+    expect(BRACES_PROBE).toBe("<% echo %> ${echo}");
   });
 
   it("образец договора разбирается как JSON и проходит правила формата", () => {

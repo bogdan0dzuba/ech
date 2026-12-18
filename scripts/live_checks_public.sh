@@ -59,6 +59,10 @@ else row "1.2 способы входа (публично)" "не прошло" 
 for u in "$SITE/obnovleniya/" "$SITE/" "$APP/"; do
   c=$(code "$u"); [[ "$c" == 200 ]] && row "страница $u" "прошло" "код 200" || row "страница $u" "не прошло" "код $c"
 done
+# Счетчик Метрики Echo AI в коде главной (PR 873): номер публичный, значение в сводку не выводится кроме самого номера
+home=$(body "$SITE/" | head -c 300000)
+if printf '%s' "$home" | grep -Fq 'ym(114964106,"init"'; then row "счетчик Метрики на главной" "прошло" "ym(114964106,\"init\") в коде"
+else row "счетчик Метрики на главной" "не прошло" "кода счетчика 114964106 на главной нет (проверить METRIKA_ID и выкат сайта)"; fi
 c=$(code "$API/public/audit/nonexistent-key"); [[ "$c" == 404 || "$c" == 422 || "$c" == 400 ]] && row "/public/audit/<неизвестный ключ>" "прошло" "код $c" || row "/public/audit/<неизвестный ключ>" "не прошло" "код $c, ожидалось 404 или 422"
 h=$(hdrs "$API/public/audit/nonexistent-key" -H 'Origin: https://evil.example')
 printf '%s' "$h" | grep -qi '^access-control-allow-credentials: *true' && row "audit: credentials для чужого источника" "не прошло" "allow-credentials: true" || row "audit: credentials для чужого источника" "прошло" "нет"

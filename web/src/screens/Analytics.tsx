@@ -9,6 +9,7 @@ import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync, type Async } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
 import { PublishedList } from "./Published";
+import { SitePagesPanel } from "./SitePages";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
@@ -297,6 +298,21 @@ function Indexing() {
   );
 }
 
+/** «Страницы и статьи» (решение 872): страницы сайта по Метрике, затем результаты статей Echo AI после выхода. Режим
+ * поддержки видит страницы (числа Метрики, /api/site/pages в ALLOWED_GET), а результаты статей нет: /api/published/results
+ * вне ALLOWED_GET. */
+function Pages({ period, support }: { period: MetricPeriod; support: boolean }) {
+  return (
+    <div className="stack-lg">
+      <SitePagesPanel period={period} />
+      <section className="stack" aria-label="Статьи Echo AI после выхода">
+        <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>
+        {support ? <SupportClosed /> : <PublishedList />}
+      </section>
+    </div>
+  );
+}
+
 function SupportClosed() {
   return <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState>;
 }
@@ -336,7 +352,7 @@ export default function Analytics() {
             </button>
           ))}
         </div>
-        {(tab === "overview" || tab === "sources") && (
+        {(tab === "overview" || tab === "sources" || tab === "pages") && (
           <div className="row an-filters">
             <Seg label="Период" value={period} options={PERIOD_OPTIONS} onChange={setPeriod} />
             {tab === "overview" && anyGoogle && <Seg label="Система" value={system} options={SYSTEM_OPTIONS} onChange={setSystem} />}
@@ -347,7 +363,7 @@ export default function Analytics() {
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} />)}
-          {tab === "pages" && (support ? <SupportClosed /> : <PublishedList />)}
+          {tab === "pages" && <Pages period={period} support={support} />}
           {tab === "indexing" && <Indexing />}
         </div>
       </div>

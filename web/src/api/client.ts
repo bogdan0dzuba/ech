@@ -197,6 +197,11 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type PageGroup,
+  type PageNumbers,
+  type SitePageGroupSum,
+  type SitePageRow,
+  type SitePages,
 } from "./types";
 import { emitProjectLost, emitUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
@@ -1347,6 +1352,52 @@ function trafficLine(v: unknown): TrafficLine | null {
   return { key: str(v.key), label: str(v.label), visits: finiteOrNull(v.visits), leads: finiteOrNull(v.leads), previous: prev, change: ch };
 }
 
+const PAGE_GROUPS: PageGroup[] = ["echo", "blog", "pages"];
+const pageNumbers = (v: unknown): PageNumbers | null =>
+  isRec(v) ? { visits: finiteOrNull(v.visits), search: finiteOrNull(v.search), leads: finiteOrNull(v.leads) } : null;
+
+function sitePageRow(v: unknown): SitePageRow | null {
+  if (!isRec(v) || typeof v.key !== "string" || typeof v.path !== "string" || !PAGE_GROUPS.includes(v.group as PageGroup)) return null;
+  const n = pageNumbers(v)!;
+  // адрес только https: ссылка из ответа не должна вести на javascript: или чужую схему
+  const url = typeof v.url === "string" && v.url.startsWith("https://") ? v.url : "";
+  return { ...n, key: v.key, path: v.path, url, title: strOrNull(v.title), group: v.group as PageGroup, previous: pageNumbers(v.previous), published_on: strOrNull(v.published_on) };
+}
+
+/** Страницы и статьи сайта (решение 872). Битая строка пропускается; неизвестный статус = no_data без строк. */
+export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePages {
+  const r = asObj(raw);
+  if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
+  const known = HEALTH_STATUSES.includes(r.status as HealthStatus);
+  const groups: SitePageGroupSum[] = known && Array.isArray(r.groups)
+    ? r.groups.filter(isRec).filter((g) => PAGE_GROUPS.includes(g.key as PageGroup)).map((g) => ({ ...pageNumbers(g)!, key: g.key as PageGroup, label: str(g.label), pages: finiteOrNull(g.pages) ?? 0 }))
+    : [];
+  const total = known && isRec(r.total) ? { ...pageNumbers(r.total)!, previous: pageNumbers(r.total.previous) } : null;
+  const rest = known && isRec(r.rest) ? { ...pageNumbers(r.rest)!, pages: finiteOrNull(r.rest.pages) ?? 0 } : null;
+  return {
+    status: knownStatus(r.status),
+    reason: strOrNull(r.reason),
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    origin: str(r.origin) || "Яндекс Метрика",
+    range: dateRange(r.range),
+    previous_range: dateRange(r.previous_range),
+    previous_reason: strOrNull(r.previous_reason),
+    fetched_at: strOrNull(r.fetched_at),
+    leads: r.leads === "ok" || r.leads === "not_chosen" || r.leads === "no_data" ? r.leads : null,
+    leads_text: strOrNull(r.leads_text),
+    total,
+    groups,
+    rows: known ? r.rows.map(sitePageRow).filter((x): x is SitePageRow => x !== null) : [],
+    rest,
+    other: known ? pageNumbers(r.other) : null,
+    no_page: known ? pageNumbers(r.no_page) : null,
+    cut: known ? pageNumbers(r.cut) : null,
+    blog_url: strOrNull(r.blog_url),
+    blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
+    notes: stringList(r.notes),
+  };
+}
+
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
@@ -2275,6 +2326,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),

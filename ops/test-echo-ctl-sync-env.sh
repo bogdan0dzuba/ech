@@ -134,7 +134,9 @@ bads=(
   $'YANDEX_CLIENT_ID="abc\nECHO_GH_GUARDED_REPO_IDS=333\nYANDEX_CLIENT_SECRET=x"'
   'ECHO_GH_GUARDED_REPO_IDS="333"'
   "ECHO_GH_GUARDED_REPO_IDS='333'"
-  'ECHO_GH_GUARDED_REPO_IDS=333, 444'
+  $'# выключено\rECHO_GH_GUARDED_REPO_IDS=333\nECHO_GH_GUARDED_ACCOUNTS=1'
+  $';x\rECHO_GH_PROTECTED_REPO_IDS=777'
+  $'ECHO_GH_GUARDED_REPO_IDS=333\tx'
   ' ECHO_GH_GUARDED_REPO_IDS=333'
   'ECHO_GH_GUARDED_REPO_IDS =333'
   'export ECHO_GH_GUARDED_REPO_IDS=333'
@@ -150,8 +152,22 @@ for bad in "${bads[@]}"; do
   if sync >/dev/null; then fail "принята строка api.env: ${bad:0:60}"; fi
   [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "api.env изменен после отказа: ${bad:0:60}"
 done
+# NUL: bash выбросил бы его и перенес другой номер (33<NUL>3 -> 333)
+printf 'ECHO_GH_GUARDED_REPO_IDS=33\0003\n' > "$ETC/api.env"; cp "$ETC/api.env" "$T/before.bin"
+if sync >/dev/null; then fail "принят api.env с NUL"; fi
+cmp -s "$ETC/api.env" "$T/before.bin" || fail "api.env изменен после отказа на NUL"
+# имена не ECHO_* не попадают в публичный журнал и в отказах
+for bad in $'MY_PRIVATE_X=a"b' $'MY_PRIVATE_X=1\nMY_PRIVATE_X=2'; do
+  printf '%s\n' "$bad" > "$ETC/api.env"
+  if out=$(sync); then fail "принята строка: ${bad:0:30}"; fi
+  [[ "$out" != *MY_PRIVATE_X* ]] || fail "отказ напечатал чужое имя: $out"
+done
 printf 'ECHO_X=%s\n' "$(printf 'a%.0s' $(seq 1 4096))" > "$ETC/api.env"
 sync >/dev/null || fail "значение длиной 4096 отвергнуто"
+# пробелы внутри значения (systemd и gh_guard читают «111, 222») и последняя строка без перевода строки переносятся как есть
+printf 'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' > "$ETC/api.env"
+sync >/dev/null || fail "значение с пробелом после запятой или последняя строка без перевода строки отвергнуты"
+[[ "$(cat "$ETC/api.env")" == "$BASE$GHS"$'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' ]] || fail "пробелы или последняя строка: $(cat "$ETC/api.env")"
 # api.env ссылка или каталог: отказ, цель ссылки не читается и не меняется
 rm -f "$ETC/api.env"; printf 'ECHO_GH_GUARDED_REPO_IDS=999\n' > "$T/target"; ln -s "$T/target" "$ETC/api.env"
 if sync >/dev/null; then fail "sync-env принял ссылку api.env"; fi
@@ -172,14 +188,21 @@ done
 for secret in 111 222 333 0444 777 abc; do grep -q -- "$secret" <<< "$out" && fail "status напечатал номер: $secret"; done
 printf 'ECHO_GH_PROTECTED_REPO_IDS=888\n' > "$ETC/api-public.env"; out=$(status)
 grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)' <<< "$out" || fail "status: не отмечено, что api-public.env заменяет значение: $out"
+# повтор строки: как systemd, действует последняя
+printf 'ECHO_GH_GUARDED_ACCOUNTS=1,2,3\nECHO_GH_GUARDED_ACCOUNTS=4\n' > "$ETC/api.env"; out=$(status)
+grep -qxF 'ECHO_GH_GUARDED_ACCOUNTS в api.env: задан, номеров: 1' <<< "$out" || fail "status: при повторе взята не последняя строка: $out"
+# api.env ссылка: status ее не читает
+mv "$ETC/api.env" "$T/real.env"; ln -s "$T/real.env" "$ETC/api.env"; out=$(status)
+grep -qxF 'ECHO_GH_GUARDED_ACCOUNTS в api.env: не задан' <<< "$out" || fail "status прочел api.env через ссылку: $out"
+rm -f "$ETC/api.env"
 printf 'OTHER=1\nECHO_GH_GUARDED_ACCOUNTS=\nECHO_GH_GUARDED_REPO_IDS= , \n' > "$ETC/api.env"; rm -f "$ETC/api-public.env"; out=$(status)
 for n in ECHO_GH_GUARDED_ACCOUNTS ECHO_GH_GUARDED_REPO_IDS ECHO_GH_PROTECTED_REPO_IDS; do
   grep -qxF "$n в api.env: не задан" <<< "$out" || fail "status: пустое значение $n не «не задан»: $out"
 done
 # строки status проходят фильтр публичного журнала как есть, номера в старом виде NAME=значение нет
-red=$(printf '== несекретные настройки (режим)\nECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 1\nECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)\nECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 3\nECHO_GH_GUARDED_ACCOUNTS в api.env: 12345\nECHO_GH_GUARDED_REPO_IDS=67890\n' | "$here/redact-status.sh")
+red=$(printf '== несекретные настройки (режим)\nECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 1\nECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)\nECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 3\nECHO_GH_GUARDED_ACCOUNTS в api.env: 12345\nECHO_GH_GUARDED_REPO_IDS=67890\nECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, 24680\nECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 1 13579\n' | "$here/redact-status.sh")
 for want in 'ECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 1' 'ECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)' 'ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 3'; do
   grep -qxF "$want" <<< "$red" || fail "redact-status скрыл строку status «$want»: $red"
 done
-grep -q '12345\|67890' <<< "$red" && fail "redact-status пропустил номер: $red"
+grep -q '12345\|67890\|24680\|13579' <<< "$red" && fail "redact-status пропустил номер: $red"
 echo "echo-ctl sync-env: все проверки прошли"

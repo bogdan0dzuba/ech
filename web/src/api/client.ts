@@ -2505,7 +2505,7 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
 }
 
 function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
-  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 969 кандидатов не присылал
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 980 кандидатов не присылал
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
   const band = (v: unknown): "top3" | "page1" | null => (v === "top3" || v === "page1" ? v : null);
   const items: WebmasterCandidate[] = [];

@@ -98,7 +98,7 @@ def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients
     if cid is None:
         return _reply({"error": "not_found"}, 404)
     body = wq.view(db, cid)
-    body["candidates"] = wq.candidates(db, cid, svc.known_topic_keys(db, cid))  # кандидаты тем (#679, решение 969)
+    body["candidates"] = wq.candidates(db, cid, svc.known_topic_keys(db, cid))  # кандидаты тем (#679, решение 980)
     return _reply(body)
 
 

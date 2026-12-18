@@ -172,7 +172,11 @@ def test_template_values_cannot_override_origin_and_bad_template_is_controlled(m
 
 def test_secrets_file_read_without_shell(tmp_path, monkeypatch):
     for n in mail_check.NAMES:
-        monkeypatch.delenv(n, raising=False)
+        # setenv запоминает прежнее состояние (переменной не было), и после теста load_secrets не оставит Postbox
+        # включенным для остальных тестов воркера; delenv(raising=False) по отсутствующей переменной ничего не
+        # запоминал, и test_password_login падал в зависимости от порядка (приемка PR 999)
+        monkeypatch.setenv(n, "")
+        monkeypatch.delenv(n)
     f = tmp_path / "secrets.env"
     f.write_text("PSI_API_KEY=zzz\nPOSTBOX_KEY_ID=abc\nPOSTBOX_KEY_SECRET=s3cr3t\nPOSTBOX_FROM=noreply@echo-ai.tech\n")
     mail_check.load_secrets(f)

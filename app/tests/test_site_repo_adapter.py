@@ -211,6 +211,11 @@ def test_attr_list_check_is_linear():
     started = time.monotonic()
     assert repo_format._attr_list(body) is False
     assert repo_format._attr_list(body + "}") is True
+    # длинная полоса пробелов после { (откат \s*:?\s* был квадратичным, вторая дельта Б4)
+    spaces = "{" + " " * 200_000 + "x"
+    assert repo_format._attr_list(spaces) is False
+    assert repo_format._attr_list(spaces + "}") is True
+    assert repo_format._attr_list("{" + " " * 200_000 + "}") is False
     assert time.monotonic() - started < 1.0
 
 

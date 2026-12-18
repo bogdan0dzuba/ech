@@ -147,6 +147,7 @@ describe("вышедшие материалы", () => {
       show(list, new Error("boom"));
       expect(await screen.findByText("Расчет воздухообмена")).toBeTruthy();
       expect(await screen.findByText(/Результаты не загрузились/)).toBeTruthy();
+      expect(tile("yandex-index")).toContain("результаты не загрузились");
       expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
     });
 
@@ -165,7 +166,9 @@ describe("вышедшие материалы", () => {
       show(list, { google: "ok", min_age_days: 14, items: [item({ windows: {
         before7: hid("2026-11-13", "2026-11-19"), after7: hid("2026-11-20", "2026-11-26"), before28: hid("2026-10-23", "2026-11-19"), after28: hid("2026-11-20", "2026-12-17") } })] });
       await screen.findByText("Расчет воздухообмена");
-      expect((await screen.findAllByText("скрыто в режиме поддержки")).length).toBe(3);
+      expect((await screen.findAllByText("скрыто в режиме поддержки")).length).toBe(4); // три клетки и плитка
+      expect(tile("impressions")).toContain("скрыто в режиме поддержки"); // причина названа верно, не «данные появятся»
+      expect(tile("impressions")).not.toContain("данные появятся");
     });
 
     it("порядок: по переходам сначала статья с большим числом, без данных в конце", async () => {

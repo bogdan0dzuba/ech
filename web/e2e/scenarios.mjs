@@ -1109,6 +1109,10 @@ export const scenarios = {
     check(true, "счетчик статей на утверждение");
     check(await page.getByText(/Без вашего согласия ничего не публикуется/).isVisible(), "в шапке сказано, что без согласия ничего не выходит");
     await noOverflow("блог");
+    // innerWidth на телефоне растет вместе с широкой страницей и поэтому не ловит перекос: сверяем правый край вкладок и строк с настоящей шириной окна (приемка PR 883)
+    const vw = page.viewportSize().width;
+    const rights = await page.evaluate(() => [".stabs", ".alist", ".wrow"].map((q) => document.querySelector(q)?.getBoundingClientRect().right ?? 0));
+    check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
     await page.getByRole("tab", { name: /Опубликованные/ }).click();
@@ -1221,6 +1225,9 @@ export const scenarios = {
     check(await page.getByText(/Это наблюдение, а не вывод о причине/).first().isVisible(), "результаты поданы как наблюдение");
     check(await page.getByText(/Яндекс:.*в поиске/).first().isVisible(), "состояние страницы в поиске Яндекса показано");
     await noOverflow("вышедшие материалы");
+    const vw2 = page.viewportSize().width;
+    const rights2 = await page.evaluate(() => [".alist", ".kpi-grid", ".acard"].map((q) => document.querySelector(q)?.getBoundingClientRect().right ?? 0));
+    check(rights2.every((r) => r <= vw2 + 1), `вышедшие: список, итоги и карточка не шире окна ${vw2}: ${rights2.join(", ")}`);
     await noYo("вышедшие материалы");
     await shot("20-published");
   },

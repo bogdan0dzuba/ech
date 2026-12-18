@@ -1,9 +1,10 @@
 """Карточка статьи раздела «Статьи» (Issue #865, пакет П4): GET /api/articles/{id}/card. Собирает сохраненное
 (результаты по статье, снимки вклада, журнал, правила улучшения) и ничего не вызывает у Google и Яндекса."""
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN
+from sqlalchemy import select
 from test_article_contribution import SITE, TODAY, collect, fg, fm, setup, started_on  # noqa: F401  (фикстуры)
 from test_article_results import published
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
@@ -11,7 +12,7 @@ from test_publisher import make_client, new_article
 
 from echo_api import article_card as card
 from echo_api.main import app
-from echo_api.models import Publication
+from echo_api.models import ArticleWindow, AuditLog, Publication
 
 H = {"Origin": ORIGIN}
 
@@ -146,3 +147,78 @@ def test_history_is_limited_to_this_article_and_sorted(web, db, genv, ggw):  # n
     assert not [h for h in h2 if h["kind"] == "article_content_changed"]
     assert sum(h["kind"] == "article_imported" for h in h1) == 1 == sum(h["kind"] == "article_imported" for h in h2)
     assert [h["at"] for h in h1] == sorted((h["at"] for h in h1), reverse=True)
+
+
+def block_of(body, period="28", source="metrika"):
+    return body["periods"][period][source]
+
+
+def test_article_published_after_snapshot_gets_no_data_not_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    """Нулевых строк сборщик не пишет: «нет строки» это ноль только у статьи из набора снимка (приемка PR 883, З1)."""
+    cid, a, b = setup(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=90)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    new = published(db, cid, "fresh", TODAY - timedelta(days=1), url="https://example.ru/blog/fresh/")  # после снимка
+    body = build(db, cid, article_id(db, new))
+    for src in ("google", "metrika"):
+        blk = body["periods"]["28"][src]
+        assert blk["status"] == "no_data" and blk["reason"] == "published_after_period"
+        assert all(v is None for v in blk["values"].values()) and all(v is None for v in blk["share"].values())
+
+
+def test_article_published_before_snapshot_end_but_not_in_it_is_not_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=90)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    for r in db.scalars(select(ArticleWindow)):  # снимок сделан шесть дней назад
+        r.fetched_at = datetime(TODAY.year, TODAY.month, TODAY.day, tzinfo=UTC) - timedelta(days=6)
+    late = published(db, cid, "late2", TODAY - timedelta(days=4),
+                     url="https://example.ru/blog/late2/")  # вышла после снимка, дата в периоде
+    db.commit()
+    blk = block_of(build(db, cid, article_id(db, late)), source="metrika")
+    assert blk["status"] == "no_data" and blk["reason"] == "not_collected_yet" and blk["values"]["visits"] is None
+    # статья из набора снимка без строки остается нулем: отчет полный (решение 864)
+    assert block_of(build(db, cid, article_id(db, b)))["values"]["visits"] == 0
+
+
+def test_article_older_snapshot_does_not_zero_new_article(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=90)
+    collect(cid, gw, fg, fm, today=TODAY - timedelta(days=6), ggw=ggw)  # снимок до выхода новой статьи
+    new = published(db, cid, "new5", TODAY - timedelta(days=5), url="https://example.ru/blog/new5/")
+    blk = block_of(build(db, cid, article_id(db, new)))
+    assert blk["status"] == "no_data" and blk["reason"] == "published_after_period"
+
+
+def test_start_period_longer_than_search_console_history_is_named(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=600)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    g = build(db, cid, article_id(db, a))["periods"]["start"]["google"]
+    assert g["status"] == "no_data" and g["reason"] == "start_before_history"
+
+
+def test_history_scope_order_limit_actor_and_publication_status(web, db, genv, ggw):  # noqa: F811
+    from test_google_metrics import world as gworld
+    cid = gworld(web, db, ggw)
+    aid = new_article(db, cid, slug="hist")
+    other = make_client(db, slug="other2", site="https://other2.ru")
+    base = datetime(2027, 1, 1, tzinfo=UTC)
+    for i in range(35):  # больше предела 30: остаются самые новые
+        db.add(AuditLog(client_id=cid, actor_role="system", action="article_content_changed", object_id=str(aid),
+                        detail={}, created_at=base + timedelta(minutes=i)))
+    db.add(AuditLog(client_id=other, actor_role="client", action="article_rejected", object_id=str(aid),
+                    detail={}, created_at=base + timedelta(days=1)))  # чужой клиент с тем же адресом статьи
+    db.add(AuditLog(client_id=cid, actor_role="client", action="article_rejected", object_id=str(aid), detail={},
+                    created_at=base + timedelta(days=2)))
+    pub_row = db.scalar(select(Publication).where(Publication.article_id == aid))
+    pub_row.published_at = base  # дата есть, а статус не published: «Вышла» не пишем
+    db.commit()
+    h = build(db, cid, aid)["history"]
+    assert len(h) == 30
+    assert h[0]["kind"] == "article_rejected" and h[0]["by"] == "client"  # самая новая, и это действие клиента
+    assert sum(x["kind"] == "article_rejected" for x in h) == 1  # запись чужого клиента не вошла
+    assert all(x["kind"] != "published" for x in h)
+    assert [x["at"] for x in h] == sorted((x["at"] for x in h), reverse=True)
+    assert h[-1]["at"] > (base + timedelta(minutes=4)).isoformat().replace("+00:00", "")[:19]  # самые старые отброшены
+    assert {x["by"] for x in h if x["kind"] == "article_content_changed"} == {"echo"}

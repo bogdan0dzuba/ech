@@ -2,6 +2,9 @@
    Общие классы (.sec, .kpi*, .stable*, .seg, .stabs) живут в styles.css, здесь только свое. Рамка одна: у списка;
    внутри карточки блоки разделены линиями, карточек в карточке нет. */
 
+/* вкладки фильтра в сетке страницы не раздувают ее на телефоне (приемка PR 883) */
+.stabs { min-width: 0; max-width: 100%; }
+
 .alist { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; overflow: hidden; }
 .alist-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
 .alist-bar .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }

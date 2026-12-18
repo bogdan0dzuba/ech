@@ -89,6 +89,14 @@ describe("карточка статьи", () => {
     expect(tile("google-clicks")).toContain("дата начала работы не определена");
   });
 
+  it("заявок нет данных: подпись нейтральная, не «цели сменились»", async () => {
+    const p = card().periods["28"]!;
+    show(card({ periods: { ...card().periods, "28": { ...p, metrika: block("Яндекс Метрика", { visits: 22, leads: null }, { leads_reason: "no_data" }) } } }));
+    const s = await screen.findByRole("region", { name: "Визиты, цели и клики за период" });
+    expect(s.querySelector('[data-metric="leads"]')!.textContent).toContain("заявок нет данных");
+    expect(s.textContent).not.toContain("цели сменились");
+  });
+
   it("история, рекомендации, улучшения и место для читателей без выдуманных чисел", async () => {
     show(card());
     await screen.findByRole("region", { name: "Что менялось" });

@@ -69,6 +69,8 @@ export function PublishedList() {
   });
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const pending = res.status === "loading";
+  const hidden = forSite.some((r) => Object.values(r.windows).some((w) => w.status === "support_hidden"));
+  const failed = res.status === "error";
 
   return (
     <div className="stack">
@@ -79,7 +81,7 @@ export function PublishedList() {
           value={known.length ? `${inYandex} из ${known.length}` : "нет данных"}
           foot="Яндекс Вебмастер, статьи на сайте"
           busy={pending}
-          warn={!pending && !known.length ? "состояние страниц еще не проверено" : undefined}
+          warn={!pending && !known.length ? (failed ? "результаты не загрузились" : "состояние страниц еще не проверено") : undefined}
           data={{ metric: "yandex-index" }}
         />
         <KpiTile
@@ -87,7 +89,7 @@ export function PublishedList() {
           value={tot.impressions === null ? "нет данных" : fmtInt(tot.impressions)}
           foot={state.ok ? `${SPAN_TEXT[span]}; статей с готовыми данными: ${tot.counted} из ${tot.total}` : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
           busy={pending}
-          warn={!pending && state.ok && tot.counted === 0 ? "данные появятся, когда закончится период после выхода" : undefined}
+          warn={!pending && state.ok && tot.counted === 0 ? (failed ? "результаты не загрузились" : hidden && sys === "google" ? "скрыто в режиме поддержки" : "данные появятся, когда закончится период после выхода") : undefined}
           data={{ metric: "impressions" }}
         />
         <KpiTile

@@ -209,7 +209,7 @@ function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
           label="Достижения целей"
           value={mv && typeof mv.values.leads === "number" ? fmtInt(mv.values.leads) : "нет данных"}
           foot={mv ? mv.source : "Яндекс Метрика"}
-          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "цели сменились: пересчитаем при сборе" : mv ? undefined : m ? blockWarn(m) : "нет данных"}
+          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "заявок нет данных" : mv ? undefined : m ? blockWarn(m) : "нет данных"}
           data={{ metric: "leads" }}
         />
         <KpiTile

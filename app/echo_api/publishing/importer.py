@@ -29,8 +29,10 @@
   (`skipped file_removed_check`): статью нечитаемого файла снимать нельзя. Клиент без каталога в снимке (удалили
   последний файл: пустых каталогов в снимке нет) сверяется с пустым набором, если `import_release` знает источник
   снимка (`source`, у CLI переменная ECHO_IMPORT_SOURCE от echo-ctl): `release` проверяет только публичных клиентов,
-  `ext` только остальных (решение 83). Тему снимать статусом draft, а не удалением файла (docs/CONTENT-QUALITY.md,
-  раздел 6).
+  `ext` только остальных (решение 83). Снятие идет ДО разбора файлов (отчет о нем после файлов): потолок месяца
+  (решение 826) считает неснятые статьи, и новая статья на месте убранной (замена темы, переименование) видит
+  освободившееся место в том же импорте; проба (`dry_run`) учитывает его поправкой. Тему снимать статусом draft, а не
+  удалением файла (docs/CONTENT-QUALITY.md, раздел 6).
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
@@ -339,9 +341,10 @@ NO_FILE = "-"             # путь строки отчета о статье, 
 
 
 def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], *, dry_run: bool,
-                      now: datetime) -> list[FileReport]:
+                      now: datetime, freed: list | None = None) -> list[FileReport]:
     """Статьи клиента из импорта (`source = import`), slug которых нет ни в одном файле полного снимка каталога клиента:
-    снятие как у `status: draft` (Issue #619, аудит A12-01). Каждая статья в своей транзакции, как файлы импорта."""
+    снятие как у `status: draft` (Issue #619, аудит A12-01). Каждая статья в своей транзакции, как файлы импорта.
+    `freed`: сюда добавляется месяц (по Москве) каждой снятой статьи, чтобы проба (откат) учла освободившееся место."""
     with sessions() as db:
         gone = sorted(set(db.scalars(select(Article.slug).where(Article.client_id == client_id,
                                                                 Article.source == "import"))) - present)
@@ -354,7 +357,10 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
                     db.rollback()
                     reports.append(FileReport(NO_FILE, "skipped", HOLD_REASON, slug))
                     continue
+                month = _active_month(db, client_id, slug)
                 result = withdraw_article(db, client_id, slug, now=now, reason=REMOVED)
+                if result.status == "withdrawn" and freed is not None and month is not None:
+                    freed.append(month)
                 if dry_run:
                     db.rollback()
                 else:
@@ -482,6 +488,18 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     seen, complete = _client_slugs(client_root)
     dups = _duplicate_slugs(seen)
     probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) поправка к числу статей месяца: принятые и ушедшие
+    # Статьи без файла снимаются ДО файлов: потолок месяца (решение 826) считает неснятые, и новая статья на месте убранной
+    # (замена темы, переименование) должна видеть освободившееся место в том же импорте; отчет о снятых идет после файлов.
+    removed: list[FileReport] = []
+    if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
+        if complete:
+            freed: list[tuple[int, int]] = []
+            removed = _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now, freed=freed)
+            if dry_run:  # в базе откат: снятая статья в ней еще занимает месяц, пробе это место засчитывается вручную
+                for m in freed:
+                    probe_new[m] = probe_new.get(m, 0) - 1
+        else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
+            removed = [FileReport(NO_FILE, "skipped", REMOVED + "_check")]
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
@@ -543,12 +561,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
             reports.append(FileReport(rel, result.status, reason.strip(), parsed.slug))
         except Exception as e:  # один сбой не останавливает остальные файлы; текст ошибки может нести данные: только тип
             reports.append(FileReport(rel, "error", type(e).__name__, parsed.slug))
-    if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
-        if complete:
-            reports += _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now)
-        else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
-            reports.append(FileReport(NO_FILE, "skipped", REMOVED + "_check"))
-    return reports
+    return reports + removed
 
 
 SOURCES = ("release", "ext")  # откуда снимок: релиз кода (публичные клиенты) или ech-content (остальные), решение 83

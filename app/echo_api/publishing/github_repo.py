@@ -29,6 +29,8 @@ from urllib.parse import quote
 
 import httpx
 
+from echo_api import gh_guard
+
 from . import live_page
 from .base import (
     AMBIGUOUS,
@@ -256,6 +258,9 @@ def check_access(client: GitHubClient, directory: str) -> AccessReport:
             return AccessReport("unexpected")
         if (r.data.get("full_name") or "").lower() != client.repo.lower():
             return AccessReport("repo_moved")
+        guard = gh_guard.of_repo(r.data)  # репозиторий продукта Echo AI (решение 895, (1)): не привязываем
+        if guard is not None:
+            return AccessReport(guard)
         expires = token_expiration(r.headers)
         if r.data.get("archived") or r.data.get("disabled"):
             return AccessReport("archived")
@@ -467,6 +472,9 @@ class RepoChannel:
         self._repo_data = data
         if (data.get("full_name") or "").lower() != self._repo.lower():
             raise AccessProblem("repo_moved", "repo")
+        guard = gh_guard.of_repo(data)  # перед каждой записью: список охраны мог измениться после подключения
+        if guard is not None:
+            raise AccessProblem(guard, "repo")
         branch = data.get("default_branch")
         if not isinstance(branch, str) or not branch:
             raise Rejected("repo: нет ветки по умолчанию")

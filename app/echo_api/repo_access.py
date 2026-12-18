@@ -27,7 +27,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import crypto, gh_guard
 from echo_api import github_app as app_gh
 from echo_api.models import AuditLog, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
@@ -50,7 +50,7 @@ MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 # проблемы, после которых доступ не годится до действия клиента (статус needs_action)
 PERMANENT = frozenset({"token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
-                       "forbidden", "repo_moved"}) | app_gh.PERMANENT
+                       "forbidden", "repo_moved", *gh_guard.REASONS}) | app_gh.PERMANENT
 URL_REPO = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 
 

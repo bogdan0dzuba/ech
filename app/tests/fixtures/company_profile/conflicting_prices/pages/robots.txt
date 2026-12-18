@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://klimat-v-dome.example/sitemap.xml

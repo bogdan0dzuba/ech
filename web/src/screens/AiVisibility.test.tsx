@@ -318,7 +318,9 @@ describe("Нейросети: люди из нейросетей", () => {
   it("цели заявок не выбраны: заявок нет данных, столбца нет", async () => {
     setup("connected", withTraffic({ leads: "not_chosen", leads_text: "Цели заявок не выбраны", total: { key: "ai", label: "Нейросети", visits: 37, leads: null, previous: null }, previous_period: null, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 37, leads: null, previous: null }] }));
     const people = await section("Люди из нейросетей");
-    expect(await within(people).findByText("Цели заявок не выбраны.")).toBeTruthy();
+    expect(await within(people).findByText(/^Цели заявок не выбраны\./)).toBeTruthy();
+    // следующий шаг: где отметить цели-заявки (Лида, 18.12)
+    expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings");
     expect(within(people).getByText("нет данных")).toBeTruthy();
     expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
     expect(within(people).queryByRole("columnheader", { name: "Прежний период" })).toBeNull();

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name} — купить в магазине Лист и пар</title>
+<meta name="description" content="{name}: цена {price_text}, доставка по России.">
+
+
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="site-header">
+<nav><ul><li><a href="/">Главная</a></li><li><a href="/catalog/">Каталог</a><ul><li><a href="/catalog/zelenyj-chaj/">Зеленый чай</a></li><li><a href="/catalog/chernyj-chaj/">Черный чай</a></li><li><a href="/catalog/ulun/">Улун</a></li><li><a href="/catalog/puer/">Пуэр</a></li><li><a href="/catalog/posuda/">Посуда</a></li></ul></li><li><a href="/dostavka/">Доставка</a></li><li><a href="/oplata/">Оплата</a></li><li><a href="/o-magazine/">О магазине</a></li><li><a href="/kontakty/">Контакты</a></li></ul></nav>
+</header>
+<main>
+<h1>{name}</h1>
+<p class="price">{price_text}</p>
+<p>В наличии на складе в Москве.</p>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Product", "name": "{name}", "offers": {"@type": "Offer", "price": "{price}", "priceCurrency": "RUB"}}</script>
+</main>
+<footer class="site-footer">
+<p>Чайный магазин «Лист и пар». Чай и посуда с доставкой по всей России.</p>
+</footer>
+</body>
+</html>

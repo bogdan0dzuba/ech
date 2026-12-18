@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "url": "https://chasy-master.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/master/": {
+      "file": "pages/master.html"
+    },
+    "/otzyvy/": {
+      "file": "pages/otzyvy.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    },
+    "/uslugi/": {
+      "file": "pages/uslugi.html"
+    }
+  }
+}

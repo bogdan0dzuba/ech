@@ -442,6 +442,26 @@ publisher_preflight() {  # publisher_preflight ИМЯ: общие условия
   return 0
 }
 
+publisher_cond_why() {  # причина отказа по условию службы: в журнал только пути из ConditionPathExists, их наличие и NeedDaemonReload (имен клиентов и значений секретов нет)
+  local l p nd st c
+  nd=$(systemctl show -p NeedDaemonReload --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$nd" =~ ^(yes|no)$ ]] || nd=неизвестно
+  log "publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): $nd"
+  # Что systemd сам назвал невыполненным (строка вида «ConditionPathExists=/путь was not met»)
+  st=$(systemctl status --no-pager --full --lines=0 "$PB_UNIT" 2>/dev/null || true)   # --lines=0: журнал службы (вывод прошлых проходов) не читается
+  while IFS= read -r l; do
+    [[ "$l" =~ ^[^A-Za-z]*ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})\ was\ not\ met[[:space:]]*$ ]] && log "publisher-run: systemd: не выполнено ConditionPathExists=${BASH_REMATCH[1]}"
+  done <<< "$st"
+  # Условия загруженной службы (systemctl cat показывает файл, а не загруженное: сверка с тем, что видит echo-ctl)
+  c=$(systemctl cat "$PB_UNIT" 2>/dev/null || true)
+  while IFS= read -r l; do
+    if [[ "$l" =~ ^ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})$ ]]; then
+      p=${BASH_REMATCH[1]}
+      if [[ -e $p ]]; then log "publisher-run: условие $p: путь есть"; else log "publisher-run: условие $p: пути нет"; fi
+    fi
+  done <<< "$c"
+}
+
 publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
   # Проход делает то же, что таймер: берет только согласованные статьи (approved, хеш согласования равен хешу текста, не снята, срок publish_after наступил),
   # у клиента с выбранным каналом и действующим доступом; без таких статей проход ничего не публикует. Таймер при этом не включается.
@@ -459,7 +479,7 @@ publisher_run() {  # publisher_run: один проход службы публ�
   [[ "$cond" =~ ^(yes|no)$ ]] || cond=неизвестно
   [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
   [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
-  if [[ "$cond" == no ]]; then log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; return 3; fi
+  if [[ "$cond" == no ]]; then log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; return 3; fi
   log "publisher-run: Result=$res ExecMainStatus=$st"
   # В публичный журнал Actions идут только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
   inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)

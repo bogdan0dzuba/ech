@@ -8,8 +8,10 @@
 
 Правила честности (AGENTS.md, «Отчеты клиентам», решения 110 и 805, перечень #856):
 - нет данных не ноль: отсутствующий источник это «нет данных» с причиной, а не нулевая строка;
-- охват не доказан (статья вне сбора, например 201-я при потолке article_results.MAX_PAGES; неоднозначная привязка
-  адреса; снятая статья): карточка «вне охвата», рекомендации нет;
+- охват считается по системе (перечень #856, п. 7; решение 868): статья вне сбора системы (Google: место дальше
+  потолка article_results.MAX_PAGES, вызов Search Console на статью; Яндекс и чтение: нет строки дня статьи) дает
+  «нет данных» по этой системе, числа других систем остаются; на всю статью «вне охвата» только снятая статья и
+  неоднозначная привязка адреса;
 - источник с неполным днем, выборкой или сменой версии разметки в правилах не участвует («нет данных» по источнику);
 - минуты, заявки и позиции в общий балл не складываются, Яндекс и Google считаются отдельно, у каждой системы свои
   окна и свой разрыв в кликах;
@@ -88,7 +90,7 @@ COMPETING = {
 REASONS = {
     # вне охвата
     "withdrawn": "статья снята с публикации",
-    "not_in_collection": "статья вне сбора чисел (потолок публикаций сборщика): правила ее не оценивают",
+    "not_in_collection": "статья вне сбора чисел этой системы (у Google потолок публикаций сборщика)",
     "attribution_ambiguous": "адрес статьи неоднозначно привязан к публикации: числа могут быть чужими",
     # нет данных по источнику
     "not_collected": "источник еще не собирается",
@@ -208,7 +210,6 @@ class Reading:
 
 @dataclass(frozen=True)
 class Coverage:
-    in_collection: bool = True
     attribution_ok: bool = True
     withdrawn: bool = False
 
@@ -227,13 +228,15 @@ class ArticleInput:
     reading: Reading | None = None
 
 
-def coverage_from_rank(rank: int, cap: int | None = None, **kw) -> Coverage:
-    """Охват по месту статьи в списке сборщика (новые первыми, с 1): место дальше потолка это «вне сбора». cap по
-    умолчанию article_results.MAX_PAGES (одно число для сборщика, экрана и правил)."""
+def google_in_collection(rank: int, cap: int | None = None) -> bool:
+    """Охват Google по месту статьи в списке сборщика Search Console (новые первыми, с 1): потолок есть только у
+    Google, где вызов идет на статью (решение 868). cap по умолчанию article_results.MAX_PAGES (одно число для
+    сборщика, экрана и правил). Вне сбора адаптер подает Search("google", None, None, reason="not_in_collection").
+    У Яндекса и чтения потолка нет: охват задает наличие строки дня статьи."""
     if cap is None:
         from echo_api import article_results
         cap = article_results.MAX_PAGES
-    return Coverage(in_collection=1 <= rank <= cap, **kw)
+    return 1 <= rank <= cap
 
 
 # ---------- арифметика ----------
@@ -442,8 +445,6 @@ def decide(inp: ArticleInput) -> dict:
     cov = inp.coverage
     if cov.withdrawn:
         return _card(inp, "out_of_scope", reason="withdrawn")
-    if not cov.in_collection:
-        return _card(inp, "out_of_scope", reason="not_in_collection")
     if not cov.attribution_ok:
         return _card(inp, "out_of_scope", reason="attribution_ambiguous")
 
@@ -583,9 +584,8 @@ EXAMPLES = (
     ("little_data", "Мало данных",
      ArticleInput("example-small", 45, search=(_pair("yandex", (60, 3, 9.0), (70, 1, 9.2)),),
                   reading=Reading(30, 10, 4, 1200))),
-    ("not_in_collection", "201-я статья: вне сбора",
-     ArticleInput("example-201", 90, coverage=Coverage(in_collection=False),
-                  search=(_pair("yandex", (1000, 100, 3.0), (1000, 30, 3.0)),))),
+    ("not_in_collection", "201-я статья: Google вне сбора, других чисел нет",
+     ArticleInput("example-201", 90, search=(Search("google", None, None, reason="not_in_collection"),))),
     ("window_incomplete", "Неполный день в окне",
      ArticleInput("example-partial", 90, search=(_pair("yandex", (1000, 100, 3.0), (1000, 30, 3.0, False)),))),
 )

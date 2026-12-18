@@ -260,15 +260,20 @@ def test_little_data_and_age():
 
 # ---------- охват и надежность ----------
 
-def test_201st_article_is_out_of_scope_not_a_recommendation(monkeypatch):
+def test_201st_article_google_is_no_data_and_yandex_still_counts(monkeypatch):
+    """Потолок есть только у Google (решение 868): 201-я статья теряет числа Google, но не Яндекса."""
     cap = article_results.MAX_PAGES
-    inside = decide(coverage=ao.coverage_from_rank(cap), search=(pair(),))
-    outside = decide(coverage=ao.coverage_from_rank(cap + 1), search=(pair(),))
-    assert inside["status"] == "recommendation"
-    assert key(outside) == ("out_of_scope", None, "not_in_collection", None)
-    assert outside["signals"] is None and outside["basis"] == []  # числа вне охвата не показываются
+    assert ao.google_in_collection(cap) and not ao.google_in_collection(cap + 1)
+    assert not ao.google_in_collection(0)
+    outside = Search("google", None, None, reason="not_in_collection")
+    only_google = decide(search=(outside,))
+    assert key(only_google) == ("no_data", None, "not_in_collection", None)
+    assert only_google["signals"]["search"][0]["state"] == "no_data"
+    with_yandex = decide(search=(pair("yandex"), outside))
+    assert key(with_yandex) == ("recommendation", "ctr_drop", None, "retitle")
+    assert [b["system"] for b in with_yandex["basis"]] == ["yandex"]
     monkeypatch.setattr(article_results, "MAX_PAGES", 300)  # потолок одним числом со сборщиком
-    assert ao.coverage_from_rank(cap + 1).in_collection
+    assert ao.google_in_collection(cap + 1)
 
 
 @pytest.mark.parametrize("coverage, code", [(Coverage(withdrawn=True), "withdrawn"),
@@ -305,7 +310,7 @@ def test_random_inputs_never_recommend_without_reliable_data():
     """2000 случайных входов: рекомендация только при доказанном охвате и надежном источнике в основании."""
     rnd = random.Random(859)
     for _ in range(2000):
-        cov = Coverage(rnd.random() > 0.2, rnd.random() > 0.1, rnd.random() < 0.05)
+        cov = Coverage(rnd.random() > 0.1, rnd.random() < 0.05)
         searches = []
         for system in rnd.sample(ao.SYSTEMS, rnd.randint(0, 2)):
             b, a = rnd.randint(0, 3000), rnd.randint(0, 3000)
@@ -328,7 +333,7 @@ def test_random_inputs_never_recommend_without_reliable_data():
         assert card["status"] in ao.STATUSES
         if card["status"] in ("recommendation", "technical") and card["action"]["code"] in ("retitle",
                                                                                               "add_service_link"):
-            assert cov.in_collection and cov.attribution_ok and not cov.withdrawn
+            assert cov.attribution_ok and not cov.withdrawn
             assert inp.age_days is not None and inp.age_days >= ao.MIN_AGE_DAYS
             if card["action"]["code"] == "retitle":
                 used = {b["system"] for b in card["basis"]}
@@ -336,7 +341,7 @@ def test_random_inputs_never_recommend_without_reliable_data():
             else:
                 assert reading.complete and not reading.sampled and not reading.markup_changed
                 assert goals.goal_checked and goals.complete and not goals.sampled
-        if not (cov.in_collection and cov.attribution_ok and not cov.withdrawn):
+        if not (cov.attribution_ok and not cov.withdrawn):
             assert card["status"] == "out_of_scope"
 
 
@@ -362,7 +367,8 @@ def test_examples_cover_six_situations_and_coverage_cases():
     cards = {e["key"]: e["card"] for e in ao.examples()}
     for situation in ao.SITUATIONS:
         assert cards[situation]["situation"] == situation, situation
-    assert cards["not_in_collection"]["status"] == "out_of_scope"
+    assert (cards["not_in_collection"]["status"], cards["not_in_collection"]["reason"]["code"]) == \
+        ("no_data", "not_in_collection")
     assert cards["window_incomplete"]["status"] == "no_data"
 
 

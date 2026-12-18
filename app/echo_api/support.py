@@ -28,6 +28,7 @@ ADMIN_ROLES = ("admin", "super_admin")
 # скрытия для поддержки (решение 110), как `hide_google_numbers` у /api/site/health.
 # /api/site/edit (Issue #365) только состояние: разрешение, предложения, журнал; согласие и откат поддержка не дает.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traffic-sources", "/api/site/plan",
+               "/api/site/pages",  # страницы сайта по данным Метрики (решение 872): числа Метрики, не Google
                "/api/site/edit", "/api/brief",
                "/api/articles", "/api/connections/wordpress",  # статус доступа WordPress без пароля (решение 76)
                "/api/publish-connection",  # единый статус подключения публикации: коды причин без секретов

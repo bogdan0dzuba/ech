@@ -1909,6 +1909,60 @@ export interface TrafficSources {
   notes: string[];
 }
 
+/** Числа страницы или группы за окно (GET /api/site/pages, решение 872): null = нет данных, не ноль. */
+export interface PageNumbers {
+  visits: number | null;
+  /** Визиты из поиска (любая поисковая система, по последнему переходу). */
+  search: number | null;
+  leads: number | null;
+}
+export type PageGroup = "echo" | "blog" | "pages";
+export interface SitePageRow extends PageNumbers {
+  key: string;
+  /** Путь на основном имени сайта («/blog/x»), иначе имя и путь. */
+  path: string;
+  url: string;
+  title: string | null;
+  group: PageGroup;
+  /** Прежнее окно той же длины; null: сравнения нет (previous_reason или страница вне неполного прежнего снимка). */
+  previous: PageNumbers | null;
+  /** Только у «Статей Echo AI»: день выхода. */
+  published_on?: string | null;
+}
+export interface SitePageGroupSum extends PageNumbers {
+  key: PageGroup;
+  label: string;
+  pages: number;
+}
+/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start, решение 872). */
+export interface SitePages {
+  status: HealthStatus;
+  reason: string | null;
+  period: MetricPeriod;
+  origin: string;
+  range: { from: string; to: string } | null;
+  previous_range: { from: string; to: string } | null;
+  previous_reason: string | null;
+  fetched_at: string | null;
+  leads: "ok" | "not_chosen" | "no_data" | null;
+  leads_text: string | null;
+  total: (PageNumbers & { previous: PageNumbers | null }) | null;
+  groups: SitePageGroupSum[];
+  rows: SitePageRow[];
+  /** Страницы за пределами снимка (их больше 500) одним числом. */
+  rest: (PageNumbers & { pages: number }) | null;
+  /** Визиты на другие имена сайта (зеркала, переводчики). */
+  other: PageNumbers | null;
+  /** Визиты, у которых Метрика не дала адрес страницы входа. */
+  no_page: PageNumbers | null;
+  /** Отчет Метрики больше предела: визиты страниц вне отчета и без адреса входа вместе, источник не разложен. */
+  cut: PageNumbers | null;
+  blog_url: string | null;
+  /** site: раздел статей указан клиентом; path_names: определен по обычным именам раздела (blog, news, ...). */
+  blog_by: "site" | "path_names" | null;
+  notes: string[];
+}
+
 /**
  * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
  * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
@@ -2513,6 +2567,7 @@ export interface Api {
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
   getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
+  getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */

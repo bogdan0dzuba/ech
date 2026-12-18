@@ -18,8 +18,8 @@ interface SiteTileDef {
 
 /** Весь сайт: те же источники и ключи, что у плиток «Аналитики» (числа совпадают); здесь только итог периода и изменение, без графиков. */
 const SITE_TILES: SiteTileDef[] = [
-  { id: "ya_clicks", source: "search", key: "clicks", label: "Клики из Яндекса" },
-  { id: "g_clicks", source: "google_search", key: "clicks", label: "Клики из Google", google: true },
+  { id: "ya_clicks", source: "search", key: "clicks", label: "Переходы из Яндекса" },
+  { id: "g_clicks", source: "google_search", key: "clicks", label: "Переходы из Google", google: true },
   { id: "visits", source: "goals", key: "visits_no_robots", label: "Визиты на сайт" },
   { id: "leads", source: "goals", key: "leads", label: "Заявки" },
 ];

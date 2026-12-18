@@ -102,9 +102,12 @@ describe("Главная: что сделал Echo AI и результат ст
     // цели-заявки не выбраны: у лучших статей только визиты, без заявок
     expect(screen.getByTestId("home-top").textContent).toContain("визиты из поиска 28");
     expect(screen.getByTestId("home-top").textContent).not.toContain("заявки");
-    // визиты Метрики называются визитами, клики поиска кликами: слово «переходы» на экране не смешивает методики
+    // визиты Метрики называются визитами, клики поисковиков переходами с названием поисковика (как в «Аналитике»):
+    // одно слово не обозначает две методики
     expect(tile("visits")!.textContent).toContain("Визиты из поиска через статьи");
-    expect(document.body.textContent).not.toMatch(/Переходы/);
+    expect(tile("visits")!.textContent).not.toMatch(/[Пп]ереход/);
+    expect(tile("leads")!.textContent).not.toMatch(/[Пп]ереход/);
+    expect(tile("gclicks")!.textContent).toContain("Переходы из Google по статьям");
     expect(tile("improved")!.textContent).toContain("Улучшено статей");
   });
 

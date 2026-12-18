@@ -256,7 +256,7 @@ export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
   return out;
 }
 
-/** «Результат наших статей»: визиты и заявки через статьи (Метрика), клики Google и Яндекса по адресам статей. */
+/** «Результат наших статей»: визиты и заявки через статьи (Метрика), переходы из Google и Яндекса по адресам (клики поисковиков) статей. */
 export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
   const a = r.results.articles;
   const m = a.metrika;
@@ -288,21 +288,21 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
     const gOk = gs?.status === "ok" && !noArticles;
     out.push({
       id: "gclicks",
-      label: "Клики из Google по статьям",
+      label: "Переходы из Google по статьям",
       value: gOk && gs!.values.clicks !== null ? n0(gs!.values.clicks) : null,
       foot: gOk ? `Search Console, ${spanText(gs!.from, gs!.to)}${share(gs!.share.clicks, "кликов сайта")}` : "Search Console",
       why: gOk && gs!.values.clicks !== null ? undefined : noArticles ? reasonWhy(a.reason) : reasonWhy(gs?.reason ?? (gs?.status === "error" ? "error" : null), "google"),
-      hint: "Клики в поиске Google по адресам наших статей. С визитами по Метрике не складываются: другая методика.",
+      hint: "Переходы из поиска Google по адресам наших статей (клики по Search Console). С визитами по Метрике не складываются: другая методика.",
     });
   }
   const y = r.results.yandex;
   if (y.status === "ok" || y.status === "partial") {
     out.push({
       id: "yclicks",
-      label: "Клики из Яндекса по статьям",
+      label: "Переходы из Яндекса по статьям",
       value: y.clicks === null ? null : n0(y.clicks),
       foot: `Вебмастер, ${spanText(y.from, y.to)}${y.status === "partial" && y.days !== null && y.days_total !== null ? `, за ${n0(y.days)} из ${n0(y.days_total)} дней` : ""}`,
-      hint: "Клики в поиске Яндекса по адресам наших статей. Дни Яндекс отдает окончательно через две недели, поэтому часть дней может еще не входить.",
+      hint: "Переходы из поиска Яндекса по адресам наших статей (клики по Вебмастеру). Дни Яндекс отдает окончательно через две недели, поэтому часть дней может еще не входить.",
     });
   }
   return out;

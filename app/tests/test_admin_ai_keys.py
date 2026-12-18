@@ -151,6 +151,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
+              ("/api/admin/clients/{client_id}/strategy-ymyl", "PUT"),  # ymyl тем плана (PR #833)
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
               ("/api/admin/clients/{client_id}/generation-input", "GET"),
               # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY

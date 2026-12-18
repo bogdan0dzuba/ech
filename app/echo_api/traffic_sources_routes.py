@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/site")
 
 
 @router.get("/traffic-sources")
-def get_traffic_sources(days: int = 28, source: str = "all", scope: str = "all",
+def get_traffic_sources(days: int | None = None, source: str = "all", scope: str = "all",
                         date_from: str | None = Query(None, alias="from"),
                         date_to: str | None = Query(None, alias="to"), cur: Current = Depends(current),
                         db: Session = Depends(get_db)):

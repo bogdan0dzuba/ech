@@ -70,8 +70,9 @@ def view(db: Session, client_id, period: str, date_from=None, date_to=None, toda
                Publication.article_id, Article.title)
         .join(Publication, Publication.id == SiteEdit.publication_id)
         .join(Article, Article.id == Publication.article_id)
-        .where(SiteEdit.client_id == client_id, SiteEdit.status == "verified", SiteEdit.verified_at.is_not(None),
-               SiteEdit.verified_at >= lo, SiteEdit.verified_at < hi, Article.withdrawn_at.is_(None))
+        .where(SiteEdit.client_id == client_id, Publication.client_id == client_id, SiteEdit.status == "verified",
+               SiteEdit.verified_at.is_not(None), SiteEdit.verified_at >= lo, SiteEdit.verified_at < hi,
+               Article.withdrawn_at.is_(None))
         .order_by(SiteEdit.verified_at.desc(), SiteEdit.id).limit(LIMIT + 1)).all()
     body["truncated"] = len(pubs) > LIMIT or len(edits) > LIMIT
     out = [{"kind": "publication", "day": _msk_day(at).isoformat(), "at": sh._iso(at), "publication_id": str(pid),

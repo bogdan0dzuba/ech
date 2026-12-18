@@ -10,6 +10,7 @@ from test_article_results import published
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
+from echo_api import analytics_scope as scope_mod
 from echo_api import article_contribution as ac
 from echo_api import article_results
 from echo_api import metric_days as md
@@ -164,9 +165,12 @@ def test_baseline_compares_any_period_with_initial_values(web, db, cid):
     assert base["values"]["visits"] == 60 and base["current"]["visits"] == 120  # 112 за 28 дней = 120 в месяц
     assert base["changes"]["visits"] == {"delta": 60, "pct": 100.0}
     assert body["current"]["values"]["visits"] == 112  # числа самого периода не меняются
-    custom = periods(web, "goals", "custom", **{"from": (end - timedelta(days=13)).isoformat(),
+    custom = periods(web, "goals", "custom", **{"from": (end - timedelta(days=27)).isoformat(),
                                                 "to": end.isoformat()})
     assert custom["baseline"]["current"]["visits"] == 120 and custom["baseline"]["status"] == "ok"
+    one = periods(web, "goals", "custom", **{"from": end.isoformat(), "to": end.isoformat()})
+    assert (one["baseline"]["status"], one["baseline"]["reason"]) == ("no_data", "too_short")  # день не умножаем на 30
+    assert one["baseline"]["changes"] is None
     start = md.periods(db, cid, "goals", "start", start=end - timedelta(days=29))
     assert start["previous"]["values"]["visits"] == 60  # у «с начала» прежний ответ не изменился
 
@@ -481,23 +485,136 @@ def test_snapshot_error_stays_error_under_scope(web, db, cid):
     assert body["status"] == "error" and body["current"] is None and body["scope"]["supported"] is True
 
 
-def test_yandex_echo_reads_only_own_client_days(web, db, cid, monkeypatch):
+def yandex_world(db, cid, end, days=56):
+    """Окончательные дни Вебмастера и мониторинга за days дней до end включительно."""
+    put(db, cid, "search", end - timedelta(days=59), end, lambda i: {"impressions": 1000, "clicks": 50})
+    for i in range(days):
+        d = end - timedelta(days=days - 1) + timedelta(days=i)
+        db.add(YandexQaDay(client_id=cid, day=d, subject=HOST, read_at=now(), read_age=5, impressions=1000, clicks=50))
+    db.commit()
+
+
+def search_rows(db, cid, pid, first, last, imp=10, clk=2):
+    d = first
+    while d <= last:
+        db.add(ArticleSearchDay(publication_id=pid, day=d, client_id=cid, subject=HOST, impressions=imp, clicks=clk))
+        d += timedelta(days=1)
+    db.commit()
+
+
+def test_yandex_echo_without_articles_is_no_data_not_zero(web, db, cid, monkeypatch):
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    yandex_world(db, cid, today() - timedelta(days=3))
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"], body["current"], body["days"]) == ("no_data", "no_articles", None, [])
+
+
+def test_yandex_echo_ignores_other_clients_and_withdrawn_articles_and_counts_not_covered(web, db, cid, monkeypatch):
     from echo_api.models import Client
     monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
     end = today() - timedelta(days=3)
-    put(db, cid, "search", end - timedelta(days=59), end, lambda i: {"impressions": 1000, "clicks": 50})
+    yandex_world(db, cid, end)
+    first = end - timedelta(days=55)
+    live = published(db, cid, "live", today() - timedelta(days=80), url="https://example.ru/blog/live/")
+    gone = published(db, cid, "gone", today() - timedelta(days=80), url="https://example.ru/blog/gone/", withdrawn=True)
+    lost = published(db, cid, "lost", today() - timedelta(days=80), url="https://example.ru/blog/lost/")
+    search_rows(db, cid, live, first, end, 10, 2)
+    search_rows(db, cid, gone, first, end, 100, 20)  # снятая статья в сумму не входит
+    search_rows(db, cid, lost, first, end - timedelta(days=1), 1, 0)  # в чтение не вошла за последний день
     other = Client(name="Другой", slug="other-client")
     db.add(other)
     db.commit()
     db.add(Site(client_id=other.id, url="https://other.ru", engine="wordpress"))
     db.commit()
-    x = published(db, other.id, "x", today() - timedelta(days=60), url="https://other.ru/x/")
-    for i in range(56):
-        d = end - timedelta(days=55) + timedelta(days=i)
-        db.add(YandexQaDay(client_id=cid, day=d, subject=HOST, read_at=now(), read_age=5, impressions=1, clicks=1))
-        db.add(YandexQaDay(client_id=other.id, day=d, subject=HOST, read_at=now(), read_age=5, impressions=1,
-                           clicks=1))
-        db.add(ArticleSearchDay(publication_id=x, day=d, client_id=other.id, subject=HOST, impressions=99, clicks=9))
-    db.commit()
+    x = published(db, other.id, "x", today() - timedelta(days=80), url="https://other.ru/x/")
+    search_rows(db, other.id, x, first, end, 99, 9)
     body = periods(web, "search", "28", scope="echo")
-    assert body["current"]["values"]["impressions"] == 0 and body["current"]["values"]["clicks"] == 0  # чужих нет
+    assert body["current"]["values"]["impressions"] == 307 and body["current"]["values"]["clicks"] == 56
+    assert body["scope"]["articles"] == 2 and body["scope"]["not_covered"] == 1  # live и lost; lost без строки за день
+
+
+def test_yandex_echo_before_first_article_is_not_zero_and_not_compared(web, db, cid, monkeypatch):
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    end = today() - timedelta(days=3)
+    yandex_world(db, cid, end)
+    a = published(db, cid, "a", end - timedelta(days=9), url="https://example.ru/blog/a/")  # вышла 10 дней назад
+    search_rows(db, cid, a, end - timedelta(days=9), end, 10, 2)
+    body = periods(web, "search", "28", scope="echo")
+    assert body["status"] == "ok" and body["current"]["values"]["impressions"] == 100
+    assert body["current"]["days_without_articles"] == 18 and body["scope"]["data_from"] == (
+        end - timedelta(days=9)).isoformat()
+    assert body["previous"] is None and body["changes"] is None and body["compare_reason"] == "before_first_article"
+    assert [p["state"] for p in body["days"]][:2] == ["empty", "empty"] and body["days"][0]["values"] is None
+
+
+def test_yandex_echo_older_than_stored_history_says_so(web, db, cid, monkeypatch):
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    end = today() - timedelta(days=3)
+    yandex_world(db, cid, end)
+    published(db, cid, "a", today() - timedelta(days=200), url="https://example.ru/blog/a/")
+    body = periods(web, "search", "90", scope="echo")
+    assert (body["status"], body["reason"], body["current"]) == ("no_data", "older_than_history", None)
+    assert body["scope"]["supported"] is True and body["scope"]["text"]
+    assert periods(web, "search", "start", scope="echo")["reason"] in ("older_than_history", "start_unknown",
+                                                                      "not_collected_yet")
+
+
+def test_baseline_not_offered_for_period_before_the_baseline(web, db, cid):
+    end = today() - timedelta(days=3)
+    make_baseline(db, cid, {"visits": 28, "visits_no_robots": 28})  # исходный срез кончается за 187 дней до end
+    base = scope_mod.baseline_block(db, cid, "goals", "custom", {"current": {
+        "from": (end - timedelta(days=300)).isoformat(), "to": (end - timedelta(days=250)).isoformat(), "days": 50,
+        "values": {"visits": 100, "visits_no_robots": 90, "leads": None}}})
+    assert (base["status"], base["reason"], base["changes"]) == ("no_data", "before_baseline", None)
+
+
+def test_markers_of_foreign_publication_never_leak(web, db, cid):
+    from echo_api.models import Client
+    other = Client(name="Другой", slug="other-client")
+    db.add(other)
+    db.commit()
+    db.add(Site(client_id=other.id, url="https://other.ru", engine="wordpress"))
+    db.commit()
+    x = published(db, other.id, "x", today() - timedelta(days=3), url="https://other.ru/x/")
+    edit(db, cid, x, "https://other.ru/x/")  # правка этого клиента, ссылающаяся на публикацию чужого
+    body = get(web, "/api/site/health/markers", period="28")
+    assert body["markers"] == []
+
+
+def test_markers_skip_unpublished_rows_and_future_range(web, db, cid):
+    row = published(db, cid, "a", today() - timedelta(days=3), url="https://example.ru/blog/a/")
+    db.get(Publication, row).status = "pending"
+    db.commit()
+    assert get(web, "/api/site/health/markers", period="28")["markers"] == []
+    tomorrow = (today() + timedelta(days=1)).isoformat()
+    assert web.get("/api/site/health/markers", params={"period": "custom", "from": tomorrow, "to": tomorrow}
+                   ).status_code == 422
+
+
+def test_custom_range_length_limit_and_future_boundary(web, db, cid):
+    end = today()
+    ok = (end - timedelta(days=365)).isoformat()
+    assert web.get("/api/site/health/periods", params={"source": "goals", "period": "custom", "from": ok,
+                                                      "to": end.isoformat()}).status_code == 200  # ровно 366 дней
+    too_long = (end - timedelta(days=366)).isoformat()
+    r = web.get("/api/site/health/periods", params={"source": "goals", "period": "custom", "from": too_long,
+                                                    "to": end.isoformat()})
+    assert r.status_code == 422 and r.json()["error"] == "range_too_long"
+    day = (end + timedelta(days=1)).isoformat()
+    r = web.get("/api/site/health/periods", params={"source": "goals", "period": "custom", "from": day, "to": day})
+    assert r.status_code == 422 and r.json()["error"] == "bad_range"  # одна дата в будущем, длина не при чем
+
+
+def test_scope_rest_is_none_when_articles_exceed_site(web, db, cid):
+    a = published(db, cid, "a", today() - timedelta(days=60), url="https://example.ru/blog/a/")
+    snapshot(db, cid, "google_search", "28", {}, {"impressions": 1000, "clicks": 5},
+             pages=[(a, {"impressions": 200, "clicks": 12})])  # клики статей больше клика сайта: противоречие
+    rest = periods(web, "google_search", "28", scope="rest")
+    assert rest["current"]["values"] == {"clicks": None}
+
+
+def test_traffic_sources_days_with_range_is_rejected(web, db, cid):
+    end = today() - timedelta(days=1)
+    traffic(db, cid, end - timedelta(days=59), end)
+    params = {"days": 7, "from": (end - timedelta(days=9)).isoformat(), "to": (end - timedelta(days=3)).isoformat()}
+    assert web.get("/api/site/traffic-sources", params=params).status_code == 422

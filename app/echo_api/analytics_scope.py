@@ -36,7 +36,7 @@ import re
 import sys
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution as ac
@@ -61,6 +61,9 @@ REASONS = {
     "custom_range": "Для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней "
                     "и период с начала работы.",
     "monitoring_not_enabled": "Показы и клики Яндекса по адресам статей пока не собираются.",
+    "older_than_history": "Данные Яндекса по статьям хранятся около двух месяцев: числа за более длинный или более "
+                          "ранний период по статьям не собираются.",
+    "before_first_article": "Прежний период начат до выхода первой статьи Echo AI, сравнивать его не с чем.",
     "days_not_final": "Яндекс еще пересматривает данные последних дней: числа по статьям появятся, когда дни станут "
                       "окончательными.",
     "no_articles": "У сайта пока нет вышедших статей Echo AI.",
@@ -121,10 +124,16 @@ def baseline_block(db: Session, client_id, key: str, period: str, body: dict) ->
     if cur is None or all(v is None for v in cur["values"].values()):
         out["reason"] = "no_current"
         return out
+    if cur["days"] < md.START_MIN_DAYS:
+        out["reason"] = "too_short"  # как у «с начала»: средний месяц из нескольких дней не строим
+        return out
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     base = md._baseline(db, client_id, key, sh.subject_of(key, site), site)
     if base is None:
         out["reason"] = "no_baseline"
+        return out
+    if date.fromisoformat(cur["from"]) < date.fromisoformat(base["to"]):
+        out["reason"] = "before_baseline"  # период раньше исходного среза: сравнивать «с момента подключения» нельзя
         return out
     per_month = cur if cur.get("scale") == "month" else md._per_month(key, cur)
     out.update(status="ok", reason=None, **{"from": base["from"], "to": base["to"]}, days=base["days"],
@@ -226,7 +235,10 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
 def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> dict:
     """Показы и клики Яндекса по адресам статей по дням за период ответа (и прежний период той же длины). День
     засчитывается, только когда он прочитан окончательным (read_age не меньше article_results.final_days), как в
-    недельном отчете: нет такого дня в периоде, числа периода нет (не ноль)."""
+    недельном отчете: нет такого дня в периоде, числа периода нет (не ноль). Считаются только вышедшие и не снятые
+    статьи: до выхода первой статьи день не наш (state empty, не ноль), окно без наших статей дает no_articles, прежнее
+    окно, начатое до первой статьи, не сравнивается. Дни хранятся QA_RETAIN_DAYS: окно старше этого не считается
+    (older_than_history). not_covered: статьи, у которых за окончательный день окна нет строки (вне охвата чтения)."""
     final = article_results.final_days()
     if final is None:
         return _empty(out, "monitoring_not_enabled")
@@ -236,48 +248,69 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     first, last = date.fromisoformat(cur["from"]), date.fromisoformat(cur["to"])
     n = (last - first).days + 1
     prev_first = first - timedelta(days=n)
+    pubs = {pid: day for pid, _url, day in article_results.site_pages(db, client_id, limit=None) if day <= last}
+    if not pubs:
+        return _empty(out, "no_articles")
+    if first < today_msk() - timedelta(days=article_results.QA_RETAIN_DAYS):
+        return _empty(out, "older_than_history")
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     subject = sh.norm_subject(sh.subject_of("search", site) or "")
     qa = {r.day: r for r in db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == client_id, YandexQaDay.day >= prev_first, YandexQaDay.day <= last))}
-    sums = {}
-    for d, imp, clk in db.execute(select(ArticleSearchDay.day, func.sum(ArticleSearchDay.impressions),
-                                         func.sum(ArticleSearchDay.clicks)).where(
-            ArticleSearchDay.client_id == client_id, ArticleSearchDay.day >= prev_first,
-            ArticleSearchDay.day <= last).group_by(ArticleSearchDay.day)):
-        sums[d] = (int(imp), int(clk))
+    sums, rows_of = {}, {}
+    for pid, d, imp, clk in db.execute(select(ArticleSearchDay.publication_id, ArticleSearchDay.day,
+                                              ArticleSearchDay.impressions, ArticleSearchDay.clicks).where(
+            ArticleSearchDay.client_id == client_id, ArticleSearchDay.publication_id.in_(list(pubs)),
+            ArticleSearchDay.day >= prev_first, ArticleSearchDay.day <= last)):
+        total = sums.get(d, (0, 0))
+        sums[d] = (total[0] + int(imp), total[1] + int(clk))
+        rows_of.setdefault(pid, set()).add(d)
+    first_article = min(pubs.values())
 
     def day_ok(d: date) -> bool:
         row = qa.get(d)
         return row is not None and row.read_age >= final and sh.norm_subject(row.subject or "") == subject
 
     def point(d: date) -> dict:
+        if d < first_article:  # статей еще не было: день не наш, а не ноль
+            return {"day": d.isoformat(), "state": "empty", "values": None}
         if not day_ok(d):
             return {"day": d.isoformat(), "state": "missing", "values": None}
-        imp, clk = sums.get(d, (0, 0))  # день прочитан окончательным: статьи без строки в этот день вне охвата, не ноль
+        imp, clk = sums.get(d, (0, 0))  # окончательный день, строк наших статей нет: Яндекс не прислал адреса (ноль)
         return {"day": d.isoformat(), "state": "ok", "values": {"impressions": imp, "clicks": clk}}
 
-    def window(a: date, b: date) -> dict:
+    def window(a: date, b: date) -> tuple:
         pts = [point(a + timedelta(days=i)) for i in range((b - a).days + 1)]
-        whole = all(p["state"] == "ok" for p in pts)
-        vals = {k: sum(p["values"][k] for p in pts) if whole else None for k in ("impressions", "clicks")}
-        vals["ctr"] = round(vals["clicks"] * 100 / vals["impressions"], 2) \
-            if whole and vals["impressions"] else None
+        ok = [p for p in pts if p["state"] == "ok"]
+        whole = bool(ok) and not any(p["state"] == "missing" for p in pts)
+        vals = {k: sum(p["values"][k] for p in ok) if whole else None for k in ("impressions", "clicks")}
+        vals["ctr"] = round(vals["clicks"] * 100 / vals["impressions"], 2) if whole and vals["impressions"] else None
         return {"from": a.isoformat(), "to": b.isoformat(), "days": len(pts), "values": vals,
-                "days_missing": sum(1 for p in pts if p["state"] != "ok")}, pts
+                "days_missing": sum(1 for p in pts if p["state"] == "missing"),
+                "days_without_articles": sum(1 for p in pts if p["state"] == "empty")}, pts
 
     cur_w, pts = window(first, last)
-    prev_w, prev_pts = window(prev_first, first - timedelta(days=1)) if period != "start" else (None, [])
     out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
-    out["scope"].update(basis="yandex_webmaster_queries_by_page", articles=_count_articles(db, client_id, last),
+    final_days = [first + timedelta(days=i) for i in range(n) if day_ok(first + timedelta(days=i))]
+    not_covered = sum(1 for pid, day in pubs.items()
+                      if any(d >= day and d not in rows_of.get(pid, ()) for d in final_days))
+    out["scope"].update(basis="yandex_webmaster_queries_by_page", articles=len(pubs), not_covered=not_covered,
+                        data_from=first_article.isoformat(),
                         unsupported_metrics=[{"key": "avg_position", "reason": "not_computed"}])
-    out["current"], out["days"], out["previous_days"] = cur_w, pts, prev_pts
+    out["current"], out["days"] = cur_w, pts
     if all(v is None for v in cur_w["values"].values()):
         return _empty(out, "days_not_final")
     out["status"] = "ok"
-    if prev_w is None:
-        out["compare_reason"] = "no_previous_period"  # «с начала» с прежним периодом не сравнивается
-        out["no_control"] = True
+    if period == "start":
+        out["compare_reason"], out["no_control"] = "no_previous_period", True  # «с начала» с прежним не сравнивается
+        return out
+    if prev_first < today_msk() - timedelta(days=article_results.QA_RETAIN_DAYS):
+        out["compare_reason"] = "older_than_history"
+        return out
+    prev_w, prev_pts = window(prev_first, first - timedelta(days=1))
+    out["previous_days"] = prev_pts
+    if prev_w["days_without_articles"]:
+        out["compare_reason"] = "before_first_article"  # прежнее окно начато до первой статьи: не сравнивается
     elif all(v is None for v in prev_w["values"].values()):
         out["compare_reason"] = "no_previous_period"
     else:
@@ -290,11 +323,6 @@ def _change(cur, prev) -> dict:
     if cur is None or prev is None:
         return {"delta": None, "pct": None}
     return {"delta": round(cur - prev, 2), "pct": round((cur - prev) * 100 / prev, 1) if prev > 0 else None}
-
-
-def _count_articles(db: Session, client_id, last: date) -> int:
-    """Вышедшие на сайт и не снятые статьи на последний день периода (по Москве)."""
-    return sum(1 for _pid, _url, day in article_results.site_pages(db, client_id, limit=None) if day <= last)
 
 
 def apply_scope(db: Session, client_id, key: str, period: str, scope: str, body: dict,
@@ -337,19 +365,19 @@ def view(db: Session, client_id, key: str, period: str, scope: str = "all", date
     return body
 
 
-def traffic_view(db: Session, client_id, days: int = 28, date_from: str | None = None, date_to: str | None = None,
-                 source: str = "all", scope: str = "all") -> dict:
+def traffic_view(db: Session, client_id, days: int | None = None, date_from: str | None = None,
+                 date_to: str | None = None, source: str = "all", scope: str = "all") -> dict:
     """Ответ GET /api/site/traffic-sources с диапазоном дат, фильтром системы (source = all, yandex, google) и группы
     материалов. Разреза «источник визита × страница входа» в базе нет (снимки по страницам не делятся по системе и
     источнику), поэтому у echo и rest ответ явно «не поддерживается», а не чисто сайта. Ошибка запроса: RangeError."""
     check_scope(scope)
     if source != "all" and source not in ts.ENGINES:
         raise RangeError("bad_source")
-    if (date_from is None) != (date_to is None):
-        raise RangeError("bad_range")
+    if (date_from is None) != (date_to is None) or (date_from is not None and days is not None):
+        raise RangeError("bad_range")  # диапазон и days вместе: как у periods, другой период молча не выбирается
     window = parse_range("custom", date_from, date_to) if date_from is not None else None
     try:
-        body = ts.safe_report(db, client_id, days, window=window, engine=source)
+        body = ts.safe_report(db, client_id, 28 if days is None else days, window=window, engine=source)
     except ts.ReportError as exc:
         raise RangeError(str(exc)) from None
     body["scope"] = {"key": scope, "supported": True, "reason": None, "text": None, "basis": None,

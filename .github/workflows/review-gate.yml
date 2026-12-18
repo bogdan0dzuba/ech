@@ -1,15 +1,18 @@
 name: Ворота приемки
-# Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8. Ставит на head SHA PR проверку «Приемка» (check run): зеленая,
-# когда на этом SHA набраны вердикты приемки по уровню (scripts/review_gate.py). Сам ничего не сливает.
+# Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8. Ставит на head SHA PR статус коммита «Приемка» (commit status,
+# решение 852): зеленый, когда на этом SHA набраны вердикты приемки по уровню (scripts/review_gate.py). Сам ничего не сливает.
+# Не check run: check run от GITHUB_TOKEN попадает в произвольный набор проверок коммита и не засчитывается ruleset,
+# если этот набор не последний у своего workflow (PR 850, Expected при зеленой проверке). checks: write остается только
+# для закрытия прежних check run «Приемка» как neutral (Reporter.retire_legacy_check_runs).
 #
 # Безопасность запуска:
 # - События workflow_run, issue_comment и push в main выполняют определение workflow из main, а не из PR: PR не может переписать ворота
 #   (pull_request_target не используется, его запрещает scripts/check_workflow_secrets.py).
 # - Код PR не скачивается и не выполняется: скрипт берется из main (checkout ветки по умолчанию), данные PR только из API.
 # - Текст комментария и имя ветки в командную строку и в скрипт не подставляются: из события берутся только номер PR и SHA.
-# - Секретов нет, только GITHUB_TOKEN с правами на чтение комментариев и запись проверки.
+# - Секретов нет, только GITHUB_TOKEN с правами на чтение комментариев, запись статуса и закрытие прежней проверки.
 on:
-  # CI PR завершен: на новый head ставится проверка (до этого у head ее нет, обязательная проверка в ожидании)
+  # CI PR завершен: на новый head ставится статус (до этого у head его нет, обязательная проверка в ожидании)
   workflow_run:
     workflows: ["Проверка приложения"]
     types: [completed]
@@ -45,10 +48,11 @@ jobs:
       pull-requests: read
       issues: read
       checks: write
+      statuses: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.ref }}  # ВРЕМЕННАЯ ВЕТКА ПРОБЫ, не сливать
           persist-credentials: false
       - name: Расчет и запись проверки «Приемка»
         env:

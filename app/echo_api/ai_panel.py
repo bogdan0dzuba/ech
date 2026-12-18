@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from echo_api import ai_answer as aa
 from echo_api import domain_names as dn
 from echo_api import pii
+from echo_api import query_norm as qn
 
 GENERAL, BRANDED = "general", "branded"
 MAX_QUESTIONS = 20
@@ -276,3 +277,25 @@ def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str
             out.append(QuestionDraft("b%02d" % (j + 1), BRANDED, template.format(c=company), None))
     out.append(QuestionDraft("b05", BRANDED, BRANDED_DOMAIN.format(d=shown), None))
     return out, notes
+
+
+# --- возможные повторы вопросов ------------------------------------------------------------------------------------
+
+def near_duplicates(questions, threshold: float | None = None) -> list[dict]:
+    """Пары вопросов `general`, которые почти повторяют друг друга (вопросы `branded` по шаблону все о компании и
+    в сравнение не входят) (Issue #972, раздел 4.6 исследования OpenSEO).
+    Нормализация та же, что у стратегии и проверки статей (`query_norm`: основы русских слов без служебных,
+    коммерческих и географических слов, сходство по Жаккару, порог `query_norm.SIMILARITY`). Это замечание для
+    администратора («возможный повтор»), а не ошибка: утверждению панели оно не мешает, решает человек. Точный повтор
+    текста ловит `validate` (`duplicate_text`). Результат: [{code, keys: [a, b], similarity}] по порядку вопросов."""
+    limit = qn.SIMILARITY if threshold is None else threshold
+    stems = [(q, qn.query_stemset(q.text)) for q in questions if q.kind == GENERAL]
+    out = []
+    for i, (a, sa) in enumerate(stems):
+        for b, sb in stems[i + 1:]:
+            if not sa or not sb:
+                continue
+            similarity = qn.jaccard(sa, sb)
+            if similarity >= limit:
+                out.append({"code": "near_duplicate", "keys": [a.key, b.key], "similarity": round(similarity, 2)})
+    return out

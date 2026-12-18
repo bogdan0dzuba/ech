@@ -177,19 +177,28 @@ def test_markdown_body_written_as_in_content_file():
                                       ("```\nтекст\n{: onclick=\"alert(1)\"}", "attr_list"),
                                       ("- пункт\n\n  ~~~\n  текст\n  {: onclick=\"alert(1)\"}\n\nабзац", "attr_list"),
                                       ("Текст[^1].\n\n[^1]: /snoska\n    {: onclick=\"alert(1)\"}", "attr_list"),
-                                      ("Текст\n\n    {: onclick=\"alert(1)\"}", "attr_list")])
+                                      ("Текст\n\n    {: onclick=\"alert(1)\"}", "attr_list"),
+                                      # ограждения, которые markdown-it закрывает, а сборщик нет (вторая дельта 933);
+                                      # с тех пор {...} запрещено и в коде, как {{ (решение 809 (5), уточнение)
+                                      ("- пункт\n\n  ~~~\n  текст\n  {: onclick=\"a\"}\n\n  ~~~", "attr_list"),
+                                      ("> ~~~\n> текст\n> {: onclick=\"a\"}\n>\n> ~~~", "attr_list"),
+                                      ("~~~\n*a*{: onclick=\"a\"}\n   ~~~", "attr_list"),
+                                      ("~~~\n*a*{: onclick=\"a\"}\n    ~~~", "attr_list"),
+                                      ("```\n*a*{: onclick=\"a\"}\n````", "attr_list"),
+                                      ("```\nтекст\n\n*a*{: onclick=\"a\"}\n```", "attr_list"),
+                                      ("Текст\n~~~\n*a*{: onclick=\"a\"}\n~~~", "attr_list"),
+                                      ("Код `{: .c }` в строке", "attr_list"), ("```\n{\"a\": 1}\n```", "attr_list"),
+                                      ("```python\nd = {1: 2}\n```", "attr_list"), ("Текст &#123;: .c }", "attr_list")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
     assert e.value.code == code
 
 
-@pytest.mark.parametrize("ok", ["Код `{: .c }` в строке", "```\n{\"a\": 1}\n```", "Скобки {} и { } пустые",
-                                "Пусто {:} и { : }", "```\n{: .c }\n```",
-                                "- пункт\n\n  ```\n  {: .c }\n  ```", "~~~~\n{x}\n~~~~", "```python\nd = {1: 2}\n```",
-                                "Процент 5% и знак < 3"])
+@pytest.mark.parametrize("ok", ["Скобки {} и { } пустые", "Пусто {:} и { : }", "Код `{}` в строке",
+                                "Процент 5% и знак < 3", "```\nprint(1)\n```"])
 def test_markdown_body_allows_inert_braces(ok):
-    # код и пустые скобки инертны у любого сборщика: такие статьи не отклоняются
+    # пустые скобки инертны у любого сборщика: такие статьи не отклоняются
     fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=ok)
 
 

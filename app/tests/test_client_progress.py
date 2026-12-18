@@ -3,7 +3,7 @@ echo_api.client_progress). Яндекс и Google не вызываются."""
 import os
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from helpers import sign_in
 from notify_support import make_article, make_published
@@ -91,8 +91,11 @@ def test_strategy_screen_steps_carry_codes(web, db, gw, monkeypatch):
                      "plan": "ok", "ymyl": "ymyl_missing"}
 
 
-def counts_of(articles=(), pubs=(), human=0):
-    return {"articles": Counter(dict(articles)), "pubs": Counter(dict(pubs)), "needs_human": human}
+def counts_of(articles=(), pubs=(), human=0, ready=None, scheduled=0, next_at=None):
+    """ready по умолчанию: все pending готовы к выходу (согласованная статья с наступившей датой)."""
+    pubs = Counter(dict(pubs))
+    return {"articles": Counter(dict(articles)), "pubs": pubs, "needs_human": human,
+            "ready": pubs["pending"] if ready is None else ready, "scheduled": scheduled, "next_at": next_at}
 
 
 def test_published_step_reasons():
@@ -116,6 +119,14 @@ def test_published_step_reasons():
         got = pub(counts_of({"approved": 1}, {status: 1}))
         assert (got["code"], got["who"]) == ("queued", "system"), status
     assert pub(counts_of({"approved": 1}))["code"] == "approved_no_publication"
+    # строка pending есть у каждой статьи с импорта: у несогласованной или с датой впереди это не очередь (964, Д1)
+    got = pub(counts_of({"in_review": 1}, {"pending": 1}, ready=0))
+    assert (got["code"], got["who"]) == ("waiting_client_approval", "client")
+    assert pub(counts_of({"revision_requested": 1}, {"pending": 1}, ready=0))["code"] == "revision_requested"
+    got = pub(counts_of({"approved": 1}, {"pending": 1}, ready=0, scheduled=1,
+                        next_at=datetime(2026, 12, 25, 21, 30, tzinfo=UTC)))
+    assert (got["code"], got["who"], got["waits_date"]) == ("scheduled", None, True)
+    assert got["text"] == "Согласованная статья выйдет по календарю 26.12.2026."
     assert pub(counts_of({"in_review": 1}))["who"] == "client"
     assert pub(counts_of({"revision_requested": 1}))["code"] == "revision_requested"
     assert pub(counts_of())["code"] == "nothing_approved"
@@ -205,6 +216,42 @@ def test_counts_skip_withdrawn_and_other_channels(web, db, gw, monkeypatch):
     # статья под пост в канале сама на сайт не выходила: в статьях она есть, в публикациях сайта нет
     assert dict(got["articles"]) == {"approved": 3}
     assert dict(got["pubs"]) == {"published": 1, "pending": 1}
+
+
+def test_import_pending_rows_are_not_a_queue(web, db, gw, monkeypatch):
+    """Импорт создает строку pending сразу у статьи на согласовании; публикатор берет только согласованную статью с
+    наступившей датой (publisher.claimable). Ход работы считает так же (приемка PR 964, Д1)."""
+    sign_in(web)
+    cid = client_of(db)
+    client = db.get(Client, cid)
+    now = datetime.now(UTC)
+
+    def pending(article):
+        db.add(Publication(client_id=cid, article_id=article.id, channel="site", status="pending",
+                           idempotency_key="echo-%s-%s-site" % (cid, article.id)))
+        db.commit()
+
+    pending(make_article(db, client, "На согласовании"))
+    got = client_progress.article_counts(db, [cid])[cid]
+    assert (got["ready"], got["scheduled"]) == (0, 0) and got["pubs"]["pending"] == 1
+    assert client_progress._published(got)["code"] == "waiting_client_approval"  # noqa: SLF001
+    later = make_article(db, client, "По календарю", status="approved", approved=True)
+    later.publish_after = now + timedelta(days=7)
+    pending(later)
+    got = client_progress.article_counts(db, [cid])[cid]
+    assert (got["ready"], got["scheduled"]) == (0, 1) and got["next_at"] is not None
+    assert client_progress._published(got)["code"] == "scheduled"  # noqa: SLF001
+    pending(make_article(db, client, "Пора выходить", status="approved", approved=True))
+    got = client_progress.article_counts(db, [cid])[cid]
+    assert (got["ready"], got["scheduled"]) == (1, 1)
+    assert client_progress._published(got)["code"] == "queued"  # noqa: SLF001
+
+
+def test_scheduled_step_waits_without_blocking():
+    steps_ = [client_progress._step(k, True, "ok") for k in client_progress.STEPS[:-1]]  # noqa: SLF001
+    last = client_progress._published(counts_of({"approved": 1}, {"pending": 1}, ready=0, scheduled=1))  # noqa: SLF001
+    client_progress._states(steps_ + [last])  # noqa: SLF001
+    assert (last["state"], last["who"], last["after"]) == ("wait", None, []) and "waits_date" not in last
 
 
 def test_package_state(web, db, gw, monkeypatch):

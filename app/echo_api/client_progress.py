@@ -22,8 +22,9 @@ who: client (ждем клиента), team (действие команды Ech
 `echo-ctl numbers` считает этот же ход в сессии READ ONLY.
 """
 from collections import Counter
+from datetime import UTC, datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
@@ -64,6 +65,7 @@ NEEDS = {
     "published": ("service", "articles", "publish_channel"),
 }
 WHO = ("client", "team", "system")
+MSK = timezone(timedelta(hours=3))
 _WHO_OF_STRATEGY = {"admin": "team", "client": "client", "system": "system"}  # strategy_steps говорит «admin»
 
 # Статусы статей и публикаций для счетчиков: закрытые списки из ограничений базы (ck_article_status, PUB_STATUSES)
@@ -182,11 +184,18 @@ def _strategy(steps: dict) -> dict:
 
 # --- статьи и публикации ---------------------------------------------------------------------------------------------
 
-def article_counts(db: Session, client_ids) -> dict:
-    """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
-    два запроса на любое число клиентов. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
+def article_counts(db: Session, client_ids, now: datetime | None = None) -> dict:
+    """{client_id: {"articles": {статус: число}, "pubs": {статус: число}, "needs_human", "ready", "scheduled",
+    "next_at"}} по каналу site, без снятых статей. Пакетно: три запроса на любое число клиентов. Нет строк: пустые
+    счетчики (у клиента статей нет, это не «нет данных»).
+    Строка `pending` создается импортом сразу, еще до согласования статьи (publishing/content.py), поэтому очередь
+    публикации (`ready`) это только `pending` у согласованной статьи с наступившей датой: то же условие статьи, что у
+    публикатора (`publisher.claimable`). `scheduled`: согласованная статья с датой публикации впереди (календарь),
+    `next_at` ближайшая такая дата (приемка PR 964, Д1)."""
     ids = list(client_ids)
-    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0} for cid in ids}
+    now = now or datetime.now(UTC)
+    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "ready": 0, "scheduled": 0,
+                 "next_at": None} for cid in ids}
     if not ids:
         return out
     for cid, status, n in db.execute(
@@ -202,6 +211,18 @@ def article_counts(db: Session, client_ids) -> dict:
         out[cid]["pubs"][status] += n
         if human:
             out[cid]["needs_human"] += n
+    later = and_(Article.publish_after.is_not(None), Article.publish_after > now)
+    for cid, ahead, n, first in db.execute(
+            select(Publication.client_id, later, func.count(), func.min(Article.publish_after))
+            .join(Article, Article.id == Publication.article_id)
+            .where(Publication.client_id.in_(ids), Publication.channel == "site", Publication.status == "pending",
+                   Article.withdrawn_at.is_(None), Article.status == "approved",
+                   Article.approved_sha256 == Article.content_sha256)
+            .group_by(Publication.client_id, later)):
+        if ahead:
+            out[cid]["scheduled"], out[cid]["next_at"] = n, first
+        else:
+            out[cid]["ready"] = n
     return out
 
 
@@ -237,8 +258,15 @@ def _published(counts: dict, paused: str | None = None) -> dict:
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
-    if p["pending"] or p["publishing"]:
+    if p["publishing"] or counts.get("ready"):
         return _step("published", False, "queued", "system", "Согласованная статья в очереди публикации.")
+    if counts.get("scheduled"):
+        # публикация по календарю: дата впереди, никто не должен действовать (шаг ждет даты, не мешает)
+        at = counts.get("next_at")
+        out = _step("published", False, "scheduled", None, "Согласованная статья выйдет по календарю%s." % (
+            " " + at.astimezone(MSK).strftime("%d.%m.%Y") if at is not None else ""))
+        out["waits_date"] = True
+        return out
     if a["approved"]:
         return _step("published", False, "approved_no_publication", "team",
                      "Согласованная статья есть, а публикации по ней нет: проверьте публикатор.")
@@ -255,10 +283,14 @@ def _published(counts: dict, paused: str | None = None) -> dict:
 def _states(steps: list[dict]) -> None:
     done = {s["key"] for s in steps if s["done"]}
     for s in steps:
+        dated = s.pop("waits_date", False)
         if s["done"]:
             s["state"] = "done"
         elif all(n in done for n in NEEDS[s["key"]]):
-            s["state"] = "blocked"
+            if dated:  # ждет даты из календаря: не мешает и не застой (приемка PR 964, Д1)
+                s["state"], s["who"], s["after"] = "wait", None, []
+            else:
+                s["state"] = "blocked"
         else:
             s["state"] = "wait"
             s["who"] = None  # ждет другого шага: действует не он

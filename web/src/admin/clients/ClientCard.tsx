@@ -132,6 +132,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
                 {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
               </div>
               <p className="small muted">{s.text}</p>
+              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}. Порог оповещения команде, если настроен чат оповещений: 24 часа (за Echo AI или ждем сервер), 72 часа (ждем клиента).</p>}
             </li>
           ))}
         </ul>
@@ -152,7 +153,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
 const MARK = { done: "✓", blocked: "!", wait: "…" } as const;
 
 function StepRow({ s }: { s: ClientProgressStep }) {
-  const note = s.state === "wait" ? (s.after.length ? `После шага: ${s.after.join(", ")}` : "Ждет предыдущих шагов") : s.text;
+  const note = s.state === "wait" ? (s.after.length ? `После шага: ${s.after.join(", ")}` : s.text || "Ждет предыдущих шагов") : s.text;
   return (
     <li className={`cl-step cl-step-${s.state}`} data-step={s.key}>
       <span aria-hidden="true" className="cl-step-mark">{MARK[s.state]}</span>

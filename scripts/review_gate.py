@@ -85,9 +85,9 @@ SCREEN_SENSITIVE = frozenset({
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
-    # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819).
+    # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
-    "repoaccess", "blogplace", "githubappconnect",
+    "repoaccess", "blogplace", "githubappconnect", "blogconnect",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

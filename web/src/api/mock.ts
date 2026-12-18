@@ -140,6 +140,9 @@ import {
   type TotpSetup,
   type TotpState,
   type TotpVerifyResult,
+  type PublishConnection,
+  type PublishConnectionCheck,
+  type PublishHandoff,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -974,6 +977,8 @@ function probeFor(url: string): SiteProbe {
   if (host === "foreign.example") return ok("wordpress", { status: "found", ids: ["77777777"] }); // счетчик чужого аккаунта
   if (host === "nocounter.example") return ok("tilda", { status: "not_in_html", ids: [] }); // на сайте счетчика нет
   if (host === "unknown.example") return ok("unknown", { status: "not_in_html", ids: [] }); // движок не определился
+  // сайт на Astro с блогом в разделе (как lida-ai.ru): проба узнает генератор и раздел /blog/
+  if (host === "astro.example") return { ...ok("static", { status: "found", ids: ["10000001"] }), generator: "astro", blog: { status: "found", url: "https://astro.example/blog/", via: "link" } };
   if (host === "tagmanager.example") return ok("bitrix", { status: "not_determined", ids: [] }); // счетчик может быть в тег-менеджере
   // «Что мы нашли» (#496, #498): домен и блог в пробе. Хосты ниже показывают случаи экрана; у остальных демо-хостов этих полей нет (старая проба).
   const dns = foundDemo(host);
@@ -1259,6 +1264,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
   applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
+  // ?mock_site=astro.example: сайт клиента с этим адресом, движок не указан, проба уже есть (как Лида до подключения блога)
+  const mockSite = params.get("mock_site");
+  if (mockSite && /^[a-z0-9.-]+$/.test(mockSite) && state.site && !state.site.url.includes(mockSite)) {
+    state.site = { ...state.site, url: `https://${mockSite}`, engine: "unknown", blog_place: null, blog_url: null };
+    state.probe = probeFor(mockSite);
+  }
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -1511,6 +1522,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
   let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  /** Кому передано подключение (PUT /api/publish-connection/handoff), в памяти страницы. */
+  let handoff: { mode: PublishHandoff; at: string } | null = null;
+  /**
+   * Единый статус подключения, как site_target на сервере (docs/CONNECT-BLOG.md, раздел 3), упрощенно: WordPress, затем
+   * репозиторий, затем блог на поддомене; раздел сайта без доступа = ручная публикация, сохраненный адрес успехом не считается.
+   */
+  const publishConnection = (): PublishConnection => {
+    const site = state.site;
+    const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };
+    if (!site) return { state: "action_required", kind: null, reason: "no_site", fix: "no_site", ...base, handoff: null, handoff_at: null };
+    const waiting = (kind: PublishConnection["kind"], reason: string, fix = reason): PublishConnection => ({
+      state: handoff?.mode === "agent" || handoff?.mode === "developer" ? "developer_pending" : "action_required", kind, reason, fix, ...base,
+    });
+    if (wpAccess.status !== "not_connected" && wpAccess.status !== "revoked") {
+      if (site.engine !== "wordpress") return { state: "error", kind: "blog", reason: "engine_changed", fix: "engine_changed", ...base };
+      return wpAccess.status === "connected" ? { state: "connected", kind: "wordpress", reason: null, fix: null, ...base } : { state: "error", kind: "wordpress", reason: "needs_attention", fix: wpAccess.reason ?? "wp_needs_attention", ...base };
+    }
+    if (repoAccess.status !== "none") {
+      if (site.blog_place === "subdomain" || site.blog_place === "none") return { state: "error", kind: "repo", reason: "place_conflict", fix: "place_conflict", ...base };
+      if (repoAccess.status === "active") return { state: "connected", kind: "repo", reason: null, fix: null, ...base };
+      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, ...base };
+      return { state: "error", kind: "repo", reason: "needs_attention", fix: repoAccess.reason ?? "repo_needs_action", ...base };
+    }
+    if (blog?.enabled && site.blog_place !== "path") {
+      return blog.verified ? { state: "connected", kind: "blog", reason: null, fix: null, ...base } : waiting("blog", "no_access", "dns_pending");
+    }
+    const kind = site.engine === "wordpress" ? "wordpress" : site.engine === "static" && site.blog_place !== "subdomain" && site.blog_place !== "none" ? "repo" : "blog";
+    if (kind === "blog" && !site.blog_place) return waiting("blog", "place_unknown");
+    if (kind === "blog" && site.blog_place === "path") return { state: handoff?.mode === "agent" || handoff?.mode === "developer" ? "developer_pending" : "manual", kind: "blog", reason: "manual_section", fix: null, ...base };
+    return waiting(kind, "no_access");
+  };
   const blogView = (): BlogView => {
     const url = state.site?.url ?? null;
     const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
@@ -2332,6 +2374,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
       repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token" };
       return withApp(repoAccess);
+    },
+    async getPublishConnection(): Promise<PublishConnection> {
+      need();
+      await delay(100);
+      return publishConnection();
+    },
+    async checkPublishConnection(): Promise<PublishConnectionCheck> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(400);
+      const pc = publishConnection();
+      const kind = pc.kind === "repo" && repoAccess.status !== "none" ? "repo" : pc.kind === "wordpress" && wpAccess.status !== "not_connected" && wpAccess.status !== "revoked" ? "wordpress" : pc.kind === "blog" && blog?.enabled ? "blog" : null;
+      if (kind === "repo") repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
+      return { ...publishConnection(), check: { ran: kind !== null, kind, error: null, problem: null } };
+    },
+    async setPublishHandoff(mode: PublishHandoff | null): Promise<PublishConnection> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(150);
+      handoff = mode ? { mode, at: new Date().toISOString() } : null;
+      return publishConnection();
     },
     async checkRepoAccess(): Promise<RepoAccessCheck> {
       need();

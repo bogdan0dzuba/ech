@@ -6,6 +6,7 @@ import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { articleBadge, articleDateCaption } from "../ui/status";
+import { BlogStatusLine } from "./BlogConnect";
 
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -29,6 +30,7 @@ export default function Articles() {
   const waiting = items.filter((a) => a.status === "in_review").length;
   return (
     <>
+      <BlogStatusLine />
       <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
       <div className="tabs" role="tablist" aria-label="Фильтр статей">
         {FILTERS.map((x) => {

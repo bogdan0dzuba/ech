@@ -384,6 +384,32 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     return row
 
 
+def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
+    """Повторная проверка сохраненного доступа (кнопка «Проверить»; та же логика у единого статуса подключения).
+    ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409 (пароль не читается), busy 503;
+    KeyUnavailable идет наружу."""
+    row = get(db, client_id)
+    if row is None or row.status == "revoked":
+        raise ConnectError("not_connected", 409)
+    if not allow_call(db, client_id):
+        raise ConnectError("rate_limited", 429)
+    db.refresh(row)
+    if row.status == "revoked":
+        raise ConnectError("not_connected", 409)
+    used = row.app_password_enc
+    try:
+        creds = credentials(row)
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        raise ConnectError("reconnect_needed", 409) from None
+    try:
+        result = checker.check(creds)
+    except Busy:
+        raise ConnectError("busy", 503) from None
+    return record_check(db, row, used, result, user_id)
+
+
 def revoke(db: Session, client_id, user_id, reason: str = "client"):
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
     Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти."""

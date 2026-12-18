@@ -82,5 +82,23 @@ describe("разбор ответа примеров", () => {
       examples: [],
     });
     expect(ok.thresholds).toEqual({ A: 1 });
+    // показы и клики без числа остаются «нет данных», а не нулем
+    const side = normalizeArticleCard({
+      status: "no_data",
+      signals: {
+        search: [
+          {
+            system: "yandex",
+            state: "error",
+            after: { from: "a", to: "b", impressions: null, clicks: null },
+          },
+        ],
+        goals: { state: "error" },
+        reading: {},
+      },
+    }).signals;
+    expect(side?.search[0].after?.impressions).toBeNull();
+    expect(side?.search[0].state).toBe("error");
+    expect(side?.goals.state).toBe("error");
   });
 });

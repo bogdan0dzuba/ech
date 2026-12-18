@@ -38,7 +38,9 @@ POSITION_SHIFT = 0.5  # допуск средней позиции между о
 WILSON_LEVEL = 0.95  # консервативный фильтр: нижняя граница доли до, верхняя после (раздел 7 исследования)
 DROP_PCT = 30  # падение кликов статьи в системе, процентов и больше
 DROP_MIN_CLICKS = 50  # кликов в прошлом окне: меньше это малая выборка, падение не считается
-GROUP_DROP_PCT = 30  # падение кликов всего сайта в той же системе: падает вся группа
+GROUP_DROP_PCT = 30  # падение кликов остального сайта (без статьи) в той же системе: падает вся группа
+CONTROL_MAX_SHARE = 50  # доля статьи в кликах сайта прошлого окна, процентов: выше контроля «остальной сайт» нет
+SEGMENT_MIN_IMPRESSIONS = 50  # показов сегмента в каждом окне: меньше, и сегменты сводятся в один («all»)
 SETTLE_DAYS = 7  # после конца обновления поиска ждать еще полную неделю
 READ_MIN_VIEWS = 100  # просмотров материала за окно: меньше это малая выборка для чтения
 READ_LOW = 15.0  # дочтений от всех просмотров, процентов: ниже это «дочитывают редко»
@@ -97,28 +99,33 @@ REASONS = {
     "window_missing": "нет одного из двух окон сравнения",
     "window_incomplete": "в окне есть неполный или неокончательный день",
     "segments_mismatch": "сегменты (устройства, регионы) в двух окнах не совпадают или в одном пусто",
+    "windows_not_adjacent": "окна сравнения разной длины, перекрываются или идут не подряд: сравнивать нельзя",
     "sampled": "данные получены по выборке",
     "markup_changed": "в окне сменилась версия разметки статьи",
     "goal_not_checked": "цель не проверена: нельзя судить о целевых визитах",
     "purpose_unknown": "назначение статьи (намерение карточки) неизвестно: главная мера не выбрана",
     # технические
     "read_counts_inconsistent": "числа чтения противоречат друг другу (должно быть дочтений <= доскроллов <= "
-                                "просмотров): ошибка измерения, числа не исправляются",
+                                "просмотров, время не меньше нуля): ошибка измерения, числа не исправляются",
+    "search_counts_inconsistent": "числа поиска невозможны (клики больше показов или меньше нуля, позиция меньше 1): "
+                                  "ошибка измерения, числа не исправляются",
+    "goal_counts_inconsistent": "числа целевых действий меньше нуля: ошибка измерения, числа не исправляются",
     "form_broken": "форма или цель на странице не работает",
     # наблюдение
     "too_young": "статья младше 28 дней: рано судить",
-    "age_unknown": "дата выхода статьи неизвестна",
+    "age_unknown": "дата выхода статьи неизвестна или неверна",
     "small_sample": "объем мал: продлить наблюдение целыми неделями",
     "update_in_progress": "идет обновление поиска или не прошла полная неделя после его конца",
     "updates_unknown": "справочник обновлений поиска недоступен: падение не отделить от обновления",
-    "no_control": "нет чисел всего сайта в той же системе: общую динамику не отделить",
+    "no_control": "нет чисел остального сайта в той же системе (или статья дает больше половины его кликов): "
+                  "общую динамику не отделить",
     "drop_no_update": "клики упали без подтвержденного обновления поиска: редакционной правки нет, сначала спрос и "
                       "техника",
     "position_changed": "средняя позиция сменилась: доля кликов сравнима только при той же позиции",
     "position_unknown": "у части показов нет позиции",
     "gap_not_proven": "разрыв в кликах не выходит за неопределенность малой доли",
     # оставить
-    "group_drop": "падает весь сайт в этой системе: индивидуальная правка статьи не обоснована",
+    "group_drop": "падает весь остальной сайт в этой системе: индивидуальная правка статьи не обоснована",
     "leads_ok": "целевых визитов достаточно: форму ниже не опускать, введение не удлинять",
     "quick_answer_ok": "статья сразу дает ответ: редкое дочтение и малое время задачи не создают",
     "info_ok": "статья информационная: отсутствие целевых визитов для нее не сбой",
@@ -129,6 +136,8 @@ LIMITATIONS = {
     "no_segments": "разбивки по устройствам нет: поправки на состав аудитории нет",
     "updates_unknown": "справочник обновлений поиска недоступен",
     "update_in_window": "в окнах сравнения было обновление поиска этой системы",
+    "segments_merged": "у части сегментов мало показов: сегменты сведены в один, поправки на состав аудитории нет",
+    "other_system_no_data": "по другой системе поиска нет данных: решение только по одной",
 }
 UNCHANGED = {
     "retitle": ["адрес страницы", "текст статьи", "ссылки и форма", "счетчик и цели"],
@@ -170,8 +179,9 @@ class Update:
 
 @dataclass(frozen=True)
 class Search:
-    """Поиск одной системы по адресу статьи: два соседних окна, контроль (клики всего сайта той же системы в тех же
-    окнах) и обновления. updates None: справочник недоступен; пустой кортеж: обновлений не было."""
+    """Поиск одной системы по адресу статьи: два соседних окна одной длины, контроль (клики всего сайта той же
+    системы в тех же окнах, вместе со статьей: правила вычитают ее сами) и обновления. updates None: справочник
+    недоступен; пустой кортеж: обновлений не было."""
     system: str
     before: Window | None
     after: Window | None
@@ -274,27 +284,49 @@ def _r(code: str) -> dict:
 
 # ---------- оценка источников ----------
 
+def _bad_segment(x: Segment) -> bool:
+    ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (x.impressions, x.clicks))
+    return not ints or not 0 <= x.clicks <= x.impressions or (x.position is not None and x.position < 1)
+
+
 def _search_state(s: Search) -> dict:
-    """{"ok": bool, "reason": код | None, "before": числа, "after": числа} одной системы."""
-    out = {"system": s.system, "ok": False, "reason": None, "before": None, "after": None}
+    """{"ok": bool, "reason": код | None, "error": bool, "before": числа, "after": числа} одной системы. Числа окон
+    отдаются только у годного источника: неполное или несопоставимое окно на экран не идет."""
+    out = {"system": s.system, "ok": False, "reason": None, "error": False, "before": None, "after": None}
     if s.reason:
         out["reason"] = s.reason
         return out
     if s.before is None or s.after is None:
         out["reason"] = "window_missing"
         return out
-    out["before"], out["after"] = _sum(s.before), _sum(s.after)
-    if not (s.before.complete and s.after.complete):
+    if any(_bad_segment(x) for w in (s.before, s.after) for x in w.segments):
+        out.update(reason="search_counts_inconsistent", error=True)
+        return out
+    b, a = s.before, s.after
+    if b.last < b.first or a.last < a.first or (b.last - b.first) != (a.last - a.first) or \
+            a.first != b.last + timedelta(days=1):
+        out["reason"] = "windows_not_adjacent"
+        return out
+    if not (b.complete and a.complete):
         out["reason"] = "window_incomplete"
         return out
+    before = {x.name: x for x in b.segments}
+    after = {x.name: x for x in a.segments}
+    names = {k for k in set(before) | set(after)
+             if (before[k].impressions if k in before else 0) + (after[k].impressions if k in after else 0) > 0}
+    if not names or any(k not in before or k not in after for k in names):
+        out["reason"] = "segments_mismatch"
+        return out
     out["ok"] = True
+    out["before"], out["after"] = _sum(b), _sum(a)
     return out
 
 
 def _reading_state(r: Reading | None) -> dict:
     if r is None:
         return {"ok": False, "reason": "not_collected", "error": False}
-    if not (0 <= r.full_read <= r.full_scroll <= r.views):
+    if not (0 <= r.full_read <= r.full_scroll <= r.views) or (
+            r.involved_seconds is not None and r.involved_seconds < 0):
         return {"ok": False, "reason": "read_counts_inconsistent", "error": True}
     for flag, code in ((not r.complete, "window_incomplete"), (r.sampled, "sampled"),
                        (r.markup_changed, "markup_changed")):
@@ -306,6 +338,8 @@ def _reading_state(r: Reading | None) -> dict:
 def _goals_state(g: Goals | None) -> dict:
     if g is None:
         return {"ok": False, "reason": "not_collected"}
+    if any(v is not None and v < 0 for v in (g.entries, g.goal_visits, g.goal_reaches, g.accepted)):
+        return {"ok": False, "reason": "goal_counts_inconsistent", "error": True}
     if not g.complete:
         return {"ok": False, "reason": "window_incomplete"}
     if g.sampled:
@@ -322,10 +356,11 @@ def _signals(inp: ArticleInput, search: list, reading: dict, goals: dict) -> dic
     принятые обращения, чтение. Ничего не складывается в общий балл."""
     g, r = inp.goals, inp.reading
     out = {
-        "search": [{"system": s["system"], "state": "ok" if s["ok"] else "no_data",
+        "search": [{"system": s["system"], "state": "ok" if s["ok"] else "error" if s["error"] else "no_data",
                     "reason": s["reason"], "reason_text": _reason_text(s["reason"]),
                     "before": s["before"], "after": s["after"]} for s in search],
-        "goals": {"state": "ok" if goals["ok"] else "no_data", "reason": goals["reason"],
+        "goals": {"state": "ok" if goals["ok"] else "error" if goals.get("error") else "no_data",
+                  "reason": goals["reason"],
                   "reason_text": _reason_text(goals["reason"]),
                   "entries_from_search": g.entries if g else None,
                   "goal_visits": g.goal_visits if g else None,
@@ -360,29 +395,45 @@ def _ctr(s: Search) -> dict:
     """Ситуация 1 в одной системе: {"hit": bool, "reason": код, "gap", "conservative", "segments"}. Разрыв в кликах
     считается внутри каждого сегмента и суммируется (позиция и доля из сумм сегмента), фильтр консервативный: нижняя
     граница доли до минус верхняя после, взвешенная показами после (раздел 7 исследования)."""
+    # сегменты без показов в обоих окнах не участвуют; совпадение остальных проверил _search_state
     before = {x.name: x for x in s.before.segments}
     after = {x.name: x for x in s.after.segments}
-    if not before or set(before) != set(after):
-        return {"hit": False, "reason": "segments_mismatch"}
+    names = [k for k in sorted(set(before) & set(after)) if before[k].impressions + after[k].impressions > 0]
+    before, after = {k: before[k] for k in names}, {k: after[k] for k in names}
+    merged = False
+    if len(names) > 1 and any(min(before[k].impressions, after[k].impressions) < SEGMENT_MIN_IMPRESSIONS
+                              for k in names):
+        # мелкий сегмент дает много сравнений на малой базе: сегменты сводятся в один, поправки на состав нет
+        before, after, merged = {"all": _merge(before.values())}, {"all": _merge(after.values())}, True
     if any(before[k].impressions <= 0 or after[k].impressions <= 0 for k in before):
-        return {"hit": False, "reason": "segments_mismatch"}
+        return {"hit": False, "reason": "small_sample", "merged": merged}
     total_before = sum(x.impressions for x in before.values())
     total_after = sum(x.impressions for x in after.values())
     if total_before < CTR_MIN_IMPRESSIONS or total_after < CTR_MIN_IMPRESSIONS:
-        return {"hit": False, "reason": "small_sample"}
+        return {"hit": False, "reason": "small_sample", "merged": merged}
     gap = conservative = 0.0
     for k in sorted(before):
         a, b = before[k], after[k]
         if a.position is None or b.position is None:
-            return {"hit": False, "reason": "position_unknown"}
+            return {"hit": False, "reason": "position_unknown", "merged": merged}
         if abs(b.position - a.position) > POSITION_SHIFT:
-            return {"hit": False, "reason": "position_changed"}
+            return {"hit": False, "reason": "position_changed", "merged": merged}
         gap += b.impressions * a.clicks / a.impressions - b.clicks
         conservative += b.impressions * (wilson(a.clicks, a.impressions)[0] - wilson(b.clicks, b.impressions)[1])
     gap, conservative = round(gap, 1), round(conservative, 1)
     if gap < CTR_MIN_GAP or conservative <= 0:
-        return {"hit": False, "reason": "gap_not_proven", "gap": gap, "conservative": conservative}
-    return {"hit": True, "reason": None, "gap": gap, "conservative": conservative, "segments": sorted(before)}
+        return {"hit": False, "reason": "gap_not_proven", "gap": gap, "conservative": conservative, "merged": merged}
+    return {"hit": True, "reason": None, "gap": gap, "conservative": conservative, "segments": sorted(before),
+            "merged": merged}
+
+
+def _merge(segments) -> Segment:
+    segments = list(segments)
+    shows = sum(x.impressions for x in segments)
+    known = all(x.position is not None for x in segments if x.impressions > 0)
+    pos = (sum(x.impressions * x.position for x in segments if x.impressions > 0) / shows
+           if shows > 0 and known else None)
+    return Segment("all", shows, sum(x.clicks for x in segments), pos)
 
 
 def _overlapping(s: Search) -> list:
@@ -406,11 +457,16 @@ def _drop(s: Search) -> dict | None:
     numbers["updates"] = [u.id for u in found]
     if any(u.end_date is None or u.end_date + timedelta(days=SETTLE_DAYS) > s.after.last for u in found):
         return {"status": "observe", "reason": "update_in_progress", "numbers": numbers}
-    if s.site_clicks_before is None or s.site_clicks_after is None or s.site_clicks_before <= 0:
+    # контроль: остальной сайт той же системы без самой статьи; статья больше половины кликов сайта или остаток
+    # мал: контроля нет (иначе падение статьи на малом сайте выглядело бы как «падает весь сайт»)
+    if s.site_clicks_before is None or s.site_clicks_after is None:
         return {"status": "observe", "reason": "no_control", "numbers": numbers}
-    site_pct = round((s.site_clicks_after - s.site_clicks_before) * 100 / s.site_clicks_before, 1)
-    numbers.update(site_clicks_before=s.site_clicks_before, site_clicks_after=s.site_clicks_after, site_pct=site_pct)
-    if (s.site_clicks_before - s.site_clicks_after) * 100 >= GROUP_DROP_PCT * s.site_clicks_before:
+    rest_before, rest_after = s.site_clicks_before - was, s.site_clicks_after - now
+    if rest_after < 0 or rest_before < DROP_MIN_CLICKS or was * 100 > CONTROL_MAX_SHARE * s.site_clicks_before:
+        return {"status": "observe", "reason": "no_control", "numbers": numbers}
+    rest_pct = round((rest_after - rest_before) * 100 / rest_before, 1)
+    numbers.update(rest_clicks_before=rest_before, rest_clicks_after=rest_after, rest_pct=rest_pct)
+    if (rest_before - rest_after) * 100 >= GROUP_DROP_PCT * rest_before:
         return {"status": "keep", "reason": "group_drop", "numbers": numbers}
     return {"status": "technical", "action": "check_technical", "numbers": numbers}
 
@@ -460,9 +516,15 @@ def decide(inp: ArticleInput) -> dict:
 
     if reading["error"]:
         return card("technical", reason="read_counts_inconsistent", action="fix_measurement")
+    broken = next((x for x in search if x["error"]), None)
+    if broken is not None:
+        return card("technical", reason="search_counts_inconsistent", action="fix_measurement",
+                    basis=[{"system": broken["system"], "kind": "search_error"}])
+    if goals.get("error"):
+        return card("technical", reason="goal_counts_inconsistent", action="fix_measurement")
     if inp.goals is not None and inp.goals.form_broken:
         return card("technical", reason="form_broken", action="fix_form")
-    if inp.age_days is None:
+    if inp.age_days is None or inp.age_days < 0:
         return card("observe", reason="age_unknown")
     if inp.age_days < MIN_AGE_DAYS:
         return card("observe", reason="too_young")
@@ -476,6 +538,8 @@ def decide(inp: ArticleInput) -> dict:
             limitations.append("update_in_window")
         if [x.name for x in s.before.segments] == ["all"]:
             limitations.append("no_segments")
+    if usable and len(usable) < len(SYSTEMS):
+        limitations.append("other_system_no_data")
 
     # 5. падение после обновления поиска: идет до правила о заголовке, иначе общая динамика выдается за правку
     # Падение без подтвержденного обновления правило 5 не забирает: его решает правило о доле кликов, иначе остается
@@ -497,6 +561,8 @@ def decide(inp: ArticleInput) -> dict:
     for s in usable:
         res = _ctr(s)
         (ctr_hits if res["hit"] else ctr_misses).append((s, res))
+    if any(res.get("merged") for _s, res in ctr_hits + ctr_misses):
+        limitations.append("segments_merged")
     if ctr_hits:
         basis = [{"system": s.system, "kind": "ctr_gap", "gap_clicks": res["gap"],
                   "gap_conservative": res["conservative"], "segments": res["segments"], "before": _sum(s.before),

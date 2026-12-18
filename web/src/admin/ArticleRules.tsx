@@ -32,7 +32,9 @@ const BASIS_LABEL: Record<string, string> = {
   clicks_before: "клики раньше",
   clicks_after: "клики сейчас",
   pct: "изменение кликов, %",
-  site_pct: "изменение кликов всего сайта, %",
+  rest_clicks_before: "клики остального сайта раньше",
+  rest_clicks_after: "клики остального сайта сейчас",
+  rest_pct: "изменение кликов остального сайта, %",
   views: "просмотры материала",
   read_of_views: "дочтения от просмотров, %",
   entries_from_search: "входы из поиска",
@@ -53,16 +55,15 @@ function sideText(s: CardSearchSide | null): string {
 
 function SearchLine({ s }: { s: CardSearch }) {
   const name = SYSTEM[s.system] ?? s.system;
+  const label = s.state === "error" ? "ошибка измерения" : NO_DATA;
   if (s.state !== "ok" && !s.before && !s.after)
     return (
-      <li>{`${name}: ${NO_DATA}${s.reason_text ? ` (${s.reason_text})` : ""}`}</li>
+      <li>{`${name}: ${label}${s.reason_text ? ` (${s.reason_text})` : ""}`}</li>
     );
   return (
     <li>
       {name}
-      {s.state !== "ok" && s.reason_text
-        ? ` (${NO_DATA}: ${s.reason_text})`
-        : ""}
+      {s.state !== "ok" && s.reason_text ? ` (${label}: ${s.reason_text})` : ""}
       <br />
       <span className="small">раньше {sideText(s.before)}</span>
       <br />
@@ -167,7 +168,7 @@ export function EditorCard({
             <div>
               <b>Целевые действия</b>
               {sig.goals.state !== "ok" && sig.goals.reason_text && (
-                <p className="muted">{`${NO_DATA}: ${sig.goals.reason_text}`}</p>
+                <p className="muted">{`${sig.goals.state === "error" ? "ошибка измерения" : NO_DATA}: ${sig.goals.reason_text}`}</p>
               )}
               <ul>
                 <li>Входы из поиска: {n(sig.goals.entries_from_search)}</li>

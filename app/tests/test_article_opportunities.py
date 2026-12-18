@@ -206,13 +206,28 @@ def drop(updates=(UPD,), site=(3000, 2900), after=(1900, 60, 7.5), before=(2000,
 def test_drop_after_finished_update_with_stable_site_is_technical_check_first():
     card = decide(search=(drop(),))
     assert key(card) == ("technical", "drop_after_update", None, "check_technical")
-    assert card["basis"][0]["updates"] == ["u1"] and card["basis"][0]["site_pct"] == -3.3
+    assert card["basis"][0]["updates"] == ["u1"]
+    # контроль это остальной сайт без статьи: 3000 - 120 -> 2900 - 60
+    assert (card["basis"][0]["rest_clicks_before"], card["basis"][0]["rest_clicks_after"]) == (2880, 2840)
     assert card["competing"]["code"] == "drop_after_update"
 
 
 def test_drop_whole_site_falls_is_kept():
-    assert key(decide(search=(drop(site=(3000, 2100)),))) == ("keep", "drop_after_update", "group_drop", None)
-    assert decide(search=(drop(site=(3000, 2101)),))["status"] == "technical"  # 29,97%: не вся группа
+    # остальной сайт 2880 -> 2016 ровно минус 30%
+    assert key(decide(search=(drop(site=(3000, 2076)),))) == ("keep", "drop_after_update", "group_drop", None)
+    assert decide(search=(drop(site=(3000, 2077)),))["status"] == "technical"  # 29,97%: не вся группа
+
+
+def test_control_excludes_the_article_itself():
+    """Статья 90 из 100 кликов сайта: «весь сайт падает» был бы падением самой статьи (приемка «сломай» З4)."""
+    small_site = drop(before=(2000, 90, 5.0), after=(2000, 40, 5.0), site=(100, 50))
+    assert key(decide(search=(small_site,))) == ("observe", "drop_after_update", "no_control", None)
+    half = drop(before=(2000, 100, 5.0), after=(2000, 40, 5.0), site=(200, 140))  # ровно половина: контроль есть
+    assert decide(search=(half,))["status"] == "technical"
+    over = drop(before=(2000, 101, 5.0), after=(2000, 40, 5.0), site=(201, 141))  # больше половины
+    assert decide(search=(over,))["reason"]["code"] == "no_control"
+    odd = drop(site=(3000, 50))  # остаток сайта меньше нуля: контроль не годится
+    assert decide(search=(odd,))["reason"]["code"] == "no_control"
 
 
 def test_drop_update_in_progress_or_unknown_or_without_control_observes():
@@ -387,3 +402,63 @@ def test_examples_route_is_admin_only_and_synthetic(web, gw, monkeypatch):
     other = TestClient(app, follow_redirects=False)
     sign_in(other)
     assert other.get("/api/admin/article-opportunities/examples").status_code == 403
+
+
+# ---------- приемка «сломай»: окна, невозможные числа, сегменты ----------
+
+def _search(before_first, before_days, after_first, after_days, before=(1000, 100, 3.0), after=(1000, 30, 3.0)):
+    def w(first, days, nums):
+        return Window(first, first + timedelta(days=days - 1), True, (Segment("all", *nums),))
+    return Search("yandex", w(before_first, before_days, before), w(after_first, after_days, after))
+
+
+@pytest.mark.parametrize("search", [
+    _search(START, 28, START + timedelta(days=28), 14),  # окно «после» короче
+    _search(START + timedelta(days=60), 28, START, 28),  # окна наоборот
+    _search(START, 28, START + timedelta(days=7), 28),  # окна перекрываются
+    _search(START, 28, START + timedelta(days=30), 28),  # между окнами пропуск
+])
+def test_windows_must_be_adjacent_and_equal(search):
+    card = decide(search=(search,))
+    assert key(card) == ("no_data", None, "windows_not_adjacent", None)
+    assert card["signals"]["search"][0]["before"] is None  # несопоставимые числа на экран не идут
+
+
+@pytest.mark.parametrize("before", [(300, 900, 3.0), (300, -50, 3.0), (-1, 0, 3.0), (300, 10, 0.5)])
+def test_impossible_search_numbers_are_a_measurement_task(before):
+    card = decide(search=(pair(before=before),))
+    assert key(card) == ("technical", None, "search_counts_inconsistent", "fix_measurement")
+    assert card["signals"]["search"][0]["state"] == "error"
+
+
+def test_negative_goals_or_seconds_are_a_measurement_task():
+    card = decide(goals=Goals(entries=-5, goal_visits=-1, goal_checked=True))
+    assert key(card) == ("technical", None, "goal_counts_inconsistent", "fix_measurement")
+    card = decide(reading=Reading(300, 100, 50, -900))
+    assert key(card) == ("technical", None, "read_counts_inconsistent", "fix_measurement")
+
+
+def test_mismatched_segments_are_no_data_and_empty_segment_is_ignored():
+    gone = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("desktop", 1000, 100, 3.0)),
+                    (Segment("mobile", 1000, 80, 3.0),))
+    card = decide(search=(gone,))
+    assert key(card) == ("no_data", None, "segments_mismatch", None)
+    assert card["signals"]["search"][0]["state"] == "no_data"
+    tablet = seg_pair("yandex", (Segment("mobile", 1000, 100, 3.0), Segment("tablet", 0, 0, None)),
+                      (Segment("mobile", 1000, 30, 3.0), Segment("tablet", 0, 0, None)))
+    assert key(decide(search=(tablet,))) == ("recommendation", "ctr_drop", None, "retitle")
+
+
+def test_tiny_segment_is_merged_not_trusted():
+    """Сегмент из 5 показов не дает правки на разрыве в 200 кликов: сегменты сводятся в один (наблюдение Н1)."""
+    s = seg_pair("yandex", (Segment("mobile", 5, 5, 3.0), Segment("desktop", 1000, 100, 3.0)),
+                 (Segment("mobile", 200, 0, 3.0), Segment("desktop", 1000, 100, 3.0)))
+    card = decide(search=(s,))
+    assert card["status"] != "recommendation"
+    assert "segments_merged" in [x["code"] for x in card["limitations"]]
+
+
+def test_other_system_without_data_is_named_and_bad_age_is_unknown():
+    card = decide(search=(pair("yandex"), Search("google", None, None, reason="not_collected")))
+    assert "other_system_no_data" in [x["code"] for x in card["limitations"]]
+    assert key(decide(age_days=-5, search=(pair(),))) == ("observe", None, "age_unknown", None)

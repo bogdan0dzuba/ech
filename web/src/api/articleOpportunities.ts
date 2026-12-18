@@ -16,20 +16,20 @@ export interface CardCode {
 export interface CardSearchSide {
   from: string;
   to: string;
-  impressions: number;
-  clicks: number;
+  impressions: number | null;
+  clicks: number | null;
   ctr: number | null;
   position: number | null;
 }
 export interface CardSearch {
   system: string;
-  state: "ok" | "no_data";
+  state: "ok" | "no_data" | "error";
   reason_text: string | null;
   before: CardSearchSide | null;
   after: CardSearchSide | null;
 }
 export interface CardGoals {
-  state: "ok" | "no_data";
+  state: "ok" | "no_data" | "error";
   reason_text: string | null;
   entries_from_search: number | null;
   goal_visits: number | null;
@@ -111,8 +111,8 @@ function side(v: unknown): CardSearchSide | null {
   return {
     from: str(v.from),
     to: str(v.to),
-    impressions: num(v.impressions) ?? 0,
-    clicks: num(v.clicks) ?? 0,
+    impressions: num(v.impressions),
+    clicks: num(v.clicks),
     ctr: num(v.ctr),
     position: num(v.position),
   };
@@ -127,13 +127,15 @@ function signals(v: unknown): ArticleCard["signals"] {
       .filter(isObj)
       .map((s) => ({
         system: str(s.system),
-        state: s.state === "ok" ? "ok" : "no_data",
+        state:
+          s.state === "ok" ? "ok" : s.state === "error" ? "error" : "no_data",
         reason_text: strOrNull(s.reason_text),
         before: side(s.before),
         after: side(s.after),
       })),
     goals: {
-      state: g.state === "ok" ? "ok" : "no_data",
+      state:
+        g.state === "ok" ? "ok" : g.state === "error" ? "error" : "no_data",
       reason_text: strOrNull(g.reason_text),
       entries_from_search: num(g.entries_from_search),
       goal_visits: num(g.goal_visits),
@@ -196,13 +198,11 @@ export function normalizeArticleOpportunityExamples(
     synthetic: r.synthetic === true,
     rules_version: num(r.rules_version) ?? 0,
     thresholds,
-    examples: r.examples
-      .filter(isObj)
-      .map((e) => ({
-        key: str(e.key),
-        title: str(e.title),
-        card: normalizeArticleCard(e.card),
-      })),
+    examples: r.examples.filter(isObj).map((e) => ({
+      key: str(e.key),
+      title: str(e.title),
+      card: normalizeArticleCard(e.card),
+    })),
   };
 }
 

@@ -146,11 +146,79 @@ def test_markdown_body_written_as_in_content_file():
                                       ("![схема](data:image/png;base64,AAAA)", "unsafe_link"),
                                       ("Текст [x][r]\n\n[r]: vbscript:msgbox", "unsafe_link"),
                                       ("Текст <javascript:alert(1)>", "unsafe_link"),
-                                      ("Текст [x](//evil.example/a)", "unsafe_link")])
+                                      ("Текст [x](//evil.example/a)", "unsafe_link"),
+                                      # вставки кода и списки атрибутов (Issue 925, приемка «сломай» PR 924)
+                                      ("Текст <%= process.env.X %>", "template_syntax"),
+                                      ("```\n<% echo %>\n```", "template_syntax"),
+                                      ("Цена ${price}", "template_syntax"), ("Текст &#36;{x}", "template_syntax"),
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\" }", "attr_list"),
+                                      ("## Раздел {: onmouseover=\"alert(1)\" }", "attr_list"),
+                                      ("[ссылка](https://example.com/){: onclick=\"alert(1)\" }", "attr_list"),
+                                      ("Текст *выделение*{.c}", "attr_list"), ("Абзац\n\n{: .c}", "attr_list"),
+                                      ("Текст {onclick=x}", "attr_list"), ("Текст \\{: .c }", "attr_list"),
+                                      ("| a |\n| --- |\n| b {: .c } |", "attr_list"),
+                                      ("Текст { *a* }", "attr_list"),
+                                      # обходы приемки 933: вложенные скобки, отступ в списке, перенос внутри группы
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\" data-x=\"{}\" }", "attr_list"),
+                                      ("*выделение*{: onclick=\"f({})\"}", "attr_list"),
+                                      ("## Заголовок {: onclick=\"f({})\"}", "attr_list"),
+                                      ("1. пункт\n\n       текст\n       {: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("*выделение*{:\nonclick=\"alert(1)\"}", "attr_list"),
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\"\n}", "attr_list"),
+                                      ("[текст]{\nonclick=\"alert(1)\"}", "attr_list"),
+                                      ("# Заголовок {\n#evil}", "attr_list"),
+                                      ("> цитата\n>\n>         {: onclick=\"x\"}", "attr_list"),
+                                      # код у markdown-it, но не у сборщика (дельта приемки 933): сведения ограждения,
+                                      # незакрытое ограждение, строка с отступом под сноской
+                                      ("~~~ {.c onclick=\"alert(1)\"}\nкод\n~~~", "attr_list"),
+                                      ("```python {onclick=\"alert(1)\"}\nx = 1\n```", "attr_list"),
+                                      ("``` {: onclick=\"alert(1)\"}\nкод\n```", "attr_list"),
+                                      ("~~~\nтекст\n{: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("```\nтекст\n{: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("- пункт\n\n  ~~~\n  текст\n  {: onclick=\"alert(1)\"}\n\nабзац", "attr_list"),
+                                      ("Текст[^1].\n\n[^1]: /snoska\n    {: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("Текст\n\n    {: onclick=\"alert(1)\"}", "attr_list"),
+                                      # ограждения, которые markdown-it закрывает, а сборщик нет (вторая дельта 933);
+                                      # с тех пор {...} запрещено и в коде, как {{ (решение 809 (5), уточнение)
+                                      ("- пункт\n\n  ~~~\n  текст\n  {: onclick=\"a\"}\n\n  ~~~", "attr_list"),
+                                      ("> ~~~\n> текст\n> {: onclick=\"a\"}\n>\n> ~~~", "attr_list"),
+                                      ("~~~\n*a*{: onclick=\"a\"}\n   ~~~", "attr_list"),
+                                      ("~~~\n*a*{: onclick=\"a\"}\n    ~~~", "attr_list"),
+                                      ("```\n*a*{: onclick=\"a\"}\n````", "attr_list"),
+                                      ("```\nтекст\n\n*a*{: onclick=\"a\"}\n```", "attr_list"),
+                                      ("Текст\n~~~\n*a*{: onclick=\"a\"}\n~~~", "attr_list"),
+                                      ("Код `{: .c }` в строке", "attr_list"), ("```\n{\"a\": 1}\n```", "attr_list"),
+                                      ("```python\nd = {1: 2}\n```", "attr_list"), ("Текст &#123;: .c }", "attr_list")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
     assert e.value.code == code
+
+
+@pytest.mark.parametrize("ok", ["Скобки {} и { } пустые", "Пусто {:} и { : }", "Код `{}` в строке",
+                                "Процент 5% и знак < 3", "```\nprint(1)\n```"])
+def test_markdown_body_allows_inert_braces(ok):
+    # пустые скобки инертны у любого сборщика: такие статьи не отклоняются
+    fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=ok)
+
+
+def test_attr_list_check_is_linear():
+    # тело в 800 КБ с { без закрывающей: прежнее регулярное выражение шло минутами (приемка «сломай» PR 933, Б4)
+    import time
+
+    from echo_api.publishing import repo_format
+    body = "Текст { " * 100_000
+    started = time.monotonic()
+    assert repo_format._attr_list(body) is False
+    assert repo_format._attr_list(body + "}") is True
+    # длинная полоса пробелов после { (откат \s*:?\s* был квадратичным, вторая дельта Б4)
+    spaces = "{" + " " * 200_000 + "x"
+    assert repo_format._attr_list(spaces) is False
+    assert repo_format._attr_list(spaces + "}") is True
+    assert repo_format._attr_list("{" + " " * 200_000 + "}") is False
+    assert time.monotonic() - started < 1.0
+
+
 
 
 @pytest.mark.parametrize("field", ["title", "description"])

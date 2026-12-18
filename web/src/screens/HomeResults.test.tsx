@@ -277,7 +277,7 @@ describe("Главная: план и нейросети", () => {
   it("план не собран и замера нейросетей не было: честные пустые состояния", async () => {
     await show(base);
     expect(await screen.findByText("План еще не собран.")).toBeTruthy();
-    expect(await screen.findByText("Результаты появятся после первого замера.")).toBeTruthy();
+    expect(await screen.findByText(/Готовим: замеры нейросетей пока не запущены/)).toBeTruthy();
   });
 
   it("нейросети: «упомянули в X из Y ответов» только по системам с выводом", async () => {

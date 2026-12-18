@@ -183,18 +183,19 @@ def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage |
     return db.scalar(q.with_for_update() if lock else q)
 
 
-def month_cap(db: Session, client_id) -> tuple[int | None, str]:
+def month_cap(db: Session, client_id, on: date | None = None) -> tuple[int | None, str]:
     """Потолок статей в плане месяца (PR #825, З3; решения 134, 145, 827): из тарифа клиента, то есть из открытого и уже
     начавшегося пакета; отличие от тарифа только явным исключением с причиной (`client.strategy_month_override`).
     Второе значение: источник, `override` (исключение сильнее тарифа и действует без пакета), `package` или `none`
     (нет ни исключения, ни начавшегося пакета: потолка нет).
     Исключение, перенесенное миграцией 0077 (`_legacy`), ведет себя как прежнее ручное число: действует, пока нет
     начавшегося пакета, и уступает тарифу, когда пакет начался (порядок решения 145 для него сохранен).
-    Прежний столбец `strategy_month_articles` не читается. Перенос недостающих потолок не повышает."""
+    Прежний столбец `strategy_month_articles` не читается. Перенос недостающих потолок не повышает.
+    `on`: день, на который считается (по умолчанию сегодня по Москве; публикатор передает свои сутки, решение 959)."""
     row = db.execute(select(Client.strategy_month_override, Client.strategy_month_override_legacy)
                      .where(Client.id == client_id)).one_or_none()
     pkg = open_package(db, client_id)
-    started = pkg is not None and pkg.started_on <= today()  # пакет с будущей датой начала планирование не ограничивает
+    started = pkg is not None and pkg.started_on <= (on or today())  # пакет с будущей датой начала не ограничивает
     if row is not None and row.strategy_month_override is not None:
         if not (row.strategy_month_override_legacy and started):
             return row.strategy_month_override, "override"

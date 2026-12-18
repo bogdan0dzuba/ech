@@ -89,6 +89,7 @@ export function changeText(
 const SHORT_REASON: Record<string, string> = {
   google_not_connected: "Google не подключен",
   not_collected_yet: "Числа появятся после первого сбора",
+  first_collect: "Собираем первые числа, несколько минут",
   start_unknown: "Дата начала работы не назначена",
   too_early: "Меньше 28 дней с начала работы",
   start_before_history: "Начало работы раньше собранной истории: средний месяц не посчитать",

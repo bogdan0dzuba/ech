@@ -99,7 +99,7 @@ describe("Клиенты: список", () => {
   it("нет почты, входов, тарифа и публикации: честные слова, не пусто и не ноль", async () => {
     const row = item("2", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, site_url: null, last_activity_at: null });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
-    expect(await screen.findByText("Почта не указана")).toBeTruthy(); // владелец есть, почты нет (решение 945)
+    expect(await screen.findByText("Почта не указана")).toBeTruthy(); // владелец есть, почты нет (решение 949)
     expect(screen.getByText("Вход: Яндекс ID")).toBeTruthy();
     expect(screen.getByText("сайт не указан")).toBeTruthy();
     expect(screen.getByText("Не входил")).toBeTruthy();
@@ -111,7 +111,7 @@ describe("Клиенты: список", () => {
   it("клиент без людей: так и написано", async () => {
     mount({ listClients: vi.fn().mockResolvedValue(list([item("3", { owner: null })])) });
     expect(await screen.findByText("Людей в кабинете нет")).toBeTruthy();
-    expect(screen.getByText("Владельца нет")).toBeTruthy(); // отличается от «почта не указана» (решение 945)
+    expect(screen.getByText("Владельца нет")).toBeTruthy(); // отличается от «почта не указана» (решение 949)
   });
 
   it("поиск уходит на сервер и в адрес; пустой результат с кнопкой сброса", async () => {
@@ -415,7 +415,7 @@ describe("Клиенты: действия в карточке", () => {
   });
 });
 
-describe("Клиенты: владелец, почта, контакт и дубли (решение 945)", () => {
+describe("Клиенты: владелец, почта, контакт и дубли (решение 949)", () => {
   it("строка различает «ждет подтверждения» и «почта из Яндекс ID», имя владельца видно, адрес ожидающий не показан", async () => {
     const pending = item("21", { owner: { ...owner, email: null, email_state: "pending", login_methods: ["yandex"], name: "Анна" }, owner_state: "pending" });
     const ya = item("22", { owner: { ...owner, email: null, email_state: "yandex_only", yandex_email: "anna@yandex.example", login_methods: ["yandex"] }, owner_state: "yandex_only" });

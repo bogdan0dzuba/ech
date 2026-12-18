@@ -96,7 +96,7 @@ export interface Me {
     yandex_login: string | null;
     email: string | null;
     yandex_linked: boolean;
-    /** Адрес из Яндекс ID (решение 945): только подсказка для «Привязать почту», не способ входа. null или нет поля: нет. */
+    /** Адрес из Яндекс ID (решение 949): только подсказка для «Привязать почту», не способ входа. null или нет поля: нет. */
     yandex_email?: string | null;
   };
   /**
@@ -1319,9 +1319,9 @@ export interface AdminClient {
   ready: boolean;
   /** Нужно внимание: источник в сбое или публикация сломана. */
   problem: boolean;
-  /** Состояние владельца и его почты (решение 945): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
+  /** Состояние владельца и его почты (решение 949): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
   owner_state?: OwnerState;
-  /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 945). Нет поля: дублей нет. */
+  /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 949). Нет поля: дублей нет. */
   duplicates?: string[];
 }
 /**
@@ -1339,7 +1339,7 @@ export interface AdminClientOwner {
   /** Имя владельца от Яндекс ID; null: не известно (при входе по почте имени нет). */
   name?: string | null;
   email: string | null;
-  /** Состояние почты владельца (решение 945), без «absent»: владелец есть. Нет поля: по `email`. */
+  /** Состояние почты владельца (решение 949), без «absent»: владелец есть. Нет поля: по `email`. */
   email_state?: Exclude<OwnerState, "absent">;
   /** Адрес из Яндекс ID: для связи, не способ входа и не подтвержден кодом. */
   yandex_email?: string | null;
@@ -1383,7 +1383,7 @@ export interface AdminClientCard {
   row: AdminClient;
   can_rename_slug: boolean;
   owner_state?: OwnerState;
-  /** Контакт для связи по клиенту (решение 945): задает админ или приглашение. null или нет поля: не задан. */
+  /** Контакт для связи по клиенту (решение 949): задает админ или приглашение. null или нет поля: не задан. */
   contacts?: ClientContacts | null;
   /** Возможные дубли по сайту: этот клиент первым, затем остальные. Пусто или нет поля: дублей нет. */
   duplicates?: AdminClientDup[];
@@ -3167,7 +3167,7 @@ export interface Api {
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
   getClientOverview(clientId: string): Promise<AdminClientCard>;
-  /** Контакт для связи по клиенту (решение 945): переданные поля меняются, null стирает. Раздел clients. */
+  /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
   setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;

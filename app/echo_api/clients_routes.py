@@ -73,7 +73,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
                 "name": owner["name"], "email": owner["email"], "email_state": owner["email_state"],
                 "yandex_email": owner["yandex_email"], "login_methods": owner["login_methods"],
                 "is_staff": owner["is_staff"], "members": owner["members"]},
-            # absent (людей нет), no_email, pending, yandex_only, verified (client_contacts, решение 945)
+            # absent (людей нет), no_email, pending, yandex_only, verified (client_contacts, решение 949)
             "owner_state": r["owner_state"],
             "duplicates": r["duplicates"],  # id других клиентов с тем же сайтом: возможный дубль, только подсказка
             "last_activity_at": r["last_activity_at"],
@@ -95,7 +95,7 @@ def clients_list(
     stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected)$"),
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
-    dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 945)
+    dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
@@ -154,7 +154,7 @@ class ContactsIn(BaseModel):
 @router.put("/clients/{client_id}/contacts")
 def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(require_clients),
                  db: Session = Depends(get_db)):
-    """Контакт для связи по клиенту: имя, почта, телефон (решение 945). Почта контакта не способ входа и не
+    """Контакт для связи по клиенту: имя, почта, телефон (решение 949). Почта контакта не способ входа и не
     подтверждается; почта владельца для входа меняется только самим владельцем кодом в «Настройках». В журнал
     платформы только факт и какие поля менялись, без значений (ПДн)."""
     given = body.model_dump(exclude_unset=True)

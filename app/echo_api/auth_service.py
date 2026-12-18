@@ -160,7 +160,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
-        # адрес из Яндекс ID только для связи (решение 945): не способ входа, по нему ничего не ищется и не связывается
+        # адрес из Яндекс ID только для связи (решение 949): не способ входа, по нему ничего не ищется и не связывается
         if getattr(info, "email", None):
             user.yandex_email, user.yandex_email_at = info.email, now()
         if _is_owner(settings, info.login):
@@ -185,7 +185,7 @@ def _name_from_email(email: str) -> str:
 
 def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     """Вход по подтвержденному кодом адресу (решение 50). Человек ищется только по почте: совпадение с Яндекс-аккаунтом
-    не угадывается (адрес из Яндекс ID, если он есть, только для связи, решение 945), объединить аккаунты можно
+    не угадывается (адрес из Яндекс ID, если он есть, только для связи, решение 949), объединить аккаунты можно
     привязкой в настройках.
 
     Роль super_admin по почте не выдается: владелец определяется Яндекс-логином (решение 29).

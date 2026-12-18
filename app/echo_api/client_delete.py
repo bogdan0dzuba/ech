@@ -453,7 +453,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     client.publishing_paused_at = client.publishing_paused_reason = None
     client.publishing_paused_by = client.publishing_paused_role = None
     client.site_off_at = client.site_off_by = None
-    # контакт для связи (миграция 0093, решение 945): имя, почта, телефон это ПДн
+    # контакт для связи (миграция 0093, решение 949): имя, почта, телефон это ПДн
     client.contact_name = client.contact_email = client.contact_phone = None
     client.contact_updated_at = client.contact_updated_by = None
     client.strategy_month_articles = None

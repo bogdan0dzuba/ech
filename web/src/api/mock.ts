@@ -1431,7 +1431,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { name: "Иван Петров", email: null, email_state: "no_email", yandex_email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
       sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: ["c3"] },
-    // возможный дубль (решение 945): тот же сайт во втором аккаунте, вход по почте; адрес в демо выдуманный
+    // возможный дубль (решение 949): тот же сайт во втором аккаунте, вход по почте; адрес в демо выдуманный
     { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.echo-ai.tech", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: null, email: "owner.check@example.com", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 1 }, last_activity_at: "2026-12-17T15:42:00Z", plan: null, stage: "connecting",
       sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },

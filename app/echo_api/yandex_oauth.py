@@ -27,7 +27,7 @@ USERINFO_URL = 'https://login.yandex.ru/info?format=json'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
 LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (решение 29)
 SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
-# почта из Яндекс ID при входе (решение 945): право login:email запрашивается только с ECHO_YANDEX_EMAIL=on, после того
+# почта из Яндекс ID при входе (решение 949): право login:email запрашивается только с ECHO_YANDEX_EMAIL=on, после того
 # как в настройках приложения Яндекс OAuth включен доступ к адресу почты (иначе Яндекс откажет во входе: invalid_scope).
 # В обязательные права не входит: вход без почты работает, адрес только для связи и не способ входа.
 EMAIL_SCOPE = 'login:email'
@@ -219,7 +219,7 @@ def _http_get(url, headers):
 class YandexUser:
     def __init__(self, uid, login, display_name, email=None):
         self.uid, self.login, self.display_name = uid, login, display_name
-        self.email = email  # default_email по праву login:email или None; не способ входа (решение 945)
+        self.email = email  # default_email по праву login:email или None; не способ входа (решение 949)
 
     def __repr__(self):  # без персональных данных в журналах
         return 'YandexUser(uid=%s)' % self.uid

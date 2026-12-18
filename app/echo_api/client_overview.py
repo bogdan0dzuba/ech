@@ -293,7 +293,7 @@ def compare(db: Session, client_ids) -> list[dict]:
     """Сравнение возможных дублей для решения админа: кто владелец и как входит, когда создан, что подключено, сколько
     дней истории чисел, статей, публикаций, есть ли анкета и тариф. Без адресов и чисел (решение 110): только факты для
     выбора основного клиента. Решение и действия (переименование, отключение сайта, удаление) за людьми, см. решение
-    945: здесь ничего не меняется."""
+    949: здесь ничего не меняется."""
     ids = list(client_ids)
     if not ids:
         return []
@@ -368,7 +368,7 @@ def card(db: Session, client: Client) -> dict:
         "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
         "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
         "contacts": cc.contacts(client),
-        # возможные дубли по сайту: этот клиент первым, затем остальные (решение 945, только подсказка)
+        # возможные дубли по сайту: этот клиент первым, затем остальные (решение 949, только подсказка)
         "duplicates": compare(db, [cid, *dups]) if dups else [],
         "plan": pack,
         "stage": stage,

@@ -165,6 +165,31 @@ def test_metrika_without_visits_is_not_a_problem(db, monkeypatch):
     assert cs.source_states(db, [cid])[cid]["metrika"]["fresh_visits"] is None
 
 
+def test_tech_error_keeps_analytics_connected_through_full_path(db):
+    """Решение 946, приемка «сломай» С4: техническая ошибка сбора (за нами) не возвращает клиента в «подключает
+    аналитику», не снимает «Готов к работе», а «Ход работы» (решение 950) ставит шаг данных за командой."""
+    from echo_api import client_progress as cp
+
+    cid = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
+               **CHOSEN)
+    rec(db, cid, "goals", {"visits": 5})
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    before = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    assert before["stage"] == "analytics_connected" and before["ready"] is True
+    for code in ("yandex_unavailable", "timeout"):
+        sh.record_error(db, cid, "goals", "114964106", code)
+        info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+        assert info["sources"]["metrika"]["state"] == "error"
+        assert info["stage"] == "analytics_connected" and info["ready"] is True
+        steps = {s["key"]: s for s in cp.build(db, db.get(Client, cid))["steps"]}
+        assert steps["yandex"]["done"] is True
+        assert steps["data"]["code"] == "tech_error_metrika" and steps["data"]["who"] == "team"
+    # доступ отклонен: это уже не техника, подключение снова за клиентом
+    sh.record_error(db, cid, "goals", "114964106", "token_rejected")
+    info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    assert info["stage"] == "connecting" and info["ready"] is False
+
+
 def test_optional_google_does_not_raise_attention(db):
     """GSC и GA4 необязательны (решение 802): их сбой виден на значке, но клиента в «Нужно внимание» не ставит."""
     cid = make(db, yandex="active", google="needs_action", gsc_site_url="sc-domain:example.test", **CHOSEN)

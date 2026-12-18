@@ -42,8 +42,10 @@ STAGES = ("registered", "site_added", "connecting", "analytics_connected")
 SOURCE_KEYS = ("metrika", "webmaster", "gsc", "ga4")
 STATES = ("ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off")
 REQUIRED = ("metrika", "webmaster")  # GSC и GA4 необязательны (решение 802): их сбой не делает клиента проблемным
-# Состояния, в которых источник подключен и выбран: для этапа это «подключено», даже если чисел нет
-CONNECTED = ("ok", "stale", "waiting", "no_visits")
+# Состояния, в которых источник подключен и выбран: для этапа это «подключено», даже если чисел нет. Техническая
+# ошибка сбора (error) тоже: счетчик выбран и доступ есть, разбираемся мы; ночной сбой Яндекса не снимает «аналитика
+# подключена» и «Готов к работе» (приемка PR 946, «сломай» С4)
+CONNECTED = ("ok", "stale", "waiting", "no_visits", "error")
 ATTENTION = ("reauth", "problem", "error")  # нужно действие: клиента (reauth, problem) или наше (error)
 
 

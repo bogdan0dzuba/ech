@@ -352,7 +352,7 @@ def test_unlink_email_removes_password(web, box, db, gw):
     db.expire_all()
     assert db.scalar(select(AppUser.email)) is None
     assert pw_login(client()).json() == {"error": "bad_credentials"}
-    assert box.subjects("anna@mail.ru")[-1] == "Почта для входа в Echo AI изменена"
+    assert box.subjects("anna@mail.ru")[-1] == "Почта отвязана от входа в Echo AI"
 
 
 # --- сеансы ----------------------------------------------------------------------------------------------------------

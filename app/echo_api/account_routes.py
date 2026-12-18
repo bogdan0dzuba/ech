@@ -203,7 +203,7 @@ def unlink_email(tasks: BackgroundTasks, acc: Account = Depends(account), db: Se
     ended = svc.end_user_sessions(db, user.id, keep_session_id=acc.session.id)
     _audit(db, user, "account.email_unlinked", password_removed=had_password, sessions_ended=ended)
     db.commit()
-    _notify(tasks, sender, settings, previous, "email_changed")
+    _notify(tasks, sender, settings, previous, "email_unlinked")
     return {"ok": True, "sessions_ended": ended}
 
 

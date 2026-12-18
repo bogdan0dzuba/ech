@@ -79,7 +79,7 @@ describe("способы входа: пароль", () => {
 
   it("старый вход и пароль задан: нужен текущий пароль", async () => {
     const api = await show(methods({ fresh_until: null, password: { set: true, set_at: "2026-12-10T10:00:00Z" } }));
-    expect(screen.getByText(/Задан 10.12.2026/)).toBeTruthy();
+    expect(await screen.findByText(/Задан 10.12.2026/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Сменить пароль" }));
     await userEvent.type(screen.getByLabelText("Новый пароль"), "новый пароль 2027");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить пароль" }));

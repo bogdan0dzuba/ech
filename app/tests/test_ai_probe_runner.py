@@ -411,7 +411,7 @@ def test_retryable_errors_count_as_sent_and_after_two_retries_there_is_no_answer
 
 
 def test_timeout_cut_connection_and_unknown_errors_are_paid_once_and_not_repeated(db, ready, caplog):
-    """Решение @@PR@@, раздел 4.4: таймаут и обрыв не повторяются (запрос мог быть оплачен), повторяет только то, что
+    """Решение 984, раздел 4.4: таймаут и обрыв не повторяются (запрос мог быть оплачен), повторяет только то, что
     адаптер пометил `Retryable`; `NotSent` повторяется бесплатно."""
     boss, cid = ready
     for n, exc, code in ((0, ConnectionResetError("sk-secret-key https://api.example/?key=abc"), "error"),

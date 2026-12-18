@@ -349,7 +349,7 @@ def _panel_view(db: Session, panel: AiPanel, admin: bool) -> dict:
                                     for c in a["competitors"]]})
         if panel.status == "draft":
             out["problems"] = problems_of(db, panel)
-        # возможные повторы вопросов: замечание для админа, утверждению не мешает (решение @@PR@@)
+        # возможные повторы вопросов: замечание для админа, утверждению не мешает (решение 984)
         out["warnings"] = ap.near_duplicates([ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic)
                                               for q in questions_of(db, panel.id)])
     return out

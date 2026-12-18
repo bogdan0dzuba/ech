@@ -31,6 +31,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from echo_api import gh_guard
 from echo_api.publishing.github_repo import INSTALL_TOKEN_RE, valid_repo
 
 API = "https://api.github.com"
@@ -77,6 +78,8 @@ class Candidate:
     repo: str  # owner/name
     account: str  # логин аккаунта или организации установки
     whole_account: bool = False  # установка на все репозитории аккаунта («All repositories»), а не на выбранные
+    # репозиторий продукта Echo AI (gh_guard): в выбор не попадает, причина нужна, чтобы назвать ее клиенту
+    guard: str | None = None
 
     def to_json(self) -> dict:
         return {"installation_id": self.installation_id, "repository_id": self.repository_id, "repo": self.repo,
@@ -339,7 +342,9 @@ class Gateway:
                     if not (perms.get("push") is True or perms.get("admin") is True) or repo.get("archived"):
                         continue
                     if isinstance(rid, int) and rid > 0 and isinstance(name, str) and valid_repo(name):
-                        found.append(Candidate(iid, rid, name, login, whole))
+                        owner = repo.get("owner") if isinstance(repo.get("owner"), dict) else {}
+                        found.append(Candidate(iid, rid, name, login, whole,
+                                               guard=gh_guard.verdict(rid, owner.get("id"))))
                 if len(repos) < 100:
                     break
         return found

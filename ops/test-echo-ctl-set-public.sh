@@ -144,6 +144,27 @@ grep -q fakevalue97 <<< "$out" && fail "status напечатал недопус
 grep -qxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
 printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_COMPANY_PROFILE: не задан' <<< "$out" || fail "status без строки: $out"
+# ECHO_GH_PROTECTED_REPO_IDS (решение 895 (1)): номера через запятую, 1-10, без повторов и пустого; журнал и status без номеров
+grep -q 'ECHO_GH_PROTECTED_REPO_IDS' <<< "$STATUS" || fail "в status нет ECHO_GH_PROTECTED_REPO_IDS"
+: > "$T/log"; printf 'ECHO_SIGNUP=allowlist\n' > "$F"
+setpub ECHO_GH_PROTECTED_REPO_IDS 1490000001 >/dev/null || fail "один номер отвергнут"
+grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS=1490000001' "$F" && grep -qxF 'ECHO_SIGNUP=allowlist' "$F" || fail "файл после номера: $(cat "$F")"
+grep -qxF 'log: set-public: ECHO_GH_PROTECTED_REPO_IDS=задан, номеров: 1' "$T/log" || fail "журнал: $(cat "$T/log")"
+grep -q 1490000001 "$T/log" && fail "номер попал в журнал"
+setpub ECHO_GH_PROTECTED_REPO_IDS 1490000001,7 >/dev/null || fail "два номера отвергнуты"
+[[ $(grep -c '^ECHO_GH_PROTECTED_REPO_IDS=' "$F") -eq 1 ]] && grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS=1490000001,7' "$F" || fail "замена: $(cat "$F")"
+setpub ECHO_GH_PROTECTED_REPO_IDS 1,2,3,4,5,6,7,8,9,10 >/dev/null || fail "ровно 10 номеров отвергнуто"
+before=$(cat "$F")
+for bad in '' ' 1' '1 ' '0' '01' '1,,2' '1,' ',1' '1;2' 'a' '1,1' '1234567890123' '1,2,3,4,5,6,7,8,9,10,11' '-1' '1 2'; do
+  if out=$(setpub ECHO_GH_PROTECTED_REPO_IDS "$bad"); then fail "ECHO_GH_PROTECTED_REPO_IDS: принято «$bad»: $out"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа для «$bad»"
+done
+printf 'ECHO_GH_PROTECTED_REPO_IDS=1490000001,7\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 2' <<< "$out" || fail "status: $out"
+grep -q 1490000001 <<< "$out" && fail "status напечатал номер"
+grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: номера посчитаны как прочая строка: $out"
+printf 'ECHO_GH_PROTECTED_REPO_IDS=x9\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS: задан' <<< "$out" && ! grep -q x9 <<< "$out" || fail "status неверного значения: $out"
 # имя без хвоста и регистра по-прежнему не из белого списка
 for n in ECHO_COMPANY_PROFILE_X ECHO_COMPANY echo_company_profile; do setpub "$n" off >/dev/null && fail "имя $n принято"; done
 echo "echo-ctl set-public: все проверки прошли"

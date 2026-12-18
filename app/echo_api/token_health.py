@@ -542,9 +542,25 @@ def _main() -> int:
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
+    repo_failed = _repo_health(session_factory)
     numbers_failed = _collect_numbers(session_factory, started, counts)
     gate_failed = _index_gate(session_factory)
-    return 1 if numbers_failed or gate_failed or failed else 0
+    return 1 if numbers_failed or gate_failed or repo_failed or failed else 0
+
+
+def _repo_health(session_factory) -> bool:
+    """Суточная проверка доступов к репозиторию сайта и сверка установок приложения GitHub (Issue #824, решение 895
+    (1), echo_api/repo_health.py) до сборщиков чисел: до 3 минут из их общего срока. True = сбой."""
+    from echo_api import repo_health
+
+    try:
+        rcounts = repo_health.run(session_factory())
+    except Exception as e:  # noqa: BLE001 - проверка не должна ронять сборщиков
+        log.error("Проверка доступов к репозиторию упала: %s", type(e).__name__)
+        return True
+    print("итог сверки репозиториев: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items()))
+                                          or "доступов нет"))
+    return repo_health.failed(rcounts)
 
 
 WEEKLY_REPORT_LIMIT = 60  # секунд на запасную сборку недельного отчета: только чтение базы

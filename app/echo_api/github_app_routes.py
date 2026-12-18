@@ -187,11 +187,15 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     finally:
         gateway.revoke_user_token(user_token)  # ключ пользователя больше не нужен; сбой отзыва не ошибка
     # репозитории продукта Echo AI (решение 895, (1)) не предлагаются; если других нет, клиент видит причину
+    # «All repositories» считается до фильтра охраны: установка на весь аккаунт владельца, где из разрешенных один
+    # репозиторий статей, иначе подключалась бы молча, а приложение на GitHub сохраняло бы запись во все репозитории
+    # аккаунта (приемка «сломай» PR 944, п. 2). Тогда клиент проходит через выбор с советом «Only select repositories».
+    whole = any(c.whole_account for c in found_repos)
     allowed = [c for c in found_repos if c.guard is None]
     if not allowed:
         return _back(settings, found_repos[0].guard if found_repos else "no_repo")
     found_repos = allowed
-    if len(found_repos) == 1:
+    if len(found_repos) == 1 and not whole:
         try:
             ra.connect_app(db, checker, client.id, user.id, found_repos[0],
                            consent_version=ra.APP_CONSENT_VERSION)
@@ -199,30 +203,31 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
             return _back(settings, e.code)
         return _back(settings)
     response = _back(settings, choose=True)
-    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos), settings, CHOICE_PATH,
-               CHOICE_TTL)
+    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos, whole), settings,
+               CHOICE_PATH, CHOICE_TTL)
     return response
 
 
-def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate]) -> str:
+def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole: bool = False) -> str:
     """Подпись выбора не длиннее CHOICE_MAX (браузер не примет cookie больше ~4 КБ): лишние варианты с конца
     отбрасываются, похожие на адрес сайта стоят первыми (candidates). Отметка «список неполный» в самой подписи."""
     total = len(items)
     items = items[:app_gh.MAX_CANDIDATES]
     while True:
-        raw = _sign_choice(client_id, session_id, items, more=len(items) < total)
+        raw = _sign_choice(client_id, session_id, items, more=len(items) < total, whole=whole)
         if len(raw) <= CHOICE_MAX or len(items) <= 1:
             return raw
         items = items[:-1]
 
 
 def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None,
-                 more: bool = False) -> str:
+                 more: bool = False, whole: bool = False) -> str:
+    """whole: среди найденных до фильтра охраны и обрезки была установка «All repositories»."""
     key = y.state_key()
     body = y._b64(json.dumps({  # noqa: SLF001 - общая подпись state
         "c": str(client_id), "s": y._session_hash(key, session_id),  # noqa: SLF001
         "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": ra.APP_CONSENT_VERSION,
-        "m": 1 if more else 0, "w": 1 if any(c.whole_account for c in items) else 0,
+        "m": 1 if more else 0, "w": 1 if whole or any(c.whole_account for c in items) else 0,
         "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
 

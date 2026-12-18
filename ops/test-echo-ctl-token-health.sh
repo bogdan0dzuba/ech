@@ -87,6 +87,14 @@ for bad in 'итог webmaster (числа): rights_verified=1; rm -rf /' 'ит�
   grep -qF 'строка «итог webmaster (числа)» в журнале службы не по белому списку' "$T/log" || grep -qF 'строки «итог webmaster (числа)» в журнале службы нет' "$T/log" || fail "нет пометки о непрошедшей строке Вебмастера: $bad"
   grep -qF 'строки «итог Google (числа)» в журнале службы нет' "$T/log" || fail "плохая строка Вебмастера дала пометку у другой метки: $bad"
 done
+# строка сверки репозиториев (Issue #824): счетчики проверки доступов и app_* сверки установок проходят; «доступов нет»; мусор нет
+JOURNAL=$'итог: ok=1\nитог сверки репозиториев: app_installations=2, app_whole_guarded=1, ok=1'; run >/dev/null
+grep -qxF 'token-health-run: итог сверки репозиториев: app_installations=2, app_whole_guarded=1, ok=1' "$T/log" || fail "нет строки сверки репозиториев: $(cat "$T/log")"
+JOURNAL=$'итог сверки репозиториев: доступов нет'; run >/dev/null
+grep -qxF 'token-health-run: итог сверки репозиториев: доступов нет' "$T/log" || fail "нет «доступов нет» у сверки репозиториев"
+JOURNAL=$'итог сверки репозиториев: lida: repo_moved=1'; run >/dev/null
+grep -qF 'итог сверки репозиториев: lida' "$T/log" && fail "slug клиента прошел в журнал"
+grep -qF 'строка «итог сверки репозиториев» в журнале службы не по белому списку' "$T/log" || fail "нет пометки о непрошедшей строке сверки"
 K40=$(printf 'x%.0s' {1..40})
 EDGE="итог webmaster (числа): $K40=123456789$(printf ', a=1%.0s' {1..198}), $K40=123456789"
 JOURNAL=$EDGE; run >/dev/null

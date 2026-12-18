@@ -105,3 +105,22 @@ def test_candidates_mark_guarded_and_callback_names_reason(web, db, fake, monkey
     fake.gh.owner_id = OWNER
     assert back(callback(web, start(web)))["connected"] == "github"
     assert app_row(db).status == "active"
+
+
+def test_whole_account_on_guarded_goes_through_choice_with_advice(web, db, fake, monkeypatch):  # noqa: F811
+    """«All repositories» на аккаунте под охраной: единственный разрешенный репозиторий статей не подключается молча,
+    клиент проходит выбор с советом «Only select repositories» (приемка «сломай» PR 944, п. 2)."""
+    fake.installs[INSTALL]["owner_id"] = OWNER
+    fake.installs[INSTALL]["repos"].append((ECH, "bogdan0dzuba/ech", True))
+    fake.whole.add(INSTALL)
+    fake.gh.owner_id = OWNER
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "7001")
+    app_owner_with_site(web)
+    assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
+    assert app_row(db) is None or app_row(db).status == "revoked"
+    got = web.get(URL + "/github-app/choices").json()
+    assert [i["repository_id"] for i in got["items"]] == [7001] and got["whole_account"] is True
+    # выбранная установка без «All repositories»: как раньше, один разрешенный подключается сразу
+    fake.whole.clear()
+    assert back(callback(web, start(web)))["connected"] == "github"
+    assert app_row(db).status == "active"

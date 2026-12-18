@@ -347,13 +347,14 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     return row
 
 
-def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAccess, str | None]:
+def recheck(db: Session, checker: Checker, client_id, user_id,
+            role: str = "client") -> tuple[RepoAccess, str | None]:
     """Повторная проверка сохраненного доступа чтением (кнопка «Проверить»). Возвращает (строка, временный сбой):
     сбой сети или GitHub (`network`, `unexpected`) статус не меняет и возвращается отдельно, чтобы кабинет не молчал.
     Негодный доступ (токен отозван, репозиторий перенесен или закрыт) переводит строку в needs_action с причиной,
     годный возвращает active. Итог пишется условным UPDATE только если в строке все тот же токен: за время проверки
     клиент мог заменить или отключить доступ. ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409
-    (токен не читается), busy 503; KeyUnavailable идет наружу."""
+    (токен не читается), busy 503; KeyUnavailable идет наружу. role: system у суточной проверки (repo_health)."""
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
@@ -404,7 +405,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
          & (func.lower(RepoAccess.repo) == (repo or "").lower()))
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same)
                .values(**values))
-    _audit(db, client_id, user_id, "repo.check", problem=report.problem)
+    _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem)
     db.commit()
     db.refresh(row)
     return row, transient

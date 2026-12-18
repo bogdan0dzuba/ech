@@ -441,6 +441,7 @@ def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypa
     from echo_api import token_health
 
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (Issue #609) отдельно
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter())  # доступы к репозиторию (#824)
     monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
     monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)

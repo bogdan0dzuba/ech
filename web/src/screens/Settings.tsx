@@ -25,7 +25,7 @@ const YANDEX_SCOPE: Record<string, string> = {
   "login:email": "почта",
   "metrika:read": "чтение Метрики",
   "webmaster:hostinfo": "чтение Вебмастера",
-  "webmaster:verify": "подтверждение прав в Вебмастере",
+  "webmaster:verify": "статистика Вебмастера и подтверждение прав",
 };
 export const scopesText = (scopes: string[]): string => (scopes.length ? scopes.map((x) => YANDEX_SCOPE[x] ?? x).join(", ") : "нет данных");
 

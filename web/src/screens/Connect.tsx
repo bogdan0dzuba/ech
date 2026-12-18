@@ -688,7 +688,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
             </h2>
-            {!rightsRead && me.membership_role === "owner" && me.site.webmaster_host_id && (
+            {!rightsRead && me.membership_role === "owner" && me.site.webmaster_host_id && !ya?.scopes.includes("webmaster:verify") && (
               <div className="stack">
                 <p className="small" style={{ margin: 0 }}>
                   Для статистики поиска и индексации нужно дополнительное разрешение Яндекса.

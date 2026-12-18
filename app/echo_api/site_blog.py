@@ -30,7 +30,7 @@ import sys
 import uuid
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -103,6 +103,12 @@ class Facts:
     # одобренные переходы (путь, выложенный blob или "" для нового файла, blob вершины или "" для удаления);
     # отклоненные не нужны: удержанное держится и так, а в pending они не возвращаются (record_held)
     approved: set[tuple[str, str, str]] = field(default_factory=set)
+    # когда одобрен переход (решение человека): возврат версии, удаление которой человек одобрил, выходит, только если
+    # возврат одобрен позже удаления (Issue #993, Ж8); нет времени у обоих: возврат держится
+    approved_at: dict[tuple[str, str, str], float] = field(default_factory=dict)
+
+    def approval_time(self, key: tuple[str, str, str]) -> float | None:
+        return self.approved_at.get(key, 0.0) if key in self.approved else None
 
     def digest(self) -> str:
         """Хеш решений: меняется при новой публикации, снятии статьи и решении человека (синхронизация сравнивает
@@ -130,9 +136,12 @@ def decide(head: dict[str, str], deployed: dict[str, str], facts: Facts) -> Deci
         if h is not None and h == d:
             tree[path], source[path] = h, "head"
         elif h is not None:
-            # наша версия, если человек не одобрял ее удаление (иначе ключ вернул бы снятое человеком, Ж3)
-            ours = facts.ours.get(path) == h and (path, h, "") not in facts.approved
-            if ours or (path, d or "", h) in facts.approved:
+            # человек одобрял удаление этой версии: она не возвращается ни как наша (Ж3), ни по прежнему одобрению
+            # перехода (Ж8, Issue #993), пока возврат не одобрен позже удаления
+            deleted_at = facts.approval_time((path, h, ""))
+            back_at = facts.approval_time((path, d or "", h))
+            ours = facts.ours.get(path) == h and deleted_at is None
+            if ours or (back_at is not None and (deleted_at is None or back_at > deleted_at)):
                 tree[path], source[path] = h, "head"
             else:
                 held.append((path, NEW if d is None else EDIT, d or "", h))
@@ -154,11 +163,13 @@ def load_facts(db: Session, repository_id: int = REPO_ID) -> Facts:
         raise Ambiguous("repo_many_clients")
     client_id = clients.pop()
     facts = Facts(client_id=client_id)
-    for p, a, b in db.execute(select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha)
-                              .where(RepoBlobApproval.client_id == client_id,
-                                     RepoBlobApproval.repository_id == repository_id,
-                                     RepoBlobApproval.state == "approved")):
+    for p, a, b, at in db.execute(select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha,
+                                         RepoBlobApproval.decided_at)
+                                  .where(RepoBlobApproval.client_id == client_id,
+                                         RepoBlobApproval.repository_id == repository_id,
+                                         RepoBlobApproval.state == "approved")):
         facts.approved.add((p, a, b))
+        facts.approved_at[(p, a, b)] = at.timestamp() if at is not None else 0.0
     row = db.scalar(select(RepoAccess).where(RepoAccess.client_id == client_id,
                                              RepoAccess.repository_id == repository_id))
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -188,18 +199,29 @@ def load_facts(db: Session, repository_id: int = REPO_ID) -> Facts:
 def record_held(db: Session, facts: Facts, held: list[tuple[str, str, str, str]],
                 repository_id: int = REPO_ID) -> tuple[int, int]:
     """Удержанное в очередь «Ждет решения»: новая строка pending или отметка last_seen_at у известной. Отклоненное
-    человеком не возвращается в pending. Новых строк за круг не больше MAX_NEW_PENDING: остальное держится без строки
-    до следующего круга (задание сообщает тревогу). Возвращает (новых строк, не записано из-за предела)."""
+    человеком не возвращается в pending. Одобренный переход, который все равно держится (человек позже одобрил удаление
+    этой версии, а файл вернули, Issue #993, Ж8), снова становится pending: это новый вопрос человеку. Новых строк за
+    круг не больше MAX_NEW_PENDING: остальное держится без строки до следующего круга (задание сообщает тревогу).
+    Возвращает (новых строк, не записано из-за предела)."""
     if facts.client_id is None or not held:
         return 0, 0
     added = capped = 0
     t = now()
-    known = {(p, a, b) for p, a, b in db.execute(
-        select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha)
+    known = {(p, a, b): st for p, a, b, st in db.execute(
+        select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha, RepoBlobApproval.state)
         .where(RepoBlobApproval.repository_id == repository_id))}
     for path, _kind, base, blob in held:
-        if (path, base, blob) not in known and added >= MAX_NEW_PENDING:
+        state = known.get((path, base, blob))
+        if state in (None, "approved") and added >= MAX_NEW_PENDING:
             capped += 1
+            continue
+        if state == "approved":
+            db.execute(update(RepoBlobApproval)
+                       .where(RepoBlobApproval.repository_id == repository_id, RepoBlobApproval.path == path,
+                              RepoBlobApproval.base_sha == base, RepoBlobApproval.blob_sha == blob,
+                              RepoBlobApproval.state == "approved")
+                       .values(state="pending", decided_at=None, decided_by=None, first_seen_at=t, last_seen_at=t))
+            added += 1
             continue
         # ON CONFLICT: сверка выката и синхронизация блога могут идти одновременно, вторая не падает на ключе
         stmt = (pg_insert(RepoBlobApproval)
@@ -213,6 +235,98 @@ def record_held(db: Session, facts: Facts, held: list[tuple[str, str, str, str]]
     return added, capped
 
 
+# ---------- очередь «Ждет решения» (часть 5в, решение 150): файлы, которые держит выкладка ----------
+
+MAX_ROWS = 200
+OUTCOMES = {"approve": "approved", "reject": "rejected"}
+
+
+class FileDecisionError(ValueError):
+    def __init__(self, code: str, status: int = 409):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def _kind(base: str, blob: str) -> str:
+    return NEW if not base else (DELETE if not blob else EDIT)
+
+
+def _history_url(repo: str | None, path: str) -> str | None:
+    """Ссылка на историю файла в репозитории (закрытый: откроет только тот, у кого есть доступ). Имя репозитория из
+    подключения клиента, путь только вида blog/<slug>.md, поэтому в адрес ничего лишнего не попадает."""
+    if not repo or not gh_guard_repo_ok(repo) or not blog_path(path):
+        return None
+    return "https://github.com/%s/commits/main/%s" % (repo, path)
+
+
+def gh_guard_repo_ok(repo: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}", repo or "")) and ".." not in repo
+
+
+def pending_files(db: Session, limit: int = MAX_ROWS) -> list[dict]:
+    """Удержанные файлы по всем клиентам, старые первыми. Текста файлов у нас нет: путь, вид, blob SHA и ссылка на
+    историю файла в репозитории (человек читает текст там)."""
+    from echo_api.models import Client
+
+    q = (select(RepoBlobApproval, Client.name, Client.slug, RepoAccess.repo)
+         .join(Client, Client.id == RepoBlobApproval.client_id)
+         .outerjoin(RepoAccess, (RepoAccess.client_id == RepoBlobApproval.client_id)
+                    & (RepoAccess.repository_id == RepoBlobApproval.repository_id))
+         .where(RepoBlobApproval.state == "pending")
+         .order_by(RepoBlobApproval.first_seen_at, RepoBlobApproval.path)
+         .limit(limit))
+    out = []
+    for row, name, slug, repo in db.execute(q):
+        out.append({"id": str(row.id), "client_id": str(row.client_id), "client_name": name or "",
+                    "client_slug": slug or "", "repo": repo or "", "path": row.path,
+                    "kind": _kind(row.base_sha, row.blob_sha), "base_sha": row.base_sha, "blob_sha": row.blob_sha,
+                    "first_seen_at": row.first_seen_at.isoformat(), "last_seen_at": row.last_seen_at.isoformat(),
+                    "history_url": _history_url(repo, row.path)})
+    return out
+
+
+def pending_count(db: Session) -> int:
+    from sqlalchemy import func
+
+    return db.scalar(select(func.count()).select_from(RepoBlobApproval)
+                     .where(RepoBlobApproval.state == "pending")) or 0
+
+
+def decide_file(db: Session, row_id, outcome: str, *, user_id, at, confirmed: bool = False) -> RepoBlobApproval:
+    """Решение человека по удержанному файлу: approve (файл или удаление выходит со следующей сборкой блога) или reject
+    (держится, в pending не возвращается). Одобрение только с подтверждением, что текст прочитан в репозитории: файл
+    положил не наш публикатор. Без commit: его делает вызывающий вместе с журналом."""
+    if outcome not in OUTCOMES:
+        raise FileDecisionError("bad_outcome", 400)
+    row = db.scalar(select(RepoBlobApproval).where(RepoBlobApproval.id == row_id).with_for_update())
+    if row is None:
+        raise FileDecisionError("not_found", 404)
+    if row.state != "pending":
+        raise FileDecisionError("not_waiting", 409)
+    if outcome == "approve" and not confirmed:
+        raise FileDecisionError("confirm_required", 409)
+    row.state, row.decided_at, row.decided_by = OUTCOMES[outcome], at, user_id
+    db.flush()
+    return row
+
+
+def _alert(added: int, capped: int) -> None:
+    """Оповещение команде о новых удержанных файлах: только числа, без путей и текста (Telegram за рубежом)."""
+    if not added and not capped:
+        return
+    try:
+        from echo_api import alerts
+
+        text = "Блог echo-ai.tech: %d новых файлов ждут решения (админка, «Ждет решения»)" % added
+        if capped:
+            text += "; еще %d не записаны из-за предела за круг" % capped
+        alerts.send(text)
+    except Exception:  # оповещение не должно ломать решение по файлам
+        import logging
+
+        logging.getLogger("echo_api.site_blog").warning("оповещение о файлах блога не отправлено", exc_info=True)
+
+
 def _out(data: dict) -> None:
     print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
@@ -223,6 +337,7 @@ def run(db: Session, cmd: str, text: str) -> int:
         facts = load_facts(db)
         dec = decide(parsed["H"], parsed["D"], facts)
         added, capped = record_held(db, facts, dec.held)
+        _alert(added, capped)
         _out({"schema": 1, "deployed": manifest_hash(parsed["D"]), "manifest": manifest_hash(dec.tree),
               "decisions": facts.digest(), "client": facts.client_id is not None, "new_pending": added,
               "pending_capped": capped,

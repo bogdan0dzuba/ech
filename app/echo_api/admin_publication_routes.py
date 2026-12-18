@@ -1,4 +1,5 @@
 """«Ждет решения» в админке (Issue #621; находки A7-01, A9-07 аудита 16.12.2026; решение 150). Раздел «clients».
+Файлы блога echo-ai.tech, которые держит выкладка (решение 895, часть 5в): список `files` и решение по файлу.
 
 Список публикаций `unknown`, `failed`, `awaiting` с `needs_human` и статей на правках и с отказом по всем клиентам;
 решения человека по публикациям поверх publishing/content (через publishing/attention); выгрузка правок клиента для
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, site_blog
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client, now
@@ -47,8 +48,9 @@ def _uuid(raw: str):
 
 @router.get("/attention")
 def attention_list(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db)}
     return reply({"publications": attention.publications(db), "articles": attention.articles(db),
-                  "counts": attention.counts(db), "limit": attention.MAX_ROWS})
+                  "files": site_blog.pending_files(db), "counts": counts, "limit": attention.MAX_ROWS})
 
 
 class DecisionIn(BaseModel):
@@ -61,6 +63,34 @@ class DecisionIn(BaseModel):
 class RetryIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: StrictBool = False
+
+
+class FileDecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: StrictStr = Field(max_length=20)
+    confirmed: StrictBool = False
+
+
+# Объявлен до /{client_id}/{publication_id}/decision: та же форма пути, иначе «files» читалось бы номером клиента.
+@router.post("/files/{file_id}/decision")
+def file_decision(file_id: str, body: FileDecisionIn, admin: Admin = Depends(require_clients_fresh),
+                  db: Session = Depends(get_db)):
+    """Решение по файлу, который держит выкладка блога (решение 895, часть 5в): approve выпускает файл или удаление
+    со следующей сборкой блога (до 15 минут), reject держит его и больше не спрашивает. Одобрение только с
+    подтверждением, что текст прочитан в репозитории. Журнал платформы: repo_blob.decision, без пути и текста."""
+    fid = _uuid(file_id)
+    try:
+        if fid is None:
+            raise site_blog.FileDecisionError("not_found", 404)
+        row = site_blog.decide_file(db, fid, body.outcome, user_id=admin.user.id, at=now(),
+                                    confirmed=body.confirmed)
+    except site_blog.FileDecisionError as e:
+        db.rollback()
+        return reply({"error": e.code}, e.status)
+    access.audit(db, admin.user, "repo_blob.decision", row.id, client=str(row.client_id), outcome=body.outcome,
+                 kind=site_blog._kind(row.base_sha, row.blob_sha))
+    db.commit()
+    return reply({"status": row.state})
 
 
 def _ids(client_id: str, publication_id: str):

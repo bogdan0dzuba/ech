@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import type { AdminAttentionArticle, AdminAttentionPublication, AttentionOutcome } from "../api/types";
+import type { AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import {
   ARTICLE_STATUS,
   attentionErrorText,
+  BLOG_FILE_KIND,
+  BLOG_FILES_NOTE,
+  blogFileErrorText,
+  CONFIRM_BLOG_APPROVE,
+  CONFIRM_BLOG_REJECT,
   CHANNEL_LABEL,
   CONFIRM_NOT_PUBLISHED,
   CONFIRM_RETRY,
@@ -16,7 +21,7 @@ import {
 import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
 
-type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" };
+type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" | "blog_approve" | "blog_reject" };
 
 function ExtLink({ href, children }: { href: string | null; children: string }) {
   const safe = safeHttpsUrl(href);
@@ -29,8 +34,8 @@ function ExtLink({ href, children }: { href: string | null; children: string }) 
 }
 
 /**
- * «Ждет решения» (Issue #621, решение 150): публикации, исход которых неясен или не вышел, и статьи, которые клиент
- * вернул на правки или отклонил. Список видит раздел «Клиенты»; решение требует свежего входа, проверку делает сервер.
+ * «Ждет решения» (Issue #621, решение 150): публикации, исход которых неясен или не вышел, статьи, которые клиент
+ * вернул на правки или отклонил, и файлы блога, которые держит выкладка (решение 895, часть 5в). Список видит раздел «Клиенты»; решение требует свежего входа, проверку делает сервер.
  */
 export default function Attention() {
   const api = useApi();
@@ -45,7 +50,7 @@ export default function Attention() {
 
   const isSuper = me.platform_role === "super_admin";
 
-  async function run(fn: () => Promise<unknown>) {
+  async function run(fn: () => Promise<unknown>, errorText: (e: unknown) => string = attentionErrorText) {
     setBusy(true);
     setError(null);
     try {
@@ -55,7 +60,7 @@ export default function Attention() {
       setChecked(false);
       setVersion((v) => v + 1);
     } catch (e) {
-      setError(attentionErrorText(e));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -64,6 +69,8 @@ export default function Attention() {
   const decide = (p: AdminAttentionPublication, outcome: AttentionOutcome, confirmed = false) =>
     run(() => api.decidePublication(p.client_id, p.id, outcome, outcome === "published" && url.trim() ? url.trim() : undefined, confirmed || undefined));
   const retry = (p: AdminAttentionPublication, confirmed = false) => run(() => api.retryPublication(p.client_id, p.id, confirmed || undefined));
+  const decideFile = (f: AdminBlogFile, outcome: BlogFileOutcome) =>
+    run(() => api.decideBlogFile(f.id, outcome, outcome === "approve" || undefined), blogFileErrorText);
   const download = (a: AdminAttentionArticle) => run(async () => saveBlob(await api.downloadRevisions(a.client_id), `revisions-${a.client_slug || a.client_id}.md`));
 
   const ask = (id: string, kind: Asking["kind"], prefill = "") => {
@@ -75,7 +82,7 @@ export default function Attention() {
 
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем список" />;
   if (q.status === "error") return <Banner kind="crit">Список не загрузился: {attentionErrorText(q.error)}</Banner>;
-  const { publications, articles } = q.data;
+  const { publications, articles, files } = q.data;
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 
@@ -86,7 +93,7 @@ export default function Attention() {
         sub="Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат."
       />
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {publications.length === 0 && articles.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
+      {publications.length === 0 && articles.length === 0 && files.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
       {publications.length > 0 && (
         <section className="card stack" aria-labelledby="att-pub-h">
           <div className="panel-title">
@@ -245,6 +252,87 @@ export default function Attention() {
                           <button className="btn sm" disabled={busy} onClick={() => void download(a)}>
                             Скачать правки для автора
                           </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {files.length > 0 && (
+        <section className="card stack" aria-labelledby="att-files-h">
+          <div className="panel-title">
+            <h2 id="att-files-h">Файлы блога из репозитория статей</h2>
+            <Badge tone="warn">{files.length}</Badge>
+          </div>
+          <p className="small muted">{BLOG_FILES_NOTE}</p>
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Файл</th>
+                  <th>Что изменилось</th>
+                  <th>С какого времени</th>
+                  <th>Решение</th>
+                </tr>
+              </thead>
+              <tbody>
+                {files.map((f) => {
+                  const k = BLOG_FILE_KIND[f.kind];
+                  const here = asking?.id === f.id ? asking : null;
+                  return (
+                    <tr key={f.id}>
+                      <td>{f.client_name}</td>
+                      <td>
+                        <code>{f.path}</code>
+                        {f.repo && <div className="xs muted">{f.repo}</div>}
+                        <div className="xs">
+                          <ExtLink href={f.history_url}>История файла</ExtLink>
+                        </div>
+                      </td>
+                      <td>
+                        <Badge tone={k.tone}>{k.label}</Badge>
+                        <div className="xs muted">Если выпустить: {k.approve}</div>
+                      </td>
+                      <td className="nowrap">{fmtDate(f.first_seen_at)}</td>
+                      <td>
+                        {!here && (
+                          <span className="row">
+                            <button className="btn sm" disabled={busy} onClick={() => ask(f.id, "blog_approve")}>
+                              Выпустить
+                            </button>
+                            <button className="btn sm" disabled={busy} onClick={() => ask(f.id, "blog_reject")}>
+                              Не выпускать
+                            </button>
+                          </span>
+                        )}
+                        {here?.kind === "blog_approve" && (
+                          <span className="stack">
+                            <label className="xs">
+                              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> {CONFIRM_BLOG_APPROVE}
+                            </label>
+                            <span className="row">
+                              <button className="btn primary sm" disabled={busy || !checked} onClick={() => void decideFile(f, "approve")}>
+                                {busy ? "Сохраняем…" : "Подтвердить: выпустить"}
+                              </button>
+                              <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                            </span>
+                          </span>
+                        )}
+                        {here?.kind === "blog_reject" && (
+                          <span className="stack">
+                            <span className="xs">{CONFIRM_BLOG_REJECT}</span>
+                            <span className="row">
+                              <button className="btn primary sm" disabled={busy} onClick={() => void decideFile(f, "reject")}>
+                                {busy ? "Сохраняем…" : "Подтвердить: не выпускать"}
+                              </button>
+                              <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                            </span>
+                          </span>
                         )}
                       </td>
                     </tr>

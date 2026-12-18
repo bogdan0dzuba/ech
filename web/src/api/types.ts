@@ -1691,10 +1691,41 @@ export interface AdminAttentionArticle {
   updated_at: string;
 }
 
+/** Вид изменения файла блога: новый файл, правка или удаление. */
+export type BlogFileKind = "new" | "edit" | "delete";
+
+/**
+ * Файл блога echo-ai.tech, который держит выкладка (решение 895, часть 5в): его положил не наш публикатор.
+ * Текста у нас нет: человек читает его в репозитории по history_url и решает approve или reject.
+ */
+export interface AdminBlogFile {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  /** Полное имя репозитория статей (владелец/имя), пусто, если подключение снято. */
+  repo: string;
+  path: string;
+  kind: BlogFileKind;
+  /** blob SHA выложенной версии (пусто: файла не было). */
+  base_sha: string;
+  /** blob SHA новой версии (пусто: удаление). */
+  blob_sha: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  /** История файла на GitHub (https), пусто без репозитория. */
+  history_url: string;
+}
+
+/** approve: файл или удаление выходит со следующей сборкой блога; reject: держится и больше не спрашивается. */
+export type BlogFileOutcome = "approve" | "reject";
+
 export interface AdminAttention {
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
-  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number };
+  /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
+  files: AdminBlogFile[];
+  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number; blog_files: number };
   limit: number;
 }
 
@@ -3190,6 +3221,12 @@ export interface Api {
    * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
+  /**
+   * POST /api/admin/publications/files/{fileId}/decision (раздел clients, свежий вход 10 минут): решение по файлу блога.
+   * approve только с confirmed=true (текст прочитан в репозитории). Ошибки: reauth_required, section_closed, not_found,
+   * not_waiting (уже решено), bad_outcome, confirm_required.
+   */
+  decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */

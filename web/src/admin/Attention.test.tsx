@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type Api } from "../api/types";
+import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type AdminBlogFile, type Api } from "../api/types";
 import * as ledger from "./ledger";
 import Attention from "./Attention";
 import { REAUTH_TEXT } from "./totp";
@@ -22,8 +22,12 @@ const pub = (over: Partial<AdminAttentionPublication> = {}): AdminAttentionPubli
 const art = (over: Partial<AdminAttentionArticle> = {}): AdminAttentionArticle => ({
   id: "a9", client_id: "c1", client_name: "Кухни на заказ", client_slug: "c-aaa", slug: "fasady", title: "Цены на фасады", status: "revision_requested", comment: "Первая строка\nВторая строка", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z", ...over,
 });
-const data = (publications: AdminAttentionPublication[], articles: AdminAttentionArticle[] = []): AdminAttention => ({
-  publications, articles, limit: 200, counts: { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0 },
+const file = (over: Partial<AdminBlogFile> = {}): AdminBlogFile => ({
+  id: "f1", client_id: "c1", client_name: "Echo AI", client_slug: "c-bbb", repo: "owner/blog", path: "blog/novaya.md", kind: "new", base_sha: "", blob_sha: "c".repeat(40),
+  first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:15:00Z", history_url: "https://github.com/owner/blog/commits/main/blog/novaya.md", ...over,
+});
+const data = (publications: AdminAttentionPublication[], articles: AdminAttentionArticle[] = [], files: AdminBlogFile[] = []): AdminAttention => ({
+  publications, articles, files, limit: 200, counts: { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: files.length },
 });
 
 function show(over: Record<string, unknown> = {}, d = data([pub()], [art()])) {
@@ -152,6 +156,45 @@ describe("экран «Ждет решения»", () => {
   });
 });
 
+describe("файлы блога (решение 895, часть 5в)", () => {
+  it("рисует путь, вид и ссылку на историю; выпуск только после отметки о прочтении", async () => {
+    const decideBlogFile = vi.fn().mockResolvedValue({ status: "approved" });
+    const api = show({ decideBlogFile }, data([], [], [file(), file({ id: "f2", path: "blog/staraya.md", kind: "delete", base_sha: "d".repeat(40), blob_sha: "", history_url: "javascript:alert(1)" })]));
+    expect(await screen.findByText("blog/novaya.md")).toBeTruthy();
+    expect(screen.getByText("Новый файл")).toBeTruthy();
+    expect(screen.getByText("Удаление")).toBeTruthy();
+    expect(screen.getByText(/статья пропадет с сайта/)).toBeTruthy();
+    // ссылка только https: у второго файла ссылки нет
+    const links = screen.getAllByRole("link", { name: "История файла" });
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
+    await userEvent.click(screen.getAllByRole("button", { name: "Выпустить" })[0]);
+    const go = screen.getByRole("button", { name: "Подтвердить: выпустить" });
+    expect((go as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(go);
+    await waitFor(() => expect(decideBlogFile).toHaveBeenCalledWith("f1", "approve", true));
+    await waitFor(() => expect(api.listAttention).toHaveBeenCalledTimes(2));
+  });
+
+  it("«Не выпускать» спрашивает подтверждение и шлет reject без подтверждения прочтения", async () => {
+    const decideBlogFile = vi.fn().mockResolvedValue({ status: "rejected" });
+    show({ decideBlogFile }, data([], [], [file()]));
+    await userEvent.click(await screen.findByRole("button", { name: "Не выпускать" }));
+    expect(screen.getByText(/спрашивать о нем больше не будем/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить: не выпускать" }));
+    await waitFor(() => expect(decideBlogFile).toHaveBeenCalledWith("f1", "reject", undefined));
+  });
+
+  it("ошибка сервера словами про файл", async () => {
+    const decideBlogFile = vi.fn().mockRejectedValue(new ApiRequestError("not_waiting", 409));
+    show({ decideBlogFile }, data([], [], [file()]));
+    await userEvent.click(await screen.findByRole("button", { name: "Не выпускать" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить: не выпускать" }));
+    expect(await screen.findByText("По файлу уже решили: обновите список.")).toBeTruthy();
+  });
+});
+
 describe("нормализация ответа", () => {
   it("отбрасывает неизвестные статусы, каналы и действия", () => {
     const r = normalizeAdminAttention({
@@ -164,5 +207,16 @@ describe("нормализация ответа", () => {
     expect(r.articles).toHaveLength(1);
     expect(r.counts.failed).toBe(2);
     expect(r.counts.unknown).toBe(0);
+    expect(r.files).toEqual([]);
+    expect(r.counts.blog_files).toBe(0);
+  });
+
+  it("файлы блога: неизвестный вид и строки без номера отбрасываются", () => {
+    const r = normalizeAdminAttention({
+      files: [file(), { ...file({ id: "f2" }), kind: "rename" }, { ...file(), id: "" }, 7],
+      counts: { blog_files: 3 },
+    });
+    expect(r.files.map((f) => f.id)).toEqual(["f1"]);
+    expect(r.counts.blog_files).toBe(3);
   });
 });

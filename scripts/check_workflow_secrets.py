@@ -86,6 +86,20 @@ def _main_only(cond) -> bool:
     return bool(MAIN_ONLY.search(c)) and "||" not in c and not re.search(r"!\s*\(", c)
 
 
+def _required_success(cond: str) -> list[str]:
+    """Задания, успех которых условие требует само: отдельное звено цепочки && ровно `needs.X.result == 'success'`.
+    Сравнение результата с чем-то еще (`(needs.X.result == 'success') == false`) или скобки вокруг не засчитываются."""
+    c = cond.strip()
+    if c.startswith("${{") and c.endswith("}}"):
+        c = c[3:-2]
+    out = []
+    for part in c.split("&&"):
+        m = NEED_OK.fullmatch(part.strip())
+        if m:
+            out.append(m.group(1))
+    return out
+
+
 def _wr_guarded(job_id, jobs, seen=None) -> bool:
     """Задание не запустится от чужого workflow_run: свое условие события, только ручной запуск или зависимость от такого."""
     seen = set() if seen is None else seen
@@ -105,7 +119,7 @@ def _wr_guarded(job_id, jobs, seen=None) -> bool:
         # успех которой условие требует явно (одной цепочкой &&, без отрицания скобок)
         if "||" in cond or re.search(r"!\s*\(", cond):
             return False
-        needs = [n for n in NEED_OK.findall(cond) if n in needs]
+        needs = [n for n in _required_success(cond) if n in needs]
     return any(_wr_guarded(n, jobs, seen) for n in needs)
 
 

@@ -45,7 +45,16 @@ from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import publish_pace, service_hold, site_baseline
-from echo_api.models import Article, ArticleMedia, ArticleVariant, Client, Publication, PublisherGuard, Site
+from echo_api.models import (
+    Article,
+    ArticleMedia,
+    ArticleVariant,
+    Client,
+    Publication,
+    PublisherGuard,
+    RepoBlobApproval,
+    Site,
+)
 
 from . import live_page, media, restore_guard
 from .base import (
@@ -842,6 +851,18 @@ class Publisher:
                                   published_sha256=None, needs_human=True, reconcile_after=None, reconcile_errors=0)
             return
         merged = fr.merged_at or started
+        if not own and fr.base_blob:
+            # решение 895, часть 5в: слитый файл не наш (правка владельца сайта), а выкладку делаем мы и она его держит
+            # до решения человека в «Ждет решения» (repo_blob_approval). Сроки 48 часов и 7 суток не идут, пока ждет, и
+            # отсчитываются от решения: страница не может выйти раньше, это не «сборка сайта упала»
+            hold = self._blob_hold(pub.client_id, fr.base_blob)
+            if hold == "pending":
+                self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, reconcile_errors=0,
+                                   last_reason=pub.last_reason if pub.needs_human else "merged_held")
+                report.add("follow_merged_held")
+                return
+            if hold is not None:
+                merged = max(merged, hold)
         since = now - merged
         if since >= LIVE_MAX:
             self._awaiting_to(pub, now, report, "failed", "merged_not_live_7d", needs_human=True, maybe_posted=True)
@@ -853,6 +874,17 @@ class Publisher:
             self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
                                last_reason=pub.last_reason if pub.needs_human else "merged_waiting_live")
             report.add("follow_merged_waiting")
+
+    def _blob_hold(self, client_id, blob: str):
+        """Состояние файла blob клиента в очереди выкладки (repo_blob_approval): "pending", время решения человека или
+        None (файл не держался, обычный клиент со своим сборщиком сайта)."""
+        with self._sessions() as db:
+            rows = db.execute(select(RepoBlobApproval.state, RepoBlobApproval.decided_at)
+                              .where(RepoBlobApproval.client_id == client_id, RepoBlobApproval.blob_sha == blob)).all()
+        if any(st == "pending" for st, _ in rows):
+            return "pending"
+        times = [at for _, at in rows if at is not None]
+        return max(times) if times else None
 
     # ---------- 3. захват ----------
     def claim(self, client_id, adapters: dict, report: RunReport) -> Claimed | None:

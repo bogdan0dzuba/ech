@@ -609,7 +609,7 @@ def test_site_target_for_static_site_without_access_asks_for_repository(web, db,
 
 @pytest.mark.parametrize("reason,merged", [
     ("awaiting_merge", False),
-    ("merged_waiting_live", True), ("merged_not_live_48h", True), ("pr_files_foreign", True),
+    ("merged_waiting_live", True), ("merged_held", True), ("merged_not_live_48h", True), ("pr_files_foreign", True),
     # причина не говорит, слит ли PR: «неизвестно», а не «открыт» (PR мог быть слит после 7 суток ожидания)
     ("pr_open_7d", None), ("pr_open_14d", None), ("restore_awaiting", None), ("awaiting_no_access_7d", None),
     ("follow_failing: network", None), ("", None),

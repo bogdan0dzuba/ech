@@ -218,7 +218,7 @@ def _status(art: Article, site: Publication | None) -> str:
 # Причины строки awaiting, по которым состояние PR известно точно. Остальные (pr_open_7d: после слияния публикатор
 # при needs_human оставляет прежнюю причину; restore_awaiting, awaiting_no_access, follow_failing: …) состояния PR
 # не говорят: merged null, «неизвестно».
-_PR_MERGED = frozenset({"merged_waiting_live", "merged_not_live_48h", "pr_files_foreign", "auto_merged"})
+_PR_MERGED = frozenset({"merged_waiting_live", "merged_held", "merged_not_live_48h", "pr_files_foreign", "auto_merged"})
 # автослияние (Issue #755): ждем окна, GitHub отказал, владелец правил PR, у ветки правила, статью сняли или изменили
 # в main: PR открыт. auto_merge_failed (needs_human)
 # как pr_open_7d: после ручного слияния причина остается прежней, поэтому «неизвестно»

@@ -57,25 +57,16 @@ for ((i = 1; i <= RETRIES; i++)); do
 done
 (( ok )) || fail "после выкладки $BASE_URL/site-version.txt не называет сборку $name"
 
-# 5. очистка: остаются выложенная сборка, 5 самых новых и самая новая под каждый релиз на сервере; исходники у оставшихся
-# и исходник выложенного перечня (запись сервера)
-remote 'bash -s' <<'REMOTE' || echo "::warning::очистка старых сборок блога не прошла"
-set -e
-cd /opt/echo/site-builds
-live=$(basename "$(readlink /opt/echo/site-live 2>/dev/null)" 2>/dev/null || true)
-# выложенный перечень по записи сервера: после отката ссылка может смотреть на сайт релиза, а исходник нужен следующей сборке
-dep=$(sudo -n /opt/echo/bin/echo-ctl site-live-status 2>/dev/null | sed -n 's/^blog=//p' | head -n1 || true)
-find . -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.tmp.??????' \) -mmin +60 -exec rm -rf -- {} +
-keep=$( { echo "$live"; ls -1dt -- */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}-[0-9a-f]{40}$' | head -n 5
-  for r in $(ls -1 /opt/echo/releases 2>/dev/null | grep -E '^[0-9a-f]{40}$'); do ls -1dt -- "$r"-*/ 2>/dev/null | tr -d / | head -n 1; done; } | sort -u)
-for d in $(ls -1 | grep -E '^[0-9a-f]{40}-[0-9a-f]{40}$'); do grep -qx "$d" <<< "$keep" || rm -rf -- "$d"; done
-if [ -d blog ]; then
-  for t in $(ls -1 blog | grep -E '^[0-9a-f]{40}\.tar$'); do
-    h=${t%.tar}
-    [ "$h" = "$dep" ] || grep -q -- "-$h\$" <<< "$keep" || rm -f -- "blog/$t"
-  done
-  find blog -maxdepth 1 \( -name '*.tar.tmp' -o -name '*.tar.tmp.??????' \) -mmin +60 -delete
+# 5. очистка старых сборок на сервере под блокировкой выкладки (echo-ctl site-live-gc, часть 5в): параллельная выкладка из
+# другой очереди не сменит ссылку, пока сервер считает, что оставить (приемка «сломай» PR 1001, Н1). Сервер без этой
+# команды (системное обновление части 5в не применено): очистка пропускается, сборки копятся до обновления.
+rc=0
+out=$(remote "sudo -n /opt/echo/bin/echo-ctl site-live-gc" 2>&1) || rc=$?
+if (( rc == 0 )); then
+  printf '%s\n' "$out" | grep -E '^site-live-gc:' || true
+elif grep -q 'команды:' <<< "$out" && ! grep -q 'site-live-gc' <<< "$out"; then
+  echo "::notice::очистка старых сборок блога пропущена: на сервере нет echo-ctl site-live-gc (нужно системное обновление)"
+else
+  echo "::warning::очистка старых сборок блога не прошла (код $rc)"
 fi
-echo "сборок блога на сервере: $(ls -1 | grep -cE '^[0-9a-f]{40}-[0-9a-f]{40}$')"
-REMOTE
 echo "### Блог echo-ai.tech: выложена сборка $name (было $expect)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

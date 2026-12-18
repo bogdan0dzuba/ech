@@ -19,11 +19,13 @@ SITE_LOCK=$T/run/site-live.lock
 # shellcheck disable=SC2034  # читают функции из echo-ctl
 SWITCH_LOCK=$T/run/deploy-switch.lock
 for f in current_release site_live_name site_live_hash site_deployed_hash site_deployed_set site_list_ok site_build_ok site_point site_locks site_live_follow \
-         site_live_status site_deployed_lines site_blog_decide site_live_set; do
+         site_live_status site_deployed_lines site_blog_decide site_live_set site_live_gc; do
   eval "$(sed -n "/^$f() {/,/^}/p" "$here/echo-ctl")"
   [[ "$(type -t "$f")" == function ]] || fail "функция $f не найдена в echo-ctl"
 done
 site_locks() { exec 7>"$SITE_LOCK"; flock -w 5 7 || die "блокировка"; }
+[[ "$SITE_BUILDS_OWNER" == echo-deploy ]] || fail "очистка не от имени echo-deploy"
+SITE_BUILDS_OWNER=root   # в тесте нет пользователя echo-deploy
 [[ "$SITE_FALLBACK" == "$ROOT/current/site" ]] || fail "сайт релиза не из current"
 
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -233,8 +235,8 @@ E=$T/echo-ctl
 mkdir -p "$T/bin-real" "$T/log"
 sed -e "s#^export LC_ALL=C PATH=#export LC_ALL=C PATH=$T/bin-real:#" -e "s#^ROOT=/opt/echo\$#ROOT=$ROOT#" \
     -e "s#^LOGDIR=/var/log/echo\$#LOGDIR=$T/log#" -e "s#^STATE=/var/lib/echo-ctl #STATE=$STATE #" -e "s#/run/echo#$T/run#g" \
-    -e "s#^site_py() {#site_py_real() {#" "$here/echo-ctl" > "$E"
-for want in "PATH=$T/bin-real:" "ROOT=$ROOT" "LOGDIR=$T/log" "STATE=$STATE " "site_py_real() {"; do
+    -e "s#^site_py() {#site_py_real() {#" -e "s#^SITE_BUILDS_OWNER=echo-deploy #SITE_BUILDS_OWNER=root #" "$here/echo-ctl" > "$E"
+for want in "PATH=$T/bin-real:" "ROOT=$ROOT" "LOGDIR=$T/log" "STATE=$STATE " "site_py_real() {" "SITE_BUILDS_OWNER=root "; do
   grep -qF -- "$want" "$E" || fail "13: копия echo-ctl без «$want»"
 done
 # заглушка python в копии: перед первой функцией после site_py_real
@@ -276,5 +278,47 @@ rc=0; "$E" site-live-set "$N6" "$H5" > "$T/o" 2>"$T/e" || rc=$?
 printf '%s blog/pervaya.md\n' "$P1" > "$T/head"
 rc=0; "$E" site-blog-decide < "$T/head" > "$T/o" 2>"$T/e" || rc=$?
 [[ $rc == 0 && "$(head -n1 "$T/o")" == "live=$H2" ]] || { cat "$T/e"; fail "13: decide rc=$rc $(cat "$T/o")"; }
+
+# 13а. сбой внутри сверки (нет копии выложенного перечня у root) не оставляет скрытую копию нового (Issue #993, Ж9)
+N7=$(mkbuild "$B" "$L4"); H6=${N6#*-}
+mv "$STATE/site-live/lists/$H6.list" "$T/saved.list"
+rc=0; "$E" site-live-set "$N7" "$H6" > "$T/o" 2>"$T/e" || rc=$?
+mv "$T/saved.list" "$STATE/site-live/lists/$H6.list"
+[[ $rc == 1 && "$(live)" == "$ROOT/site-builds/$N6" ]] || { cat "$T/e"; fail "13а: rc=$rc live=$(live)"; }
+[[ -z "$(find "$STATE/site-live/lists" -name '.*')" ]] || fail "13а: скрытая копия перечня осталась: $(ls -a "$STATE/site-live/lists")"
+
+# 14. site-live-gc (приемка «сломай» PR 1001, Н1): под блокировкой выкладки остаются сборка по ссылке, 5 новых, новая под
+# каждый релиз; исходники у оставшихся и у выложенного перечня; старые временные удаляются, свежие нет
+G=$ROOT/site-builds; rm -rf "${G:?}"/*; mkdir -p "$G/blog"
+gname() { printf '%s-%040d' "$1" "$2"; }
+for i in 1 2 3 4 5 6 7 8; do mkdir "$G/$(gname "$A" "$i")"; touch -d "-$((20 - i)) min" "$G/$(gname "$A" "$i")"; : > "$G/blog/$(printf '%040d' "$i").tar"; done
+mkdir "$G/$(gname "$B" 9)"; touch -d '-3 hours' "$G/$(gname "$B" 9)"; : > "$G/blog/$(printf '%040d' 9).tar"
+: > "$G/blog/$(printf '%040d' 10).tar"; : > "$G/blog/$(printf '%040d' 11).tar"
+mkdir "$G/old.tmp.abcdef" "$G/new.tmp.abcdef"; touch -d '-2 hours' "$G/old.tmp.abcdef"
+: > "$G/blog/x.tar.tmp.abcdef"; touch -d '-2 hours' "$G/blog/x.tar.tmp.abcdef"
+ln -s /etc "$G/$(gname "$A" 12)"
+: > "$STATE/site-live/lists/.$H6.999"; touch -d '-2 hours' "$STATE/site-live/lists/.$H6.999"
+ln -sfn "$G/$(gname "$A" 1)" "$ROOT/site-live"; printf '%040d\n' 10 > "$STATE/site-live/deployed"
+try site_live_gc
+[[ $rc == 0 ]] || { cat "$T/e"; fail "14: rc=$rc"; }
+for i in 1 4 5 6 7 8; do [[ -d "$G/$(gname "$A" "$i")" && -f "$G/blog/$(printf '%040d' "$i").tar" ]] || fail "14: удалена нужная сборка $i"; done
+for i in 2 3; do [[ ! -e "$G/$(gname "$A" "$i")" && ! -e "$G/blog/$(printf '%040d' "$i").tar" ]] || fail "14: осталась старая сборка $i"; done
+[[ -d "$G/$(gname "$B" 9)" && -f "$G/blog/$(printf '%040d' 9).tar" ]] || fail "14: удалена новая сборка релиза B"
+[[ -f "$G/blog/$(printf '%040d' 10).tar" && ! -e "$G/blog/$(printf '%040d' 11).tar" ]] || fail "14: исходник выложенного перечня"
+[[ ! -e "$G/old.tmp.abcdef" && -d "$G/new.tmp.abcdef" && ! -e "$G/blog/x.tar.tmp.abcdef" ]] || fail "14: временные"
+[[ -L "$G/$(gname "$A" 12)" && -d /etc ]] || fail "14: симлинк под видом сборки"
+[[ -z "$(find "$STATE/site-live/lists" -name '.*')" ]] || fail "14: старая скрытая копия перечня осталась"
+grep -qx 'site-live-gc: удалено сборок 2, исходников 3, осталось сборок 7' "$T/o" || fail "14: вывод $(cat "$T/o")"
+# ссылка не туда: отказ, ничего не удаляется
+ln -sfn /tmp "$ROOT/site-live"; try site_live_gc; [[ $rc == 1 && -d "$G/$(gname "$A" 4)" ]] || fail "14: gc при чужой ссылке rc=$rc"
+ln -sfn "$G/$(gname "$A" 1)" "$ROOT/site-live"
+# блокировка выкладки занята: gc ждет и не считает, что оставить, пока идет выкладка
+( exec 7>"$SITE_LOCK"; flock 7; sleep 8 ) & lp=$!; sleep 0.5
+try site_live_gc; wait "$lp"
+[[ $rc == 1 ]] || fail "14: gc без блокировки rc=$rc"
+# настоящий вызов
+rc=0; "$E" site-live-gc > "$T/o" 2>"$T/e" || rc=$?
+[[ $rc == 0 ]] && grep -q '^site-live-gc: удалено сборок 0' "$T/o" || { cat "$T/e"; fail "14: echo-ctl site-live-gc rc=$rc $(cat "$T/o")"; }
+rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] || fail "14: лишний аргумент принят"
 
 echo "echo-ctl site-live: все проверки прошли"

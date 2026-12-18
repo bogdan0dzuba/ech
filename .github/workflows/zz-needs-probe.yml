@@ -1,0 +1,43 @@
+name: zz needs probe (review PR 1001, temporary)
+on:
+  push:
+    branches: [claude/project-thread-pc7zkc]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo ok'}]
+  # case 1: blog job fails at job level (non continue-on-error step)
+  blog1:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps: [{run: 'exit 1'}]
+  build1:
+    needs: [verify, blog1]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo build'}]
+  deploy1:
+    needs: [verify, build1]
+    if: ${{ github.ref == 'refs/heads/claude/project-thread-pc7zkc' }}
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo DEPLOY1 RAN'}]
+  # case 2: job timeout while the only step is continue-on-error
+  blog2:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - continue-on-error: true
+        run: sleep 150
+  build2:
+    needs: [verify, blog2]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo build'}]
+  deploy2:
+    needs: [verify, build2]
+    if: ${{ github.ref == 'refs/heads/claude/project-thread-pc7zkc' }}
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo DEPLOY2 RAN'}]

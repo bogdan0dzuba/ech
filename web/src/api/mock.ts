@@ -2651,6 +2651,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoEvent(clientId, had ? "replace" : "assign");
       return demoPackageView(clientId, true);
     },
+    async activateClientPackage(clientId: string): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      throw new ApiRequestError(clientId ? "nothing_to_activate" : "not_found", clientId ? 409 : 404);
+    },
     async endClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
       await delay(100);
@@ -3354,7 +3359,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return {
         items: clientInvites.map((i) => ({ ...i })),
         can_set_plan: true,
-        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3 }],
+        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 1_230_000 }],
         ttl_days: 14,
         fresh_until: teamFreshUntil(),
         strict_fresh_until: freshUntil(),
@@ -3371,7 +3376,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const item: ClientInvite = {
         id: `ci${at}`, email, company: input.company?.trim() || null,
         site_url: input.site_url?.trim() ? `https://${input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}` : null,
-        plan_title: input.plan_id ? "Старт" : null, status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
+        plan_title: input.plan_id ? "Старт" : null,
+        contact_name: input.contact_name?.trim() || null, contact_phone: input.contact_phone?.trim() || null, note: input.note?.trim() || null,
+        kind: input.plan_id ? input.kind ?? "paid" : null,
+        price_minor: input.plan_id && (input.kind ?? "paid") === "paid" ? input.price_minor ?? 1_230_000 : null,
+        term_months: input.months ?? null, trial_days: input.trial_days ?? null,
+        start_mode: input.plan_id ? input.start_mode ?? "signup" : null, start_on: input.start_on ?? null, package_applied_at: null,
+        status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
         expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
         mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
         resend_after: new Date(at + 10 * 60_000).toISOString(),

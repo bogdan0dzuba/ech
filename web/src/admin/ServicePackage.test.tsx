@@ -36,6 +36,29 @@ function panel(over: Record<string, unknown> = {}): Record<string, ReturnType<ty
 }
 
 describe("Тариф клиента (админка)", () => {
+  it("тариф из приглашения ждет активации: условия и кнопка «Активировать» (решение 945, п. 7)", async () => {
+    const waiting = normalizePackageView({
+      plans,
+      pending_activation: { invite_id: "i1", plan_title: "Старт", plan_active: true, kind: "paid", term_months: 6, trial_days: null, price_minor: 1_230_000, registered_at: "2026-12-18T10:00:00Z" },
+    });
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue(waiting), activateClientPackage: vi.fn().mockResolvedValue(assigned) });
+    expect(await screen.findByText(/Тариф ждет активации: Старт, платный, 12\s300 ₽ в месяц, 6 мес\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Активировать с сегодняшнего дня" }));
+    expect(api.activateClientPackage).toHaveBeenCalledWith("c1");
+    expect(await screen.findByText(/Тариф активирован с сегодняшнего дня/)).toBeTruthy();
+    expect(screen.queryByText(/Тариф ждет активации/)).toBeNull();
+  });
+
+  it("выключенный тариф из приглашения не активируется кнопкой", async () => {
+    const waiting = normalizePackageView({
+      plans,
+      pending_activation: { invite_id: "i1", plan_title: "Старый", plan_active: false, kind: "trial", term_months: null, trial_days: 14, registered_at: null },
+    });
+    panel({ getClientPackage: vi.fn().mockResolvedValue(waiting) });
+    expect(await screen.findByText(/Тариф ждет активации: Старый, пробный период, 14 дн\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Активировать с сегодняшнего дня" })).toBeNull();
+  });
+
   it("предлагает только включенные тарифы и назначает с датой", async () => {
     const api = panel();
     const select = await screen.findByLabelText("Тариф");

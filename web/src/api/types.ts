@@ -1058,6 +1058,18 @@ export interface ClientInvite {
   company: string | null;
   site_url: string | null;
   plan_title: string | null;
+  /** Решение 945, п. 7: контакт клиента (при регистрации переносится в контакт клиента) и внутренний комментарий. */
+  contact_name: string | null;
+  contact_phone: string | null;
+  note: string | null;
+  /** Условия пакета из приглашения (null без тарифа); цена только разделу «finance», иначе поля нет (undefined). */
+  kind: PackageKind | null;
+  price_minor?: number | null;
+  term_months: number | null;
+  trial_days: number | null;
+  start_mode: InviteStartMode | null;
+  start_on: string | null;
+  package_applied_at: string | null;
   status: ClientInviteStatus;
   created_at: string;
   created_by: string | null;
@@ -1071,11 +1083,14 @@ export interface ClientInvite {
   can_resend: boolean;
   resend_after: string | null;
 }
+/** Начало обслуживания по тарифу из приглашения: с регистрации, после активации админом, с даты (не раньше регистрации). */
+export type InviteStartMode = "signup" | "admin" | "date";
 export interface ClientInvitePlan {
   id: string;
   title: string;
   articles_per_month: number;
   term_months: number;
+  price_minor: number | null;
 }
 export interface ClientInviteList {
   items: ClientInvite[];
@@ -1092,6 +1107,15 @@ export interface ClientInviteInput {
   company?: string;
   site_url?: string;
   plan_id?: string;
+  contact_name?: string;
+  contact_phone?: string;
+  note?: string;
+  kind?: PackageKind;
+  price_minor?: number;
+  months?: number;
+  trial_days?: number;
+  start_mode?: InviteStartMode;
+  start_on?: string;
 }
 
 export type AdminInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
@@ -3264,6 +3288,8 @@ export interface Api {
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
+  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня (раздел «finance»). */
+  activateClientPackage(clientId: string): Promise<PackageView>;
   /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
   extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;
   /** GET .../package/history: история изменений тарифа, новые выше. */
@@ -3647,6 +3673,18 @@ export interface PackageView {
   client?: { internal: boolean; status: string | null; status_changed_at: string | null };
   /** После «Возобновить»: сколько дней обслуживание стояло. */
   paused_days?: number | null;
+  /** Только в ответе админа (решение 945, п. 7): тариф из приглашения с началом «после активации» ждет кнопки. */
+  pending_activation?: PendingActivation | null;
+}
+export interface PendingActivation {
+  invite_id: string;
+  plan_title: string | null;
+  plan_active: boolean;
+  kind: PackageKind;
+  term_months: number | null;
+  trial_days: number | null;
+  price_minor: number | null;
+  registered_at: string | null;
 }
 
 export interface PackageHistoryItem {

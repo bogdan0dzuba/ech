@@ -47,7 +47,7 @@ DELETION_RULES: dict[str, Rule] = {
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
     # Б. Клиент, сайты, стратегия
-    "client": Rule(ANONYMIZE, "Б", "название, slug, пауза, лимиты клиента"),
+    "client": Rule(ANONYMIZE, "Б", "название, slug, пауза, лимиты, контакт для связи клиента"),
     "site": Rule(DELETE, "Б", "сайты клиента"),
     "client_blog": Rule(DELETE, "Б", "блог на поддомене"),
     "site_probe": Rule(DELETE, "Б", "проверки сайта"),
@@ -92,6 +92,8 @@ DELETION_RULES: dict[str, Rule] = {
     # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
     # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
     "service_package": Rule(DELETE, "Б", "пакет услуги: условия и учет статей"),
+    # история изменений тарифа (решение 945, миграция 0092): данные услуги клиента, как и пакет
+    "service_package_event": Rule(DELETE, "Б", "история изменений тарифа клиента"),
     # В. Бриф
     "brief": Rule(DELETE, "В", "бриф"),
     "brief_export": Rule(ANONYMIZE, "В", "журнал выгрузок брифа: путь файла со slug"),
@@ -155,7 +157,8 @@ DELETE_ORDER: tuple[str, ...] = (
     "audit_report", "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "indexnow_submission", "membership",
-    "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package", "tg_channel",
+    "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package_event",
+    "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "site_page_window", "weekly_report_part", "weekly_signal",

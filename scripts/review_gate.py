@@ -92,6 +92,8 @@ SCREEN_SENSITIVE = frozenset({
     "loginmethodscard", "sessionscard",
     # «О компании» с автозаполнением: подтверждение пишет анкету, автосохранение черновика (решение 935, пакет П3)
     "companyprofile", "usecompanydraft",
+    # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов
+    "accountswitcher",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

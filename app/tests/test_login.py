@@ -52,7 +52,7 @@ def test_first_login_creates_user_client_membership_consents(web, db, gw):
     assert body["user"]["yandex_login"] == "ivan" and body["membership_role"] == "owner"
     assert body["user"]["email"] is None and body["user"]["yandex_linked"] is True
     assert body["platform_role"] == "client"
-    assert set(body["user"]) == {"id", "display_name", "yandex_login", "email", "yandex_linked"}
+    assert set(body["user"]) == {"id", "display_name", "yandex_login", "email", "yandex_linked", "yandex_email"}
     assert [c["status"] for c in body["connections"]] == ["connected"]
 
 
@@ -61,6 +61,10 @@ def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
     gw.info = y.YandexUser("1001", "ivan2", "Иван П.")
     sign_in(web, "code-2")
     assert count(db, AppUser) == 1 and count(db, Client) == 1 and count(db, Consent) == 2
+    # повторный вход того же человека в том же браузере закрывает прежнюю сессию (account_switch.after_login)
+    assert count(db, UserSession) == 1
+    other = TestClient(app, follow_redirects=False)  # другое устройство: прежние сессии не трогаются
+    sign_in(other, "code-3")
     assert count(db, UserSession) == 2
     assert db.scalar(select(AppUser)).yandex_login == "ivan2"
 

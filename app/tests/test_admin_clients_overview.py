@@ -123,12 +123,20 @@ def test_plan_and_last_activity(web, db, gw, monkeypatch):
     db.execute(update(AppUser).where(AppUser.id == uid).values(last_login_at=now()))
     db.commit()
     item = next(i for i in b.get("/api/admin/clients").json()["items"] if i["name"] == "С тарифом")
-    assert item["plan"] == {"title": "Старт"} and item["last_activity_at"] is not None
+    # решение 945: вход без открытия кабинета не активность; тариф с видом, датами и днями, без цены
+    assert item["last_activity_at"] is None and item["owner"]["last_login_at"] is not None
+    assert item["plan"]["title"] == "Старт" and item["plan"]["kind"] == "paid" and "price_minor" not in item["plan"]
+    assert item["commerce"] == "active" and item["plan"]["days_left"] > 80
+    db.execute(update(Membership).where(Membership.client_id == cid).values(last_active_at=now()))
+    db.commit()
+    item = next(i for i in b.get("/api/admin/clients").json()["items"] if i["name"] == "С тарифом")
+    assert item["last_activity_at"] is not None
     other = next(i for i in b.get("/api/admin/clients", params={"q": "С тарифом"}).json()["items"])
     assert other["id"] == item["id"]
     quiet = make(db, "Без входов")
     one = next(i for i in b.get("/api/admin/clients", params={"q": "Без входов"}).json()["items"])
     assert one["id"] == str(quiet) and one["last_activity_at"] is None and one["plan"] is None  # нет данных = null
+    assert one["commerce"] == "registered"
 
 
 def test_card_who_what_where_next(web, db, gw, monkeypatch):
@@ -218,3 +226,19 @@ def test_list_has_no_secrets_or_finance(web, db, gw, monkeypatch):
         select(Client.id).where(Client.name == "Секреты"))).text
     for word in ("access_token", "refresh_token", "password", "amount", "payment", "provider_uid"):
         assert word not in text, word
+
+
+def test_activity_marked_only_by_own_cabinet_requests(web, db, gw, monkeypatch):
+    """Решение 945: запрос человека к своему кабинету пишет membership.last_active_at (не чаще раза в 10 минут);
+    маршруты админки и чтение списка админом активность клиента не меняют."""
+    sign_in(web)
+    cid = db.scalar(select(Membership.client_id))
+    assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) is None
+    assert web.get("/api/me").status_code == 200  # /api/me грузит и админка: не активность (приемка, Н1)
+    assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) is None
+    assert web.get("/api/package").status_code == 200
+    first = db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid))
+    assert first is not None
+    web.get("/api/package")
+    db.expire_all()
+    assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) == first  # не чаще

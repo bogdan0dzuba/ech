@@ -59,6 +59,7 @@ class Client(Base):
                         "AND strategy_month_override_reason IS NOT NULL "
                         "AND length(btrim(strategy_month_override_reason)) > 0 "
                         "AND strategy_month_override_at IS NOT NULL)", name="ck_client_month_override"),
+        CheckConstraint("contact_email = lower(contact_email)", name="ck_client_contact_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -78,6 +79,9 @@ class Client(Base):
     # (echo_api.client_delete); ее ставит только исполнение, экран денег ее не меняет и не снимает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
+    # внутренний проект компании (решение 945, миграция 0092): обслуживается полностью, но не входит в выручку и
+    # коммерческие показатели; пакет только free. Ставит и снимает super_admin
+    internal: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
     # читает: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение ниже. Пишется
     # только зеркалом исключения (strategy_service.set_month) для отката релиза; стирается при удалении данных клиента.
@@ -98,6 +102,15 @@ class Client(Base):
     site_off_at: Mapped[datetime | None] = _ts(nullable=True)
     site_off_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_site_off_by"), nullable=True)
+    # контакт для связи по клиенту (миграция 0093, echo_api.client_contacts): имя, почта, телефон. Задает админ с
+    # разделом «Клиенты» (перенос из приглашения отложен, решение 949). Контактная почта не способ входа
+    # и не подтверждается.
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    contact_updated_at: Mapped[datetime | None] = _ts(nullable=True)
+    contact_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_contact_updated_by"), nullable=True)
 
 
 class AppUser(Base):
@@ -113,6 +126,7 @@ class AppUser(Base):
         CheckConstraint("yandex_uid IS NOT NULL OR email IS NOT NULL", name="ck_app_user_identity"),
         CheckConstraint("email = lower(email)", name="ck_app_user_email_lower"),
         CheckConstraint("(yandex_uid IS NULL) = (yandex_login IS NULL)", name="ck_app_user_yandex_pair"),
+        CheckConstraint("yandex_email = lower(yandex_email)", name="ck_app_user_yandex_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     yandex_uid: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
@@ -120,6 +134,10 @@ class AppUser(Base):
     # подтвержденный кодом из письма адрес; без подтверждения в эту колонку ничего не пишется
     email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
     email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    # адрес из Яндекс ID (право login:email, выключатель ECHO_YANDEX_EMAIL, миграция 0093): для связи, не способ входа,
+    # без UNIQUE; аккаунты по нему не связываются. Войти по почте можно только после кода (колонка email выше).
+    yandex_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    yandex_email_at: Mapped[datetime | None] = _ts(nullable=True)
     display_name: Mapped[str] = mapped_column(String(200))
     platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
     created_at: Mapped[datetime] = _ts(default=now)
@@ -133,6 +151,9 @@ class Membership(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     role: Mapped[str] = mapped_column(String(16))
+    # последняя активность человека в кабинете этого клиента (решение 945, миграция 0092): пишет только его собственный
+    # запрос к кабинету (api_routes.current), не режим поддержки, не админка и не фоновые процессы
+    last_active_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class UserSession(Base):
@@ -2254,11 +2275,15 @@ class ServicePlan(Base):
         UniqueConstraint("title", name="uq_service_plan_title"),
         CheckConstraint("articles_per_month BETWEEN 1 AND 60", name="ck_service_plan_articles"),
         CheckConstraint("term_months BETWEEN 1 AND 36", name="ck_service_plan_term"),
+        CheckConstraint("price_minor IS NULL OR price_minor BETWEEN 1 AND 100000000000", name="ck_service_plan_price"),
     )
     id: Mapped[uuid.UUID] = _id()
     title: Mapped[str] = mapped_column(String(80))
     articles_per_month: Mapped[int] = mapped_column(SmallInteger)
     term_months: Mapped[int] = mapped_column(SmallInteger)
+    # цена в месяц в копейках (решение 945, миграция 0092): null = цена не задана, а не ноль. Видна только с разделом
+    # «finance»; клиенту цена не отдается
+    price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
@@ -2284,6 +2309,11 @@ class ServicePackage(Base):
                         name="ck_service_package_reason"),
         Index("ux_service_package_open", "client_id", unique=True, postgresql_where=text("closed_at IS NULL")),
         Index("ix_service_package_client", "client_id", "started_on"),
+        CheckConstraint("kind IN ('paid', 'trial', 'free')", name="ck_service_package_kind"),
+        CheckConstraint("price_minor IS NULL OR (kind = 'paid' AND price_minor BETWEEN 1 AND 100000000000)",
+                        name="ck_service_package_price"),
+        CheckConstraint("ends_on IS NULL OR ends_on >= started_on", name="ck_service_package_ends"),
+        CheckConstraint("kind <> 'trial' OR ends_on IS NOT NULL", name="ck_service_package_trial_ends"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2294,10 +2324,44 @@ class ServicePackage(Base):
     term_months: Mapped[int] = mapped_column(SmallInteger)
     started_on: Mapped[date] = mapped_column(Date)
     opening_balance: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # решение 945 (миграция 0092): вид (paid, trial: пробный, free: бесплатно), цена в месяц у этого клиента (копия
+    # цены тарифа или индивидуальная, только у paid), последний день обслуживания, если задан датой (null: по сроку
+    # тарифа), индивидуальные условия словами. Цена и условия только для раздела «finance»
+    kind: Mapped[str] = mapped_column(String(8), default="paid", server_default="paid")
+    price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     closed_at: Mapped[datetime | None] = _ts(nullable=True)
     closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+PACKAGE_EVENT_ACTIONS = ("assign", "replace", "extend", "end", "suspend", "resume", "close", "internal_on",
+                         "internal_off")
+
+
+class ServicePackageEvent(Base):
+    """История изменений тарифа клиента (решение 945, миграция 0092): назначен, заменен, продлен, снят, приостановлено,
+    возобновлено, завершено, отмечен внутренним и снята отметка. detail: вид, даты, название тарифа и цена на момент
+    события (копия: справочник и пакет потом меняются). Читает только раздел «finance»; журнал платформы остается без
+    сумм и названий (решение 72). Удаляется вместе с клиентом."""
+
+    __tablename__ = "service_package_event"
+    __table_args__ = (
+        CheckConstraint("action IN (%s)" % ", ".join(f"'{a}'" for a in PACKAGE_EVENT_ACTIONS),
+                        name="ck_service_package_event_action"),
+        Index("ix_service_package_event_client", "client_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    package_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("service_package.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    action: Mapped[str] = mapped_column(String(16))
+    detail: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class SiteTrafficDay(Base):

@@ -1023,13 +1023,18 @@ export const scenarios = {
     await go("/admin/clients");
     await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
-    check((await page.getByText("Почты нет").count()) >= 1, "у клиента без почты так и написано");
+    // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
+    check((await page.getByText("Почта не указана").count()) >= 1, "у клиента без почты так и написано");
+    check((await page.getByText("Почта ждет подтверждения").count()) >= 1, "почта ждет кода из письма");
+    check(await page.getByText("oleg.flowers@yandex.example").first().isVisible(), "адрес из Яндекс ID виден");
+    check((await page.getByText("из Яндекс ID").count()) >= 1, "адрес из Яндекс ID подписан как неподтвержденный");
+    check((await page.getByText("Возможный дубль").count()) >= 2, "оба клиента с одним сайтом помечены");
     check((await page.getByRole("img", { name: "Яндекс Метрика: Данные идут" }).count()) >= 1, "состояние источника словами для чтения с экрана");
     await shot("clients-list");
     // поиск по почте оставляет одного клиента, счетчики и сброс работают
     await page.getByRole("searchbox").fill("ventprom");
     await page.getByRole("searchbox").press("Enter");
-    await page.getByText("Найдено: 1 из 2").waitFor();
+    await page.getByText(/Найдено: 1 из \d+/).waitFor();
     check((await page.getByRole("link", { name: "Echo AI (демо)" }).count()) === 0, "поиск скрыл остальных");
     await page.getByRole("button", { name: "Сбросить" }).first().click();
     await page.getByRole("link", { name: "Echo AI (демо)" }).waitFor();
@@ -1048,7 +1053,8 @@ export const scenarios = {
     await shot("clients-card");
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "Echo AI (демо)", level: 1 }).waitFor();
-    check(await page.getByText(/Почты клиента у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText("Как решить").first().isVisible(), "дубль: сравнение и порядок решения в карточке");
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });
       await page.waitForTimeout(150);

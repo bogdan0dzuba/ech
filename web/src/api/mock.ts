@@ -24,6 +24,8 @@ import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
+  type AnalysisStage,
+  type AnalysisState,
   ApiRequestError,
   type AdminBaseline,
   type BaselineItem,
@@ -121,6 +123,8 @@ import {
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
   type PackageHistoryItem,
+  type AssignPackageBody,
+  type PackageEvent,
   type PackageInfo,
   type PackageMonth,
   type PackageView,
@@ -151,6 +155,7 @@ import {
   type AuditQuery,
   type AdminClient,
   type AdminClientCard,
+  type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
   type AdminClientList,
@@ -1440,12 +1445,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
-      owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false },
+      owner: { name: null, email: "director@ventprom.example", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
+      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false, owner_state: "verified", duplicates: [] },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
-      owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false },
+      owner: { name: "Иван Петров", email: null, email_state: "no_email", yandex_email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: ["c3"] },
+    // возможный дубль (решение 949): тот же сайт во втором аккаунте, вход по почте; адрес в демо выдуманный
+    { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.echo-ai.tech", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: null, email: "owner.check@example.com", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 1 }, last_activity_at: "2026-12-17T15:42:00Z", plan: null, stage: "connecting",
+      sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },
+    // состояния почты владельца (решение 949): ждет кода из письма и адрес только из Яндекс ID
+    { id: "c4", name: "Пекарня (демо)", slug: "c-51b0c9de", slug_locked: null, site_url: null, created_at: "2026-12-16T10:00:00Z", last_login_at: "2026-12-18T09:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: "Мария", email: null, email_state: "pending", yandex_email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T09:00:00Z", plan: null, stage: "registered",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "pending", duplicates: [] },
+    { id: "c5", name: "Цветы (демо)", slug: "c-62c1dae0", slug_locked: null, site_url: null, created_at: "2026-12-17T10:00:00Z", last_login_at: "2026-12-18T08:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "registered",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
   ];
+  const demoContacts: Record<string, ClientContacts> = {
+    c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 000 555-01-23", updated_at: "2026-12-11T09:00:00Z" },
+  };
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
     not_connected: "Поставщик не подключен",
@@ -1503,10 +1522,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Тарифы и пакет услуги (Issue #601): в демо один пакет на клиента, счетчики условные (на месяц по одной статье меньше оплаченного).
   let demoPlans: ServicePlan[] = [
-    { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, active: true },
-    { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, active: true },
+    { id: "p1", title: "Старт: 10 статей, 3 месяца", articles_per_month: 10, term_months: 3, price_minor: null, active: true },
+    { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
+  const demoEvents: Record<string, PackageEvent[]> = {};
+  const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
+    const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+    const ev: PackageEvent = { id: "e" + Math.random().toString(36).slice(2), action, at: new Date().toISOString(), detail: open ? { title: open.title, kind: open.kind, started_on: open.started_on, ends_on: open.ends_on, price_minor: open.price_minor ?? null } : {}, reason, actor: "Демо-админ" };
+    demoEvents[clientId] = [ev, ...(demoEvents[clientId] ?? [])];
+  };
   const addMonths = (iso: string, n: number): string => {
     const d = new Date(iso + "T00:00:00Z");
     const day = d.getUTCDate();
@@ -1519,7 +1545,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoPackageView = (clientId: string, admin: boolean): PackageView => {
     const list = demoPackages[clientId] ?? [];
     const open = list.find((p) => !p.closed) ?? null;
-    const view: PackageView = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: admin ? list.filter((p) => p.closed) : [], plans: admin ? demoPlans : [] };
+    const flags = demoClientFlags[clientId] ?? { internal: false, status: null, status_changed_at: null };
+    const view: PackageView = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: admin ? list.filter((p) => p.closed) : [], plans: admin ? demoPlans : [], ...(admin ? { client: flags } : {}) };
     if (!open) return view;
     const today = new Date().toISOString().slice(0, 10);
     const months: PackageMonth[] = [];
@@ -1543,12 +1570,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     }
     const obligation = open.opening_balance + open.term_months * open.articles_per_month;
     const started = today >= open.started_on;
+    const endsOn = open.ends_on ?? new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10);
     return {
       ...view,
-      package: admin ? open : { ...open, plan_id: undefined },
-      ends_on: new Date(new Date(addMonths(open.started_on, open.term_months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10),
+      package: admin ? { ...open, ends_on: endsOn } : { ...open, ends_on: endsOn, plan_id: undefined, price_minor: undefined, note: undefined },
+      ends_on: endsOn,
       months,
       totals: { paid: open.term_months * open.articles_per_month, opening_balance: open.opening_balance, obligation, published: started ? cum : null, published_in_term: started ? cum : null, remaining: started ? Math.max(0, obligation - cum) : null },
+      pipeline: started ? { waiting_client: 0, revision: 0, awaiting_site_merge: 0, publish_problem: 0, queued: 1 } : null,
     };
   };
   const needSuper = () => {
@@ -1996,6 +2025,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
     },
     async logoutAll() {
+      await delay(80);
+      state.signedIn = false;
+      save();
+    },
+    // демо: в браузере только один аккаунт, сменить не на что (смена работает с настоящим API)
+    async browserAccounts() {
+      await delay(60);
+      if (!state.signedIn) return [];
+      const role = state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client";
+      return [{ key: "0".repeat(20), name: "Иван Петров", hint: state.account.yandexLinked ? "iv•••" : null, role, method: "yandex", current: true }];
+    },
+    async switchAccount() {
+      await delay(60);
+      throw new ApiRequestError("account_not_found", 404);
+    },
+    async logoutBrowser() {
       await delay(80);
       state.signedIn = false;
       save();
@@ -2515,6 +2560,32 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return trafficAiDemo(state.scenario);
     },
     getSitePlan: readSitePlan,
+    async getAnalysis(): Promise<AnalysisState> {
+      need();
+      await delay(120);
+      const at = state.plan?.built_at ?? null;
+      const stage = (key: AnalysisStage["key"], st: AnalysisStage["state"], reason: string | null, detail: Record<string, unknown> = {}): AnalysisStage => ({
+        key, state: st, reason, at: st === "done" ? at : null, detail,
+      });
+      if (!state.site) {
+        return { stages: (["site", "company", "pages", "tech", "demand", "sources", "competitors", "directions"] as const).map((k) => stage(k, "action", "no_site")), candidates: [] };
+      }
+      const studied = !!state.plan;
+      const brief = (state.brief.data.company ?? "").trim() !== "";
+      return {
+        stages: [
+          stage("site", studied ? "done" : "queued", studied ? null : "plan_queued", { checked: 24 }),
+          stage("company", brief ? "waiting" : "action", brief ? "brief_review" : "brief_empty"),
+          stage("pages", studied ? "done" : "waiting", studied ? null : "site_pending", { pages: 24 }),
+          stage("tech", studied ? "done" : "waiting", studied ? null : "site_pending", { items: 5, high: 1 }),
+          stage("demand", "queued", "wm_waiting", { wordstat: "manual" }),
+          stage("sources", "partial", "sources_partial"),
+          stage("competitors", "partial", "competitors_candidates", { brief: 0, candidates: 2 }),
+          stage("directions", "waiting", "topic_set_missing"),
+        ],
+        candidates: [{ host: "konkurent-primer.ru", answers: 3 }, { host: "drugoy-primer.ru", answers: 1 }],
+      };
+    },
     runSitePlan: startSitePlan,
     async autoSitePlan(): Promise<SitePlanState> {
       need();
@@ -2525,7 +2596,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getPackage(): Promise<PackageView> {
       need();
       await delay(100);
-      return demoPackageView("c2", false);
+      // демо: у клиента с числами есть начатый пакет (для сверки блока «Ваш пакет и ход работы» на Главной); у нового клиента тарифа нет
+      const id = state.currentProject ?? "c1";
+      if (!demoPackages[id] && ["connected", "expired", "failing"].includes(state.scenario)) {
+        const started = new Date(Date.now() - 18 * 86_400_000).toISOString().slice(0, 10);
+        demoPackages[id] = [{ id: "k0", title: "Рост", articles_per_month: 4, term_months: 6, started_on: started, opening_balance: 0, closed: false, closed_reason: null, plan_id: "p2" }];
+      }
+      return demoPackageView(id, false);
     },
     async getPackageHistory(): Promise<{ items: PackageHistoryItem[]; total: number }> {
       need();
@@ -2537,11 +2614,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return demoPlans;
     },
-    async createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]> {
+    async createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]> {
       needAdmin();
       await delay(80);
       if (demoPlans.some((p) => p.title === body.title.trim())) throw new ApiRequestError("title_taken", 409);
-      demoPlans = [...demoPlans, { id: "p" + (demoPlans.length + 1), title: body.title.trim(), articles_per_month: body.articles_per_month, term_months: body.term_months, active: true }];
+      if (body.price_minor !== undefined && body.price_minor !== null && body.price_minor < 1) throw new ApiRequestError("bad_price", 422);
+      demoPlans = [...demoPlans, { id: "p" + (demoPlans.length + 1), title: body.title.trim(), articles_per_month: body.articles_per_month, term_months: body.term_months, price_minor: body.price_minor ?? null, active: true }];
       return demoPlans;
     },
     async updateTariff(id: string, body: Partial<ServicePlan>): Promise<ServicePlan[]> {
@@ -2556,17 +2634,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return demoPackageView(clientId, true);
     },
-    async assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView> {
+    async assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView> {
       needAdmin();
       await delay(100);
       const plan = demoPlans.find((p) => p.id === body.plan_id);
       if (!plan) throw new ApiRequestError("plan_not_found", 404);
       if (!plan.active) throw new ApiRequestError("plan_inactive", 409);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(body.started_on)) throw new ApiRequestError("bad_start", 422);
+      const kind = body.kind ?? "paid";
+      if (demoClientFlags[clientId]?.internal && kind !== "free") throw new ApiRequestError("internal_free_only", 409);
+      if (kind === "trial" && !body.ends_on) throw new ApiRequestError("trial_needs_end", 422);
       const left = body.carry_over ? demoPackageView(clientId, true).totals?.remaining ?? 0 : 0;
+      const had = (demoPackages[clientId] ?? []).some((p) => !p.closed);
       const list = (demoPackages[clientId] ?? []).map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "replaced", closed_at: new Date().toISOString() }));
-      const carried = left;
-      demoPackages[clientId] = [...list, { id: "k" + (list.length + 1), title: plan.title, articles_per_month: plan.articles_per_month, term_months: plan.term_months, started_on: body.started_on, opening_balance: Math.min(carried, 2160), closed: false, closed_reason: null, plan_id: plan.id }];
+      const term = body.months ?? plan.term_months;
+      const price = kind === "paid" ? (body.price_minor !== undefined ? body.price_minor : plan.price_minor) : null;
+      demoPackages[clientId] = [...list, { id: "k" + (list.length + 1), title: plan.title, articles_per_month: plan.articles_per_month, term_months: term, started_on: body.started_on, opening_balance: Math.min(left, 2160), closed: false, closed_reason: null, plan_id: plan.id, kind, price_minor: price, note: body.note ?? null, ...(body.ends_on ? { ends_on: body.ends_on } : {}) }];
+      demoEvent(clientId, had ? "replace" : "assign");
       return demoPackageView(clientId, true);
     },
     async endClientPackage(clientId: string): Promise<PackageView> {
@@ -2574,7 +2658,48 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       const list = demoPackages[clientId] ?? [];
       if (!list.some((p) => !p.closed)) throw new ApiRequestError("no_package", 404);
+      demoEvent(clientId, "end");
       demoPackages[clientId] = list.map((p) => (p.closed ? p : { ...p, closed: true, closed_reason: "ended", closed_at: new Date().toISOString() }));
+      return demoPackageView(clientId, true);
+    },
+    async extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string }): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+      if (!open) throw new ApiRequestError("no_package", 404);
+      const last = demoPackageView(clientId, true).ends_on ?? open.started_on;
+      const next = body.months ? new Date(new Date(addMonths(new Date(Date.parse(last) + 86400000).toISOString().slice(0, 10), body.months) + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10)
+        : body.days ? new Date(Date.parse(last) + body.days * 86400000).toISOString().slice(0, 10) : body.until ?? "";
+      if (!next || next <= last) throw new ApiRequestError("extend_not_longer", 409);
+      let term = 1;
+      while (addMonths(open.started_on, term) <= next) term++;
+      Object.assign(open, { term_months: term, ends_on: next });
+      demoEvent(clientId, "extend");
+      return demoPackageView(clientId, true);
+    },
+    async getClientPackageChanges(clientId: string): Promise<PackageEvent[]> {
+      needAdmin();
+      await delay(60);
+      return demoEvents[clientId] ?? [];
+    },
+    async setClientService(clientId: string, action: "suspend" | "resume", reason: string): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      if (!reason.trim()) throw new ApiRequestError("bad_reason", 422);
+      const flags = demoClientFlags[clientId] ?? { internal: false, status: null, status_changed_at: null };
+      if (action === "suspend" && flags.status === "suspended") throw new ApiRequestError("status_suspended", 409);
+      if (action === "resume" && flags.status !== "suspended") throw new ApiRequestError("not_suspended", 409);
+      demoClientFlags[clientId] = { ...flags, status: action === "suspend" ? "suspended" : null, status_changed_at: new Date().toISOString() };
+      demoEvent(clientId, action, reason);
+      return { ...demoPackageView(clientId, true), ...(action === "resume" ? { paused_days: 0 } : {}) };
+    },
+    async setClientInternal(clientId: string, internal: boolean): Promise<PackageView> {
+      needFresh();
+      await delay(80);
+      const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
+      if (internal && open && open.kind !== "free") throw new ApiRequestError("internal_needs_free", 409);
+      demoClientFlags[clientId] = { ...(demoClientFlags[clientId] ?? { status: null, status_changed_at: null }), internal };
+      demoEvent(clientId, internal ? "internal_on" : "internal_off");
       return demoPackageView(clientId, true);
     },
     async getStrategy(): Promise<StrategyState> {
@@ -3602,10 +3727,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       needAdmin();
       const q = (query.q ?? "").trim().toLowerCase();
-      const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? ""].some((t) => t.toLowerCase().includes(q)));
-      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
+      const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length };
       for (const c of hit) counts[c.stage] += 1;
-      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email));
+      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0));
       const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
       const sign = query.dir === "asc" ? 1 : -1;
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
@@ -3655,8 +3780,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
+        owner_state: c.owner_state,
+        contacts: demoContacts[c.id] ?? null,
+        duplicates: !c.duplicates?.length ? [] : [c, ...demoClients.filter((x) => c.duplicates?.includes(x.id))].map((x) => ({
+          id: x.id, name: x.name, slug: x.slug, created_at: x.created_at,
+          owner: x.owner && { login_methods: x.owner.login_methods, is_staff: x.owner.is_staff, email_state: x.owner.email_state ?? (x.owner.email ? "verified" : "no_email"), members: x.owner.members, last_activity_at: x.last_activity_at },
+          stage: x.stage, sources: x.sources, publish: x.publish, plan: x.plan,
+          history_days: x.id === "c1" ? 90 : 88, articles: 0, published: 0, brief: x.id === "c1", site_off: false,
+        })),
         progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
       };
+    },
+    async setClientContacts(clientId, patch) {
+      await delay(100);
+      needAdmin();
+      if (!demoClients.some((x) => x.id === clientId)) throw new ApiRequestError("not_found", 404);
+      if (patch.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(patch.email)) throw new ApiRequestError("bad_email", 422);
+      if (patch.phone && (patch.phone.replace(/\D/g, "").length < 5 || !/^\+?[0-9][0-9 ()-]+$/.test(patch.phone))) throw new ApiRequestError("bad_phone", 422);
+      const was = demoContacts[clientId] ?? { name: null, email: null, phone: null, updated_at: null };
+      const next = { ...was };
+      for (const k of ["name", "email", "phone"] as const) if (k in patch) next[k] = patch[k]?.trim() || null;
+      const changed = next.name !== was.name || next.email !== was.email || next.phone !== was.phone;
+      if (changed) next.updated_at = new Date().toISOString();
+      if (next.name || next.email || next.phone) demoContacts[clientId] = next;
+      else delete demoContacts[clientId];
+      return { contacts: demoContacts[clientId] ?? null, changed };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {

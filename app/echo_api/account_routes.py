@@ -193,6 +193,8 @@ def unlink_yandex(tasks: BackgroundTasks, acc: Account = Depends(account), db: S
         db.rollback()
         return _err("last_method", 409)
     user.yandex_uid, user.yandex_login = None, None
+    # адрес из Яндекс ID (решение 949) пришел от снятого способа: без источника его не держим (ПДн)
+    user.yandex_email, user.yandex_email_at = None, None
     ended = svc.end_user_sessions(db, user.id, keep_session_id=acc.session.id)
     _audit(db, user, "account.yandex_unlinked", sessions_ended=ended)
     db.commit()

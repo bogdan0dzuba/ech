@@ -36,6 +36,7 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                "/api/package",  # тариф и пакет статей клиента, только чтение (Issue #601; цен в ответе нет)
                "/api/reports/weekly",  # недельный отчет клиенту (Issue #719): части Google без чисел (решение 110)
                "/api/home/results",  # результаты Echo AI для Главной (Issue #865): числа Google скрыты (решение 110)
+               "/api/analysis",  # этапы анализа (решение 958): у Google только состояния, без чисел (решение 110)
                # «О компании» (решение 935): черновик, предложения и источники (GET /api/company-profile, /changes,
                # /sources); чисел Google нет, решение 110 не затронуто; запись поддержке закрыта (support_read_only)
                "/api/company-profile")
@@ -117,8 +118,9 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
     db.commit()
 
 
-def end_open(db: Session, admin_user_id) -> int:
-    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта) и пишет support.end. Без commit."""
+def end_open(db: Session, admin_user_id, reason: str = "logout") -> int:
+    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта, смена аккаунта в браузере: reason
+    account_switch) и пишет support.end. Без commit."""
     admin = db.get(AppUser, admin_user_id)
     rows = db.scalars(select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
                                                    SupportSession.ended_at.is_(None))).all()
@@ -126,5 +128,5 @@ def end_open(db: Session, admin_user_id) -> int:
         sess.ended_at = now()
         db.add(PlatformAuditLog(actor_user_id=admin_user_id, actor_role=admin.platform_role if admin else "admin",
                                 action="support.end", object_id=str(sess.client_id),
-                                detail={"support_session_id": str(sess.id), "reason": "logout"}))
+                                detail={"support_session_id": str(sess.id), "reason": reason}))
     return len(rows)

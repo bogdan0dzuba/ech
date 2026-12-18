@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     account_routes,
+    account_switch_routes,
     admin_ai_panel_routes,
     admin_ai_probe_routes,
     admin_audit_routes,
@@ -35,6 +36,7 @@ from echo_api import (
     audit_routes,
     auth_routes,
     blog_routes,
+    client_analysis_routes,
     client_invite_routes,
     clients_routes,
     company_profile_routes,
@@ -61,6 +63,7 @@ from echo_api import (
     site_off_routes,
     site_pages_routes,
     site_plan_routes,
+    site_plan_service,
     strategy_routes,
     support_routes,
     team_routes,
@@ -90,6 +93,8 @@ async def lifespan(_app):
         logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
     except Exception:
         logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+    # досылка первой диагностики сайта, если автозапуск при сохранении не прошел (решение 958)
+    site_plan_service.start_sweeper(get_settings())
     yield
 
 
@@ -137,7 +142,8 @@ class SplitCORS:
         self.cabinet = CORSMiddleware(
             app, allow_origins=[cabinet_origin], allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 107)
+            # заголовки: проект вкладки (решение 107) и аккаунт вкладки (смена аккаунта, docs/ACCOUNT-SWITCH.md)
+            allow_headers=["Content-Type", "X-Echo-Project", "X-Echo-Account"])
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])
@@ -159,6 +165,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(account_routes.router)  # пароль, отвязка способов входа, сеансы (Issue #889)
+app.include_router(account_switch_routes.router)  # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md)
 app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
@@ -219,6 +226,7 @@ app.include_router(package_routes.client_router)  # пакет услуги в �
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
+app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 958)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
 # (решение 102, Issue #438): список блогов берется из базы

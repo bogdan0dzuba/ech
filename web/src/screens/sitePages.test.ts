@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { normalizeSitePages } from "../api/client";
 import { demoSitePages, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Site } from "../api/types";
-import { pageChange, pagesBlocked, pagesNotes } from "./sitePages";
+import type { SearchUpdate } from "./results";
+import { pageChange, pagesBlocked, pagesNotes, pagesUpdates } from "./sitePages";
 
 const st: MockAnalyticsState = { scenario: "connected", site: { url: "https://lida.example" } as Site, connection: "connected", google: null };
 const fmt = (s: string) => s;
@@ -32,7 +33,22 @@ describe("страницы и статьи (решение 872)", () => {
     expect(notes.join("\n")).toMatch(/Еще 3 стр\./);
     expect(notes.join("\n")).toMatch(/зеркала, переводчики/);
     expect(notes.join("\n")).toMatch(/не указала страницу входа: 2/);
+    expect(pagesNotes({ ...p, cut: { visits: 40, search: null, leads: null } }, fmt).join("\n")).toMatch(/еще 40 визитов по страницам не разложены/);
     expect(pagesNotes({ ...p, blog_by: "path_names", blog_url: null }, fmt).join("\n")).toMatch(/с обычным именем/);
+  });
+
+  it("сравнение периодов: без контрольного сравнения и обновления поиска за оба периода (AGENTS.md)", () => {
+    const p = { ...demoSitePages(st, "28"), range: { from: "2026-11-17", to: "2026-12-14" }, previous_range: { from: "2026-10-20", to: "2026-11-16" }, previous_reason: null };
+    expect(pagesNotes(p, fmt).join("\n")).toMatch(/без контрольного сравнения/);
+    expect(pagesNotes({ ...p, previous_range: null, previous_reason: "no_previous_for_start" }, fmt).join("\n")).not.toMatch(/без контрольного сравнения/);
+    const list: SearchUpdate[] = [
+      { id: "old", platform: "google", title: "Старое", from: "2026-09-01", to: "2026-09-10", importance: "major" },
+      { id: "prev", platform: "yandex", title: "В прошлом", from: "2026-10-25", to: "2026-10-26", importance: "minor" },
+      { id: "cur", platform: "google", title: "В нынешнем", from: "2026-12-01", to: "2026-12-20", importance: "major" },
+    ];
+    expect(pagesUpdates(p, list).shown.map((u) => u.id)).toEqual(["cur", "prev"]);
+    expect(pagesUpdates({ ...p, previous_range: null, previous_reason: "no_previous_for_start" }, list).shown.map((u) => u.id)).toEqual(["cur"]);
+    expect(pagesUpdates({ ...p, range: null }, list).shown).toEqual([]);
   });
 
   it("разбор ответа: битые строки и чужие ссылки отбрасываются, неизвестный статус без строк", () => {

@@ -39,7 +39,7 @@ class World:
 
     def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
             table_page=None, table_totals=None, table_sampled=False, drop_undefined=False, pages=None,
-            pages_page=None, pages_totals=None, pages_sampled=False):
+            pages_page=None, pages_totals=None, pages_sampled=False, pages_dup=False):
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
@@ -47,7 +47,8 @@ class World:
         параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
         их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 872):
         (день, источник, адрес страницы входа или None, визиты, {цель: достижения}); pages_page, pages_totals,
-        pages_sampled как у table. Отказ отчета страниц задается видом «pages» в fail."""
+        pages_sampled как у table; pages_dup: страница отчета повторяет последнюю строку прежней. Отказ отчета
+        страниц задается видом «pages» в fail."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
@@ -55,7 +56,7 @@ class World:
                                   "table_totals": table_totals, "table_sampled": table_sampled,
                                   "drop_undefined": drop_undefined, "pages": list(pages or []),
                                   "pages_page": pages_page, "pages_totals": pages_totals,
-                                  "pages_sampled": pages_sampled}
+                                  "pages_sampled": pages_sampled, "pages_dup": pages_dup}
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -144,7 +145,8 @@ class World:
         """Отчет по странице входа и источнику визита (решение 872): строки pages за период сложены по (адрес,
         источник), без роботов, сортировка по группировкам; адрес None это строка без значения первой группировки."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
-        assert params["dimensions"] == "ym:s:startURL,ym:s:lastTrafficSource"
+        dims = "ym:s:startURLDomain,ym:s:startURLPath,ym:s:lastTrafficSource"
+        assert params["dimensions"] == dims and params["sort"] == "-ym:s:visits," + dims
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         merged = {}
@@ -153,14 +155,23 @@ class World:
                 continue
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
-            key = (url, source)
+            # как Метрика: имя сайта и путь без параметров запроса и якоря; адрес None это визит без страницы входа
+            if url is None:
+                host = path = None
+            else:
+                split = urlsplit(url if "//" in url else "//" + url)
+                host, path = split.netloc, split.path or "/"
+            key = (host, path, source)
             merged[key] = [a + b for a, b in zip(merged[key], values, strict=True)] if key in merged else values
-        ordered = sorted(merged.items(), key=lambda kv: (kv[0][0] or "", kv[0][1]))
-        rows = [{"dimensions": [{"name": url, "id": None}, {"id": source, "name": "Источник %s" % source}],
-                 "metrics": v} for (url, source), v in ordered]
+        ordered = sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0][0] or "", kv[0][1] or "", kv[0][2]))
+        rows = [{"dimensions": [{"name": host, "id": None}, {"name": path, "id": None},
+                                {"id": source, "name": "Источник %s" % source}],
+                 "metrics": v} for (host, path, source), v in ordered]
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["pages_page"] or limit
+        if c.get("pages_dup") and offset > 1:
+            offset -= 1  # страница отчета начинается с последней строки прежней: строка повторяется
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
                 "totals": c["pages_totals"] or totals, "sampled": c["pages_sampled"]}
 

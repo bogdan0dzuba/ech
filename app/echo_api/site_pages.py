@@ -1,34 +1,36 @@
 """Страницы и статьи сайта по данным Метрики: вкладка «Страницы и статьи» раздела «Аналитика» (решение 872).
 
-Что показывается: страницы сайта клиента, с которых начинались визиты людей (страница входа Метрики
-`ym:s:startURL`, визиты без роботов), за период 28 дней, 90 дней или «с начала работы», и прежний период той же длины
-для сравнения. По каждой странице: все визиты, начавшиеся на ней, визиты из поиска (источник визита по последнему
-переходу `organic`, любые поисковые системы) и заявки в этих визитах (достижения целей, отмеченных клиентом,
-`lead_goals.chosen`). Визит считается один раз, на странице, где он начался: сумма страниц равна итогу отчета.
-Страницы делятся на три группы при чтении: «Статьи Echo AI» (адрес вышедшей у нас статьи на сайте, не снятой),
-«Статьи блога» (путь под адресом раздела статей `site.blog_url`, без наших статей) и «Страницы» (остальное). Так
-существующие материалы клиента видны с момента подключения Метрики и отделены от созданных нами.
+Что показывается: страницы сайта клиента, с которых начинались визиты людей (страница входа Метрики: имя сайта
+`ym:s:startURLDomain` и путь без параметров запроса `ym:s:startURLPath`, визиты без роботов), за период 28 дней, 90 дней
+или «с начала работы», и прежний период той же длины для сравнения. По каждой странице: все визиты, начавшиеся на ней,
+визиты из поиска (источник визита по последнему переходу `organic`, любые поисковые системы) и заявки в этих визитах
+(достижения целей, отмеченных клиентом, `lead_goals.chosen`). Визит считается один раз, на странице, где он начался:
+сумма страниц равна итогу отчета. Страницы делятся на три группы при чтении: «Статьи Echo AI» (адрес вышедшей у нас
+статьи на сайте, не снятой), «Статьи блога» (путь под адресом раздела статей `site.blog_url`, без наших статей) и
+«Страницы» (остальное). Так существующие материалы клиента видны с момента подключения Метрики и отделены от созданных
+нами.
 
 Чего здесь нет и почему: показов и кликов Google по страницам (Search Console). Политика и обоснование для Google
-(docs/google-verification.md) обещают не хранить числа Search Console по страницам, которые не опубликованы через
-Echo AI; изменить это может только владелец (случай 5). Показов и кликов Яндекса по адресам (мониторинг запросов
-Вебмастера, решение 154) пока нет: он выключен флагом.
+(docs/google-verification.md) обещают не хранить числа Search Console по страницам, которые не опубликованы через Echo
+AI; изменить это может только владелец (случай 5). Показов и кликов Яндекса по адресам (мониторинг запросов Вебмастера,
+решение 154) пока нет: он выключен флагом.
 
-Хранение (site_page_window): одна строка на клиента и период, снимок нынешнего и прежнего окна. Адрес страницы
-хранится только для сайта клиента и его поддоменов (и для имен сайтов, где вышли наши статьи), без схемы, `www`,
-якоря и параметров запроса, кроме номера записи WordPress (`p`, `page_id`): параметры бывают метками и личными
-данными посетителей (адрес почты в ссылке рассылки), поэтому не хранятся. Визиты на другие имена сайтов (зеркала,
-переводчики, чужие копии) идут одним числом без адресов. Страниц в снимке не больше TOP_ROWS по визитам, остальные
-одним числом с их количеством.
+Хранение (site_page_window): одна строка на клиента и период, снимок нынешнего и прежнего окна. Адрес страницы хранится
+только для сайта клиента и его поддоменов (и для имен сайтов, где вышли наши статьи), без схемы, `www`, якоря и
+параметров запроса (Метрика отдает путь без них: метки, номера кликов, почта в ссылке рассылки к нам не приходят); путь
+с сегментом, похожим на почту, номер или ключ, сводится к первому сегменту и «*» (_masked). Визиты на другие имена
+сайтов (зеркала, переводчики, чужие копии) идут одним числом без адресов. Страниц в снимке не больше TOP_ROWS по
+визитам, остальные одним числом с их количеством.
 
-Отчет принимается только полным: без выборки, не больше MAX_PAGES страниц отчета, строка (адрес, источник) не
-повторяется; сумма строк больше итога отчета это сбой, меньше итога: разница это визиты, у которых Метрика не дала
-адрес страницы входа (отдельной строкой, не потерей). Сбой оставляет прежний снимок с его датами и пишет код.
+Отчет принимается без выборки, строка (имя сайта, путь, источник) не повторяется; сумма строк больше итога отчета это
+сбой, меньше итога: разница это визиты, у которых Метрика не дала адрес страницы входа (отдельной строкой, не потерей).
+Отчет больше MAX_PAGES страниц читается по убыванию визитов до предела, остаток до итога одним числом (cut): страницы
+вне отчета и визиты без адреса тогда не разделить. Сбой оставляет прежний снимок с его датами и пишет код.
 
-Правила: нет данных = «нет данных», не ноль; страница без строки в полном отчете это ноль визитов за окно, в
-неполном снимке (страниц больше TOP_ROWS) ее прошлое число неизвестно (null); у каждого числа источник и период;
-значения и адреса в журнал не пишутся (решение 110), только коды. Собирает сборщик Метрики после разрезов по
-источнику визита (metrika_collect, тот же токен, блокировка и предел времени), раз в сутки.
+Правила: нет данных = «нет данных», не ноль; страница без строки это ноль визитов за окно только в снимке со всеми
+страницами (без остатка TOP_ROWS, обрезки cut и визитов без адреса входа), иначе ее число неизвестно (null); у каждого
+числа источник и период; значения и адреса в журнал не пишутся (решение 110), только коды. Собирает сборщик Метрики
+после разрезов по источнику визита (metrika_collect, тот же токен, блокировка и предел времени), раз в сутки.
 """
 import logging
 import re
@@ -44,17 +46,20 @@ from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api.collect_budget import ClientTimeout
 from echo_api.models import Article, Publication, Site, SiteIndexPage, SitePageWindow, SiteTrafficDay, now
-from echo_api.yandex_api import METRIKA_NO_ROBOTS, METRIKA_TABLE_LIMIT, ApiError
+from echo_api.yandex_api import METRIKA_DIM_MAX, METRIKA_NO_ROBOTS, METRIKA_TABLE_LIMIT, ApiError
 
 log = logging.getLogger("echo_api.site_pages")
 
 PERIODS = ("28", "90", "start")
-MAX_PAGES = 5  # страниц отчета по METRIKA_TABLE_LIMIT строк; больше: отчет неполный, сбор пишется сбоем
+MAX_PAGES = 5  # страниц отчета по METRIKA_TABLE_LIMIT строк; больше: снимок неполный (cut), строки по убыванию визитов
 TOP_ROWS = 500  # страниц в снимке окна; остальные одним числом
 FRESH_DAYS = 3  # сбор раз в сутки, запас на выходные (как у разрезов по источнику)
 MAX_PATH = 400  # длиннее путь не храним: строка идет в «остальные страницы»
 SAFE_PARAMS = ("p", "page_id")  # номер записи WordPress без ЧПУ: остальные параметры не храним
-DIMENSIONS = ["ym:s:startURL", "ym:s:lastTrafficSource"]  # адрес первым: include_undefined действует на первую
+# имя сайта и путь страницы входа без параметров запроса (метки, номера кликов, почта в ссылке рассылки к нам не
+# приходят, и строк не больше, чем пар «страница, источник»); адрес первым: include_undefined действует на первую
+DIMENSIONS = ["ym:s:startURLDomain", "ym:s:startURLPath", "ym:s:lastTrafficSource"]
+SORT = "visits"  # строки по убыванию визитов, при равенстве по группировкам: при обрезке остаются главные страницы
 SEARCH = "organic"
 ORIGIN = "Яндекс Метрика"
 GROUPS = ("echo", "blog", "pages")
@@ -98,7 +103,8 @@ def _host(raw: str | None) -> str | None:
 def page_key(url: str | None) -> str | None:
     """Ключ страницы: имя сайта без www строчными (кириллица в punycode) и путь без %-кодов и косой черты на конце
     (регистр пути сохраняется), плюс номер записи WordPress (p, page_id), если он есть. Схема, порт, остальные
-    параметры запроса и якорь не входят: так метки и личные данные из ссылок не хранятся. None: не адрес."""
+    параметры запроса и якорь не входят: так метки и личные данные из ссылок не хранятся; путь с сегментом, похожим
+    на почту, номер или ключ (_secret), сводится к первому сегменту и «*» (_masked). None: не адрес."""
     host = _host(url)
     if host is None:
         return None
@@ -111,7 +117,38 @@ def page_key(url: str | None) -> str | None:
         return None
     if len(path) > MAX_PATH or any(ord(c) < 32 for c in path):
         return None
+    path = _masked(path)
     return host + path + ("?" + urllib.parse.urlencode(sorted(query)) if query else "")
+
+
+MASK = "*"  # путь с сегментом, похожим на почту, номер или ключ: хранится только первый сегмент и «*»
+
+
+def _masked(path: str) -> str:
+    """Путь, в котором есть сегмент с данными посетителя (_secret), сводится к первому сегменту и «*»
+    («/password-reset/MTIz/<ключ>» -> «/password-reset/*», «/unsubscribe/имя@почта» -> «/unsubscribe/*»): соседние
+    сегменты таких ссылок (номер пользователя рядом с ключом) тоже не хранятся, визиты всех таких адресов вместе."""
+    segs = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    if not any(_secret(seg) for seg in segs):
+        return path
+    head = segs[0] if segs and not _secret(segs[0]) else None
+    return "/" + head + "/" + MASK if head else "/" + MASK
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def _secret(seg: str) -> bool:
+    """Сегмент пути может нести данные посетителя: адрес почты (/unsubscribe/имя@почта), номер телефона, заказа или
+    пользователя (7 и больше цифр подряд), ключ из ссылки сброса пароля или подтверждения (часть длиной от 16 знаков
+    из букв и цифр вперемешку, от 24 латинских букв и цифр подряд, uuid). Слова адреса статьи («kak-vybrat-2025»)
+    под правило не попадают."""
+    if not seg:
+        return False
+    if "@" in seg or _UUID.search(seg) or re.search(r"[0-9]{7}", seg) or re.search(r"[A-Za-z0-9]{24}", seg):
+        return True
+    for part in re.split(r"[-_.~+]", seg):
+        if len(part) >= 16 and any(c.isdigit() for c in part) and any(c.isalpha() for c in part):
+            return True
+    return False
 
 
 _KEY = re.compile(r"([^/?]+)(.*)", re.S)
@@ -165,48 +202,54 @@ def _int(value) -> int:
 
 
 def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozenset, lead_ids=(), check=None) -> dict:
-    """Окно first..last: {"pages": {ключ: [визиты, из поиска, заявки]}, "other": [...] (другие имена сайтов),
-    "no_page": [...] (Метрика не дала адрес входа), "total": [...]}. Заявки None, если цели не выбраны. Сбой
-    Яндекса поднимается как ApiError, отчет, который нельзя принять, как SourceError."""
+    """Окно first..last: {"pages": {ключ: [визиты, из поиска, заявки]}, "other": [...] (другие имена сайтов и
+    адреса, которые мы не храним), "no_page": [...] (Метрика не дала адрес входа) или None, "cut": [...] или None,
+    "total": [...]}. Заявки None, если цели не выбраны. Отчет больше MAX_PAGES страниц читается по убыванию визитов до
+    предела, остаток до итога это «cut» (страницы вне отчета и визиты без адреса вместе, разложить нельзя), no_page
+    тогда None. Сбой Яндекса поднимается как ApiError, отчет, который нельзя принять, как SourceError."""
     check = check or (lambda: None)
     ids = lead_goals.normalize(list(lead_ids)) or []
     metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
     pages, other, no_page, seen = {}, [0, 0, 0], [0, 0, 0], set()
-    totals, offset, page, sums, search = None, 1, 0, [0] * len(metrics), 0
+    totals, offset, page, sums, search, cut = None, 1, 0, [0] * len(metrics), 0, False
     while True:
         page += 1
         if page > MAX_PAGES:
-            raise SourceError("too_many_rows")
+            cut = True  # дальше строки с меньшим числом визитов: остаток до итога одним числом
+            break
         check()
         got = api.metrika_table(token, counter, DIMENSIONS, metrics, first, last, filters=METRIKA_NO_ROBOTS,
-                                offset=offset, limit=METRIKA_TABLE_LIMIT, sort=True)
+                                offset=offset, limit=METRIKA_TABLE_LIMIT, sort=SORT)
         if got["sampled"]:
             raise SourceError("sampled")  # числа по выборке не выдаем за точные
         if page == 1:
             totals = got["totals"]
         for r in got["rows"]:
-            url, source = r["dims"]
-            raw = url["name"] or url["id"]
+            domain, path, source = r["dims"]
+            host = domain["name"] or domain["id"]
+            where = path["name"] if path["name"] is not None else path["id"]
             if r["values"][0] is None:
                 raise SourceError("no_visits")
             values = [_int(v) for v in r["values"]]
             if any(v < 0 for v in values):
                 raise SourceError("negative")
-            mark = (raw, source["id"])
-            if mark in seen:
-                raise SourceError("duplicate_row")  # граница страниц: сумма была бы неверна
-            seen.add(mark)
+            cell = [values[0], values[0] if source["id"] == SEARCH else 0, sum(values[1:])]
+            # значение длиннее предела обрезано (yandex_api.METRIKA_DIM_MAX): два разных адреса могли стать одним,
+            # такие строки идут в «другие адреса» без проверки повтора
+            clipped = any(v is not None and len(v) >= METRIKA_DIM_MAX for v in (host, where))
+            if not clipped:
+                mark = (host, where, source["id"])
+                if mark in seen:
+                    raise SourceError("duplicate_row")  # граница страниц: сумма была бы неверна
+                seen.add(mark)
             for i, v in enumerate(values):
                 sums[i] += v
-            cell = [values[0], values[0] if source["id"] == SEARCH else 0, sum(values[1:])]
             search += cell[1]
-            key = page_key(raw) if raw else None
-            if not raw:
+            if not host or where is None:
                 acc = no_page  # Метрика не дала адрес страницы входа
-            elif key is not None and own_host(key, hosts):
-                acc = pages.setdefault(key, [0, 0, 0])
             else:
-                acc = other  # другое имя сайта или адрес, который мы не храним
+                key = None if clipped else page_key("//" + host + (where if where.startswith("/") else "/" + where))
+                acc = pages.setdefault(key, [0, 0, 0]) if key is not None and own_host(key, hosts) else other
             for i in range(3):
                 acc[i] += cell[i]
         offset += len(got["rows"])
@@ -218,15 +261,22 @@ def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozens
     if any(s > w for s, w in zip(sums, want, strict=True)):
         raise SourceError("totals_more")  # строки задвоились
     gap = [w - s for s, w in zip(sums, want, strict=True)]
-    # строки, которых отчет не отдал (сумма меньше итога): визиты без адреса страницы входа, источник не разложен
-    no_page[0] += gap[0]
-    no_page[2] += sum(gap[1:])
     leads = bool(ids)
-    total = [want[0], search, sum(want[1:]) if leads else None]
-    for acc in (*pages.values(), other, no_page):
-        if not leads:
+    rest = None
+    if cut:
+        # строки за пределом отчета и визиты без адреса входа вместе: источник и страница неизвестны
+        rest, no_page = [gap[0], None, sum(gap[1:])], None
+    else:
+        # строки, которых отчет не отдал (сумма меньше итога): визиты без адреса страницы входа, источник не разложен
+        no_page[0] += gap[0]
+        no_page[2] += sum(gap[1:])
+    total = [want[0], search if not cut else None, sum(want[1:]) if leads else None]
+    for acc in (*pages.values(), other, no_page, rest):
+        if acc is not None and not leads:
             acc[2] = None
-    return {"pages": pages, "other": other, "no_page": no_page, "total": total}
+    if cut:
+        log.info("страницы метрики: отчет больше %d строк, снимок неполный", MAX_PAGES * METRIKA_TABLE_LIMIT)
+    return {"pages": pages, "other": other, "no_page": no_page, "cut": rest, "total": total}
 
 
 def compact(win: dict) -> dict:
@@ -239,7 +289,7 @@ def compact(win: dict) -> dict:
         tail = [len(rest), sum(v[0] for _, v in rest), sum(v[1] for _, v in rest),
                 sum(v[2] for _, v in rest) if leads else None]
     return {"rows": [[k, *v] for k, v in top], "rest": tail, "other": win["other"], "no_page": win["no_page"],
-            "total": win["total"], "pages": len(ranked)}
+            "cut": win.get("cut"), "total": win["total"], "pages": len(ranked)}
 
 
 def _exception_code(e: BaseException) -> str:
@@ -330,7 +380,7 @@ def _empty(period: str) -> dict:
     return {"status": "no_data", "reason": None, "period": period, "origin": ORIGIN, "range": None,
             "previous_range": None, "previous_reason": None, "fetched_at": None, "leads": None, "leads_text": None,
             "total": None, "groups": [], "rows": [], "rest": None, "other": None, "no_page": None,
-            "blog_url": None, "blog_by": None, "notes": list(NOTES)}
+            "cut": None, "blog_url": None, "blog_by": None, "notes": list(NOTES)}
 
 
 def _values(v: list | None) -> dict:
@@ -405,10 +455,12 @@ def _group(key: str, ours: dict, blog: str | None) -> str:
     return "blog" if len(path) >= 2 and path[0].lower() in BLOG_SEGMENTS else "pages"
 
 
-def _display(key: str, main: str | None) -> tuple[str, str]:
-    """(адрес для показа: путь на основном имени сайта, иначе имя и путь; полный адрес https)."""
+def _display(key: str, main: str | None) -> tuple[str, str | None]:
+    """(адрес для показа: путь на основном имени сайта, иначе имя и путь; полный адрес https или None)."""
     host, path = split_key(key)
-    return (path if host == main else host + path), "https://" + host + path
+    shown = path if host == main else host + path
+    # путь со скрытым сегментом это несколько страниц сразу: ссылки на него нет
+    return shown, (None if MASK in path.split("?")[0].split("/") else "https://" + host + path)
 
 
 def report(db: Session, client_id, period: str = "28") -> dict:
@@ -478,13 +530,20 @@ def report(db: Session, client_id, period: str = "28") -> dict:
     blog = _blog_prefix(site)
     main = _host(site.url)
     prev_rows = {r[0]: r[1:] for r in prev["rows"]} if prev else {}
-    prev_whole = prev is not None and prev.get("rest") is None
-    cur_whole = cur.get("rest") is None
+    def whole(snap) -> bool:
+        """В снимке все страницы окна: нет остатка вне снимка, отчет не обрезан, у каждого визита есть адрес входа.
+        Только тогда страница без строки это 0 (иначе визиты могли начаться на ней, а число неизвестно)."""
+        return (snap is not None and snap.get("rest") is None and snap.get("cut") is None
+                and snap.get("no_page") is not None and not snap["no_page"][0])
+
+    prev_whole, cur_whole = whole(prev), whole(cur)
     rows = [(r[0], r[1:]) for r in cur["rows"]]
     shown = {k for k, _ in rows}
     for key, (_title, _url, day) in ours.items():
-        if key not in shown and cur_whole and day <= row.last_day:
-            rows.append((key, [0, 0, 0 if cur["total"][2] is not None else None]))  # полный отчет: строки нет = 0
+        if key not in shown and day <= row.last_day:
+            # полный отчет, где у каждого визита есть адрес входа: строки нет = 0; иначе число неизвестно (null)
+            zero = 0 if cur_whole else None
+            rows.append((key, [zero, zero, zero if cur["total"][2] is not None else None]))
             shown.add(key)
     titles = _titles(db, client_id, shown)
     groups = {g: {"key": g, "label": GROUP_LABELS[g], "pages": 0, "visits": 0, "search": 0,
@@ -493,7 +552,10 @@ def report(db: Session, client_id, period: str = "28") -> dict:
     for key, v in rows:
         g = _group(key, ours, blog)
         v = strip(v)
-        if key in prev_rows:
+        after = g == "echo" and row.prev_last is not None and ours[key][2] > row.prev_last
+        if after:
+            p = None  # статья вышла после прошлого периода: сравнивать не с чем, это не рост с нуля
+        elif key in prev_rows:
             p = strip(prev_rows[key])
         elif prev is not None and prev_whole:
             p = [0, 0, 0 if leads_ok else None]
@@ -502,14 +564,14 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         title = ours[key][0] if g == "echo" and ours[key][0] else titles.get(key)
         shown_as, full = _display(key, main)
         item = {"key": key, "path": shown_as, "url": full, "title": title, "group": g,
-                **_values(v), "previous": _values(p) if prev is not None else None}
+                **_values(v), "previous": _values(p) if prev is not None and not after else None}
         if g == "echo":
             item["published_on"] = ours[key][2].isoformat()
         out.append(item)
         acc = groups[g]
         acc["pages"] += 1
-        acc["visits"] += v[0]
-        acc["search"] += v[1]
+        acc["visits"] += v[0] or 0
+        acc["search"] += v[1] or 0
         if leads_ok:
             acc["leads"] += v[2] or 0
     body["rows"] = out
@@ -520,7 +582,8 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         n, *v = cur["rest"]
         body["rest"] = {"pages": n, **_values(strip(v))}
     body["other"] = _values(strip(cur["other"])) if cur["other"][0] else None
-    body["no_page"] = _values(strip(cur["no_page"])) if cur["no_page"][0] else None
+    body["no_page"] = _values(strip(cur["no_page"])) if cur.get("no_page") and cur["no_page"][0] else None
+    body["cut"] = _values(strip(cur["cut"])) if cur.get("cut") and cur["cut"][0] else None
     body.update(status=status, reason=reason)
     return body
 

@@ -59,8 +59,11 @@ export const MAX_UPDATES = 4;
 /** Обновления поиска (справочник /obnovleniya/), пересекающиеся с периодом: от начала 28 дней до выхода до конца 28 дней
  * после. Сначала значимые, затем по дате; сколько не поместилось, говорит `more`. */
 export function updatesDuring(item: PublishedResultItem, list: SearchUpdate[] = updates as SearchUpdate[]): { shown: SearchUpdate[]; more: number } {
-  const from = item.windows.before28.from;
-  const to = item.windows.after28.to;
+  return updatesBetween(item.windows.before28.from, item.windows.after28.to, list);
+}
+
+/** Обновления поиска, пересекающиеся с отрезком дат from..to (ГГГГ-ММ-ДД): сначала значимые, затем по дате. */
+export function updatesBetween(from: string, to: string, list: SearchUpdate[] = updates as SearchUpdate[]): { shown: SearchUpdate[]; more: number } {
   const hit = list
     .filter((u) => u.from <= to && u.to >= from)
     .sort((a, b) => Number(b.importance === "major") - Number(a.importance === "major") || a.from.localeCompare(b.from));

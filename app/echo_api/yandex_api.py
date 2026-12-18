@@ -32,11 +32,20 @@ METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете п
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 # группировки отчета, которые мы просим (Issue #613): дата визита, источник визита по последнему переходу, адрес
 # ссылающейся страницы. Имена взяты из движка кейса Лиды (docs/LIDA-ANALYTICS-CASE.md), где отчеты с ними шли на
-# живом счетчике; другие группировки не принимаются (bad_dimension). Страница входа (`ym:s:startURL`, решение 872):
-# имя по справочнику Метрики, на живом счетчике не проверено; отказ Метрики придет сбоем, а не числами
-METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURL")
+# живом счетчике; другие группировки не принимаются (bad_dimension). Имя сайта и путь страницы входа без параметров
+# запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`, решение 872): имена по справочнику Метрики, на живом счетчике
+# не проверены; отказ Метрики придет сбоем, а не числами
+METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
+                      "ym:s:startURLPath")
 METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
 METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
+# вклад статей (Issue #604): визиты людей из поиска (последний переход organic, без роботов) по странице входа. Имена
+# по справочнику Метрики (примеры yandex.com/dev/metrika: trafficSource=='organic' AND isRobot=='No'), на живом
+# счетчике НЕ проверены: отказ Метрики придет кодом ошибки, чисел тогда нет
+METRIKA_ORGANIC = METRIKA_NO_ROBOTS + " AND ym:s:lastTrafficSource=='organic'"
+METRIKA_LANDING_DIMENSION = "ym:s:startURL"
+METRIKA_LANDING_LIMIT = 10_000  # строк на страницу отчета
+METRIKA_URL_MAX = 2048  # длиннее адрес страницы входа обрезается
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -519,7 +528,7 @@ class YandexApi:
         return {"values": clean, "sampled": data.get("sampled") is True}
 
     def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
-                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort=False):
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort: bool | str = False):
         """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
@@ -556,7 +565,11 @@ class YandexApi:
             # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
             # оставлен, он безвреден
             params["include_undefined"] = "true"
-        if sort:
+        if sort == "visits":
+            # по убыванию визитов, при равенстве по группировкам: при обрезке отчета остаются строки с большими числами,
+            # порядок между страницами не плавает (offset)
+            params["sort"] = ",".join(["-ym:s:visits", *dimensions])
+        elif sort:
             params["sort"] = ",".join(dimensions)  # порядок строк между страницами не плавает (offset)
         if filters is not None:
             params["filters"] = filters
@@ -630,6 +643,62 @@ class YandexApi:
         return {"days": days, "sampled": data.get("sampled") is True}
 
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
+    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1):
+        """Визиты людей из поиска по странице входа за date_from..date_to (вклад статей, Issue #604): GET /stat/v1/data
+        с единственной группировкой METRIKA_LANDING_DIMENSION и единственным фильтром METRIKA_ORGANIC (другие не
+        принимаются: поисковых фраз и данных посетителей не читаем). metrics как у metrika_totals; offset с 1.
+        Возвращает {"rows": [(адрес страницы входа или None, [числа])], "total_rows", "totals", "sampled"}. Строка с
+        другим числом показателей или число вне границ это bad_response: частичного отчета не отдаем."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to:
+            raise ApiError("bad_period")
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 1 <= offset <= 10**9:
+            raise ApiError("bad_page")
+        params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
+                  "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
+                  "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT}
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+
+        def numbers(values):
+            if not isinstance(values, list) or len(values) != len(metrics):
+                raise ValueError("metrics")
+            for v in values:
+                if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                      or (isinstance(v, float) and not math.isfinite(v))
+                                      or not 0 <= v <= METRIKA_MAX_VALUE):
+                    raise ValueError("metric")
+            return list(values)
+
+        try:
+            raw, total = data["data"], data.get("total_rows")
+            if not isinstance(raw, list) or len(raw) > METRIKA_LANDING_LIMIT:
+                raise TypeError("data")
+            if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
+                raise TypeError("total_rows")
+            totals = data.get("totals")
+            totals = None if totals is None else numbers(totals)
+            rows = []
+            for r in raw:
+                dims = r["dimensions"]
+                if not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict):
+                    raise TypeError("dimensions")
+                url = dims[0].get("name") or dims[0].get("id")
+                if url is not None and not isinstance(url, str):
+                    raise TypeError("url")
+                rows.append((None if url is None else url[:METRIKA_URL_MAX], numbers(r["metrics"])))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+        return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
+
     def forget_tokens(self):
         """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
         self._uids.clear()

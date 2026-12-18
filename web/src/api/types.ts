@@ -1751,6 +1751,8 @@ export interface SitePages {
   other: PageNumbers | null;
   /** Визиты, у которых Метрика не дала адрес страницы входа. */
   no_page: PageNumbers | null;
+  /** Отчет Метрики больше предела: визиты страниц вне отчета и без адреса входа вместе, источник не разложен. */
+  cut: PageNumbers | null;
   blog_url: string | null;
   /** site: раздел статей указан клиентом; path_names: определен по обычным именам раздела (blog, news, ...). */
   blog_by: "site" | "path_names" | null;

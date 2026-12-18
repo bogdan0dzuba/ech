@@ -1,6 +1,7 @@
 /** Тексты и расчеты вкладки «Страницы и статьи» (решение 872): без JSX, чтобы проверять тестами отдельно. */
 import type { MetricChange, PageGroup, SitePages } from "../api/types";
 import { blockedText, fmtValue } from "./analytics";
+import { updatesBetween, type SearchUpdate } from "./results";
 
 export type GroupFilter = "all" | PageGroup;
 
@@ -39,11 +40,21 @@ export function pagesNotes(p: SitePages, fmtDate: (iso: string) => string): stri
   if (p.status === "stale") out.push(`Данные устарели: последний удачный сбор ${p.fetched_at ? fmtDate(p.fetched_at) : "неизвестно когда"}. Обновятся при ближайшем сборе.`);
   if (p.reason === "no_visits_in_window") out.push("За этот период визитов не было, хотя раньше были. Проверьте, что счетчик Метрики стоит на сайте.");
   if (p.previous_reason && PREVIOUS_REASONS[p.previous_reason]) out.push(PREVIOUS_REASONS[p.previous_reason]);
+  else if (p.previous_range) out.push("Изменение показано к прошлому периоду той же длины, без контрольного сравнения: это наблюдение, а не вывод о том, что его вызвало, в том числе у статей Echo AI.");
   if (p.blog_by === "site" && p.blog_url) out.push(`«Статьи блога»: страницы внутри раздела ${p.blog_url}, который вы указали. Сама страница раздела в группе «Страницы».`);
   else out.push("«Статьи блога»: страницы внутри раздела с обычным именем (blog, news, articles и похожие). Если укажете, что статьи выходят в разделе сайта, деление будет точным.");
-  out.push("«Статьи Echo AI»: статьи, которые вышли у нас на ваш сайт. Остальное это ваши существующие страницы и материалы.");
+  out.push("«Статьи Echo AI»: статьи, которые вышли у нас на ваш сайт и не сняты (до 200 последних). Остальное, в том числе снятые статьи, это ваши существующие страницы и материалы.");
   if (p.rest) out.push(`Еще ${fmtValue(p.rest.pages)} стр. с меньшим числом визитов в таблицу не вошли: вместе ${fmtValue(p.rest.visits)} визитов, из поиска ${fmtValue(p.rest.search)}.`);
   if (p.other?.visits) out.push(`Визиты на другие адреса (зеркала, переводчики, копии сайта): ${fmtValue(p.other.visits)}. Адреса не храним.`);
-  if (p.no_page?.visits) out.push(`Визиты, у которых Метрика не указала страницу входа: ${fmtValue(p.no_page.visits)}.`);
+  if (p.no_page?.visits) out.push(`Визиты, у которых Метрика не указала страницу входа: ${fmtValue(p.no_page.visits)}. Поэтому у страницы без визитов в таблице не ноль, а «нет данных».`);
+  if (p.cut?.visits) out.push(`Отчет Метрики слишком большой: в таблице страницы с наибольшим числом визитов, еще ${fmtValue(p.cut.visits)} визитов по страницам не разложены. Числа страниц в таблице могут быть меньше настоящих (часть визитов страницы могла попасть за предел), страницы вне таблицы показаны как «нет данных».`);
   return out;
+}
+
+/** Обновления поиска Google и Яндекса за нынешний и прошлый период (AGENTS.md, «Отчеты клиентам»): при сравнении
+ * периодов их называют рядом с числами. Без прошлого периода только за нынешний. */
+export function pagesUpdates(p: SitePages, list?: SearchUpdate[]): { shown: SearchUpdate[]; more: number } {
+  if (!p.range) return { shown: [], more: 0 };
+  const from = p.previous_range && !p.previous_reason ? p.previous_range.from : p.range.from;
+  return updatesBetween(from, p.range.to, list);
 }

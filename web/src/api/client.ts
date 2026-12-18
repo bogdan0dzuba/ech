@@ -1388,6 +1388,7 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
     rest,
     other: known ? pageNumbers(r.other) : null,
     no_page: known ? pageNumbers(r.no_page) : null,
+    cut: known ? pageNumbers(r.cut) : null,
     blog_url: strOrNull(r.blog_url),
     blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
     notes: stringList(r.notes),

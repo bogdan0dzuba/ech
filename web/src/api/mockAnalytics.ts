@@ -312,7 +312,7 @@ const PAGE_ROWS: [string, string | null, PageGroup, number, number, number][] = 
 export function demoSitePages(st: MockAnalyticsState, period: MetricPeriod): SitePages {
   const body: SitePages = {
     status: "no_data", reason: null, period, origin: "Яндекс Метрика", range: null, previous_range: null, previous_reason: null, fetched_at: null,
-    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, blog_url: null, blog_by: null,
+    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, cut: null, blog_url: null, blog_by: null,
     notes: ["Визит учтен один раз, на странице, с которой он начался (страница входа Метрики). Визиты без роботов."],
   };
   const closed = gate(st, "goals");

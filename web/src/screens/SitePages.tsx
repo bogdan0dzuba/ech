@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
+import { SITE_URL } from "../brand";
 import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { fmtChange, fmtValue, periodRange } from "./analytics";
 import { needsConnectLink } from "./siteHealth";
-import { pagesBlocked, pageChange, pagesNotes, type GroupFilter } from "./sitePages";
+import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePages";
 
 const FIRST_ROWS = 50;
+const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;
+const span = (from: string, to: string) => (from === to ? fmtDate(from) : `${fmtDate(from)} – ${fmtDate(to)}`);
 
 /** Изменение визитов из поиска к прошлому периоду: процент только при базе (решение 163), цвет по знаку. */
 function ChangeCell({ r }: { r: { search: number | null; previous: PageNumbers | null } }) {
@@ -61,6 +64,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
     ...p.groups.map((g) => ({ id: g.key as GroupFilter, label: `${g.label} (${g.pages})` })),
   ];
   const notes = pagesNotes(p, fmtDate);
+  const updates = pagesUpdates(p);
   return (
     <div className="stack-lg" data-role="site-pages">
       <p className="small muted">
@@ -120,6 +124,16 @@ export function SitePagesBody({ p }: { p: SitePages }) {
         {p.notes.map((n) => <p key={n} className="small muted">{n}</p>)}
         {!leads && p.leads_text && <p className="small muted">Заявки: {p.leads_text}.</p>}
       </div>
+      {updates.shown.length > 0 && (
+        <div className="small" data-role="search-updates">
+          <div>{p.previous_range && !p.previous_reason ? "За нынешний и прошлый периоды" : "За этот период"} вышли обновления поиска:</div>
+          <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>
+            {updates.shown.map((u) => <li key={u.id}>{PLATFORM[u.platform]}, {span(u.from, u.to)}: {u.title}</li>)}
+          </ul>
+          {updates.more > 0 && <div className="muted">И еще {updates.more} в справочнике.</div>}
+          <a href={`${SITE_URL}/obnovleniya/`} target="_blank" rel="noopener noreferrer">Справочник обновлений</a>
+        </div>
+      )}
     </div>
   );
 }

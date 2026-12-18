@@ -2,15 +2,15 @@
 
 Только расширяющая. site_page_window: одна строка на клиента и период (28, 90, start) со снимком нынешнего и прежнего
 окна: страницы входа визитов без роботов, визиты из поиска и заявки по каждой странице (до 500 страниц, остальные
-одним числом). Адрес страницы без параметров запроса (кроме номера записи WordPress) и без схемы: ни меток, ни данных
-посетителей. Пишет сборщик Метрики (echo_api.site_pages.refresh).
+одним числом). Адрес страницы без параметров запроса (кроме номера записи WordPress) и без схемы, сегмент пути с почтой,
+номером или ключом заменен на «*»: ни меток, ни данных посетителей. Пишет сборщик Метрики (echo_api.site_pages.refresh).
 
-Номер 0080, родитель 0079 (голова main на 18.12.2026 09:05 UTC, PR #849). Перед слиянием
+Номер 0081, родитель 0080 (голова main на 18.12.2026 09:14 UTC, PR #864). Перед слиянием
 родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблица удаляется; снимки соберутся заново ближайшим сбором Метрики после повторного выката.
 
-Revision ID: 0080
-Revises: 0079
+Revision ID: 0081
+Revises: 0080
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0080'
-down_revision: Union[str, Sequence[str], None] = '0079'
+revision: str = '0081'
+down_revision: Union[str, Sequence[str], None] = '0080'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

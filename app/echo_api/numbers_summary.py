@@ -175,7 +175,9 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
-    own = sum(r[1] for r in cur.get("rows") or []) + ((cur.get("rest") or [0, 0])[1])
+    # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
+    own = (sum(r[1] for r in cur.get("rows") or []) + ((cur.get("rest") or [0, 0])[1])
+           + ((cur.get("cut") or [0])[0] or 0))
     if total:
         share = own / total
         out["pageown"] = "all" if share >= 0.99 else "most" if share >= 0.5 else "some" if own else "none"
@@ -368,9 +370,14 @@ def _line(group: str, s: dict) -> str:
     if s["key"] == "goals":
         tail += " robots=%s leads=%s sources=%s unknown=%s ai_ads=%s" % (
             s["robots"], s["leads"], s.get("sources", "-"), s.get("unknown", "-"), s.get("ai_ads", "-"))
-        tail += " pages=%s pagesum=%s pageown=%s pageblog=%s" % (
-            s.get("pages", "-"), s.get("pagesum", "-"), s.get("pageown", "-"), s.get("pageblog", "-"))
     return head + tail
+
+
+def _pages_line(s: dict) -> str:
+    """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
+    echo-ctl (300 знаков) при длинных кодах сбоя."""
+    return "  metrika/pages: pages=%s pagesum=%s pageown=%s pageblog=%s" % (
+        s.get("pages", "-"), s.get("pagesum", "-"), s.get("pageown", "-"), s.get("pageblog", "-"))
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:
@@ -396,6 +403,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))
+                if group == "metrika" and s["key"] == "goals":
+                    lines.append(_pages_line(s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
         for d in v.get("days", []):
             extra = "" if "empty" not in d else " empty90=%s since=%s chart90=%s" % (d["empty"], d["since"],

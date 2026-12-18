@@ -162,7 +162,7 @@ def test_table_garbage_is_bad_response(answer):
 
 
 @pytest.mark.parametrize("kwargs,code", [
-    ({"dimensions": ["ym:s:startURLPath"]}, "bad_dimension"),
+    ({"dimensions": ["ym:s:startURL"]}, "bad_dimension"),
     ({"dimensions": ["ym:s:date", "ym:s:date"]}, "bad_dimension"),
     ({"dimensions": []}, "bad_dimension"),
     ({"metrics": ["ym:s:users"]}, "bad_metric"),

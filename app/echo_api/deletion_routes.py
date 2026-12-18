@@ -182,7 +182,7 @@ def brief_copies(db: Session, refs) -> dict:
 
 
 def admin_view(row: DeletionRequest, client_name: str | None, today: date, copies: dict | None = None,
-               client_status: str | None = None, at: datetime | None = None) -> dict:
+               client_status: str | None = None, at: datetime | None = None, site_off: bool = False) -> dict:
     """Строка заявки для админки. Для действующей заявки: когда наступает `deletion_overdue` (первый день после срока
     ответа), срок решения (18-й день от подачи) и что у клиента стоит и еще работает (`hold`, docs/DATA-DELETION.md,
     раздел 4.1). Названия процессов закрытые коды, подписи на экране."""
@@ -190,7 +190,7 @@ def admin_view(row: DeletionRequest, client_name: str | None, today: date, copie
     created = row.created_at.astimezone(UTC).date()
     hold = None
     if active:
-        hold = processes(reason_for(client_status, [(row.status, row.created_at)], at))
+        hold = processes(reason_for(client_status, [(row.status, row.created_at)], at, site_off=site_off))
     return {"id": str(row.id), "client_id": str(row.client_id) if row.client_id else None, "client_name": client_name,
             "client_ref": row.client_ref, "status": row.status, "created_at": row.created_at.isoformat(),
             "due_on": due_on(row.created_at).isoformat(), "overdue": overdue(row, today),
@@ -214,7 +214,7 @@ def admin_list(
 ):
     if status is not None and status not in STATUSES:
         raise HTTPException(422, "bad_status")
-    query = (select(DeletionRequest, Client.name, Client.status)
+    query = (select(DeletionRequest, Client.name, Client.status, Client.site_off_at)
              .outerjoin(Client, Client.id == DeletionRequest.client_id))
     if status:
         query = query.where(DeletionRequest.status == status)
@@ -222,11 +222,12 @@ def admin_list(
                       .limit(limit).offset(offset)).all()
     counts = dict(db.execute(select(DeletionRequest.status, func.count()).group_by(DeletionRequest.status)).all())
     today = datetime.now(UTC).date()
-    copies = brief_copies(db, [r.client_ref for r, _, _ in rows])
+    copies = brief_copies(db, [r.client_ref for r, _, _, _ in rows])
     return JSONResponse({"counts": {s: counts.get(s, 0) for s in STATUSES},
                          "response_working_days": RESPONSE_WORKING_DAYS,
                          "can_decide": admin.user.platform_role == "super_admin",  # решение принимает только суперадмин
-                         "items": [admin_view(r, name, today, copies, st) for r, name, st in rows]}, headers=NO_STORE)
+                         "items": [admin_view(r, name, today, copies, st, site_off=off is not None)
+                                   for r, name, st, off in rows]}, headers=NO_STORE)
 
 
 class DecisionIn(BaseModel):
@@ -257,8 +258,10 @@ def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: s
 
 def _decided_reply(db: Session, row: DeletionRequest) -> JSONResponse:
     db.refresh(row)
-    name, status = db.execute(select(Client.name, Client.status).where(Client.id == row.client_id)).one()
-    return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref]), status),
+    name, status, off = db.execute(select(Client.name, Client.status, Client.site_off_at)
+                                   .where(Client.id == row.client_id)).one()
+    return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref]), status,
+                                   site_off=off is not None),
                         headers=NO_STORE)
 
 

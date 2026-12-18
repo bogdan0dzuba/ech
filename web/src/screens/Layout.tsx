@@ -12,6 +12,7 @@ import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
+import { SiteOffBanner } from "./SiteOff";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
@@ -394,6 +395,7 @@ export default function Layout() {
           ) : (
             <>
               <SupportBanner />
+              <SiteOffBanner />
               <ReconnectBanner />
               <AuditPendingClaim />
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}

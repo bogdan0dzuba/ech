@@ -52,6 +52,10 @@ def test_contact_note_and_paid_terms_move_to_client_at_signup(boss, box, db):  #
             assert secret not in str(detail), (action, secret)
     db.expire_all()
     assert db.scalar(select(AccessGrant.package_applied_at)) is not None
+    # после переноса источник контакта только клиент: в приглашении копии нет
+    [row] = boss.get(URL).json()["items"]
+    assert (row["status"], row["contact_name"], row["contact_phone"], row["note"]) == (
+        "registered", None, None, "Пришла с вебинара")
 
 
 def test_trial_days_and_future_start_date(boss, box, db):  # noqa: F811 - фикстуры из импорта

@@ -306,7 +306,9 @@ def _set_contact(db: Session, client: Client, grant: AccessGrant) -> bool:
         with db.begin_nested():
             cc.set_contacts(db, client, by=grant.created_by, **fields)
     except cc.ContactError:
-        return False
+        return False  # копия остается в приглашении: админ видит, что не перенеслось, и вводит контакт сам
+    # после переноса источник контакта только клиент (решение 945, п. 7): копия в приглашении не расходится с ним
+    grant.contact_name = grant.contact_phone = None
     return True
 
 

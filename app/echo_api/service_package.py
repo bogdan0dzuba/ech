@@ -25,10 +25,23 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api.models import Article, Client, Publication, ServicePackage, ServicePlan, now
+from echo_api.models import (
+    PACKAGE_EVENT_ACTIONS,
+    AppUser,
+    Article,
+    Client,
+    Publication,
+    ServicePackage,
+    ServicePackageEvent,
+    ServicePlan,
+    now,
+)
 from echo_api.publishing.live import site_target
 from echo_api.site_health import MSK
 
+MAX_PRICE_MINOR = 100_000_000_000  # 1 млрд рублей в копейках: больше это ошибка ввода (CHECK в миграции 0092)
+KINDS = ("paid", "trial", "free")
+NOTE_MAX = 500
 MAX_OPENING = 2160  # 60 статей в месяц на 36 месяцев; перенос больше этого не записывается молча, а отклоняется
 START_PAST_DAYS = 400  # дата начала не раньше этого срока назад и не позже START_FUTURE_DAYS вперед (ошибка ввода)
 START_FUTURE_DAYS = 400
@@ -52,6 +65,21 @@ def add_months(day: date, months: int) -> date:
     year, month = divmod(index, 12)
     month += 1
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def months_covering(started_on: date, last: date) -> int:
+    """Сколько месяцев пакета нужно, чтобы покрыть дни от started_on по last включительно (последний месяц целиком,
+    решение 945): наименьшее n, при котором add_months(started_on, n) позже last."""
+    n = 1
+    while add_months(started_on, n) <= last:
+        n += 1
+    return n
+
+
+def last_day(pkg: ServicePackage) -> date:
+    """Последний день обслуживания: явная дата (пробный период, индивидуальный срок, продление до даты) или конец
+    срока тарифа."""
+    return pkg.ends_on or add_months(pkg.started_on, pkg.term_months) - timedelta(days=1)
 
 
 def month_window(started_on: date, n: int) -> tuple[date, date]:
@@ -84,7 +112,7 @@ def _int(value, low: int, high: int, code: str) -> int:
 
 def plan_view(plan: ServicePlan) -> dict:
     return {"id": str(plan.id), "title": plan.title, "articles_per_month": plan.articles_per_month,
-            "term_months": plan.term_months, "active": plan.active}
+            "term_months": plan.term_months, "price_minor": plan.price_minor, "active": plan.active}
 
 
 def plans(db: Session) -> list[dict]:
@@ -92,10 +120,18 @@ def plans(db: Session) -> list[dict]:
     return [plan_view(p) for p in rows]
 
 
-def create_plan(db: Session, actor, title, articles_per_month, term_months) -> ServicePlan:
+def price(value) -> int | None:
+    """Цена в месяц в копейках: целое от 1 до 1 млрд рублей или None (не задана). Ноль не цена: бесплатно это вид
+    пакета free, а не нулевая цена (решение 945)."""
+    if value is None:
+        return None
+    return _int(value, 1, MAX_PRICE_MINOR, "bad_price")
+
+
+def create_plan(db: Session, actor, title, articles_per_month, term_months, price_minor=None) -> ServicePlan:
     text = _title(title)
     plan = ServicePlan(title=text, articles_per_month=_int(articles_per_month, 1, 60, "bad_articles"),
-                       term_months=_int(term_months, 1, 36, "bad_term"), active=True,
+                       term_months=_int(term_months, 1, 36, "bad_term"), price_minor=price(price_minor), active=True,
                        created_by=actor.id if actor else None)
     if db.scalar(select(ServicePlan.id).where(ServicePlan.title == text)) is not None:
         raise PackageError("title_taken", 409)
@@ -112,8 +148,11 @@ def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
     plan = db.get(ServicePlan, plan_id, with_for_update=True)
     if plan is None:
         raise PackageError("not_found", 404)
-    if all(fields.get(k) is None for k in ("title", "articles_per_month", "term_months", "active")):
+    if not fields or all(fields.get(k) is None for k in ("title", "articles_per_month", "term_months", "active")) \
+            and "price_minor" not in fields:
         raise PackageError("nothing_to_change")
+    if "price_minor" in fields:  # null снимает цену: поле передано явно
+        plan.price_minor = price(fields["price_minor"])
     if fields.get("title") is not None:
         text = _title(fields["title"])
         other = db.scalar(select(ServicePlan.id).where(ServicePlan.title == text, ServicePlan.id != plan.id))
@@ -144,18 +183,19 @@ def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage |
     return db.scalar(q.with_for_update() if lock else q)
 
 
-def month_cap(db: Session, client_id) -> tuple[int | None, str]:
+def month_cap(db: Session, client_id, on: date | None = None) -> tuple[int | None, str]:
     """Потолок статей в плане месяца (PR #825, З3; решения 134, 145, 827): из тарифа клиента, то есть из открытого и уже
     начавшегося пакета; отличие от тарифа только явным исключением с причиной (`client.strategy_month_override`).
     Второе значение: источник, `override` (исключение сильнее тарифа и действует без пакета), `package` или `none`
     (нет ни исключения, ни начавшегося пакета: потолка нет).
     Исключение, перенесенное миграцией 0077 (`_legacy`), ведет себя как прежнее ручное число: действует, пока нет
     начавшегося пакета, и уступает тарифу, когда пакет начался (порядок решения 145 для него сохранен).
-    Прежний столбец `strategy_month_articles` не читается. Перенос недостающих потолок не повышает."""
+    Прежний столбец `strategy_month_articles` не читается. Перенос недостающих потолок не повышает.
+    `on`: день, на который считается (по умолчанию сегодня по Москве; публикатор передает свои сутки, решение 959)."""
     row = db.execute(select(Client.strategy_month_override, Client.strategy_month_override_legacy)
                      .where(Client.id == client_id)).one_or_none()
     pkg = open_package(db, client_id)
-    started = pkg is not None and pkg.started_on <= today()  # пакет с будущей датой начала планирование не ограничивает
+    started = pkg is not None and pkg.started_on <= (on or today())  # пакет с будущей датой начала не ограничивает
     if row is not None and row.strategy_month_override is not None:
         if not (row.strategy_month_override_legacy and started):
             return row.strategy_month_override, "override"
@@ -302,7 +342,7 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
         reasons += _stoppers(db, pkg.client_id, pipe["queued"])
         if not facts["any_article"]:  # статей нет вовсе: это тоже факт, рядом с паузой или отсутствием площадки
             reasons.insert(0, "no_articles_prepared")
-    return {"package": package_row(pkg, admin), "ends_on": (ends_on - timedelta(days=1)).isoformat(), "months": months,
+    return {"package": package_row(pkg, admin), "ends_on": last_day(pkg).isoformat(), "months": months,
             "totals": {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
                        "published": _count(facts["published"], pkg.started_on, None) if started else None,
                        "published_in_term": in_term if started else None, "remaining": owed if started else None},
@@ -313,12 +353,18 @@ def package_row(pkg: ServicePackage, admin: bool = False) -> dict:
     """Кабинет клиента видит условия и даты; внутренние id пакета и справочника только админ."""
     row = {"title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
            "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
+           "ends_on": last_day(pkg).isoformat(), "kind": pkg.kind,
            "opening_balance": pkg.opening_balance, "closed": pkg.closed_at is not None,
            "closed_reason": pkg.closed_reason}
     if admin:
         row["id"] = str(pkg.id)
         row["plan_id"] = str(pkg.plan_id) if pkg.plan_id else None
     return row
+
+
+def money_row(pkg: ServicePackage) -> dict:
+    """Цена и условия пакета: только для раздела «finance» (решение 945), кабинет клиента их не получает."""
+    return {"price_minor": pkg.price_minor, "note": pkg.note}
 
 
 def client_view(db: Session, client_id, admin: bool = False) -> dict:
@@ -336,8 +382,14 @@ def admin_view(db: Session, client_id) -> dict:
     closed = db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id,
                                                      ServicePackage.closed_at.is_not(None))
                         .order_by(ServicePackage.started_on.desc(), ServicePackage.created_at.desc())).all()
-    out["previous"] = [dict(package_row(p, True), closed_at=p.closed_at.isoformat()) for p in closed]
+    out["previous"] = [dict(package_row(p, True), **money_row(p), closed_at=p.closed_at.isoformat()) for p in closed]
     out["plans"] = plans(db)
+    pkg = open_package(db, client_id)
+    if out.get("package") is not None and pkg is not None:
+        out["package"].update(money_row(pkg))
+    client = db.get(Client, client_id)
+    out["client"] = {"internal": bool(client.internal), "status": client.status,
+                     "status_changed_at": client.status_changed_at.isoformat() if client.status_changed_at else None}
     return out
 
 
@@ -352,15 +404,74 @@ def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None, until
     return max(0, obligation - done)
 
 
+_FROM_PLAN = object()  # цена по умолчанию: из тарифа справочника
+
+
+def _note(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PackageError("bad_note")
+    text = " ".join(value.split())
+    if len(text) > NOTE_MAX or _CONTROL.search(text) or any(
+            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") for c in text):
+        raise PackageError("bad_note")
+    return text or None
+
+
+def snapshot(pkg: ServicePackage) -> dict:
+    """Условия пакета на момент события истории (решение 945): копия, справочник и пакет потом меняются."""
+    return {"title": pkg.plan_title, "kind": pkg.kind, "articles_per_month": pkg.articles_per_month,
+            "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
+            "ends_on": last_day(pkg).isoformat(), "price_minor": pkg.price_minor,
+            "opening_balance": pkg.opening_balance}
+
+
+def record(db: Session, client_id, action: str, actor=None, pkg: ServicePackage | None = None, reason=None,
+           **extra) -> ServicePackageEvent:
+    """Строка истории изменений тарифа клиента. Без commit."""
+    detail = snapshot(pkg) if pkg is not None else {}
+    detail.update(extra)
+    row = ServicePackageEvent(client_id=client_id, package_id=pkg.id if pkg is not None else None, action=action,
+                              detail=detail, reason=reason, actor_id=actor.id if actor else None)
+    db.add(row)
+    return row
+
+
+def _term(started_on: date, plan_term: int, months, ends_on, keep_end: bool = False) -> tuple[int, date | None]:
+    """Срок пакета: месяцы тарифа, явное число месяцев или дата последнего дня (решение 945). Возвращает
+    (term_months, ends_on или None, если последний день совпадает с концом срока)."""
+    if months is not None and ends_on is not None:
+        raise PackageError("bad_term")
+    if ends_on is not None:
+        if not isinstance(ends_on, date) or isinstance(ends_on, datetime) or ends_on < started_on:
+            raise PackageError("bad_end")
+        if ends_on >= add_months(started_on, 36):  # до цикла months_covering: дата в 9999 году дала бы 500
+            raise PackageError("term_too_long")
+        term = months_covering(started_on, ends_on)
+        if term > 36:
+            raise PackageError("term_too_long")
+        natural = add_months(started_on, term) - timedelta(days=1)
+        # у пробного дата обязательна (ck_service_package_trial_ends): совпадение с концом срока ее не стирает (С5)
+        return term, (None if ends_on == natural and not keep_end else ends_on)
+    term = plan_term if months is None else _int(months, 1, 36, "bad_term")
+    return term, None
+
+
 def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool = True,
-           at: date | None = None) -> tuple[ServicePackage, int]:
+           at: date | None = None, *, kind: str = "paid", price_minor=_FROM_PLAN, months=None, ends_on=None,
+           note=None, reason=None) -> tuple[ServicePackage, int]:
     """Назначить тариф клиенту (админ, раздел finance). Открытый пакет закрывается как replaced; его остаток переносится
     в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное); вышедшее с даты начала
     нового пакета считает новый. Дата начала при замене начавшегося пакета не раньше его начала и не позже сегодняшнего
     дня; пакет, который еще не начался, заменяется любой допустимой датой.
+    Решение 945: вид пакета (paid, trial, free), цена в месяц (по умолчанию из тарифа; только у paid), срок месяцами
+    или датой последнего дня (пробный период только датой), условия словами. Внутреннему клиенту только free.
+    Назначение оплату не подтверждает. Пишет строку истории (assign или replace).
     Возвращает пакет и перенесенное число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
     at = at or today()
-    if db.scalar(select(Client.id).where(Client.id == client_id).with_for_update()) is None:
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update())
+    if client is None:
         raise PackageError("not_found", 404)
     plan = db.get(ServicePlan, plan_id) if isinstance(plan_id, uuid.UUID) else None
     if plan is None:
@@ -370,6 +481,20 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     if not isinstance(started_on, date) or isinstance(started_on, datetime) or not (
             at - timedelta(days=START_PAST_DAYS) <= started_on <= at + timedelta(days=START_FUTURE_DAYS)):
         raise PackageError("bad_start")
+    if kind not in KINDS:
+        raise PackageError("bad_kind")
+    if client.internal and kind != "free":
+        raise PackageError("internal_free_only", 409)  # внутренний проект не попадает в выручку (решение 945)
+    if kind == "trial" and ends_on is None:
+        raise PackageError("trial_needs_end")
+    if kind == "paid":
+        cost = plan.price_minor if price_minor is _FROM_PLAN else price(price_minor)
+    elif price_minor is _FROM_PLAN or price_minor is None:
+        cost = None
+    else:
+        raise PackageError("bad_price")  # у пробного и бесплатного цены нет: это не скидка до нуля
+    term, last = _term(started_on, plan.term_months, months, ends_on, keep_end=kind == "trial")
+    text_note = _note(note)
     carried = 0
     old = open_package(db, client_id, lock=True)
     if old is not None:
@@ -378,29 +503,106 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         # его остатка. Пакет, который еще не начался, статей не считал: его можно заменить любой допустимой датой
         if old.started_on <= at and (started_on > at or started_on < old.started_on):
             raise PackageError("bad_start_replace")
+        # остаток пробного и бесплатного в платный не переносится: оплаченный месяц не вырастает за счет подарка
+        # (приемка «сломай» PR 945, С2); прочие замены переносят, как раньше
         if carry_over:
             carried = remaining_of(db, old, at, until=started_on)
+            if old.kind in ("trial", "free") and kind == "paid":
+                # платный остаток, принесенный в пробный раньше, сохраняется (приемка, Н6), подаренный объем нет
+                carried = min(carried, old.opening_balance)
             if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
                 raise PackageError("carry_too_large")
         old.closed_at, old.closed_reason = now(), "replaced"
         db.flush()  # частичный уникальный индекс: старый закрыт до вставки нового
     pkg = ServicePackage(client_id=client_id, plan_id=plan.id, plan_title=plan.title,
-                         articles_per_month=plan.articles_per_month, term_months=plan.term_months,
-                         started_on=started_on, opening_balance=carried,
-                         created_by=actor.id if actor else None)
+                         articles_per_month=plan.articles_per_month, term_months=term,
+                         started_on=started_on, opening_balance=carried, kind=kind, price_minor=cost, ends_on=last,
+                         note=text_note, created_by=actor.id if actor else None)
     db.add(pkg)
     db.flush()
+    record(db, client_id, "replace" if old is not None else "assign", actor, pkg, reason,
+           previous=snapshot(old) if old is not None else None, carried=carried)
     return pkg, carried
 
 
-def end(db: Session, client_id) -> ServicePackage:
+EXTEND_MAX_DAYS = 366  # продление на дни (после приостановки): больше года это ошибка ввода
+
+
+def extend(db: Session, client_id, actor, *, months=None, until=None, days=None, reason=None,
+           at: date | None = None) -> ServicePackage:
+    """Продлить открытый пакет (решение 945). На N месяцев: term_months растет на N, объем статей с ним, последний день
+    считается от started_on (как у пакета, сразу назначенного на term+N месяцев; явная дата сдвигается на те же
+    месяцы с прежним сдвигом от конца срока). На N дней или до даты (компенсация приостановки): двигается только
+    последний день, объем статей не меняется (дни после срока тарифа идут на выпуск остатка). Сократить нельзя."""
+    pkg = open_package(db, client_id, lock=True)
+    if pkg is None:
+        raise PackageError("no_package", 404)
+    if sum(v is not None for v in (months, until, days)) != 1:
+        raise PackageError("bad_extend")
+    last = last_day(pkg)
+    natural = add_months(pkg.started_on, pkg.term_months) - timedelta(days=1)
+    term, explicit = pkg.term_months, pkg.ends_on
+    if months is not None:
+        term = pkg.term_months + _int(months, 1, 36, "bad_extend")
+        if term > 36:
+            raise PackageError("term_too_long")
+        grown = add_months(pkg.started_on, term) - timedelta(days=1)
+        explicit = None if pkg.kind != "trial" and (pkg.ends_on is None or pkg.ends_on == natural) else \
+            grown + ((pkg.ends_on or natural) - natural)
+        new_last = explicit or grown
+    else:
+        if days is not None:
+            new_last = last + timedelta(days=_int(days, 1, EXTEND_MAX_DAYS, "bad_extend"))
+        elif not isinstance(until, date) or isinstance(until, datetime):
+            raise PackageError("bad_extend")
+        else:
+            new_last = until
+            if new_last > last and (new_last - last).days > EXTEND_MAX_DAYS:
+                raise PackageError("extend_too_long")  # больше года дат за раз: ошибка ввода, а не 500
+        explicit = None if new_last == natural and pkg.kind != "trial" else new_last
+    if new_last <= last:
+        raise PackageError("extend_not_longer")
+    if new_last >= add_months(pkg.started_on, 36):  # весь срок не больше 36 месяцев, как у назначения (Н5)
+        raise PackageError("term_too_long")
+    before = snapshot(pkg)
+    pkg.term_months, pkg.ends_on = term, explicit
+    db.flush()
+    record(db, client_id, "extend", actor, pkg, reason, previous=before)
+    return pkg
+
+
+def end(db: Session, client_id, actor=None, reason=None) -> ServicePackage:
     """Снять тариф (закрыть открытый пакет как ended). Остаток не переносится нигде: это решение админа."""
     pkg = open_package(db, client_id, lock=True)
     if pkg is None:
         raise PackageError("no_package", 404)
     pkg.closed_at, pkg.closed_reason = now(), "ended"
     db.flush()
+    record(db, client_id, "end", actor, pkg, reason)
     return pkg
+
+
+HISTORY_ACTIONS = PACKAGE_EVENT_ACTIONS
+
+
+def changes(db: Session, client_id, money: bool, limit: int = 100) -> list[dict]:
+    """История изменений тарифа клиента, новые выше (решение 945). Без раздела «finance» (money ложь) цены и условия
+    словами вырезаются, как и причины."""
+    rows = db.execute(select(ServicePackageEvent, AppUser.display_name, AppUser.email, AppUser.yandex_login)
+                      .outerjoin(AppUser, AppUser.id == ServicePackageEvent.actor_id)
+                      .where(ServicePackageEvent.client_id == client_id)
+                      .order_by(ServicePackageEvent.created_at.desc(), ServicePackageEvent.id).limit(limit)).all()
+    out = []
+    for ev, name, email, login in rows:
+        detail = dict(ev.detail or {})
+        if not money:
+            detail.pop("price_minor", None)
+            if isinstance(detail.get("previous"), dict):
+                detail["previous"] = {k: v for k, v in detail["previous"].items() if k != "price_minor"}
+        out.append({"id": str(ev.id), "action": ev.action, "at": ev.created_at.isoformat(), "detail": detail,
+                    "reason": ev.reason if money else None,
+                    "actor": (name or login or email) if ev.actor_id else None, "automatic": ev.actor_id is None})
+    return out
 
 
 def history(db: Session, client_id, limit: int = 50, offset: int = 0) -> dict:

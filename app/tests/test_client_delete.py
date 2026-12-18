@@ -280,6 +280,38 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert service_hold.service_hold(db, a) == service_hold.DELETED  # заглушку не обрабатывает ни один процесс
 
 
+def test_apply_deletes_company_profile_rows_and_keeps_neighbor(db, world):
+    """«О компании» (решение 935): запуски, факты, черновик, предложения и журнал подтверждений уходят с клиентом."""
+    from echo_api.models import (
+        CompanyProfileChange,
+        CompanyProfileConfirm,
+        CompanyProfileDraft,
+        CompanyProfileFact,
+        CompanyProfileRun,
+    )
+
+    for cid in (world["a"], world["b"]):
+        site = db.scalar(select(Site).where(Site.client_id == cid))
+        run = CompanyProfileRun(client_id=cid, site_id=site.id, host="h.ru", trigger="start")
+        db.add(run)
+        db.flush()
+        db.add_all([
+            CompanyProfileFact(run_id=run.id, client_id=cid, field="services", kind="service", value="Ремонт",
+                               quote="Ремонт", page_path="/uslugi", rule="list_item"),
+            CompanyProfileDraft(client_id=cid, host="h.ru"),
+            CompanyProfileChange(client_id=cid, run_id=run.id, field="services", action="add", new_text="Ремонт"),
+            CompanyProfileConfirm(client_id=cid, fields=["services"]),
+        ])
+    db.commit()
+    out = run_apply(db, world)
+    db.expire_all()
+    for model in (CompanyProfileRun, CompanyProfileFact, CompanyProfileDraft, CompanyProfileChange,
+                  CompanyProfileConfirm):
+        assert n(db, model, client_id=world["a"]) == 0, model
+        assert n(db, model, client_id=world["b"]) == 1, model
+    assert out["residual"] == {} and out["tables"]["company_profile_fact"] == 1
+
+
 def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
     out = run_apply(db, world)
     files = sorted(world["acts"].iterdir())

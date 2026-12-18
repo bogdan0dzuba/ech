@@ -447,7 +447,7 @@ export type ArticleStatus =
   | "revision_requested"
   | "rejected"
   | "failed"
-  | "withdrawn"; // снята в main (решение 84): решить нельзя до нового импорта
+  | "withdrawn"; // снята: в main status: draft или файла нет (решение 84): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";
@@ -1284,6 +1284,17 @@ export interface BlogInput {
   indexable: boolean;
 }
 
+export type ClientCommerce = "registered" | "trial" | "active" | "suspended" | "ended" | "internal";
+export interface AdminClientPlan {
+  title: string;
+  kind?: PackageKind;
+  started_on?: string;
+  /** Последний день обслуживания. */
+  ends_on?: string;
+  /** Дней до конца включительно; 0 и меньше: срок прошел. */
+  days_left?: number;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -1305,10 +1316,14 @@ export interface AdminClient {
   baseline: AdminClientBaseline;
   /** Владелец клиента для связи (18.12): почта подтвержденная кодом или null, способы входа. null: у клиента нет участников. */
   owner: AdminClientOwner | null;
-  /** Последняя активность владельца: вход или касание сессии. null: входов не было. */
+  /** Последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету; null: нет данных. */
   last_activity_at: string | null;
-  /** Действующий пакет услуги: название тарифа. null: тариф не назначен (это не «бесплатно»). Оплата в разделе «ДДС и финансы». */
-  plan: { title: string } | null;
+  /** Действующий пакет услуги без цены (решение 945). null: тариф не назначен (это не «бесплатно»). Цена и оплата в разделе «ДДС и финансы». */
+  plan: AdminClientPlan | null;
+  /** Внутренний проект компании (решение 945): не входит в выручку. */
+  internal?: boolean;
+  /** Коммерческий статус (решение 945, п. 4). */
+  commerce?: ClientCommerce;
   /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
@@ -1348,6 +1363,9 @@ export interface AdminClientOwner {
   is_staff: boolean;
   /** Сколько людей работает в кабинете клиента. */
   members: number;
+  /** Регистрация и последний успешный вход владельца (решение 945); null: нет данных. */
+  registered_at?: string | null;
+  last_login_at?: string | null;
 }
 export interface AdminClientsQuery {
   offset?: number;
@@ -1383,10 +1401,39 @@ export interface AdminClientCard {
   row: AdminClient;
   can_rename_slug: boolean;
   owner_state?: OwnerState;
-  /** Контакт для связи по клиенту (решение 949): задает админ или приглашение. null или нет поля: не задан. */
+  /** Контакт для связи по клиенту (решение 949): задает админ. null или нет поля: не задан. */
   contacts?: ClientContacts | null;
   /** Возможные дубли по сайту: этот клиент первым, затем остальные. Пусто или нет поля: дублей нет. */
   duplicates?: AdminClientDup[];
+  /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
+  progress: ClientProgress | null;
+}
+/** done: сделан; blocked: не сделан, а все нужные ему шаги сделаны (он и мешает); wait: ждет другого шага. */
+export type ClientProgressState = "done" | "blocked" | "wait";
+/** client: ждем клиента; team: действие команды Echo AI; system: сделает сервер сам. */
+export type ClientProgressWho = "client" | "team" | "system";
+export interface ClientProgressStep {
+  key: string;
+  title: string;
+  done: boolean;
+  state: ClientProgressState;
+  who: ClientProgressWho | null;
+  /** Что сделано или что мешает и что сделать, словами сервера. */
+  text: string;
+  code: string;
+  at: string | null;
+  /** У шага wait: каких шагов он ждет (их названия). */
+  after: string[];
+}
+export interface ClientProgress {
+  steps: ClientProgressStep[];
+  /** Ключи шагов, которые мешают дальше (их state = blocked); их может быть несколько: пути идут параллельно. */
+  blockers: string[];
+  done: number;
+  total: number;
+  /** Статьи (без снятых) по статусам и публикации на сайте по статусам; пусто: статей нет. */
+  articles: Record<string, number>;
+  pubs: Record<string, number>;
 }
 export interface ClientContacts {
   name: string | null;
@@ -2678,6 +2725,105 @@ export interface SitePlanState {
   waiting: boolean;
 }
 
+/** «О компании» с автозаполнением с сайта (решение 935, docs/COMPANY-PROFILE.md, раздел 8.3). Пакет П0: контракт; экран и логика в П2 и П3.
+ * Все маршруты /api/company-profile за выключателем ECHO_COMPANY_PROFILE: для клиента вне значения 404 `feature_off`, кабинет оставляет прежнюю анкету. */
+export type CompanyItemStatus = "found" | "suggested" | "confirmed" | "needs_input";
+export type CompanyItemOrigin = "site" | "system" | "client" | "brief";
+/** Состояние извлечения: not_started (запуска нет), queued и running (идет изучение), done, partial, unavailable (сайт не отвечает), skipped, failed. */
+export type CompanyAnalysisStatus = "not_started" | "queued" | "running" | "done" | "partial" | "unavailable" | "skipped" | "failed";
+export interface CompanyConflictOption {
+  text: string;
+  page_title: string | null;
+  quote: string;
+}
+export interface CompanyItem {
+  id: string;
+  text: string;
+  status: CompanyItemStatus;
+  origin: CompanyItemOrigin;
+  /** Цены, гарантии, лицензии, достижения, числа о компании: показываются только в развернутом блоке «Цены, цифры и обещания» с цитатами. */
+  sensitive: boolean;
+  /** Откуда взято: заголовок страницы (у найденного и предложенного); сама цитата приходит запросом GET /api/company-profile/sources?item=. */
+  sources: { page_title: string | null }[];
+  /** Для «нужно уточнить»: противоречащие варианты с цитатами; иначе null. */
+  conflict: CompanyConflictOption[] | null;
+  /** Услуга или регион «в первую очередь» (пример: «В первую очередь: А, Б» в анкете). */
+  priority?: boolean;
+}
+export interface CompanyField {
+  /** Поле анкеты (BriefField): company, services, price_note, experience, audience, regions и другие поля раздела «О компании». */
+  id: string;
+  required: boolean;
+  /** Блок «Дополнительно»: свернут, пока клиент его не раскрыл; в `seen` подтверждения входит только раскрытый. */
+  collapsed: boolean;
+  items: CompanyItem[];
+  /** Что показать, когда пусто («Не нашли на сайте»). */
+  empty_text: string | null;
+}
+export interface CompanyQuestion {
+  id: string;
+  text: string;
+  options: { id: string; label: string; preselected: boolean }[];
+  multiple: boolean;
+}
+export interface CompanyProfileState {
+  enabled: boolean;
+  analysis: { status: CompanyAnalysisStatus; pages_read: number; facts: number; finished_at: string | null; reason_text: string | null };
+  fields: CompanyField[];
+  questions: CompanyQuestion[];
+  /** Сколько предложений повторного обхода ждет решения. */
+  changes_pending: number;
+  /** Версия черновика: растет на каждой записи; confirm и PATCH шлют ее назад (409 version_conflict). */
+  version: number;
+  saved_at: string | null;
+  confirmed_at: string | null;
+  /** Есть неподтвержденное: кнопка «Подтвердить» основная. */
+  needs_confirm: boolean;
+  /** Поля, пришедшие с сайта после показа клиенту: их надо проверить. */
+  unseen: string[];
+  /** Обязательные поля анкеты без значения. */
+  required_missing: string[];
+}
+export type CompanyDraftOp = {
+  op: "set_text" | "add" | "remove" | "move" | "mark_priority" | "choose" | "resolve" | "rebase";
+  field: string;
+  item_id?: string;
+  value?: string;
+  /** У rebase: чье значение оставить после `field_changed`. */
+  keep?: "draft" | "brief";
+};
+export interface CompanyConfirmBody {
+  version: number;
+  /** Версия черновика, показанная клиенту: элементы новее не подтверждаются. */
+  seen_version: number;
+  /** Несохраненные правки, применяются первыми. */
+  ops: CompanyDraftOp[];
+  /** Поля, показанные клиенту (свернутое «Дополнительно» входит, только если его раскрывали). */
+  seen: string[];
+}
+export interface CompanyConfirmResult {
+  confirmed_at: string;
+  fields: string[];
+  /** Поля «нужно уточнить», оставшиеся неподтвержденными. */
+  left: string[];
+  unseen: string[];
+}
+export interface CompanyChange {
+  id: string;
+  field: string;
+  action: "add" | "replace" | "remove";
+  item_id: string | null;
+  old_text: string | null;
+  new_text: string | null;
+  sources: { page_title: string | null; quote: string }[];
+}
+export interface CompanySource {
+  page_url: string;
+  page_title: string | null;
+  quotes: string[];
+  captured_at: string;
+}
+
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 export type SiteEditField = "title" | "excerpt";
@@ -3040,6 +3186,22 @@ export interface Api {
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
+  /** GET /api/company-profile (решение 935): состояние «О компании»; без побочных действий. 404 feature_off: выключатель не включен для клиента. */
+  getCompanyProfile(): Promise<CompanyProfileState>;
+  /** POST /api/company-profile/start (редактор): первый запуск изучения сайта. 202, 409 service_hold, 429 rate_limited (retry_after). */
+  startCompanyProfile(): Promise<{ status: string }>;
+  /** PATCH /api/company-profile/draft (редактор): автосохранение. 409 version_conflict, 422 too_long и bad_value (с полем). */
+  patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
+  /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
+  confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
+  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  refreshCompanyProfile(): Promise<{ status: string }>;
+  /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
+  getCompanyChanges(): Promise<CompanyChange[]>;
+  /** POST /api/company-profile/changes/decide (редактор): принять или отклонить предложения; принятые пишутся в анкету. */
+  decideCompanyChanges(version: number, ids: string[], accept: boolean): Promise<{ version: number }>;
+  /** GET /api/company-profile/sources?item=: источник элемента черновика (адрес, заголовок, цитаты). 404 item_not_found. */
+  getCompanySource(item: string): Promise<CompanySource>;
   /** GET /api/package (Issue #601): пакет услуги клиента по месяцам; только чтение, цен нет. package null: тариф не назначен. */
   getPackage(): Promise<PackageView>;
   /** GET /api/package/history: вышедшие статьи с месяцем пакета, от новых к старым. */
@@ -3047,15 +3209,23 @@ export interface Api {
   /** GET /api/admin/tariffs (раздел «Финансы»): справочник тарифов. */
   listTariffs(): Promise<ServicePlan[]>;
   /** POST /api/admin/tariffs: новый тариф. 409 title_taken, 422 bad_title, bad_articles, bad_term. */
-  createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]>;
+  createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]>;
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
-  updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean }>): Promise<ServicePlan[]>;
+  updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
-  assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView>;
+  assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
+  /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
+  extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;
+  /** GET .../package/history: история изменений тарифа, новые выше. */
+  getClientPackageChanges(clientId: string): Promise<PackageEvent[]>;
+  /** POST .../service/suspend и .../service/resume: приостановить и возобновить обслуживание, причина обязательна. */
+  setClientService(clientId: string, action: "suspend" | "resume", reason: string): Promise<PackageView>;
+  /** POST .../internal (только суперадмин): внутренний проект. 409 internal_needs_free. */
+  setClientInternal(clientId: string, internal: boolean): Promise<PackageView>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
   /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
@@ -3336,7 +3506,33 @@ export interface ServicePlan {
   title: string;
   articles_per_month: number;
   term_months: number;
+  /** Цена в месяц в копейках (решение 945); null: не задана. */
+  price_minor: number | null;
   active: boolean;
+}
+
+export type PackageKind = "paid" | "trial" | "free";
+
+/** Тело назначения тарифа (решение 945): вид, цена (не передана: из тарифа), срок месяцами или датой, условия. */
+export interface AssignPackageBody {
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+  kind?: PackageKind;
+  price_minor?: number | null;
+  months?: number;
+  ends_on?: string;
+  note?: string;
+}
+
+/** Строка истории изменений тарифа клиента (решение 945), раздел «Финансы». */
+export interface PackageEvent {
+  id: string;
+  action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off";
+  at: string;
+  detail: { title?: string; kind?: PackageKind; started_on?: string; ends_on?: string; price_minor?: number | null; paused_days?: number | null };
+  reason: string | null;
+  actor: string | null;
 }
 
 /** Месяц пакета услуги. Счетчики null у месяца, который еще не начался: это «нет данных», не ноль. */
@@ -3369,6 +3565,12 @@ export interface PackageInfo {
   /** Только в ответе админа. */
   plan_id?: string | null;
   closed_at?: string;
+  /** Последний день обслуживания и вид пакета (решение 945). */
+  ends_on?: string;
+  kind?: PackageKind;
+  /** Только в ответе админа с разделом «Финансы». */
+  price_minor?: number | null;
+  note?: string | null;
 }
 
 export type PackageReason =
@@ -3395,6 +3597,10 @@ export interface PackageView {
   /** Только в ответе админа: прежние назначения и справочник. */
   previous: PackageInfo[];
   plans: ServicePlan[];
+  /** Только в ответе админа (решение 945): внутренний проект и статус обслуживания. */
+  client?: { internal: boolean; status: string | null; status_changed_at: string | null };
+  /** После «Возобновить»: сколько дней обслуживание стояло. */
+  paused_days?: number | null;
 }
 
 export interface PackageHistoryItem {
@@ -3448,6 +3654,8 @@ export interface AdminRepoFormatSuggestion {
     files: Record<string, number>;
     samples: number | null;
     unfilled_keys: string[];
+    /** Признаки кода продукта по путям дерева (docker, migrations, server_code, infra; слабый many_workflows), SITE-REPO-ISOLATION, раздел 5. */
+    product_signs: string[];
     /** null: адрес не проверялся (формат не предложен раньше) */
     url_confirmed: boolean | null;
     deploy_workflows: string[];

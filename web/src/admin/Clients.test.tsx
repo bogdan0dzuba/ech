@@ -86,7 +86,7 @@ describe("Клиенты: список", () => {
     expect(screen.getByRole("img", { name: "Google Analytics 4: Не подключено" })).toBeTruthy();
     expect(screen.getByText("Автоматически")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
-    expect(screen.getByText("сегодня")).toBeTruthy();
+    expect(screen.getByText(/^Сегодня, \d\d:\d\d$/)).toBeTruthy(); // решение 945: время по Москве
   });
 
   it("решение 926: «Готов к работе» отметкой сервера (поручение 18.12, п. 4), этап аналитики без нее", async () => {
@@ -102,7 +102,7 @@ describe("Клиенты: список", () => {
     expect(await screen.findByText("Почта не указана")).toBeTruthy(); // владелец есть, почты нет (решение 949)
     expect(screen.getByText("Вход: Яндекс ID")).toBeTruthy();
     expect(screen.getByText("сайт не указан")).toBeTruthy();
-    expect(screen.getByText("Не входил")).toBeTruthy();
+    expect(screen.getAllByText(/Еще не входил/).length).toBeGreaterThan(0);
     expect(screen.getByText("Тариф не назначен")).toBeTruthy();
     expect(screen.getByText("Нет сайта")).toBeTruthy(); // публикация без сайта: «нет сайта», а не «не подключена»
     expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();
@@ -222,6 +222,16 @@ describe("Клиенты: разбор ответов", () => {
     expect(bare.items[0].slug_locked).toBeNull();
   });
 
+  it("ход работы: неизвестное состояние и «кто» не выдумываются, мешающие шаги считаются по состоянию", () => {
+    const base = card(item("1"));
+    expect(normalizeClientCard(base).progress).toBeNull(); // старый ответ без поля
+    const p = normalizeClientCard({ ...base, progress: { steps: [{ key: "a", state: "blocked", who: "boss" }, { key: "b", state: "??", who: "team" }, { key: "c", state: "done" }], articles: { in_review: 1, bad: "x" }, pubs: null } }).progress;
+    expect(p?.blockers).toEqual(["a"]);
+    expect(p?.steps.map((s) => [s.state, s.who])).toEqual([["blocked", null], ["wait", "team"], ["done", null]]);
+    expect([p?.done, p?.total]).toEqual([1, 3]);
+    expect(p?.articles).toEqual({ in_review: 1 });
+    expect(p?.pubs).toEqual({});
+  });
   it("карточка без массива источников это сбой ответа", () => {
     expect(() => normalizeClientCard({ id: "1", sources: "x" })).toThrow();
   });
@@ -270,6 +280,43 @@ describe("Клиенты: карточка", () => {
     expect(screen.getByText(/Данные Яндекса обновлены: нет данных/)).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
     expect(screen.queryByText("Скопировать текст")).toBeNull(); // почта есть: просьбу привязать не показываем
+  });
+
+  it("ход работы: что мешает и кто действует сверху, шаги по порядку, счетчики статей словами", async () => {
+    const step = (key: string, title: string, state: string, who: string | null, text: string, after: string[] = []) => ({ key, title, done: state === "done", state, who, text, code: "x", at: null, after });
+    const row = item("5", { name: "Ход" });
+    openCard(row, {}, {
+      progress: {
+        steps: [
+          step("site", "Сайт добавлен", "done", null, ""),
+          step("company", "Информация о компании подтверждена", "blocked", "client", "Клиент еще не заполнил анкету о компании."),
+          step("package", "Пакет назначен", "blocked", "team", "Нет тарифа: план не строится."),
+          step("plan", "План месяца согласован", "wait", null, "Ждет согласования плана клиентом в кабинете.", ["Стратегия готова", "Пакет назначен"]),
+        ],
+        blockers: ["company", "package"],
+        done: 1,
+        total: 4,
+        articles: { in_review: 2, approved: 0 },
+        pubs: {},
+      },
+    });
+    const box = await screen.findByRole("list", { name: "Что мешает сейчас" });
+    const company = box.querySelector('[data-blocker="company"]') as HTMLElement;
+    expect(within(company).getByText("Ждем клиента")).toBeTruthy();
+    expect(within(company).getByText("Клиент еще не заполнил анкету о компании.")).toBeTruthy();
+    expect(within(box.querySelector('[data-blocker="package"]') as HTMLElement).getByText("За Echo AI")).toBeTruthy();
+    expect(screen.getByText("Сделано шагов: 1 из 4")).toBeTruthy();
+    // ждущий шаг не выдает свою причину за текущую: «после шага», а не текст сервера
+    const plan = document.querySelector('[data-step="plan"]') as HTMLElement;
+    expect(plan.textContent).toContain("После шага: Стратегия готова, Пакет назначен");
+    expect(plan.textContent).not.toContain("Ждет согласования");
+    expect(screen.getByText(/Статьи: ждут клиента 2\. Публикации на сайте: нет\./)).toBeTruthy();
+  });
+
+  it("ход работы не прочитался: «нет данных», остальная карточка видна", async () => {
+    openCard(item("6", { name: "Без хода" }), {}, { progress: null });
+    expect(await screen.findByText("Ход работы не прочитался: нет данных. Откройте карточку позже.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Без хода" })).toBeTruthy();
   });
 
   it("почты нет: честный баннер, просьба клиенту и копирование", async () => {

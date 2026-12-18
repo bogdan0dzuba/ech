@@ -1,6 +1,7 @@
 """Настройки из окружения. Секреты здесь не хранятся: ключи читает yandex_oauth (secrets.env на сервере)."""
 import hashlib
 import os
+import re
 from dataclasses import dataclass
 
 CONSENT_KINDS = ("pd", "offer")
@@ -43,12 +44,49 @@ class Settings:
     yandex_email: bool = False
     # первая диагностика сайта сама после сохранения (Issue #439): off выключает автозапуск, кнопка плана работает
     site_auto_plan: bool = True
+    # «О компании» с автозаполнением с сайта (решение 935): off (по умолчанию), clients:<id>,<id> или all; разбор и
+    # проверка по клиенту: enabled_for. Хранится как разобранное значение: неверное значение превращается в off
+    company_profile: str = "off"
     api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
     # бесплатный аудит с лендинга (решение 59): страницы, которым разрешен CORS открытого адреса /public/audit
     audit_origins: tuple = ("https://echo-ai.tech", "https://www.echo-ai.tech")
     # ECHO_AUDIT_CONSENT_VERSION сбор НЕ включает (Issue #202): версия согласия берется только из настройки админки;
     # поле оставлено, чтобы экран показал «переменная задана и игнорируется»
     audit_consent_version: str = ""
+
+
+MAX_COMPANY_PROFILE_CLIENTS = 20  # столько id клиентов в значении выключателя; больше значит «all» или ошибка
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _company_profile_mode(raw: str) -> str:
+    """Значение ECHO_COMPANY_PROFILE: `off`, `all` или `clients:<uuid>,<uuid>` (id клиентов строчными буквами, без
+    повторов, не больше 20). Всякое другое значение (опечатка, чужой регистр, slug вместо id, пробелы внутри) это `off`:
+    ошибка выключает функцию, а не включает ее для всех."""
+    value = raw or ""  # без strip: пробел, \r или NBSP по краям делают значение неверным, как у echo-ctl set-public
+    if value == "all":
+        return "all"
+    if value.startswith("clients:"):
+        ids = value[len("clients:"):].split(",")
+        distinct = len(set(ids)) == len(ids)
+        if 0 < len(ids) <= MAX_COMPANY_PROFILE_CLIENTS and distinct and all(_UUID_RE.fullmatch(i) for i in ids):
+            return value
+    return "off"
+
+
+def company_profile_enabled(mode: str, client_id) -> bool:
+    """Включено ли «О компании» для клиента по разобранному значению `Settings.company_profile`. Клиент определяется
+    только по id (slug меняется переименованием, решение 825)."""
+    if mode == "all":
+        return True
+    if mode.startswith("clients:"):
+        return str(client_id).lower() in mode[len("clients:"):].split(",")
+    return False
+
+
+def enabled_for(client_id, settings: "Settings | None" = None) -> bool:
+    """Выключатель «О компании» для клиента (решение 935): значение читается из окружения при каждом вызове."""
+    return company_profile_enabled((settings or get_settings()).company_profile, client_id)
 
 
 def get_settings() -> Settings:
@@ -81,6 +119,7 @@ def get_settings() -> Settings:
         yandex_email=os.getenv("ECHO_YANDEX_EMAIL", "off").strip().lower() == "on",
         tilda_server=os.getenv("ECHO_TILDA_SERVER", "off").strip().lower() == "on",
         site_auto_plan=os.getenv("ECHO_SITE_AUTO_PLAN", "on").strip().lower() != "off",
+        company_profile=_company_profile_mode(os.getenv("ECHO_COMPANY_PROFILE", "off")),
         api_origin=os.getenv("ECHO_API_ORIGIN", "https://api.echo-ai.tech").strip().rstrip("/"),
         audit_origins=tuple(
             x.strip().rstrip("/")

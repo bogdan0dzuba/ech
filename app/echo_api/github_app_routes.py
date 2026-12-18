@@ -186,8 +186,11 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
         return _back(settings, "network" if e.code in ("network", "rate_limited") else "oauth_failed")
     finally:
         gateway.revoke_user_token(user_token)  # ключ пользователя больше не нужен; сбой отзыва не ошибка
-    if not found_repos:
-        return _back(settings, "no_repo")
+    # репозитории продукта Echo AI (решение 895, (1)) не предлагаются; если других нет, клиент видит причину
+    allowed = [c for c in found_repos if c.guard is None]
+    if not allowed:
+        return _back(settings, found_repos[0].guard if found_repos else "no_repo")
+    found_repos = allowed
     if len(found_repos) == 1:
         try:
             ra.connect_app(db, checker, client.id, user.id, found_repos[0],

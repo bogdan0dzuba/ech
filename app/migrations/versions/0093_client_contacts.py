@@ -13,12 +13,11 @@ ECHO_YANDEX_EMAIL). Не способ входа и без UNIQUE: один ад
 
 Удаление данных клиента стирает контакты (client_delete), удаление человека удаляет строку app_user целиком.
 
-Номер 0093, родитель 0088 (голова main на 18.12.2026 15:10 UTC). С 15:30 UTC на main 0089 (PR 944); 0090 у PR 942,
-0092 у PR 945; перед слиянием номер и down_revision сверяются с main, голова должна быть ровно одна
-(docs/COORDINATION.md, раздел 6).
+Номер 0093, родитель 0092 (голова main на 18.12.2026 16:16 UTC после слияния PR 945); перед слиянием номер
+и down_revision сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
 Revision ID: 0093
-Revises: 0088
+Revises: 0092
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -27,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0093'
-down_revision: Union[str, Sequence[str], None] = '0088'
+down_revision: Union[str, Sequence[str], None] = '0092'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

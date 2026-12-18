@@ -72,12 +72,18 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "owner": None if owner is None else {
                 "name": owner["name"], "email": owner["email"], "email_state": owner["email_state"],
                 "yandex_email": owner["yandex_email"], "login_methods": owner["login_methods"],
-                "is_staff": owner["is_staff"], "members": owner["members"]},
+                "is_staff": owner["is_staff"], "members": owner["members"], "registered_at": owner["registered_at"],
+                "last_login_at": owner["last_login_at"]},
             # absent (людей нет), no_email, pending, yandex_only, verified (client_contacts, решение 949)
             "owner_state": r["owner_state"],
             "duplicates": r["duplicates"],  # id других клиентов с тем же сайтом: возможный дубль, только подсказка
+            # последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету
             "last_activity_at": r["last_activity_at"],
-            "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
+            # тариф без цены (цена только в разделе «finance»): вид, начало, последний день, дней осталось
+            "plan": None if r["plan"] is None else {k: r["plan"][k] for k in (
+                "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
+            "internal": r["internal"],
+            "commerce": r["commerce"],  # registered, trial, active, suspended, ended, internal (решение 945, п. 4)
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
             "publish": r["publish"],  # connected, manual, ...; null: нет сайта или проверка не вышла

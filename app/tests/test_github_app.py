@@ -93,7 +93,8 @@ class FakeApp:
         m = re.fullmatch(r"/user/installations/(\d+)/repositories", path)
         if m:
             inst = self.installs[int(m.group(1))]
-            repos = [{"id": rid, "full_name": name, "archived": False, "permissions": {"push": push, "admin": False}}
+            repos = [{"id": rid, "full_name": name, "archived": False, "permissions": {"push": push, "admin": False},
+                      "owner": {"id": inst.get("owner_id", 5001)}}
                      for rid, name, push in inst["repos"]]
             per, page = int(request.url.params.get("per_page", 30)), int(request.url.params.get("page", 1))
             return httpx.Response(200, json={"total_count": len(repos),

@@ -143,6 +143,9 @@ describe("доступ через приложение GitHub", () => {
     expect(gone.state).toBe("action_required");
     expect(gone.note).toMatch(/удалено из GitHub/);
     expect(repoStateNote({ ...app, status: "needs_action", reason: "app_repo_removed" }).note).toMatch(/Репозиторий убран/);
+    // решение 895 (1): репозиторий продукта называется прямо и у ключа клиента, и у приложения
+    expect(repoStateNote({ ...app, status: "needs_action", reason: "repo_protected" }).note).toMatch(/программного продукта/);
+    expect(repoStateNote({ ...app, method: "token", status: "needs_action", reason: "repo_not_allowed" }).note).toMatch(/репозиторий статей/);
     expect(repoStateNote({ ...app, status: "needs_action", reason: "app_suspended" }).note).toMatch(/приостановлена/);
     expect(repoStateNote({ ...app, status: "needs_action", reason: "x" }).note).not.toMatch(/токен/);
     expect(repoStateNote({ ...app, status: "needs_action", reason: null }).note).not.toMatch(/токен/);
@@ -169,7 +172,7 @@ describe("доступ через приложение GitHub", () => {
   });
   it("коды возврата GitHub и причины приложения: русский текст без имен кодов, у приложения свои тексты вместо «токена»", async () => {
     const { githubAppErrorText, githubConnectErrorText } = await import("./errors");
-    for (const code of ["denied", "session_expired", "oauth_failed", "consent_outdated", "install_requested", "no_repo", "network", "service_hold", "place_blog", "no_site", "repo_not_found", "contents_unreadable", "pulls_unreadable", "archived", "repo_moved", "busy", "rate_limited", "app_removed", "app_repo_removed", "app_suspended"]) {
+    for (const code of ["denied", "session_expired", "oauth_failed", "consent_outdated", "install_requested", "no_repo", "network", "service_hold", "place_blog", "no_site", "repo_not_found", "contents_unreadable", "pulls_unreadable", "archived", "repo_moved", "busy", "rate_limited", "app_removed", "app_repo_removed", "app_suspended", "repo_protected", "repo_not_allowed"]) {
       const t = githubConnectErrorText(code);
       expect(t, code).toBeTruthy();
       expect(t, code).not.toMatch(/[ёЁ]/);

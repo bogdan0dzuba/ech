@@ -26,7 +26,6 @@ from echo_api.models import (
     ServicePackage,
     Site,
     SiteMetricHistory,
-    UserSession,
 )
 
 SORTS = ("created", "activity", "name", "domain", "stage", "email")
@@ -52,27 +51,28 @@ def _aware(value: datetime | None) -> datetime | None:
 
 def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
     """Владелец клиента для связи: человек с ролью owner (самый ранний), иначе самый ранний участник. Последняя
-    активность: самое позднее из входа и последнего касания сессии. Клиента без участников в ответе нет."""
+    активность (решение 945): самое позднее `membership.last_active_at` участников этого клиента, то есть их
+    собственные запросы к кабинету этого клиента; вход, касание сессии в админке, режим поддержки и фоновые процессы
+    активностью не считаются. Истории до 0092 нет: null. Клиента без участников в ответе нет."""
     ids = list(client_ids)
     if not ids:
         return {}
     rows = db.execute(
-        select(Membership.client_id, Membership.role, AppUser)
+        select(Membership.client_id, Membership.role, Membership.last_active_at, AppUser)
         .join(AppUser, AppUser.id == Membership.user_id)
         .where(Membership.client_id.in_(ids))
         .order_by(Membership.client_id, case((Membership.role == "owner", 0), else_=1), AppUser.created_at, AppUser.id)
     ).all()
-    users = {u.id for _c, _r, u in rows}
+    users = {u.id for _c, _r, _a, u in rows}
     pending = cc.pending_ids(db, users)
-    seen = dict(db.execute(
-        select(UserSession.user_id, func.max(UserSession.last_seen_at)).where(UserSession.user_id.in_(users))
-        .group_by(UserSession.user_id)).all()) if users else {}
     out: dict[uuid.UUID, dict] = {}
-    for cid, _role, user in rows:
+    for cid, _role, active_at, user in rows:
+        moment = _aware(active_at)
         if cid in out:
             out[cid]["members"] += 1
+            if moment is not None and (out[cid]["_active"] is None or moment > out[cid]["_active"]):
+                out[cid]["_active"] = moment
             continue
-        moments = [m for m in (_aware(user.last_login_at), _aware(seen.get(user.id))) if m is not None]
         out[cid] = {
             "user_id": str(user.id),
             # имя владельца: от Яндекс ID; при входе по почте имени нет (часть адреса до @ именем не считается)
@@ -85,10 +85,14 @@ def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
             "login_methods": login_methods(user),
             "is_staff": user.platform_role != "client",
             "disabled": user.disabled_at is not None,
+            "registered_at": user.created_at.isoformat() if user.created_at else None,
             "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
-            "last_activity_at": max(moments).isoformat() if moments else None,
+            "_active": moment,
             "members": 1,
         }
+    for row in out.values():
+        active = row.pop("_active")
+        row["last_activity_at"] = active.isoformat() if active else None
     return out
 
 
@@ -99,8 +103,41 @@ def plans(db: Session, client_ids) -> dict[uuid.UUID, dict]:
         return {}
     rows = db.scalars(select(ServicePackage).where(
         ServicePackage.client_id.in_(ids), ServicePackage.closed_at.is_(None)))
-    return {p.client_id: {"title": p.plan_title, "articles_per_month": p.articles_per_month,
-                          "term_months": p.term_months, "started_on": p.started_on.isoformat()} for p in rows}
+    from echo_api import service_package as sp
+
+    on = sp.today()
+    out = {}
+    for p in rows:
+        last = sp.last_day(p)
+        out[p.client_id] = {"title": p.plan_title, "articles_per_month": p.articles_per_month,
+                            "term_months": p.term_months, "started_on": p.started_on.isoformat(), "kind": p.kind,
+                            "ends_on": last.isoformat(), "days_left": (last - on).days + 1}
+    return out
+
+
+COMMERCE = ("registered", "trial", "active", "suspended", "ended", "internal")
+
+
+def commerce_of(status: str | None, internal: bool, plan: dict | None, on=None) -> str:
+    """Коммерческий статус клиента (решение 945, п. 4): завершено и приостановлено старше отметки внутреннего проекта;
+    пакет, который еще не начался, это «зарегистрирован»; срок прошел, а нового пакета нет, это «завершено».
+    Прежние ручные значения client.status trial и active ничего не означают: вид пакета знает это точнее."""
+    from echo_api import service_package as sp
+
+    if status in ("closed", "deleted"):
+        return "ended"
+    if status == "suspended":
+        return "suspended"
+    if internal:
+        return "internal"
+    if plan is None:
+        return "registered"
+    on = on or sp.today()
+    if plan["started_on"] > on.isoformat():
+        return "registered"
+    if plan["ends_on"] < on.isoformat():
+        return "ended"
+    return "trial" if plan["kind"] == "trial" else "active"
 
 
 def publish_state(db: Session, client_id) -> str | None:
@@ -199,6 +236,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     infos = stage_mod.stages(db, ids, publish_state)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
+    internal = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.internal.is_(True)))) if ids else set()
     rows = []
     for cid, name, slug, created, status, url in base:
         info = infos[cid]
@@ -210,6 +248,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
             "last_activity_at": owner["last_activity_at"] if owner else None,
             "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
             "duplicates": [str(d) for d in dups.get(cid, [])],
+            "internal": cid in internal, "commerce": commerce_of(status, cid in internal, pack.get(cid)),
         })
     return rows
 
@@ -384,4 +423,20 @@ def card(db: Session, client: Client) -> dict:
         "problems": problems,
         "next_action": stage_mod.next_action(stage, info["sources"]),
         "next_publish": stage_mod.next_publish(site is not None, publish),
+        # ход работы от сайта до вышедших статей и что мешает дальше (поручение 18.12, направление 6): тот же расчет,
+        # что у строки cycle в echo-ctl numbers и у экрана «Стратегия»
+        "progress": _progress(db, client, info, publish),
     }
+
+
+def _progress(db: Session, client: Client, info: dict, publish: dict | None) -> dict | None:
+    """Сбой хода работы не роняет карточку: «нет данных» (null), остальная карточка видна."""
+    from echo_api import client_progress
+
+    try:
+        out = client_progress.build(db, client, info=info, publish=publish)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return None
+    out.pop("codes", None)  # коды для сводки сервера; экрану хватает шагов
+    return out

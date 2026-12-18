@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { activityText, whenText } from "./view";
+
+// 18.12.2026 12:00 по Москве = 09:00 UTC
+const NOW = Date.parse("2026-12-18T09:00:00Z");
+
+describe("даты по Москве (решение 945)", () => {
+  it("сегодня, вчера и дата с временем, граница суток по Москве, а не по UTC", () => {
+    expect(whenText("2026-12-18T05:42:00Z", NOW)).toBe("Сегодня, 08:42");
+    expect(whenText("2026-12-17T21:30:00Z", NOW)).toBe("Сегодня, 00:30"); // по UTC это вчера
+    expect(whenText("2026-12-17T08:20:00Z", NOW)).toBe("Вчера, 11:20");
+    expect(whenText("2026-12-15T06:35:00Z", NOW)).toBe("15.12.2026, 09:35");
+    expect(whenText(null, NOW)).toBeNull();
+    expect(whenText("мусор", NOW)).toBeNull();
+  });
+
+  it("активность: не входил, входил без записанной активности, есть активность", () => {
+    expect(activityText(null, null, NOW)).toBe("Еще не входил");
+    expect(activityText(null, "2026-12-10T10:00:00Z", NOW)).toBe("нет данных");
+    expect(activityText("2026-12-18T08:00:00Z", "2026-12-10T10:00:00Z", NOW)).toBe("Сегодня, 11:00");
+  });
+});

@@ -291,7 +291,7 @@ jobs:
         # тест шаблона закрытого репозитория импортирует check_articles.py, ему нужна snowballstemmer
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
-          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_content_input_apply test_key_diagnose)
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_content_input_apply test_key_diagnose test_content_queue)
           if [ "$EVENT" = pull_request ]; then
             python -I scripts/check_public_content.py --commits "origin/${BASE_REF}"
           else
@@ -353,6 +353,9 @@ jobs:
       - name: Проверить типы и собрать кабинет
         run: npm run build
       - name: Тесты кабинета
+        # Проверяем с версией сборки, которую получит кабинет при выкате этого коммита.
+        env:
+          VITE_APP_VERSION: ${{ github.sha }}
         run: npm test
       - name: В боевой сборке нет демо-кода
         run: npm run check:bundle

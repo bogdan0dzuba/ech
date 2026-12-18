@@ -12,7 +12,7 @@ TESTS = ["node","--test","scripts/check-docs.test.mjs"]
 
 def audit():
     errors = []
-    for name in ('AGENTS.md', 'CLAUDE.md', 'docs/AGENT-PROCEDURES.md', '.claude/skills/verify/SKILL.md'):
+    for name in ('AGENTS.md', 'CLAUDE.md', 'docs/AGENT-PROCEDURES.md', '.claude/skills/echo-check/SKILL.md'):
         path = ROOT / name
         if path.is_symlink() or not path.is_file():
             errors.append(f'Недоступен {name}')

@@ -1,12 +1,11 @@
 // Главная: экран владельца бизнеса (решение 134, docs/SERVICE-CABINET.md, B14.11). Чистые функции, каждый случай проверяется тестом.
 // Правила чисел (AGENTS.md, «Честность» и «Отчеты клиентам»): null = «нет данных», не ноль; Яндекс и Google не складываются;
 // изменение «с начала работы» это наблюдение без контрольного сравнения, нашим результатом не называется.
-import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, PackageView, PublishedResults, StrategyState } from "./api/types";
+import type { AiResults, HomeDone, HomeResults, MetricPeriod, MetricPeriods, StrategyState } from "./api/types";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealth";
 import { systemTitle } from "./screens/aiVisibility";
-import { pctAllowed, smallBase, smallBaseText } from "./change";
 
 // ---------- запуск ----------
 
@@ -45,46 +44,8 @@ export function siteHost(url: string | null | undefined): string | null {
 
 // ---------- числа ----------
 
-const nf = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-
-/** Число или «нет данных». null и не число это не ноль. */
-export function valueText(v: number | null | undefined): string {
-  return v === null || v === undefined || !Number.isFinite(v) ? "нет данных" : nf(v);
-}
-
-/** Со знаком: «+12,5», «−3», «0». */
-export function signed(v: number): string {
-  if (v > 0) return `+${nf(v)}`;
-  if (v < 0) return `−${nf(Math.abs(v))}`;
-  return "0";
-}
 
 export const PERIOD_LABEL: Record<MetricPeriod, string> = { "28": "28 дней", "90": "90 дней", start: "С начала работы" };
-const AGAINST: Record<MetricPeriod, string> = { "28": "к прошлым 28 дням", "90": "к прошлым 90 дням", start: "к исходному срезу до начала работы" };
-
-const BEFORE: Record<MetricPeriod, string> = { "28": "за прошлые 28 дней", "90": "за прошлые 90 дней", start: "в исходном срезе" };
-
-const COMPARE_REASON: Record<string, string> = {
-  no_previous_period: "сравнения нет: за прошлый такой же период данных нет",
-  no_baseline: "сравнения нет: точка до начала работы не снята",
-};
-
-/** Изменение к прошлому периоду: проценты со знаком, иначе разница. Сравнения нет: причина словами, не ноль. */
-export function changeText(
-  p: Pick<MetricPeriods, "period" | "changes" | "compare_reason"> & Partial<Pick<MetricPeriods, "current" | "previous">> & { source?: string },
-  key: string,
-): string {
-  const c: MetricChange | undefined = p.changes?.[key];
-  const prev = p.previous?.values?.[key];
-  // решение 163, п. 3: процент только при базе не меньше MIN_BASE, иначе «было, стало»
-  if (c && smallBase(key, prev)) return smallBaseText(prev, p.current?.values?.[key], nf, BEFORE[p.period]);
-  if (c && c.pct !== null && pctAllowed(key, prev)) return `${signed(c.pct)}% ${AGAINST[p.period]}`;
-  if (c && c.delta !== null) return `${signed(c.delta)} ${AGAINST[p.period]}`;
-  if (p.compare_reason === "no_baseline" && p.source?.startsWith("google")) return "сравнения нет: для Google исходного среза нет, в него входят только Яндекс и Метрика";
-  if (p.compare_reason && COMPARE_REASON[p.compare_reason]) return COMPARE_REASON[p.compare_reason];
-  return "сравнения нет: нет данных за прошлый период";
-}
-
 /** Короткая причина, почему у плитки нет числа. Остальное берется из текстов «Здоровья сайта». */
 const SHORT_REASON: Record<string, string> = {
   google_not_connected: "Google не подключен",
@@ -136,43 +97,6 @@ export function rangeText(from: string, to: string): string {
   return `${d(from, cross)} – ${d(to, cross)}`;
 }
 
-/** Плитки блока «Результаты продвижения». Яндекс и Google отдельно, визиты подписаны как все источники. */
-export interface TileDef {
-  id: string;
-  source: MetricDaySource;
-  key: string;
-  label: string;
-  sub?: string;
-  google?: boolean;
-}
-export const TILES: TileDef[] = [
-  { id: "ya_clicks", source: "search", key: "clicks", label: "Переходы из Яндекса" },
-  { id: "g_clicks", source: "google_search", key: "clicks", label: "Переходы из Google", google: true },
-  { id: "ya_shows", source: "search", key: "impressions", label: "Показы в Яндексе" },
-  { id: "g_shows", source: "google_search", key: "impressions", label: "Показы в Google", google: true },
-  { id: "visits", source: "goals", key: "visits_no_robots", label: "Визиты без роботов", sub: "все источники, не только поиск" },
-  { id: "leads", source: "goals", key: "leads", label: "Заявки", sub: "цели, отмеченные заявками" },
-];
-
-export type TileView =
-  | { kind: "value"; value: string; known: boolean; change: string | null; caption: string }
-  | { kind: "reason"; text: string; link: string | null };
-
-/** Что показать в плитке по ответу источника. Число только при status ok; null = «нет данных». */
-export function tileView(p: MetricPeriods, key: string): TileView {
-  if (p.status !== "ok" || !p.current) return { kind: "reason", ...periodReason(p) };
-  const v = p.current.values[key];
-  const known = v !== null && v !== undefined && Number.isFinite(v);
-  const range = rangeText(p.current.from, p.current.to);
-  return {
-    kind: "value",
-    value: valueText(v),
-    known,
-    change: known ? changeText(p, key) : null,
-    caption: p.period === "start" ? `${p.origin}, в среднем за месяц (${range})` : `${p.origin}, ${range}`,
-  };
-}
-
 // ---------- график ----------
 
 /** Точки одного показателя ряда: день без сбора или битое число = null (линия рвется), не ноль. */
@@ -182,75 +106,6 @@ export function dayPoints(p: MetricPeriods, key: string): ChartPoint[] {
     const v = d.state === "ok" ? d.values?.[key] : null;
     return { x: d.day, y: typeof v === "number" && Number.isFinite(v) ? v : null };
   });
-}
-
-/** Ряды на одну ось дат: объединение дней, недостающий день = null. */
-export function alignPoints(list: ChartPoint[][]): ChartPoint[][] {
-  const days = [...new Set(list.flatMap((pts) => pts.map((p) => p.x)))].sort();
-  return list.map((pts) => {
-    const by = new Map(pts.map((p) => [p.x, p.y]));
-    return days.map((x) => ({ x, y: by.get(x) ?? null }));
-  });
-}
-
-/** Ряд годен для линии: хотя бы один день периода с числом (итога периода при этом может не быть: не все дни есть). */
-export const daysUsable = (p: MetricPeriods, key: string): boolean => dayPoints(p, key).some((x) => x.y !== null);
-
-// ---------- статьи ----------
-
-export interface TopArticle {
-  id: string;
-  title: string;
-  url: string;
-  clicks: number;
-  impressions: number | null;
-  from: string;
-  to: string;
-}
-
-const pathOf = (url: string) => {
-  try {
-    const u = new URL(url);
-    return decodeURIComponent(u.pathname) || url;
-  } catch {
-    return url;
-  }
-};
-
-/**
- * До n статей с наибольшими кликами Google за первые 28 дней после выхода (Search Console). Только отрезки ok с числом:
- * «рано судить», «ждем данных» и «нет данных» в список не попадают и нулем не считаются.
- */
-export function topArticles(r: PublishedResults, titles: Map<string, string>, n = 5): TopArticle[] {
-  return r.items
-    .filter((i) => i.windows.after28?.status === "ok" && typeof i.windows.after28.clicks === "number")
-    .map((i) => ({
-      id: i.article_id,
-      title: titles.get(i.article_id) ?? pathOf(i.url),
-      url: i.url,
-      clicks: i.windows.after28.clicks as number,
-      impressions: i.windows.after28.impressions,
-      from: i.windows.after28.from,
-      to: i.windows.after28.to,
-    }))
-    .sort((a, b) => b.clicks - a.clicks || a.title.localeCompare(b.title, "ru"))
-    .slice(0, n);
-}
-
-// ---------- пакет ----------
-
-/** Доля вышедшего в месяце для полосы: 0..1; null у месяца без счетчика (еще не начался). */
-export function monthFill(m: { due: number | null; published: number | null }): number | null {
-  if (m.published === null || m.due === null) return null;
-  if (m.due <= 0) return m.published > 0 ? 1 : 0;
-  return Math.max(0, Math.min(1, m.published / m.due));
-}
-
-/** «Вышло X из Y статей» за весь срок; null, пока счет не ведется (пакет не начался или не назначен). */
-export function packageDone(v: PackageView): { published: number; obligation: number } | null {
-  const t = v.totals;
-  if (!v.package || !t || t.published === null) return null;
-  return { published: t.published, obligation: t.obligation };
 }
 
 // ---------- план ----------
@@ -310,3 +165,194 @@ export function aiSummary(r: AiResults): AiSummary {
   if (rows.length === 0) return { kind: "no_conclusion", date: last.map((x) => x.run.measured_on).sort().at(-1) ?? "" };
   return { kind: "ok", rows };
 }
+
+// ---------- сводка результатов Echo AI (решение 880, docs/HOME-RESULTS.md) ----------
+
+/** Плитка сводки: число или причина словами со ссылкой. value null значит «нет данных» (не ноль). */
+export interface SummaryTile {
+  id: string;
+  label: string;
+  value: string | null;
+  foot: string;
+  /** Причина, почему числа нет; с link: где исправить. */
+  why?: { text: string; link?: string; linkText?: string };
+  hint?: string;
+}
+
+const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: string }> = {
+  no_articles: { text: "Статей на сайте пока нет" },
+  not_checked_yet: { text: "Поиск еще не проверял наши статьи" },
+  not_connected: { text: "Сервис не подключен", link: "/connect", linkText: "Подключения" },
+  action_required: { text: "Нужно подключить заново", link: "/connect", linkText: "Подключения" },
+  no_permission: { text: "Нет доступа к Search Console", link: "/connect?step=google", linkText: "Подключения" },
+  no_site: { text: "Не выбран сайт в сервисе", link: "/connect", linkText: "Подключения" },
+  site_missing: { text: "Сайт не указан", link: "/connect?step=site", linkText: "Указать сайт" },
+  counter_not_selected: { text: "Не выбран счетчик Метрики", link: "/connect", linkText: "Подключения" },
+  not_collected_yet: { text: "Числа появятся после ночного сбора" },
+  support_hidden: { text: "Числа Google скрыты в режиме поддержки" },
+  start_unknown: { text: "Дата начала работы еще не назначена" },
+  too_early: { text: "Работа только началась, чисел пока нет" },
+  start_before_history: { text: "Google хранит историю только за 16 месяцев" },
+  not_enabled: { text: "Правка страниц не включена", link: "/edit", linkText: "Включить" },
+  not_available: { text: "Для вашего сайта пока недоступно" },
+  not_collected: { text: "Яндекс по адресам статей пока не собираем" },
+  threshold_unset: { text: "Яндекс по адресам статей пока не собираем" },
+  not_final_yet: { text: "Яндекс окончательно отдает дни через 2 недели" },
+  error: { text: "Сервис не ответил, повторим ночью" },
+};
+
+/** Причина без числа простыми словами: неизвестный код не превращается в ноль, а пишется «нет данных». */
+export function reasonWhy(reason: string | null | undefined, service?: "yandex" | "google" | "metrika"): { text: string; link?: string; linkText?: string } {
+  if (reason === "not_connected" && service) return { text: `${service === "google" ? "Google" : "Яндекс"} не подключен`, link: service === "google" ? "/connect?step=google" : "/connect", linkText: "Подключения" };
+  return REASON_TEXT[reason ?? ""] ?? { text: "Нет данных" };
+}
+
+const n0 = (n: number) => n.toLocaleString("ru-RU");
+const ddmm = (iso: string | null | undefined) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "");
+export const spanText = (from: string | null, to: string | null) => (from && to ? `${ddmm(from)} – ${ddmm(to)}` : "");
+
+/** «Что сделал Echo AI»: статьи периода, статьи в поиске (Яндекс, Google), улучшенные страницы. */
+export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
+  const w = r.work;
+  const out: SummaryTile[] = [];
+  const pub = w.published;
+  out.push({
+    id: "published",
+    label: "Опубликовано статей",
+    value: pub.period === null ? null : n0(pub.period),
+    foot: `всего ${n0(pub.total)}${pub.site !== null && pub.period !== null && pub.site !== pub.period ? `, на сайте ${n0(pub.site)}` : ""}`,
+    why: pub.period === null ? reasonWhy(r.reason) : undefined,
+    hint: "Статья считается один раз, даже если вышла и на сайте, и в соцсетях. Снятые статьи не считаются.",
+  });
+  const ya = w.in_search.yandex;
+  out.push({
+    id: "in_search_yandex",
+    label: "В поиске Яндекса",
+    value: ya.status === "ok" && ya.in_search !== null && ya.checked !== null ? `${n0(ya.in_search)} из ${n0(ya.checked)}` : null,
+    foot: ya.status === "ok" && ya.checked !== null && ya.checked < ya.total ? `Вебмастер, проверено ${n0(ya.checked)} из ${n0(ya.total)}` : "Вебмастер, сейчас",
+    why: ya.status === "ok" ? undefined : reasonWhy(ya.reason, "yandex"),
+    hint: "Сколько наших статей на сайте Яндекс сейчас показывает в поиске, по последней проверке Вебмастера.",
+  });
+  const g = w.in_search.google;
+  if (google) {
+    out.push({
+      id: "in_search_google",
+      label: "Показывались в Google",
+      value: g.status === "ok" && g.shown !== null && g.checked !== null ? `${n0(g.shown)} из ${n0(g.checked)}` : null,
+      foot: "Search Console, первые 28 дней",
+      why: g.status === "ok" ? undefined : g.reason === "not_checked_yet" ? { text: "Проверяем через 2 недели после выхода статьи" } : reasonWhy(g.reason, "google"),
+      hint: "Статья хоть раз показывалась в поиске Google за первые 7 или 28 дней после выхода. Статьи моложе двух недель еще не проверены.",
+    });
+  }
+  const imp = w.improved;
+  out.push({
+    id: "improved",
+    label: "Улучшено страниц",
+    value: imp.status === "ok" && imp.period !== null ? n0(imp.period) : null,
+    foot: imp.status === "ok" && imp.total !== null ? `всего ${n0(imp.total)}` : "заголовки и описания",
+    why: imp.status === "ok" && imp.period !== null ? undefined : reasonWhy(imp.reason),
+    hint: "Правки заголовка и описания страниц на сайте с вашего согласия. Откаченная правка не считается.",
+  });
+  return out;
+}
+
+/** «Результат наших статей»: визиты и заявки через статьи (Метрика), клики Google и Яндекса по адресам статей. */
+export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
+  const a = r.results.articles;
+  const m = a.metrika;
+  const out: SummaryTile[] = [];
+  const noArticles = a.reason === "no_articles" || a.reason === "start_unknown" || a.reason === "too_early";
+  const mOk = m?.status === "ok" && !noArticles;
+  const mWhy = noArticles ? reasonWhy(a.reason) : reasonWhy(m?.reason ?? (m?.status === "error" ? "error" : null), "metrika");
+  const range = mOk ? spanText(m!.from, m!.to) : "";
+  const share = (v: number | null | undefined, what: string) => (v === null || v === undefined ? "" : `; ${n0(v)}% ${what}`);
+  out.push({
+    id: "visits",
+    label: "Переходы из поиска через статьи",
+    value: mOk && m!.values.visits !== null ? n0(m!.values.visits) : null,
+    foot: mOk ? `Метрика, ${range}${share(m!.share.visits, "всех визитов из поиска")}` : "Метрика",
+    why: mOk && m!.values.visits !== null ? undefined : mWhy,
+    hint: "Визиты людей из Яндекса, Google и других поисковиков, которые пришли на сайт через страницу нашей статьи. Роботы не считаются.",
+  });
+  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings", linkText: "Выбрать" } : mWhy;
+  out.push({
+    id: "leads",
+    label: "Заявки через статьи",
+    value: mOk && m!.values.leads !== null ? n0(m!.values.leads) : null,
+    foot: mOk ? `Метрика, цели-заявки, ${range}` : "Метрика, цели-заявки",
+    why: mOk && m!.values.leads !== null ? undefined : leadsWhy,
+    hint: "Достижения целей, которые вы отметили заявками, в визитах, начавшихся со страницы нашей статьи. Это достижения целей, а не оплаченные заказы.",
+  });
+  const gs = a.google_search;
+  if (google) {
+    const gOk = gs?.status === "ok" && !noArticles;
+    out.push({
+      id: "gclicks",
+      label: "Клики из Google по статьям",
+      value: gOk && gs!.values.clicks !== null ? n0(gs!.values.clicks) : null,
+      foot: gOk ? `Search Console, ${spanText(gs!.from, gs!.to)}${share(gs!.share.clicks, "кликов сайта")}` : "Search Console",
+      why: gOk && gs!.values.clicks !== null ? undefined : noArticles ? reasonWhy(a.reason) : reasonWhy(gs?.reason ?? (gs?.status === "error" ? "error" : null), "google"),
+      hint: "Клики в поиске Google по адресам наших статей. С переходами по Метрике не складываются: другая методика.",
+    });
+  }
+  const y = r.results.yandex;
+  if (y.status === "ok" || y.status === "partial") {
+    out.push({
+      id: "yclicks",
+      label: "Клики из Яндекса по статьям",
+      value: y.clicks === null ? null : n0(y.clicks),
+      foot: `Вебмастер, ${spanText(y.from, y.to)}${y.status === "partial" && y.days !== null && y.days_total !== null ? `, за ${n0(y.days)} из ${n0(y.days_total)} дней` : ""}`,
+      hint: "Клики в поиске Яндекса по адресам наших статей. Дни Яндекс отдает окончательно через две недели, поэтому часть дней может еще не входить.",
+    });
+  }
+  return out;
+}
+
+/** Сравнение «статьи Echo AI / остальные страницы сайта» на одной основе (решение 864). null: сравнить не на чем. */
+export function compareSplit(part: number | null | undefined, whole: number | null | undefined): { ours: number; rest: number; share: number } | null {
+  if (part === null || part === undefined || whole === null || whole === undefined || whole <= 0 || part > whole || part < 0) return null;
+  return { ours: part, rest: whole - part, share: Math.round((part * 1000) / whole) / 10 };
+}
+
+const FIELD_TEXT: Record<string, string> = { title: "заголовок", excerpt: "описание" };
+const CHANNEL_TEXT: Record<string, string> = { tg: "Telegram", vk: "ВКонтакте", ok: "Одноклассники", max: "MAX", dzen: "Дзен" };
+
+/** Строка «Выполнено» простыми словами. */
+export function doneText(d: HomeDone): { text: string; title?: string | null; href?: string | null } {
+  if (d.kind === "published") {
+    const other = d.channels.filter((c) => c !== "site").map((c) => CHANNEL_TEXT[c] ?? c);
+    const where = d.channels.includes("site") ? (other.length ? `на сайте и в ${other.join(", ")}` : "на сайте") : other.length ? `в ${other.join(", ")}` : "";
+    return { text: `Вышла статья ${where}`.trim(), title: d.title, href: d.url };
+  }
+  if (d.kind === "improved") return { text: `Улучшен ${FIELD_TEXT[d.field] ?? "текст"} страницы`, title: d.title };
+  return { text: `Согласован план тем, версия ${d.version}` };
+}
+
+const QUEUE_TEXT: Record<HomeResults["planned"]["queue"][number]["state"], string> = {
+  scheduled: "выйдет по графику",
+  awaiting_merge: "ждет слияния в репозитории сайта",
+  in_progress: "готовим к выходу",
+};
+
+export function queueText(q: HomeResults["planned"]["queue"][number]): string {
+  return q.state === "scheduled" && q.after ? `выйдет ${ddmm(q.after)}` : QUEUE_TEXT[q.state];
+}
+
+/** Строка о месяце пакета: сколько еще выпустим или что план месяца выполнен. */
+export function monthText(m: HomeResults["planned"]["month"]): string | null {
+  if (!m || m.due === null || m.published === null) return null;
+  const left = m.remaining ?? Math.max(0, m.due - m.published);
+  if (left === 0) return `План месяца выполнен: вышло ${n0(m.published)} из ${n0(m.due)} статей.`;
+  return `До ${ddmm(m.to)} выпустим еще ${n0(left)} ${plural(left, "статью", "статьи", "статей")}: вышло ${n0(m.published)} из ${n0(m.due)}.`;
+}
+
+function plural(n: number, one: string, few: string, many: string) {
+  const a = n % 10;
+  const b = n % 100;
+  if (a === 1 && b !== 11) return one;
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return few;
+  return many;
+}
+
+const MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+export const monthLabel = (ym: string) => (/^\d{4}-\d{2}$/.test(ym) ? MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym : ym);

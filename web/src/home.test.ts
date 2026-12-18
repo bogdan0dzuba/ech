@@ -1,48 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SetupStep } from "./setup";
-import type { AiResults, AiRunRow, MetricWindow } from "./api/types";
+import type { AiResults, AiRunRow, HomeResults } from "./api/types";
+import { emptyHomeResults } from "./screens/homeStubs";
 
-const win = (values: Record<string, number | null>): MetricWindow => ({ from: "2026-11-01", to: "2026-11-28", days: 28, values });
-import { aiSummary, alignPoints, planSummary, changeText, launchMode, launchProgress, monthFill, periodReason, rangeText, reasonInline, signed, siteHost, valueText } from "./home";
+import { aiSummary, compareSplit, doneText, monthText, planSummary, launchMode, launchProgress, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
 describe("home.ts", () => {
-  it("число: null и не число = «нет данных», ноль это ноль", () => {
-    expect(valueText(null)).toBe("нет данных");
-    expect(valueText(undefined)).toBe("нет данных");
-    expect(valueText(Number.NaN)).toBe("нет данных");
-    expect(valueText(0)).toBe("0");
-    expect(valueText(17245)).toBe((17245).toLocaleString("ru-RU"));
-  });
-
-  it("изменение со знаком: проценты, иначе разница, иначе причина словами", () => {
-    expect(signed(5.25)).toBe("+5,3");
-    expect(signed(-3)).toBe("−3");
-    expect(signed(0)).toBe("0");
-    expect(changeText({ period: "28", changes: { clicks: { pct: -4.2, delta: -3 } }, compare_reason: null, previous: win({ clicks: 71 }) }, "clicks")).toBe("−4,2% к прошлым 28 дням");
-    expect(changeText({ period: "90", changes: { clicks: { pct: null, delta: 7 } }, compare_reason: null }, "clicks")).toBe("+7 к прошлым 90 дням");
-    expect(changeText({ period: "28", changes: null, compare_reason: "no_previous_period" }, "clicks")).toBe("сравнения нет: за прошлый такой же период данных нет");
-    expect(changeText({ period: "start", changes: null, compare_reason: "no_baseline" }, "clicks")).toBe("сравнения нет: точка до начала работы не снята");
-    expect(changeText({ period: "start", changes: null, compare_reason: "no_baseline", source: "google_search" }, "clicks")).toBe("сравнения нет: для Google исходного среза нет, в него входят только Яндекс и Метрика");
-    expect(changeText({ period: "start", changes: { clicks: { pct: 20, delta: 5 } }, compare_reason: null, previous: win({ clicks: 25 }) }, "clicks")).toBe("+20% к исходному срезу до начала работы");
-  });
-
-  it("процент только при базе не меньше MIN_BASE (решение 163, п. 3), граница порога", () => {
-    const at = (prev: number | null, cur: number, key = "clicks") =>
-      changeText({ period: "28", changes: { [key]: { pct: prev ? ((cur - prev) / prev) * 100 : null, delta: prev === null ? null : cur - prev } }, compare_reason: null, previous: win({ [key]: prev }), current: win({ [key]: cur }) }, key);
-    expect(at(1, 4)).toBe("было 1 за прошлые 28 дней, стало 4; для процента мало данных");
-    expect(at(19, 38)).toBe("было 19 за прошлые 28 дней, стало 38; для процента мало данных");
-    expect(at(20, 40)).toBe("+100% к прошлым 28 дням");
-    expect(at(99, 120, "impressions")).toMatch(/^было 99 /);
-    expect(at(100, 120, "impressions")).toBe("+20% к прошлым 28 дням");
-    expect(at(4, 8, "leads")).toMatch(/^было 4 /);
-    expect(at(5, 10, "leads")).toBe("+100% к прошлым 28 дням");
-    expect(at(19, 38, "visits_no_robots")).toMatch(/^было 19 /);
-    // базы нет (прошлое значение неизвестно): процента нет, только разница, если она есть
-    expect(changeText({ period: "28", changes: { clicks: { pct: 50, delta: 10 } }, compare_reason: null, previous: null }, "clicks")).toBe("+10 к прошлым 28 дням");
-  });
-
   it("причины без чисел и ссылка в «Подключения»", () => {
     expect(periodReason({ status: "no_data", reason: "google_not_connected", source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "error", reason: "internal", source: "goals" })).toEqual({ text: "Источник не ответил", link: null });
@@ -65,16 +30,6 @@ describe("home.ts", () => {
     expect(reasonInline("Выдайте доступ на странице «Подключения».")).toBe("выдайте доступ на странице «Подключения»");
   });
 
-  it("ряды на одну ось дат: недостающий день = null", () => {
-    const [a, b] = alignPoints([
-      [{ x: "2026-12-02", y: 2 }, { x: "2026-12-01", y: 1 }],
-      [{ x: "2026-12-03", y: 3 }],
-    ]);
-    expect(a.map((p) => p.y)).toEqual([1, 2, null]);
-    expect(b.map((p) => p.x)).toEqual(["2026-12-01", "2026-12-02", "2026-12-03"]);
-    expect(b.map((p) => p.y)).toEqual([null, null, 3]);
-  });
-
   it("запуск: карточку держат только обязательные шаги; пока идут ответы, решения нет", () => {
     const done = [step("login", "done"), step("site", "done"), step("metrika", "todo", true), step("access", "skipped"), step("brief", "done")];
     expect(launchMode(done, false)).toBe("line");
@@ -82,12 +37,6 @@ describe("home.ts", () => {
     expect(launchMode([...done.slice(0, 4), step("brief", "todo")], true)).toBe("card");
     expect(launchMode([...done.slice(0, 4), step("brief", "unknown")], false)).toBe("card");
     expect(launchProgress([...done, step("ga4", "not_offered", true)])).toEqual({ done: 3, total: 5 });
-  });
-
-  it("пакет: доля месяца; будущий месяц без счетчика, не ноль", () => {
-    expect(monthFill({ due: 4, published: 3 })).toBe(0.75);
-    expect(monthFill({ due: null, published: null })).toBeNull();
-    expect(monthFill({ due: 4, published: 9 })).toBe(1);
   });
 
   it("мелочи: адрес сайта и даты окна", () => {
@@ -147,5 +96,74 @@ describe("planSummary", () => {
       strategy: { approved: false, approved_at: null, result: { month_plan: { status: "ok", reason: null, topics: ["a", "b", "пропала"] }, topics: [{ key: "a" }, { key: "b" }] } },
     } as unknown as Parameters<typeof planSummary>[0];
     expect(planSummary(st)).toEqual({ kind: "ok", topics: 2, approved: false, approvedAt: null, stale: false });
+  });
+});
+
+describe("сводка Главной (решение 880)", () => {
+  const base = () => emptyHomeResults("28");
+  const tile = (list: { id: string }[], id: string) => list.find((t) => t.id === id) as ReturnType<typeof workTiles>[number];
+
+  it("ничего не вышло: 0 статей как факт, в поиске и результате причина словами, не ноль", () => {
+    const r = base();
+    const w = workTiles(r, true);
+    expect(tile(w, "published").value).toBe("0");
+    expect(tile(w, "in_search_yandex").value).toBeNull();
+    expect(tile(w, "in_search_yandex").why?.text).toBe("Статей на сайте пока нет");
+    const res = resultTiles(r, true);
+    expect(tile(res, "visits").value).toBeNull();
+    expect(tile(res, "visits").why?.text).toBe("Статей на сайте пока нет");
+  });
+
+  it("«с начала» без даты начала: число статей периода «нет данных» с причиной", () => {
+    const w = workTiles(emptyHomeResults("start"), false);
+    expect(tile(w, "published").value).toBeNull();
+    expect(tile(w, "published").why?.text).toMatch(/Дата начала работы/);
+  });
+
+  it("Google без подключения: плиток Google нет вовсе; подключен: число из N", () => {
+    const r = base();
+    expect(workTiles(r, false).map((t) => t.id)).not.toContain("in_search_google");
+    expect(resultTiles(r, false).map((t) => t.id)).not.toContain("gclicks");
+    const ok: HomeResults = { ...r, work: { ...r.work, in_search: { ...r.work.in_search, google: { ...r.work.in_search.google, status: "ok", reason: null, shown: 3, checked: 4 } } } };
+    expect(tile(workTiles(ok, true), "in_search_google").value).toBe("3 из 4");
+  });
+
+  it("результат статей: визиты, доля от визитов из поиска, цели-заявки не выбраны", () => {
+    const r = base();
+    r.results.articles = {
+      ...r.results.articles, status: "ok", reason: null,
+      metrika: { source: "Яндекс Метрика", status: "ok", reason: null, from: "2026-11-15", to: "2026-12-12", fetched_at: null, stale: false, articles: 3, values: { visits: 1200, leads: null }, site: { visits: 10000, leads: null }, share: { visits: 12, leads: null }, leads_reason: "not_chosen" },
+    };
+    const res = resultTiles(r, false);
+    expect(tile(res, "visits").value).toBe("1\u00a0200");
+    expect(tile(res, "visits").foot).toMatch(/15\.11 – 12\.12; 12% всех визитов из поиска/);
+    expect(tile(res, "leads").value).toBeNull();
+    expect(tile(res, "leads").why).toMatchObject({ text: "Цели-заявки не выбраны", link: "/settings" });
+  });
+
+  it("Яндекс по адресам статей: только при ok или partial, с охватом дней", () => {
+    const r = base();
+    expect(resultTiles(r, false).map((t) => t.id)).not.toContain("yclicks");
+    r.results.yandex = { ...r.results.yandex, status: "partial", reason: null, clicks: 6, impressions: 14, days: 2, days_total: 28, from: "2026-11-15", to: "2026-12-12" };
+    expect(tile(resultTiles(r, false), "yclicks").foot).toMatch(/за 2 из 28 дней/);
+  });
+
+  it("сравнение «статьи / остальной сайт»: только на одной основе, часть не больше целого", () => {
+    expect(compareSplit(64, 812)).toEqual({ ours: 64, rest: 748, share: 7.9 });
+    expect(compareSplit(null, 812)).toBeNull();
+    expect(compareSplit(5, 0)).toBeNull();
+    expect(compareSplit(900, 812)).toBeNull();
+  });
+
+  it("выполнено и дальше простыми словами", () => {
+    expect(doneText({ kind: "published", day: "2026-12-10", title: "Т", url: "https://x/", channels: ["site", "tg"] }).text).toBe("Вышла статья на сайте и в Telegram");
+    expect(doneText({ kind: "improved", day: "2026-12-10", title: "Т", field: "title" }).text).toBe("Улучшен заголовок страницы");
+    expect(doneText({ kind: "plan_approved", day: "2026-12-10", version: 2 }).text).toBe("Согласован план тем, версия 2");
+    expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21" })).toBe("выйдет 21.12");
+    expect(queueText({ title: "a", state: "awaiting_merge", after: null })).toMatch(/слияния/);
+    expect(monthText({ from: "2026-12-04", to: "2027-01-03", due: 4, published: 2, remaining: 2 })).toBe("До 03.01 выпустим еще 2 статьи: вышло 2 из 4.");
+    expect(monthText({ from: "2026-12-04", to: "2027-01-03", due: 4, published: 5, remaining: 0 })).toMatch(/План месяца выполнен/);
+    expect(monthText(null)).toBeNull();
+    expect(monthText({ from: "a", to: "b", due: null, published: null, remaining: null })).toBeNull();
   });
 });

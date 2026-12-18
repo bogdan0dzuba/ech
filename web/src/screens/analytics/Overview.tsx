@@ -284,8 +284,17 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
     if (!c) return null;
     if (c.status !== "ok") return <p className="small">{contribReason(c.reason)}</p>;
     const g = google.gsc && system !== "yandex" && c.google_search?.status === "ok";
-    const m = system !== "google" && c.metrika?.status === "ok";
+    // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
+    const m = system === "all" && c.metrika?.status === "ok";
     if (!g && !m) {
+      if (system === "yandex") {
+        return (
+          <p className="small" data-role="unsupported">
+            Показы и переходы Яндекса по отдельным статьям пока не собираем. Визиты и заявки через статьи Метрика считает по всем
+            поисковым системам вместе, по системам они не делятся: они видны при «Все системы».
+          </p>
+        );
+      }
       const src = system === "google" ? "google_search" : "metrika";
       const b = c[src];
       const why = !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;

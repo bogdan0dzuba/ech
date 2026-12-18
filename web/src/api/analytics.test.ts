@@ -105,8 +105,14 @@ describe("normalizeArticlesContribution (решение 864)", () => {
   });
   it("числа только у ok: у закрытого блока ни значений, ни основы, ни доли; причина сохраняется", () => {
     const c = normalizeArticlesContribution({ period: "28", status: "ok", google_search: block({ source: "Google Search Console", status: "no_data", reason: "no_permission" }), metrika: block({ status: "error", reason: "error" }), top: [] }, "28");
-    expect(c.google_search).toMatchObject({ status: "no_data", reason: "no_permission", values: {}, site: {}, share: {} });
-    expect(c.metrika).toMatchObject({ status: "error", values: {}, site: {}, share: {} });
+    // toEqual по полям: пустой объект в toMatchObject совпал бы с любыми числами
+    for (const b of [c.google_search!, c.metrika!]) {
+      expect(b.values).toEqual({});
+      expect(b.site).toEqual({});
+      expect(b.share).toEqual({});
+    }
+    expect(c.google_search).toMatchObject({ status: "no_data", reason: "no_permission" });
+    expect(c.metrika).toMatchObject({ status: "error", reason: "error" });
     expect(normalizeArticlesContribution({ metrika: block({ status: "weird" }) }, "28").metrika!.status).toBe("no_data");
   });
   it("отрицательное число = нет данных; leads_reason и stale только знакомые значения", () => {

@@ -155,8 +155,10 @@ describe("Аналитика", () => {
     const src = screen.getByRole("region", { name: "Откуда пришли" });
     await waitFor(() => expect(src.querySelector("[data-row]")).toBeTruthy());
     expect([...src.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row"))).toEqual(["search_yandex"]);
+    // в «Лучших статьях» нет визитов Метрики: они по всем поисковым системам, в них входит и Google
     const top = screen.getByRole("region", { name: "Лучшие статьи Echo AI" });
-    await waitFor(() => expect(within(top).getAllByRole("columnheader").map((h) => h.textContent?.replace(/[↑↓↕]/g, ""))).toEqual(["Статья", "Вышла", "Визиты из поиска", "Заявки"]));
+    await waitFor(() => expect(top.querySelector('[data-role="unsupported"]')!.textContent).toMatch(/видны при «Все системы»/));
+    expect(top.querySelector("table")).toBeNull();
   });
 
   it("материалы Echo AI: итоги периода по статьям с основой доли, график по дням явно не поддерживается", async () => {
@@ -195,6 +197,10 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
     await waitFor(() => expect(notes()).toMatch(/по всем поисковым системам вместе/));
     expect(tile("metrika", "visits")).toBeNull();
+    // таблица ниже не противоречит плиткам: столбцов Метрики при «Яндекс» нет и здесь
+    const top = screen.getByRole("region", { name: "Лучшие статьи Echo AI" });
+    expect(top.querySelector("table")).toBeNull();
+    expect(top.textContent).not.toMatch(/Визиты из поиска/);
   });
 
   it("метка публикации в периоде ведет на статью", async () => {
@@ -322,9 +328,11 @@ describe("Аналитика", () => {
     expect(heads()).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google", "Визиты из поиска", "Заявки"]);
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
     await waitFor(() => expect(heads()).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google"]));
+    expect(top().querySelector("td")!.getAttribute("data-label")).toBe("Вышла");
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
-    await waitFor(() => expect(heads()).toEqual(["Статья", "Вышла", "Визиты из поиска", "Заявки"]));
-    expect(top().querySelector("td")!.getAttribute("data-label")).toBeTruthy();
+    await waitFor(() => expect(top().querySelector("table")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
+    await waitFor(() => expect(heads()).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google", "Визиты из поиска", "Заявки"]));
     fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
     await waitFor(() => expect(top().querySelector('[data-role="scope-note"]')!.textContent).toMatch(/только статьи Echo AI/));
   });

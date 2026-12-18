@@ -171,7 +171,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
               ("/api/admin/publications/attention", "GET"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
-              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST")}
+              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+              # правила улучшения статей на вымышленных примерах (Issue #859), раздел «clients»
+              ("/api/admin/article-opportunities/examples", "GET")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

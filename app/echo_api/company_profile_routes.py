@@ -19,6 +19,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import company_profile_service as svc
@@ -27,7 +28,7 @@ from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.api_routes import Current, current
 from echo_api.config import Settings, enabled_for, get_settings
 from echo_api.database import get_db
-from echo_api.models import AuditLog
+from echo_api.models import AuditLog, SitePlan
 
 router = APIRouter(prefix="/api/company-profile")
 admin_router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
@@ -135,8 +136,11 @@ def _run(cur: Current, db: Session, tools, runner, trigger: str) -> JSONResponse
         return _json({"error": "busy"}, 503, {"Retry-After": "30"})
     claim = plan_svc.start(db, cur.client.id, site, tools, runner, trigger=trigger, requested_by=cur.user.id)
     if claim.kind == "limited":
-        return _json({"error": "rate_limited", "retry_after": claim.retry_after}, 429,
-                     {"Retry-After": str(claim.retry_after)})
+        body = {"error": "rate_limited", "retry_after": claim.retry_after}
+        last = db.scalar(select(SitePlan.finished_at).where(SitePlan.client_id == cur.client.id))
+        if last is not None:
+            body["last_run_at"] = last.isoformat()  # конец прошлой проверки сайта: от него считается предел
+        return _json(body, 429, {"Retry-After": str(claim.retry_after)})
     if trigger == "refresh":
         db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                         action="company_profile.refresh", detail={"status": claim.kind}))

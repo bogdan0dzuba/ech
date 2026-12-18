@@ -390,3 +390,32 @@ def test_admin_sees_runs_and_facts(web, gw, db, tools, monkeypatch):
     assert len(body["admin"]["facts"]) == 10 and "brief_public" in body["admin"]
     assert web.get("/api/admin/clients/%s/company-profile" % uuid.uuid4(), headers=H).status_code == 404
     assert petr.get("/api/admin/clients/%s/company-profile" % cid, headers=H).status_code in (401, 403)
+
+
+def test_no_extractor_reruns_once_extractor_is_deployed(web, gw, db, tools, monkeypatch):
+    """Р3 приемки: клиент, включенный до выката П1, получает изучение сайта после выката без кнопки «Обновить»."""
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    tools.extract_error = ImportError("нет П1")
+    save_site(web)
+    run = db.scalar(select(CompanyProfileRun))
+    assert (run.status, run.reason) == ("skipped", "no_extractor")
+    site = cps.site_of(db, run.client_id)
+    monkeypatch.setattr(cps, "extractor_ready", lambda: False)
+    assert not cps.needs_run(db, run.client_id, site)
+    monkeypatch.setattr(cps, "extractor_ready", lambda: True)
+    assert cps.needs_run(db, run.client_id, site)
+
+
+def test_rate_limited_start_says_when_last_check_ended(owner, db):
+    r = owner.post("/api/company-profile/refresh", headers=H)
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    assert r.json()["last_run_at"].startswith(str(db.scalar(select(SitePlan.finished_at)).date()))
+
+
+def test_two_first_writes_give_conflict_not_500(owner, db, monkeypatch):
+    """Р4 приемки: вторая первая запись черновика (две вкладки, version 0) получает 409, а не 500."""
+    assert count(db, CompanyProfileDraft) == 1  # черновик уже записан фоновым изучением сайта
+    monkeypatch.setattr(cps, "_lock_draft", lambda _db, _cid: None)  # строку не увидели: вкладки начали вместе
+    r = patch(owner, 0, [{"op": "add", "field": "facts", "value": "y"}])
+    assert (r.status_code, r.json()) == (409, {"error": "version_conflict"})

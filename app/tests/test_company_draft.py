@@ -48,6 +48,8 @@ def test_build_from_facts_statuses_and_single_fields():
 
 @pytest.mark.parametrize("bad,expect", [
     (fact("price_note", "от 9 000 руб", ["от 9 000 руб"], sensitive=True, status="suggested"), "needs_input"),
+    (fact("price_note", "от 9 000 руб", ["от 9 000 руб"], status="suggested"), "needs_input"),  # без флага П1
+    (fact("experience", "более 20 лет", ["Опыт более 15 лет"]), "needs_input"),  # чувствительно по полю
     (fact("experience", "более 15 лет", [], sensitive=True), "needs_input"),  # без цитаты не «найдено»
     (fact("experience", "более 20 лет", ["Опыт более 15 лет"], sensitive=True), "needs_input"),  # число не из цитаты
     (fact("services", "Монтаж", [], status="found"), "needs_input"),
@@ -64,6 +66,8 @@ def test_invariants_sensitive_never_suggested_and_found_needs_quotes(bad, expect
     fact("services", "Монтаж", ["Директор Иван Петрович Сидоров"]),
     fact("bogus", "x"),
     fact("services", "Монтаж", path="uslugi"),  # путь не от корня
+    fact("services", "Монтаж", path="/unsubscribe/ivan@vent.example"),  # путь с данными посетителя
+    fact("services", "Монтаж", path="/zakaz/12345678"),
     {"field": "services"},
     "строка",
 ])
@@ -249,3 +253,20 @@ def test_client_ids_from_cabinet_and_idempotent_add():
     with pytest.raises(cd.DraftError) as e:  # тот же id в другом поле
         cd.apply_ops(data, {}, {}, [{"op": "add", "field": "regions", "item_id": "nab12", "value": "Тула"}])
     assert e.value.code == "bad_value"
+
+
+def test_page_query_and_anchor_are_not_kept():
+    got = cd.facts_to_items([fact("services", "Монтаж", path="/uslugi?utm=x#tab")], 1)["services"]
+    assert got[0]["sources"][0]["page_path"] == "/uslugi"
+
+
+def test_unchecked_audience_option_stays_and_can_be_returned():
+    """Снятый вариант аудитории скрыт в черновике, но остается вариантом вопроса: клиент может выбрать его снова."""
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    aud_id = items(data, "audience")[0]["id"]
+    data, answers, _b = cd.apply_ops(data, {}, {}, [{"op": "choose", "field": "q_audience", "value": ""}])
+    assert not items(data, "audience")
+    q = next(x for x in cd.questions(data, (), answers) if x["id"] == "q_audience")
+    assert {"id": aud_id, "preselected": False} == {k: v for k, v in q["options"][0].items() if k != "label"}
+    data, answers, _b = cd.apply_ops(data, answers, {}, [{"op": "choose", "field": "q_audience", "value": aud_id}])
+    assert [i["id"] for i in items(data, "audience")] == [aud_id]

@@ -28,7 +28,7 @@ import copy
 import hashlib
 import re
 
-from echo_api import brief, pii, query_norm
+from echo_api import brief, pii, query_norm, site_pages
 
 # Поля экрана «О компании» (каналы и контакты переехали на другие экраны, раздел 6.5), в порядке показа.
 PROFILE_FIELDS = ("company", "services", "regions", "audience", "goal", "banned_words", "price_note", "experience",
@@ -158,6 +158,9 @@ def clean_fact(raw) -> dict | None:
     path = raw.get("page_path")
     if not value or not isinstance(path, str) or not path.startswith("/") or len(path) > 500:
         return None
+    path = re.split(r"[?#]", path, maxsplit=1)[0]  # запрос и якорь в снимок источника не идут
+    if any(site_pages._secret(seg) for seg in path.split("/")) or pii.kinds(path, names=False):
+        return None  # путь с данными посетителя: факт не берется (раздел 4.3, вторая линия)
     title = one_line(raw.get("page_title"))[:200] or None
     for text in [value, *quotes] + ([title] if title else []):
         if pii.kinds(text, names=field not in brief.NAME_FREE_FIELDS):
@@ -165,7 +168,7 @@ def clean_fact(raw) -> dict | None:
                 title = None  # заголовок с находкой заменяется путем (раздел 4.3)
                 continue
             return None
-    sensitive = raw.get("sensitive") is True
+    sensitive = raw.get("sensitive") is True or field in SENSITIVE_FIELDS  # флаг П1 не ослабляет правило поля
     status = raw.get("status") if raw.get("status") in (FOUND, SUGGESTED, NEEDS_INPUT) else NEEDS_INPUT
     if status == FOUND and not quotes:
         status = NEEDS_INPUT

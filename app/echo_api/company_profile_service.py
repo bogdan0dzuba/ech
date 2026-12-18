@@ -16,6 +16,7 @@
 Права (`editor`, поддержка не пишет) и выключатель проверяет слой маршрутов (`company_profile_routes`).
 """
 import hashlib
+import importlib.util
 import json
 import logging
 import sys
@@ -24,6 +25,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
@@ -129,7 +131,17 @@ def needs_run(db: Session, client_id, site: Site | None) -> bool:
         return True
     if status in ("unavailable", "failed"):
         return (run.finished_at or run.started_at) < now() - RETRY_UNAVAILABLE
+    if status == "skipped" and run.reason == "no_extractor":
+        return extractor_ready()  # клиент, включенный до выката П1, получает изучение сайта после выката
     return False
+
+
+def extractor_ready() -> bool:
+    """Модуль извлечения П1 есть в выкате. Без него повторный запуск снова закончится no_extractor: не запускаем."""
+    try:
+        return importlib.util.find_spec("echo_api.company_extract") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def begin_run(db: Session, client_id, site: Site, trigger: str, requested_by=None) -> uuid.UUID | None:
@@ -488,8 +500,12 @@ def _draft_for_write(db: Session, client_id, version: int) -> CompanyProfileDraf
         if row is None:
             row = CompanyProfileDraft(client_id=client_id, host=host, version=0, data=data, answers={},
                                       base=cd.base_of(brief_data), updated_at=now())
-            db.add(row)
-            db.flush()
+            try:
+                with db.begin_nested():  # две первые записи из двух вкладок: вторая получает 409, а не 500
+                    db.add(row)
+                    db.flush()
+            except IntegrityError:
+                raise ServiceError(409, {"error": "version_conflict"}) from None
         else:
             row.host, row.data, row.answers, row.base = host, data, {}, cd.base_of(brief_data)
             row.confirmed_at, row.confirmed_by = None, None

@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     audit_crawl,
     audit_service,
+    company_extract,
     service_hold,
     site_edit,
     site_health,
@@ -57,8 +58,12 @@ class Tools:
         return site_probe.probe(url, same_site_only=True)
 
     @staticmethod
-    def crawl(result: dict) -> dict:
-        return audit_crawl.crawl(result, detail=True)
+    def crawl(result: dict, profile: bool = False) -> dict:
+        """profile=True (запуск извлечения «О компании», решение 935): порядок обхода company_extract.profile_order и
+        захват текста страниц в crawl["captures"] (план docs/COMPANY-PROFILE.md, раздел 4.1). Когда передавать
+        profile=True, решает пакет П2 (запуск извлечения company_profile_service.begin_run), не этот модуль."""
+        extra = {"order": company_extract.profile_order, "capture": "profile"} if profile else {}
+        return audit_crawl.crawl(result, detail=True, **extra)
 
     @staticmethod
     def reader(home_host: str, scheme: str):

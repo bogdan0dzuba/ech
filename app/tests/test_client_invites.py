@@ -182,7 +182,7 @@ def test_invited_address_registers_when_signup_is_closed_and_gets_company_and_pl
     assert (item["status"], item["client_id"], item["client_name"], item["can_resend"]) == (
         "registered", str(cid), "ООО Ромашка", False)
     used = [d for a, d in actions(db) if a == "client.invite_used"]
-    assert used == [{"client_id": str(cid), "created": True, "company": True, "plan": "assigned"}]
+    assert used == [{"client_id": str(cid), "created": True, "company": True, "contact": False, "plan": "assigned"}]
     # приглашение одноразовое: повторный вход не меняет ничего, отменить нельзя
     assert boss.delete(f"{URL}/{item['id']}", headers=H).json() == {"error": "already_registered"}
     assert boss.post(f"{URL}/{item['id']}/resend", headers=H).json() == {"error": "already_registered"}
@@ -224,7 +224,7 @@ def test_existing_person_login_uses_invite_but_keeps_own_client(boss, box, db):
     db.expire_all()
     assert db.get(Client, cl.id).name == "Свой"
     used = [d for a, d in actions(db) if a == "client.invite_used"]
-    assert used == [{"client_id": None, "created": False, "company": False, "plan": None}]
+    assert used == [{"client_id": None, "created": False, "company": False, "contact": False, "plan": None}]
 
 
 def test_cancel_closes_registration(boss, box, db):

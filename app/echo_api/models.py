@@ -1753,6 +1753,21 @@ class AccessGrant(Base):
     mail_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_count: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # только client_invite (миграция 0096, решение 945, п. 7): контакт и телефон (при регистрации переносятся в
+    # контакт клиента), внутренний комментарий, начало обслуживания и условия пакета. Проверки в миграции 0096.
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    start_mode: Mapped[str | None] = mapped_column(String(8), nullable=True)  # signup | admin | date
+    start_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    package_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)  # paid | trial | free
+    price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    term_months: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    trial_days: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    package_applied_at: Mapped[datetime | None] = _ts(nullable=True)
+    # клиент, созданный регистрацией по этому приглашению: «Тариф ждет активации» только у него (приемка PR 990, С1).
+    # Без внешнего ключа: ссылка на client из данных человека нарушила бы правила слияния аккаунтов (решение 50)
+    invited_client_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
 
 class PlatformSetting(Base):

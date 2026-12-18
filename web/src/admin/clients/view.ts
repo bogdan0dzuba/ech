@@ -186,3 +186,34 @@ export function needsAttention(c: AdminClient): boolean {
 /** Просьба клиенту привязать почту: текст для копирования (админ связывается с ним сам, любым известным способом). */
 export const ASK_EMAIL_TEXT =
   "Здравствуйте! Чтобы мы могли написать вам по работе сайта и вы могли входить без Яндекс ID, привяжите почту: откройте кабинет Echo AI, раздел «Настройки», в строке «Почта» нажмите «Привязать почту» и введите код из письма.";
+
+/** Кто действует на шаге хода работы (client_progress): цвет и подпись бейджа. */
+export const PROGRESS_WHO: Record<"client" | "team" | "system", { label: string; tone: Tone }> = {
+  client: { label: "Ждем клиента", tone: "warn" },
+  team: { label: "За Echo AI", tone: "accent" },
+  system: { label: "Сделает сервер", tone: "ok" },
+};
+
+/** Статусы статей и публикаций словами для строки счетчиков хода работы. */
+export const ARTICLE_STATUS: Record<string, string> = {
+  in_review: "ждут клиента",
+  approved: "согласованы",
+  revision_requested: "на доработке",
+  rejected: "отклонены",
+};
+export const PUB_STATUS: Record<string, string> = {
+  published: "вышли",
+  awaiting: "ждут сайта клиента",
+  pending: "в очереди",
+  publishing: "публикуются",
+  failed: "сбой",
+  unknown: "итог неизвестен",
+};
+
+/** «ждут клиента 2, вышли 1»; пусто: «нет». Неизвестный статус показывается кодом, а не выдумкой. */
+export function countsText(counts: Record<string, number>, names: Record<string, string>): string {
+  const parts = Object.entries(counts)
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${names[k] ?? k} ${n}`);
+  return parts.length ? parts.join(", ") : "нет";
+}

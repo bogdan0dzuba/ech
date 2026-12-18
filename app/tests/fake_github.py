@@ -25,6 +25,7 @@ class FakeGitHub:
         self.full_name = repo
         self.default = default
         self.archived = False
+        self.repo_id, self.owner_id = 7001, 5001  # номера репозитория и аккаунта (gh_guard сверяет по ним)
         self._n = itertools.count(1)
         main_sha = self._sha()
         self.branches = {default: {"head": main_sha, "files": {}, "commits": []}}
@@ -140,7 +141,8 @@ class FakeGitHub:
         if self.expiration:
             headers["github-authentication-token-expiration"] = self.expiration
         if rest == "" and method == "GET":
-            return httpx.Response(200, json={"full_name": self.full_name, "default_branch": self.default,
+            return httpx.Response(200, json={"id": self.repo_id, "owner": {"id": self.owner_id},
+                                             "full_name": self.full_name, "default_branch": self.default,
                                              "archived": self.archived, **self.repo_flags}, headers=headers)
         m = re.fullmatch(r"/branches/(.+)", rest)
         if m and method == "GET":

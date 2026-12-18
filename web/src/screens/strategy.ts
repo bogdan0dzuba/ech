@@ -89,6 +89,22 @@ export const pagesText = (p: { status: string; checked: number; index: StrategyP
 
 export const fmtNumber = (n: number): string => n.toLocaleString("ru-RU");
 
+/** Анкета пуста: ни одно поле целей не заполнено (у Лиды 18.12 все «нет данных»). */
+export const briefEmpty = (goals: Record<string, { value: string | null }>): boolean => {
+  const all = Object.values(goals);
+  return all.length > 0 && all.every((g) => !g.value);
+};
+
+/**
+ * «Плана нет»: причина сервера и что будет дальше, чтобы пустой план не выглядел сбоем. Набор тем готовит команда
+ * (docs/CLIENT-PIPELINE.md), клиенту ждать; без анкеты темам не на что опереться, поэтому сначала анкета.
+ */
+export const planEmptyText = (reason: string | null, noBrief: boolean): string => {
+  const base = `Плана нет: ${reason ?? "нет данных"}.`;
+  if (reason !== "набор тем еще не загружен") return base;
+  return `${base} Темы подбирает команда Echo AI по анкете и данным подключенных сервисов; когда набор будет готов, план месяца появится здесь.${noBrief ? " Сначала нужна заполненная анкета." : " От вас ничего не нужно."}`;
+};
+
 /** Что с согласованным планом дальше (Issue #548): статьи пишутся не сразу после согласования, сначала план передают в подготовку. */
 export const generationText = (g: { state: string; handed_at: string | null } | null | undefined, date: string): string =>
   !g

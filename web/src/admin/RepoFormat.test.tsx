@@ -57,6 +57,17 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     expect(screen.getByText(/Предложение по репозиторию acme-web\/site/)).toBeTruthy();
   });
 
+  it("признаки кода продукта видны по названиям (приемка PR 953, Н1)", async () => {
+    const suggestion = normalizeRepoFormatSuggestion({
+      repo: "acme-web/site", format: FORMAT, warnings: ["product_code"],
+      evidence: { dir: "src/content/blog", files: { md: 3 }, url_confirmed: true, deploy_workflows: ["deploy.yml"], unfilled_keys: [], product_signs: ["docker", "server_code", "many_workflows"] },
+    });
+    show({ status: "no_format", repo: "acme-web/site" }, { suggestClientRepoFormat: vi.fn().mockResolvedValue(suggestion) });
+    fireEvent.click(await screen.findByText("Предложить формат"));
+    expect(await screen.findByText(/признаки кода продукта: Dockerfile или compose, серверный код, больше 3 работ CI \(слабый признак\)/)).toBeTruthy();
+    expect(screen.getByText(/отдельный репозиторий статей или правило основной ветки/)).toBeTruthy();
+  });
+
   it("неверный JSON не уходит на сервер, отказ сервера показывает код", async () => {
     const api = show(
       { status: "no_format", repo: "acme-web/site" },

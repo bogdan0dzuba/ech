@@ -1,0 +1,447 @@
+"""Очередь работы запусков по состоянию ech-content (З8, решение 948, scripts/content_queue.py): без сети, git локальный."""
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import content_queue as cq
+
+APP = Path(__file__).resolve().parents[1] / "app"
+BRIEF = "# Бриф\n\nКомпания делает кухни на заказ.\n"
+CARD = "обучение\tтаблица размеров кухонных модулей и порядок замера\tновая\tнет\tнет данных\tнет"
+ROW = "kuhnya-razmery\tкухня на заказ размеры\t" + CARD
+ROW2 = "kuhnya-zamer\tзамер кухни\t" + CARD
+ARTICLE = ("---\ntitle: Кухня на заказ\nslug: kuhnya-razmery\ndate: 2027-01-10\n---\n\nТекст.\n")
+GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        self.t = 1_700_000_000
+        self.git("init", "-q")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        env = {**GIT_ENV, "GIT_AUTHOR_DATE": f"{self.t} +0000", "GIT_COMMITTER_DATE": f"{self.t} +0000"}
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=env, capture_output=True)
+
+    def put(self, rel, text):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def commit(self, msg="c"):
+        self.t += 100
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+
+    def client(self, slug="kuhni", brief=BRIEF, pages=True):
+        self.put(f"content/{slug}/brief-public.md", brief)
+        if pages:
+            self.put(f"content/{slug}/site-pages.tsv", "https://kuhni.example/\tГлавная\tКухни\n")
+        return hashlib.sha256(brief.encode("utf-8")).hexdigest()
+
+    def topics(self, slug, sha, name="2026-12-18"):
+        self.put(f"content/{slug}/topics/{name}.json", json.dumps({"source": "model", "brief_sha": sha, "topics": []}))
+
+    def plan(self, slug, rows, marked=True):
+        head = "# slug\tquery\n" + (cq.MARK_PREFIX + "abc\n" if marked else "")
+        self.put(f"content/{slug}/plan.tsv", head + "\n".join(rows) + "\n")
+
+    def branch(self, name, age_h=1.0):
+        """Ветка origin с вершиной возрастом age_h часов от self.now (пустой коммит поверх HEAD)."""
+        ts = int(self.now - age_h * 3600)
+        env = {**GIT_ENV, "GIT_AUTHOR_DATE": f"{ts} +0000", "GIT_COMMITTER_DATE": f"{ts} +0000"}
+        sha = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name],
+                             check=True, env=env, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", f"refs/remotes/origin/{name}", sha)
+
+    def work_branch(self, name, files, age_h=1.0, parent="HEAD"):
+        """Ветка origin с изменением файлов поверх parent (работа автора), HEAD не меняется."""
+        ts = int(self.now - age_h * 3600)
+        env = {**GIT_ENV, "GIT_AUTHOR_DATE": f"{ts} +0000", "GIT_COMMITTER_DATE": f"{ts} +0000",
+               "GIT_INDEX_FILE": str(self.repo / ".git" / "tmp-index")}
+        run = lambda *a, **k: subprocess.run(["git", "-C", str(self.repo), *a], check=True, env=env,
+                                             capture_output=True, text=True, **k).stdout.strip()
+        run("read-tree", parent)
+        for rel, body in files.items():
+            blob = run("hash-object", "-w", "--stdin", input=body)
+            run("update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")
+        sha = run("commit-tree", run("write-tree"), "-p", parent, "-m", name)
+        self.git("update-ref", f"refs/remotes/origin/{name}", sha)
+
+    def stamp(self, age_h):
+        return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(int(self.now - age_h * 3600)))
+
+    @property
+    def now(self):
+        return self.t + 10 * 86400
+
+    def run_queue(self, prs=()):
+        return cq.build(self.repo, list(prs), now=self.now)
+
+    def one(self, res, slug="kuhni"):
+        return next(i for i in res["clients"] if i["slug"] == slug)
+
+
+class Queue(Base):
+    def test_empty_repo(self):
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": []})
+
+    def test_no_input_until_both_files(self):
+        self.client(pages=False)
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "no_input"))
+
+    def test_input_without_topic_set_asks_for_topics(self):
+        self.client()
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual(self.one(res)["action"], "topics")
+        self.assertEqual(res["next"]["slug"], "kuhni")
+
+    def test_topic_set_for_old_brief_does_not_count(self):
+        old = self.client()
+        self.topics("kuhni", old)
+        self.commit()
+        self.client(brief=BRIEF + "\nНовый факт.\n")
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def test_unparsable_topic_set_does_not_count(self):
+        self.client()
+        self.put("content/kuhni/topics/2026-12-18.json", "{not json")
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def test_current_topic_set_waits_for_plan(self):
+        self.topics("kuhni", self.client())
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "waiting_plan"))
+
+    def test_open_topics_pr_means_merge_not_second_author(self):
+        self.client()
+        self.commit()
+        self.branch("topics/kuhni/2026-12-18")
+        i = self.one(self.run_queue(["topics/kuhni/2026-12-18"]))
+        self.assertEqual((i["action"], i["branch"]), ("merge_topics", "topics/kuhni/2026-12-18"))
+
+    def test_plan_branch_is_human_transfer_never_merged_or_closed(self):
+        # приемка «документы» п. 1: PR переноса входа plan/ не закрывается и не сливается очередью
+        self.client()
+        self.commit()
+        self.branch("plan/kuhni/2026-12-18", age_h=50)
+        i = self.one(self.run_queue(["plan/kuhni/2026-12-18"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_pr_open"))
+        self.assertIsNone(self.run_queue(["plan/kuhni/2026-12-18"])["next"])
+
+    def test_plan_branch_without_pr_does_not_hold_topics(self):
+        # приемки на 1fee323: слитая или брошенная plan/ без PR не держит набор тем навсегда
+        self.client()
+        self.commit()
+        self.branch("plan/kuhni/2026-12-18", age_h=50)
+        i = self.one(self.run_queue())
+        self.assertEqual(i["action"], "topics")
+
+    def test_merged_gen_branch_is_removed_not_rejected(self):
+        # приемки на 1fee323 п. 1: ветка, оставшаяся после squash-слияния, не отказ и не захват
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        base = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True).stdout.strip()
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)  # squash: тот же файл в main
+        self.commit()
+        for age in (0.5, cq.ABANDON_H + 1):
+            self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE},
+                             age_h=age, parent=base)
+            i = self.one(self.run_queue())
+            self.assertEqual((i["action"], i["branch"], i["code"]), ("cleanup", "gen/kuhni/2026-12-18-1", "merged"))
+
+    def test_merged_branch_cleaned_before_new_claim_check(self):
+        # слитая старая ветка рядом с новым захватом: снимается слитая, а не новый захват
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE}, 30)
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        self.branch("gen/kuhni/2026-12-19-1", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["branch"], i["code"]), ("gen/kuhni/2026-12-18-1", "merged"))
+
+    def test_merged_topics_branch_is_removed(self):
+        sha = self.client()
+        self.commit()
+        body = json.dumps({"source": "model", "brief_sha": sha, "topics": []})
+        self.work_branch("topics/kuhni/2026-12-18", {"content/kuhni/topics/2026-12-18.json": body}, age_h=2)
+        self.put("content/kuhni/topics/2026-12-18.json", body)
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["code"]), ("cleanup", "merged"))
+
+    def test_unmerged_work_without_pr_is_abandoned_not_merged(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE},
+                         age_h=cq.ABANDON_H + 1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["code"]), ("cleanup", "abandoned"))
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE}, 1)
+        self.assertEqual(self.one(self.run_queue())["reason"], "in_progress")
+
+    def test_conflicting_branch_is_not_merged(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.work_branch("gen/kuhni/2026-12-18-1", {"content/kuhni/2027-01/01-kuhnya-razmery.md": ARTICLE + "x"},
+                         age_h=cq.ABANDON_H + 1)
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["code"], "abandoned")
+
+    def test_same_day_rejections_count_by_stamp(self):
+        # приемки на 1fee323 п. 2: отказы одной ветки за день различаются временем в имени и все считаются
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-2026-12-18", age_h=0.5)
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_expired_rejections_listed_for_deletion(self):
+        # срок хранения rejected/ (тексты клиента вне main): старше REJECT_DAYS уходят в expired и не считаются
+        self.client()
+        self.commit()
+        old = f"rejected/gen/kuhni/{self.stamp(cq.REJECT_DAYS * 24 + 1)}-2026-12-01-1"
+        self.branch(old, age_h=1)  # вершина свежая, срок считается по времени отказа в имени
+        self.branch(f"rejected/gen/kuhni/{self.stamp(1)}-2026-12-18-1", age_h=1)
+        res = self.run_queue()
+        self.assertEqual(res["expired"], [old])
+        self.assertEqual(self.one(res)["rejected"], {"gen": 1})
+        self.assertIn("expired: " + old, cq.text(res))
+
+    def test_topics_branch_without_pr_is_claim_in_progress(self):
+        self.client()
+        self.commit()
+        self.branch("topics/kuhni/2026-12-18", age_h=1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "in_progress"))
+
+    def test_abandoned_claim_is_cleaned_up(self):
+        self.client()
+        self.commit()
+        self.branch("topics/kuhni/2026-12-18", age_h=cq.ABANDON_H + 1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["branch"]), ("cleanup", "topics/kuhni/2026-12-18"))
+
+    def test_other_clients_branch_does_not_block(self):
+        self.client()
+        self.commit()
+        self.branch("topics/drugoi/2026-12-18")
+        self.branch("gen/drugoi/2026-12-18-1")
+        self.assertEqual(self.one(self.run_queue(["topics/drugoi/2026-12-18"]))["action"], "topics")
+
+    def test_plan_with_pending_topics_asks_for_articles(self):
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["plan_topics"], i["pending"], i["marked"]), ("articles", 2, 2, True))
+
+    def test_written_topic_is_not_pending(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["pending"], 1)
+
+    def test_plan_done(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+
+    def test_ymyl_topic_without_specialist_is_not_pending(self):
+        self.client()
+        self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["pending"], i["reason"]), (0, "plan_done"))
+
+    def test_open_gen_pr_means_review_first(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1")
+        i = self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))
+        self.assertEqual((i["action"], i["branch"]), ("review", "gen/kuhni/2026-12-18-1"))
+
+    def test_claim_without_pr_blocks_second_author(self):
+        # приемка «сломай» п. 2: второй запуск не берет те же темы, пока ветка первого жива
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+        self.branch("gen/kuhni/2026-12-18-1", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "in_progress"))
+        self.assertIsNone(self.run_queue()["next"])
+
+    def test_two_claims_second_is_cleaned(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1", age_h=0.1)
+        self.branch("gen/kuhni/2026-12-18-2", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["branch"]), ("cleanup", "gen/kuhni/2026-12-18-2"))
+
+    def test_pr_without_verdict_too_long_is_stuck_and_others_proceed(self):
+        # приемка «сломай» п. 1: зависший PR одного клиента не держит остальных
+        self.client("a-client")
+        self.plan("a-client", [ROW])
+        self.client("b-client")
+        self.commit()
+        self.branch("gen/a-client/2026-12-18-1", age_h=cq.STUCK_H + 1)
+        res = self.run_queue(["gen/a-client/2026-12-18-1"])
+        self.assertEqual(self.one(res, "a-client")["reason"], "stuck")
+        self.assertEqual(res["stuck"], ["a-client"])
+        self.assertEqual((res["next"]["action"], res["next"]["slug"]), ("topics", "b-client"))
+
+    def test_rejected_attempts_limit_takes_client_out(self):
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS - 1):
+            self.branch(f"rejected/topics/kuhni/2026-12-1{n}", age_h=2)
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+        self.branch("rejected/topics/kuhni/2026-12-19", age_h=2)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "stuck"))
+
+    def test_old_rejections_do_not_count(self):
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/old-{n}", age_h=cq.REJECT_DAYS * 24 + 1)
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def test_article_rejections_limit(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/gen/kuhni/2026-12-18-{n}", age_h=1)
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_round_robin_least_recent_first(self):
+        # приемка «сломай»: один клиент с длинным планом не держит остальных
+        self.client("a-busy")
+        self.plan("a-busy", [ROW, ROW2])
+        self.client("b-quiet")
+        self.plan("b-quiet", [ROW, ROW2])
+        self.commit()
+        self.branch("rejected/gen/a-busy/2026-12-18-1", age_h=0.5)  # у a недавно была работа
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-quiet")
+
+    def test_plan_older_than_brief_is_stale(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.client(brief=BRIEF + "\nНовый факт.\n")
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual(i["plan"], "stale")
+        self.assertEqual(i["action"], "topics")  # набора по новому брифу нет: новый план начинается с него
+
+    def test_stale_plan_with_new_topics_waits(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.topics("kuhni", self.client(brief=BRIEF + "\nНовый факт.\n"))
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_stale"))
+
+    def test_brief_and_plan_in_one_commit_are_current(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["plan"], "ok")
+
+    def test_broken_plan_is_error_not_crash(self):
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", ["Bad Slug\tзапрос\t" + CARD])
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"], i["plan"]), (None, "plan_error", "error"))
+
+    def test_order_review_merge_topics_articles(self):
+        self.client("a-articles")
+        self.plan("a-articles", [ROW])
+        self.client("b-topics")
+        self.client("c-review")
+        self.plan("c-review", [ROW])
+        self.client("d-merge")
+        self.commit()
+        self.branch("gen/c-review/2026-12-18-1")
+        self.branch("topics/d-merge/2026-12-18")
+        res = self.run_queue(["gen/c-review/2026-12-18-1", "topics/d-merge/2026-12-18"])
+        self.assertEqual(res["next"]["slug"], "c-review")
+        res = self.run_queue(["topics/d-merge/2026-12-18"])
+        self.assertEqual(res["next"]["slug"], "d-merge")
+        self.git("update-ref", "-d", "refs/remotes/origin/gen/c-review/2026-12-18-1")
+        self.git("update-ref", "-d", "refs/remotes/origin/topics/d-merge/2026-12-18")
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-topics")
+
+    def test_symlinks_and_bad_names_skipped(self):
+        self.client()
+        (self.repo / "content" / "Bad_Name").mkdir()
+        (self.repo / "content" / "link").symlink_to(self.repo / "content" / "kuhni")
+        self.commit()
+        self.assertEqual([i["slug"] for i in self.run_queue()["clients"]], ["kuhni"])
+
+    def test_output_has_no_client_text(self):
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", [ROW])
+        self.commit()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cq.main(["--repo", str(self.repo), "--json"])
+        out = buf.getvalue()
+        self.assertNotIn("Новый факт", out)
+        for secret in ("кухни на заказ", "кухня на заказ размеры", "таблица размеров"):
+            self.assertNotIn(secret, out)
+        self.assertEqual(json.loads(out)["next"]["action"], "articles")
+
+    def test_without_git_history_plan_not_stale(self):
+        self.client()
+        self.plan("kuhni", [ROW])  # не закоммичено: времени коммита нет
+        self.assertEqual(self.one(self.run_queue())["plan"], "ok")
+
+
+class Contract(unittest.TestCase):
+    def test_mark_prefix_matches_server(self):
+        src = (APP / "echo_api" / "content_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'MARK_PREFIX = "{cq.MARK_PREFIX}"', src)
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())

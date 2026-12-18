@@ -104,6 +104,9 @@ export function WhatChangedBody({ data }: { data: Insights }) {
           </p>
         )}
         {data.actions.length > MAX_ACTIONS && <p className="small muted">И еще {data.actions.length - MAX_ACTIONS}.</p>}
+        {data.period === "custom" && data.actions.length > 0 && (
+          <p className="small muted" data-role="actions-today">Шаги по состоянию подключений на сегодня, а не на выбранные даты.</p>
+        )}
       </div>
     </div>
   );

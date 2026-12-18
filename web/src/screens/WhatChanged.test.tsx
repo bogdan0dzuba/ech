@@ -59,6 +59,17 @@ describe("Что изменилось и что делать", () => {
     expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings");
   });
 
+  it("свои даты: у «Что делать» пометка, что шаги по сегодняшнему состоянию; у 28 дней и без шагов ее нет (Х3)", () => {
+    const { unmount } = draw(body({ period: "custom", range: { from: "2025-11-01", to: "2025-11-14" } }));
+    expect(document.querySelector('[data-role="actions-today"]')?.textContent).toMatch(/на сегодня, а не на выбранные даты/);
+    unmount();
+    const again = draw(body());
+    expect(document.querySelector('[data-role="actions-today"]')).toBeNull();
+    again.unmount();
+    draw(body({ period: "custom", actions: [], nothing_to_do: true }));
+    expect(document.querySelector('[data-role="actions-today"]')).toBeNull();
+  });
+
   it("система Google: только Google, Яндекс не смешивается", () => {
     const g = forSystem(body(), "google");
     expect(g.changes.map((c) => c.system)).toEqual(["google"]);

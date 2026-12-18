@@ -194,6 +194,7 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
         <span className="stack cl-tight">
           <StageBadge stage={c.stage} ready={c.ready} />
           {c.problem && <Badge tone="crit">Нужно внимание</Badge>}
+          {c.site_off && <Badge tone="warn">Сайт отключен клиентом</Badge>}
           {c.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
         </span>
       </td>

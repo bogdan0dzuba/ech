@@ -52,6 +52,7 @@ export default function ClientCard({ id }: { id: string }) {
       {back}
       <PageHead title={c.name} sub={domain ?? "Сайт не указан"}>
         <StageBadge stage={c.stage} ready={c.ready} />
+        {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 

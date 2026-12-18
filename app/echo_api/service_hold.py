@@ -10,14 +10,16 @@
   deletion_approved   заявка на удаление одобрена, исполнение еще не прошло
   closed              статус клиента `closed`
   deletion_overdue    заявка `new` без решения дольше 10 рабочих дней от подачи (RESPONSE_WORKING_DAYS)
+  site_off            сайт отключен владельцем проекта в кабинете (client.site_off_at, echo_api.site_off): обратимая
+                      пауза, данные и доступы сохраняются; стоит выше легких причин, чтобы ступень была полной
   deletion_request    заявка `new`
   suspended           статус клиента `suspended`
 
 Две ступени (матрица раздела 4.1):
   light  `deletion_request`, `suspended`: стоят публикатор, правки сайта, IndexNow, генерация, импорт статей; сборщики
          чисел, проверка токенов и сводки работают (заявку можно отозвать, сбор наружу ничего не выпускает);
-  full   остальные причины: дополнительно стоят сборщики Метрики, Вебмастера, Google и результатов статей, проверка и
-         обновление токенов, сводки и отправка Telegram.
+  full   остальные причины (и `site_off`): дополнительно стоят сборщики Метрики, Вебмастера, Google и результатов
+         статей, проверка и обновление токенов, сводки и отправка Telegram, замеры нейросетей.
 Выгрузка блога (`blog.export_all`) уже вышедший блог не снимает: в карту попадают только вышедшие через публикатор
 статьи, новых вышедших при остановке публикатора и импорта нет.
 
@@ -41,14 +43,16 @@ DELETED = "deleted"
 DELETION_APPROVED = "deletion_approved"
 CLOSED = "closed"
 DELETION_OVERDUE = "deletion_overdue"
+SITE_OFF = "site_off"
 DELETION_REQUEST = "deletion_request"
 SUSPENDED = "suspended"
-REASONS = (DELETED, DELETION_APPROVED, CLOSED, DELETION_OVERDUE, DELETION_REQUEST, SUSPENDED)  # старшинство
+# старшинство; полные причины раньше легких: при нескольких причинах ступень берется у первой
+REASONS = (DELETED, DELETION_APPROVED, CLOSED, DELETION_OVERDUE, SITE_OFF, DELETION_REQUEST, SUSPENDED)
 
 LIGHT = "light"
 FULL = "full"
 LEVEL_OF = {DELETION_REQUEST: LIGHT, SUSPENDED: LIGHT, DELETION_OVERDUE: FULL, DELETION_APPROVED: FULL, CLOSED: FULL,
-            DELETED: FULL}
+            DELETED: FULL, SITE_OFF: FULL}
 STATUSES = {LIGHT: ("suspended", "closed", "deleted"), FULL: ("closed", "deleted")}  # статусы клиента по ступени
 
 # процессы и ступень, с которой они стоят (матрица 4.1); порядок = порядок показа на экране заявки
@@ -102,10 +106,11 @@ def _today(now: datetime | None) -> date:
     return (now or datetime.now(UTC)).astimezone(UTC).date()
 
 
-def reason_for(client_status: str | None, requests, now: datetime | None = None) -> str | None:
-    """Причина остановки по статусу клиента и его заявкам (строкам (status, created_at)); чистая функция."""
+def reason_for(client_status: str | None, requests, now: datetime | None = None, site_off: bool = False) -> str | None:
+    """Причина остановки по статусу клиента, его заявкам (строкам (status, created_at)) и отключению сайта
+    владельцем; чистая функция."""
     today = _today(now)
-    found = set()
+    found = {SITE_OFF} if site_off else set()
     if client_status in ("deleted", "closed", "suspended"):
         found.add(client_status)
     for status, created in requests:
@@ -121,12 +126,12 @@ def reason_for(client_status: str | None, requests, now: datetime | None = None)
 
 def service_hold(db: Session, client_id, now: datetime | None = None) -> str | None:
     """None или причина остановки клиента. Нет клиента: None (вызывающий сам решает, что делать с отсутствующим)."""
-    row = db.execute(select(Client.status).where(Client.id == client_id)).first()
+    row = db.execute(select(Client.status, Client.site_off_at).where(Client.id == client_id)).first()
     if row is None:
         return None
     requests = db.execute(select(DeletionRequest.status, DeletionRequest.created_at).where(
         DeletionRequest.client_id == client_id, DeletionRequest.status.in_(("new", "approved")))).all()
-    return reason_for(row[0], [(s, c) for s, c in requests], now)
+    return reason_for(row[0], [(s, c) for s, c in requests], now, site_off=row[1] is not None)
 
 
 def is_held(db: Session, client_id, level: str = LIGHT, now: datetime | None = None) -> bool:
@@ -152,7 +157,7 @@ def hold_clause(level: str = LIGHT, now: datetime | None = None):
         request = or_(DeletionRequest.status == "approved", overdue)
     else:
         request = DeletionRequest.status.in_(("new", "approved"))
-    return or_(Client.status.in_(STATUSES[LIGHT if level == LIGHT else FULL]),
+    return or_(Client.status.in_(STATUSES[LIGHT if level == LIGHT else FULL]), Client.site_off_at.is_not(None),
                exists().where(DeletionRequest.client_id == Client.id, request))
 
 

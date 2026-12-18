@@ -149,6 +149,7 @@ import {
   type AdminClientCard,
   type AdminClientList,
   type PublishingState,
+  type SiteOff,
   type TotpSetup,
   type TotpState,
   type TotpVerifyResult,
@@ -161,6 +162,7 @@ export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin"
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
+let siteOff: SiteOff = null; // отключение сайта владельцем (решение 917): в демо только в памяти страницы
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
@@ -1911,7 +1913,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const role = state.scenario === "member" ? "member" : "owner";
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
-        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id },
+        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
         projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
@@ -2115,6 +2117,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       pausedAt = null;
       return publishingView();
+    },
+    async turnSiteOff(): Promise<SiteOff> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      if (siteOff) throw new ApiRequestError("already_off", 409);
+      await delay(100);
+      siteOff = { at: NOW };
+      return siteOff;
+    },
+    async turnSiteOn(): Promise<SiteOff> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!siteOff) throw new ApiRequestError("not_off", 409);
+      await delay(100);
+      siteOff = null;
+      return null;
     },
     async startConnect() {
       need();
@@ -2367,10 +2386,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       return demoMarkers({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
-    async getInsights(period) {
+    async getInsights(period, range) {
       need();
       await delay(120);
-      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getHomeResults(period) {
       need();

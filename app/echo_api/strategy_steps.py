@@ -113,8 +113,8 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
     except gen.GenerationError as exc:
         if exc.code != "no_topics":
             who = "admin"
-            text = {"service_hold": "Обслуживание клиента остановлено (приостановка, закрытие или удаление): план в "
-                                    "генерацию не идет.",
+            text = {"service_hold": "Обслуживание клиента остановлено (приостановка, закрытие, удаление или сайт "
+                                    "отключен владельцем): план в генерацию не идет.",
                     "public_client": "Собственный клиент Echo AI: его план пока не выгружается в генерацию (папка в "
                                      "публичном репозитории, #440)."}.get(exc.code, exc.message)
             return _step("ymyl", False, who, text), []

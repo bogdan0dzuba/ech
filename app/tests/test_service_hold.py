@@ -31,10 +31,10 @@ from echo_api.publishing import content as c
 from echo_api.publishing.publisher import RunReport
 
 LIGHT_STATES = ["request", "suspended"]
-FULL_STATES = ["overdue", "approved", "closed"]
+FULL_STATES = ["overdue", "approved", "closed", "site_off"]
 STATES = LIGHT_STATES + FULL_STATES
 REASON = {"request": "deletion_request", "suspended": "suspended", "overdue": "deletion_overdue",
-          "approved": "deletion_approved", "closed": "closed"}
+          "approved": "deletion_approved", "closed": "closed", "site_off": "site_off"}
 
 
 def hold(db, cid, state, at=None):
@@ -42,6 +42,8 @@ def hold(db, cid, state, at=None):
     at = at or datetime.now(UTC)
     if state in ("suspended", "closed"):
         db.get(Client, cid).status = state
+    elif state == "site_off":  # сайт отключен владельцем проекта (решение 917)
+        db.get(Client, cid).site_off_at = at
     else:
         status = "approved" if state == "approved" else "new"
         created = at - (timedelta(days=30) if state == "overdue" else timedelta(hours=1))
@@ -51,6 +53,7 @@ def hold(db, cid, state, at=None):
 
 def release(db, cid):
     db.get(Client, cid).status = "active"
+    db.get(Client, cid).site_off_at = None
     for row in db.scalars(select(DeletionRequest).where(DeletionRequest.client_id == cid)):
         row.status = "withdrawn"
     db.commit()
@@ -75,9 +78,14 @@ def test_reasons_priority_and_levels():
     assert sh.reason_for("closed", [("new", now)], now) == "closed"
     assert sh.reason_for("deleted", [("approved", old)], now) == "deleted"
     assert sh.reason_for("closed", [("approved", old)], now) == "deletion_approved"
+    # сайт отключен владельцем: полная ступень даже вместе с легкими причинами, уступает удалению и закрытию
+    assert sh.reason_for("active", [], now, site_off=True) == "site_off"
+    assert sh.reason_for("suspended", [("new", now)], now, site_off=True) == "site_off"
+    assert sh.reason_for("active", [("new", old)], now, site_off=True) == "deletion_overdue"
+    assert sh.reason_for("closed", [], now, site_off=True) == "closed"
     levels = {r: sh.level_of(r) for r in sh.REASONS}
     assert levels == {"deleted": "full", "deletion_approved": "full", "closed": "full", "deletion_overdue": "full",
-                      "deletion_request": "light", "suspended": "light"}
+                      "site_off": "full", "deletion_request": "light", "suspended": "light"}
     assert sh.level_of(None) is None
 
 

@@ -50,12 +50,17 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
     for item in data["items"]:  # только перечисленные поля: ни токенов, ни паролей, ни логина Яндекса
         assert set(item) == {"id", "name", "slug", "slug_locked", "site_url", "created_at", "last_login_at", "yandex",
-                            "publishing_paused", "index_gate_closed", "baseline", "owner", "last_activity_at", "plan",
-                            "stage", "sources", "publish", "ready", "problem"}
+                            "publishing_paused", "site_off", "index_gate_closed", "baseline", "owner",
+                            "last_activity_at", "plan", "stage", "sources", "publish", "ready", "problem"}
         assert set(item["baseline"]) == {"state", "waiting"}  # исходный срез без чисел (Issue #625)
         # вход через Яндекс ID без почты: почты нет, это null, а не пустая строка и не выдуманный адрес
         assert item["owner"]["email"] is None and item["owner"]["login_methods"] == ["yandex"]
     assert "yandex_login" not in r.text and "refresh" not in r.text.lower()  # ни логина Яндекса, ни токенов
+    assert {i["site_off"] for i in data["items"]} == {None}
+    # сайт отключен владельцем (решение 917): админ видит отметку с датой
+    assert petr.post("/api/site/off", headers=H).status_code == 200
+    off = {i["site_url"]: i["site_off"] for i in b.get("/api/admin/clients").json()["items"]}
+    assert off["https://petr.example"]["at"] and off[None] is None
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):

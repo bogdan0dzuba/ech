@@ -118,6 +118,9 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientCard,
+  type ClientProgress,
+  type ClientProgressState,
+  type ClientProgressWho,
   type AdminClientOwner,
   type ClientLoginMethod,
   type ClientSourceKey,
@@ -1010,6 +1013,44 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
+    progress: normalizeClientProgress(r.progress),
+  };
+}
+
+const PROGRESS_STATES: ClientProgressState[] = ["done", "blocked", "wait"];
+const PROGRESS_WHO: ClientProgressWho[] = ["client", "team", "system"];
+
+/** Ход работы клиента. Нет поля (старый ответ) или сбой расчета: null, экран пишет «нет данных». */
+export function normalizeClientProgress(raw: unknown): ClientProgress | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (!Array.isArray(r.steps)) return null;
+  const counts = (v: unknown): Record<string, number> => {
+    const o = v && typeof v === "object" ? asObj(v) : {};
+    return Object.fromEntries(Object.entries(o).filter(([, n]) => typeof n === "number" && n > 0).map(([k, n]) => [k, n as number]));
+  };
+  const steps = r.steps.map((x) => {
+    const o = asObj(x);
+    const state = PROGRESS_STATES.includes(o.state as ClientProgressState) ? (o.state as ClientProgressState) : "wait";
+    return {
+      key: str(o.key),
+      title: str(o.title),
+      done: state === "done",
+      state,
+      who: PROGRESS_WHO.includes(o.who as ClientProgressWho) ? (o.who as ClientProgressWho) : null,
+      text: str(o.text),
+      code: str(o.code),
+      at: strOrNull(o.at),
+      after: Array.isArray(o.after) ? o.after.filter((a): a is string => typeof a === "string") : [],
+    };
+  });
+  return {
+    steps,
+    blockers: steps.filter((s) => s.state === "blocked").map((s) => s.key),
+    done: steps.filter((s) => s.done).length,
+    total: steps.length,
+    articles: counts(r.articles),
+    pubs: counts(r.pubs),
   };
 }
 

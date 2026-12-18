@@ -1357,6 +1357,35 @@ export interface AdminClientCard {
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;
+  /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
+  progress: ClientProgress | null;
+}
+/** done: сделан; blocked: не сделан, а все нужные ему шаги сделаны (он и мешает); wait: ждет другого шага. */
+export type ClientProgressState = "done" | "blocked" | "wait";
+/** client: ждем клиента; team: действие команды Echo AI; system: сделает сервер сам. */
+export type ClientProgressWho = "client" | "team" | "system";
+export interface ClientProgressStep {
+  key: string;
+  title: string;
+  done: boolean;
+  state: ClientProgressState;
+  who: ClientProgressWho | null;
+  /** Что сделано или что мешает и что сделать, словами сервера. */
+  text: string;
+  code: string;
+  at: string | null;
+  /** У шага wait: каких шагов он ждет (их названия). */
+  after: string[];
+}
+export interface ClientProgress {
+  steps: ClientProgressStep[];
+  /** Ключи шагов, которые мешают дальше (их state = blocked); их может быть несколько: пути идут параллельно. */
+  blockers: string[];
+  done: number;
+  total: number;
+  /** Статьи (без снятых) по статусам и публикации на сайте по статусам; пусто: статей нет. */
+  articles: Record<string, number>;
+  pubs: Record<string, number>;
 }
 export interface AdminClientSource {
   key: ClientSourceKey;

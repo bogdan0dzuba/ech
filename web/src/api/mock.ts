@@ -147,6 +147,8 @@ import {
   type AuditQuery,
   type AdminClient,
   type AdminClientCard,
+  type ClientProgress,
+  type ClientProgressStep,
   type AdminClientList,
   type PublishingState,
   type SiteOff,
@@ -3567,6 +3569,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
+        progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
       };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
@@ -3802,4 +3805,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { item: { ...k }, models: r.models };
     },
   };
+}
+
+/** Демо хода работы клиента (client_progress): слова как у сервера, данные выдуманные. */
+function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
+  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after });
+  const steps: ClientProgressStep[] = [
+    hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
+    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
+    step("company", "Информация о компании подтверждена", "blocked", "team", "Анкета заполнена: просмотрите и одобрите облачный бриф."),
+    step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
+    step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
+    step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),
+  ];
+  return { steps, blockers: steps.filter((s) => s.state === "blocked").map((s) => s.key), done: steps.filter((s) => s.done).length, total: steps.length, articles: {}, pubs: {} };
 }

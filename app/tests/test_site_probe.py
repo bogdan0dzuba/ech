@@ -872,6 +872,30 @@ class BlogTests(ProbeCase):
         self.assertEqual(engine['value'], 'unknown')  # спор на главной не перекрываем разделом
         self.assertIn('нескольких движков', engine['evidence'][0])
 
+    def test_own_static_site_is_static_without_signs_but_not_over_found_signs(self):
+        """Issue #898: echo-ai.tech (наш сервер, свой сборщик без генератора) это static, а не «не определен»; чужой
+        сайт без признаков остается unknown, найденный движок и спор признаков имя сайта не перекрывает."""
+        self.home(html('<body><a href="/blog/">Блог</a></body>'), host='echo-ai.tech')
+        engine = self.run_probe('http://echo-ai.tech/')['engine']
+        self.assertEqual((engine['value'], engine['generator']), ('static', None))
+        self.assertEqual(engine['evidence'], ['сайт отдается нашим сервером как набор файлов'])
+        self.home(html('<body><a href="/blog/">Блог</a></body>'), host='www.echo-ai.tech')
+        self.assertEqual(self.run_probe('http://www.echo-ai.tech/')['engine']['value'], 'static')
+        self.home(html('<body>x</body>'), host='other.test')
+        self.assertEqual(self.run_probe('http://other.test/')['engine'], {'value': 'unknown', 'evidence': []})
+        # чужой сайт переадресует на echo-ai.tech: пометка «наш сервер» ему не ставится (приемка «сломай» Б1)
+        self.site.routes[('other.test', '/')] = (301, {'Location': 'http://echo-ai.tech/'}, '')
+        self.home(html('<body>x</body>'), host='echo-ai.tech')
+        redirected = self.run_probe('http://other.test/')
+        self.assertEqual(redirected['final_url'], 'http://echo-ai.tech/')
+        self.assertEqual(redirected['engine'], {'value': 'unknown', 'evidence': []})
+        self.site.routes[('www.echo-ai.tech', '/')] = (301, {'Location': 'http://echo-ai.tech/'}, '')
+        self.assertEqual(self.run_probe('http://www.echo-ai.tech/')['engine']['value'], 'static')  # оба имени наши
+        self.home(html(WP_HOME), host='echo-ai.tech')
+        self.assertEqual(self.run_probe('http://echo-ai.tech/')['engine']['value'], 'wordpress')
+        self.home(html(WP_HOME + TILDA_HOME), host='echo-ai.tech')
+        self.assertEqual(self.run_probe('http://echo-ai.tech/')['engine']['value'], 'unknown')  # спор остается спором
+
     def test_engine_from_blog_section_failure_keeps_unknown(self):
         self.home(html('<body><a href="/blog/">Блог</a></body>'))
         self.site.routes[('site.test', '/blog/')] = (500, {'Content-Type': 'text/html'}, '<link href="/_astro/a.css">')

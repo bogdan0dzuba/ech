@@ -453,6 +453,24 @@ def test_day_period_reason_is_the_collection_refusal_not_never_collected(db):
     assert (got["status"], got["reason"]) == ("no_data", "not_collected_yet")
 
 
+def test_publish_line_shows_engine_place_state_and_repo_codes_only(db):
+    """Строка publish: движок и ответ «где выходят статьи» из закрытых списков, состояние как у клиента, адресов нет."""
+    a = new_client(db, created=now() - timedelta(days=3))
+    add_site(db, a, url="https://echo-ai.tech/", engine="unknown", blog_place="path", blog_url="https://echo-ai.tech/blog/")
+    new_client(db, created=now() - timedelta(days=2))  # сайта нет
+    c = new_client(db, created=now() - timedelta(days=1))
+    add_site(db, c, url="https://static.example/", engine="static")
+    out = summary(db)
+    pubs = lines_of(out, "publish:")
+    assert pubs[0].strip() == ("publish: engine=unknown place=path state=manual kind=blog reason=manual_section fix=- "
+                               "handoff=- repo=- format=-")
+    assert pubs[1].strip() == "publish: engine=- place=- state=- kind=- reason=- fix=- handoff=- repo=- format=-"
+    assert pubs[2].strip() == ("publish: engine=static place=- state=action_required kind=repo reason=no_access "
+                               "fix=no_access handoff=- repo=- format=-")
+    assert "echo-ai.tech/blog" not in out and "static.example" not in out
+    assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in out.splitlines()), out
+
+
 def test_days_line_names_metrika_without_visits_not_other(db):
     """Решение 876: окно Метрики без визитов печатается своей причиной (по ней проверяют выкат), а не other."""
     client = full_lida(db)

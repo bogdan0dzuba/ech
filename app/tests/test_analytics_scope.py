@@ -510,6 +510,25 @@ def test_yandex_echo_without_articles_is_no_data_not_zero(web, db, cid, monkeypa
     assert (body["status"], body["reason"], body["current"], body["days"]) == ("no_data", "no_articles", None, [])
 
 
+def test_yandex_echo_keeps_closed_source_status_and_reason(web, db, cid, monkeypatch):
+    """Яндекс не подключен или не выбран сайт в Вебмастере: под фильтром статус и причина сайта, а не общее «нет данных»
+    (экран по ним пишет, что сделать, и ведет в «Подключения»)."""
+    from echo_api.models import Connection
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    published(db, cid, "a", today() - timedelta(days=20), url="https://example.ru/blog/a/")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id = None
+    db.commit()
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"], body["current"]) == ("no_data", "host_not_selected", None)
+    assert body["scope"]["reason"] == "host_not_selected"
+    for c in db.scalars(select(Connection).where(Connection.client_id == cid, Connection.provider == "yandex")):
+        c.status = "revoked"
+    db.commit()
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"], body["current"]) == ("not_connected", "not_connected", None)
+
+
 def test_yandex_echo_ignores_other_clients_and_withdrawn_articles_and_counts_not_covered(web, db, cid, monkeypatch):
     from echo_api.models import Client
     monkeypatch.setattr(article_results, "FINAL_DAYS", 3)

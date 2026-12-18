@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeArticlesContribution, normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
+import { createHttpApi, normalizeArticlesContribution, normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GSC_SCOPE } from "../google";
 import type { Connection, Site } from "./types";
@@ -130,3 +130,25 @@ describe("normalizeArticlesContribution (решение 864)", () => {
   });
 });
 
+
+describe("запросы аналитики (решение 879)", () => {
+  const capture = () => {
+    const urls: string[] = [];
+    const api = createHttpApi("https://api.test", (async (u: string) => {
+      urls.push(String(u));
+      return new Response(JSON.stringify({ status: "no_data", rows: [], ai: [], notes: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch);
+    return { api, urls };
+  };
+
+  it("источники визитов: свой диапазон без days (вместе сервер отвечает 422 bad_range), система в source", async () => {
+    const { api, urls } = capture();
+    await api.getTrafficSources(28, { range: { from: "2026-11-01", to: "2026-11-14" }, source: "google" });
+    await api.getTrafficSources(90, { source: "all" });
+    const a = new URL(urls[0]).searchParams;
+    expect(a.has("days")).toBe(false);
+    expect([a.get("from"), a.get("to"), a.get("source")]).toEqual(["2026-11-01", "2026-11-14", "google"]);
+    const b = new URL(urls[1]).searchParams;
+    expect([b.get("days"), b.has("from"), b.has("source")]).toEqual(["90", false, false]);
+  });
+});

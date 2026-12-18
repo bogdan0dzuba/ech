@@ -1441,15 +1441,21 @@ class PlatformAuditLog(Base):
 class AccessGrant(Base):
     """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
 
-    kind: signup (можно зарегистрироваться при режиме «по списку») или admin_invite (при первом входе человек
-    получает роль admin; срок 7 дней). identity: нормализованный ключ «ya:<логин>» или «email:<адрес>»
-    (access.identity_of), почта на домене Яндекса сводится к логину. Клиент эту таблицу не видит.
+    kind: signup (можно зарегистрироваться при режиме «по списку»), admin_invite (при первом входе человек
+    получает роль admin; срок 7 дней) или client_invite (приглашение клиента из раздела «Клиенты», миграция 0083:
+    регистрация при любом режиме, срок 14 дней, при регистрации название компании и тариф из приглашения, см.
+    echo_api.client_invites). identity: нормализованный ключ «ya:<логин>» или «email:<адрес>» (access.identity_of),
+    почта на домене Яндекса сводится к логину. Клиент эту таблицу не видит.
     """
 
     __tablename__ = "access_grant"
     __table_args__ = (
         UniqueConstraint("kind", "identity", name="uq_access_grant_kind_identity"),
-        CheckConstraint("kind IN ('signup', 'admin_invite')", name="ck_access_grant_kind"),
+        CheckConstraint("kind IN ('signup', 'admin_invite', 'client_invite')", name="ck_access_grant_kind"),
+        CheckConstraint("kind = 'client_invite' OR (company IS NULL AND site_url IS NULL AND plan_id IS NULL)",
+                        name="ck_access_grant_client_fields"),
+        CheckConstraint("kind <> 'client_invite' OR expires_at IS NOT NULL", name="ck_access_grant_client_expires"),
+        CheckConstraint("mail_count BETWEEN 0 AND 100", name="ck_access_grant_mail_count"),
     )
     id: Mapped[uuid.UUID] = _id()
     kind: Mapped[str] = mapped_column(String(16))
@@ -1462,6 +1468,16 @@ class AccessGrant(Base):
     used_at: Mapped[datetime | None] = _ts(nullable=True)
     used_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                       nullable=True)
+    # только client_invite (миграция 0083): что админ указал при приглашении. Компания становится названием клиента,
+    # тариф назначается пакетом при регистрации; сайт только для админа (адрес сайта клиент вводит сам).
+    company: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    site_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("service_plan.id", ondelete="SET NULL", name="fk_access_grant_plan"), nullable=True)
+    # след последнего письма приглашения: статус приема (client_invite_mail.STATUSES), время и число попыток
+    mail_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+    mail_count: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
 
 
 class PlatformSetting(Base):

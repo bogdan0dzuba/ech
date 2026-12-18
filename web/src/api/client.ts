@@ -29,6 +29,11 @@ import {
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
+  type ClientInvite,
+  type ClientInviteInput,
+  type ClientInviteList,
+  type ClientInviteMailStatus,
+  type ClientInviteStatus,
   type AdminTeam,
   type AdminSection,
   type HealthSource,
@@ -202,6 +207,13 @@ import {
   type HomeStatus,
   type InsightAction,
   type InsightChange,
+  type AnalyticsPeriod,
+  type ChartMarker,
+  type ChartMarkers,
+  type DateRange,
+  type MetricBaseline,
+  type MetricScope,
+  type MetricScopeInfo,
   type MetricDay,
   type MetricPeriods,
   type MetricPoint,
@@ -544,6 +556,53 @@ export function normalizeAdminInvite(raw: unknown): AdminInvite {
   const known: AdminInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "no_email", "inactive", "not_recorded"];
   const status = known.find((x) => x === r.mail_status) ?? "not_recorded";
   return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
+}
+const CLIENT_INVITE_STATUSES: ClientInviteStatus[] = ["invited", "expired", "registered"];
+const CLIENT_INVITE_MAIL: ClientInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive"];
+export function normalizeClientInvite(raw: unknown): ClientInvite {
+  const r = asObj(raw);
+  const status = CLIENT_INVITE_STATUSES.find((x) => x === r.status);
+  if (!status || typeof r.email !== "string") throw new ApiRequestError("bad_response", 502);
+  const count = typeof r.mail_count === "number" && Number.isFinite(r.mail_count) && r.mail_count > 0 ? Math.floor(r.mail_count) : 0;
+  return {
+    id: reqId(r.id),
+    email: r.email,
+    company: strOrNull(r.company),
+    site_url: strOrNull(r.site_url),
+    plan_title: strOrNull(r.plan_title),
+    status,
+    created_at: str(r.created_at),
+    created_by: strOrNull(r.created_by),
+    expires_at: str(r.expires_at),
+    registered_at: strOrNull(r.registered_at),
+    client_id: strOrNull(r.client_id),
+    client_name: strOrNull(r.client_name),
+    mail_status: CLIENT_INVITE_MAIL.find((x) => x === r.mail_status) ?? null,
+    mail_sent_at: strOrNull(r.mail_sent_at),
+    mail_count: count,
+    can_resend: r.can_resend === true,
+    resend_after: strOrNull(r.resend_after),
+  };
+}
+export function normalizeClientInviteList(raw: unknown): ClientInviteList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const plans = Array.isArray(r.plans)
+    ? r.plans.flatMap((x) => {
+        const p = asObj(x);
+        if (typeof p.id !== "string" || typeof p.title !== "string") return [];
+        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0 }];
+      })
+    : [];
+  return {
+    items: r.items.map(normalizeClientInvite),
+    can_set_plan: r.can_set_plan === true,
+    plans,
+    ttl_days: typeof r.ttl_days === "number" && r.ttl_days > 0 ? Math.floor(r.ttl_days) : 14,
+    fresh_until: strOrNull(r.fresh_until),
+    strict_fresh_until: strOrNull(r.strict_fresh_until),
+    signup_closed: r.signup_closed === true,
+  };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
   const r = asObj(raw);
@@ -1363,7 +1422,7 @@ function metricWindow(v: unknown): MetricWindow | null {
 const knownStatus = (v: unknown): HealthStatus => (HEALTH_STATUSES.includes(v as HealthStatus) ? (v as HealthStatus) : "no_data");
 
 /** Числа за период. Неизвестный статус = no_data без чисел: рядом с «нет данных» числа не показываем. */
-export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): MetricPeriods {
+export function normalizeMetricPeriods(raw: unknown, period: AnalyticsPeriod): MetricPeriods {
   const r = asObj(raw);
   if (typeof r.source !== "string") throw new ApiRequestError("bad_response", 502);
   const status = knownStatus(r.status);
@@ -1373,7 +1432,7 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     source: str(r.source),
     title: str(r.title),
     origin: str(r.origin),
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
     status,
     reason: strOrNull(r.reason),
     metrics: metricList(r.metrics),
@@ -1385,6 +1444,71 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     ...(typeof r.data_from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.data_from) ? { data_from: r.data_from } : {}),
     days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.days) : [],
     previous_days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.previous_days) : [],
+    ...(isRec(r.scope) ? { scope: scopeInfo(r.scope) } : {}),
+    ...(isRec(r.baseline) ? { baseline: baseline(r.baseline) } : {}),
+  };
+}
+
+/** Строка запроса периода «Аналитики»: даты только у custom, scope только не all (решение 879). */
+function periodQuery(base: Record<string, string>, period: AnalyticsPeriod, range?: DateRange, scope?: MetricScope): string {
+  const q = new URLSearchParams({ ...base, period });
+  if (period === "custom" && range) { q.set("from", range.from); q.set("to", range.to); }
+  if (scope && scope !== "all") q.set("scope", scope);
+  return q.toString();
+}
+
+const SCOPES: MetricScope[] = ["all", "echo", "rest"];
+/** Фильтр групп: незнакомое значение = группа не поддерживается (чисел все равно нет), а не «весь сайт». */
+function scopeInfo(v: Record<string, unknown>): MetricScopeInfo {
+  const um = Array.isArray(v.unsupported_metrics) ? v.unsupported_metrics.filter(isRec) : [];
+  return {
+    key: SCOPES.includes(v.key as MetricScope) ? (v.key as MetricScope) : "all",
+    supported: v.supported !== false,
+    reason: strOrNull(v.reason),
+    text: strOrNull(v.text),
+    basis: strOrNull(v.basis),
+    unsupported_metrics: um.filter((m) => typeof m.key === "string").map((m) => ({ key: str(m.key), reason: str(m.reason) })),
+    ...(typeof v.leads_reason === "string" ? { leads_reason: v.leads_reason } : {}),
+    ...(v.articles !== undefined ? { articles: nonNegOrNull(v.articles) } : {}),
+    ...(v.not_covered !== undefined ? { not_covered: nonNegOrNull(v.not_covered) } : {}),
+    ...(v.data_from !== undefined ? { data_from: isoDay(v.data_from) } : {}),
+  };
+}
+
+/** Исходный срез: числа только у ok; незнакомый статус = нет данных. */
+function baseline(v: Record<string, unknown>): MetricBaseline {
+  const ok = v.status === "ok" && isRec(v.values) && isRec(v.current);
+  return {
+    status: ok ? "ok" : "no_data",
+    reason: strOrNull(v.reason),
+    from: isoDay(v.from),
+    to: isoDay(v.to),
+    values: ok ? numMap(v.values) : null,
+    current: ok ? numMap(v.current) : null,
+    changes: ok && isRec(v.changes) ? Object.fromEntries(Object.entries(v.changes).map(([k, x]) => [k, change(x)])) : null,
+  };
+}
+
+/** Отметки графика: без дня или статьи отбрасываются; незнакомый вид отбрасывается (не выдумываем подпись). */
+export function normalizeChartMarkers(raw: unknown): ChartMarkers {
+  const r = asObj(raw);
+  const list = Array.isArray(r.markers) ? r.markers.filter(isRec) : [];
+  return {
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    from: isoDay(r.from),
+    to: isoDay(r.to),
+    truncated: r.truncated === true,
+    markers: list
+      .filter((m) => (m.kind === "publication" || m.kind === "optimization") && isoDay(m.day) !== null && typeof m.article_id === "string" && m.article_id !== "")
+      .map((m) => ({
+        kind: m.kind as ChartMarker["kind"],
+        day: isoDay(m.day)!,
+        title: strOrNull(m.title),
+        url: strOrNull(m.url),
+        article_id: str(m.article_id),
+        field: m.kind === "optimization" && (m.field === "title" || m.field === "excerpt") ? m.field : null,
+      })),
   };
 }
 
@@ -1655,7 +1779,7 @@ export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSou
   return {
     status: knownStatus(r.status),
     reason: strOrNull(r.reason),
-    days: r.days === 90 ? 90 : r.days === 28 ? 28 : days,
+    days: typeof r.days === "number" && Number.isInteger(r.days) && r.days > 0 ? r.days : days,
     period: dateRange(r.period),
     previous_period: dateRange(r.previous_period),
     previous_reason: strOrNull(r.previous_reason),
@@ -1667,6 +1791,7 @@ export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSou
     ai: lines(r.ai),
     total: known ? trafficLine(r.total) : null,
     notes: stringList(r.notes),
+    ...(r.engine === "all" || r.engine === "yandex" || r.engine === "google" ? { engine: r.engine } : {}),
   };
 }
 
@@ -2569,15 +2694,23 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
-    getMetricPeriods: async (source: MetricDaySource, period: MetricPeriod) =>
-      normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?source=${encodeURIComponent(source)}&period=${encodeURIComponent(period)}`), period),
+    getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>
+      normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?${periodQuery({ source, period }, period, opts?.range, opts?.scope)}`), period),
+    getChartMarkers: async (period: AnalyticsPeriod, range?: DateRange) =>
+      normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
     getInsights: async (period: MetricPeriod) =>
       normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
     getHomeResults: async (period: MetricPeriod) =>
       normalizeHomeResults(await must<unknown>("GET", `/api/home/results?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
-    getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getTrafficSources: async (days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }) => {
+      const q = new URLSearchParams();
+      // свой диапазон вместо days: оба вместе сервер отвергает (bad_range)
+      if (opts?.range) { q.set("from", opts.range.from); q.set("to", opts.range.to); } else q.set("days", String(days));
+      if (opts?.source && opts.source !== "all") q.set("source", opts.source);
+      return normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?${q}`), days);
+    },
     getArticlesContribution: async (period: MetricPeriod) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
@@ -2912,6 +3045,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
+    },
+    listClientInvites: async () => normalizeClientInviteList(await must<unknown>("GET", "/api/admin/client-invites")),
+    createClientInvite: async (input: ClientInviteInput) =>
+      normalizeClientInvite(asObj(await must<unknown>("POST", "/api/admin/client-invites", input)).item),
+    resendClientInvite: async (inviteId: string) =>
+      normalizeClientInvite(asObj(await must<unknown>("POST", `/api/admin/client-invites/${encodeURIComponent(inviteId)}/resend`)).item),
+    cancelClientInvite: async (inviteId: string) => {
+      await call("DELETE", `/api/admin/client-invites/${encodeURIComponent(inviteId)}`);
     },
     resetAdminTotp: async (userId: string) => normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/totp/reset`)),
     totpState: async () => normalizeTotpState(await must<unknown>("GET", "/api/account/totp")),

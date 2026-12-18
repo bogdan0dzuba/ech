@@ -2,6 +2,7 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// «О компании» (решение 935): ?mock_company=researching | ready (по умолчанию) | unavailable | browser_site | changes | price_conflict.
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
 //   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
@@ -20,6 +21,7 @@ import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
+import { COMPANY_DEMO_KINDS, type CompanyDemoKind, companyDemoKind, demoCompanyChanges, demoCompanyProfile, demoCompanySource, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -75,6 +77,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type CompanyConfirmBody,
+  type CompanyDraftOp,
   type BriefField,
   type BriefExportItem,
   type BriefExports,
@@ -1353,6 +1357,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
   applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
+  // ?mock_company=researching|ready|unavailable|browser_site|changes|price_conflict: состояние «О компании» (решение 935)
+  const mockCompany = params.get("mock_company");
+  if (mockCompany && (COMPANY_DEMO_KINDS as readonly string[]).includes(mockCompany)) setCompanyDemoKind(mockCompany as CompanyDemoKind);
   // ?mock_site=astro.example: сайт клиента с этим адресом, движок не указан, проба уже есть (как Лида до подключения блога)
   const mockSite = params.get("mock_site");
   if (mockSite && /^[a-z0-9.-]+$/.test(mockSite) && state.site && !state.site.url.includes(mockSite)) {
@@ -2395,6 +2402,51 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
+    },
+    // «О компании» (решение 935): демо-состояние выбирает setCompanyDemoKind (mockCompanyProfile.ts); записи не меняют состояния
+    async getCompanyProfile() {
+      need();
+      await delay(150);
+      return demoCompanyProfile();
+    },
+    async startCompanyProfile() {
+      need();
+      await delay(150);
+      return { status: "running" };
+    },
+    async patchCompanyDraft(version: number, _ops: CompanyDraftOp[]) {
+      need();
+      await delay(120);
+      return { version: version + 1, saved_at: new Date().toISOString() };
+    },
+    async confirmCompanyProfile(body: CompanyConfirmBody) {
+      need();
+      await delay(200);
+      const fields = demoCompanyProfile().fields;
+      const left = fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
+      return { confirmed_at: new Date().toISOString(), fields: body.seen.filter((id) => !left.includes(id)), left, unseen: [] };
+    },
+    async refreshCompanyProfile() {
+      need();
+      await delay(150);
+      return { status: companyDemoKind() === "researching" ? "running" : "run" };
+    },
+    async getCompanyChanges() {
+      need();
+      await delay(120);
+      return demoCompanyChanges();
+    },
+    async decideCompanyChanges(version: number, _ids: string[], _accept: boolean) {
+      need();
+      await delay(150);
+      return { version: version + 1 };
+    },
+    async getCompanySource(item: string) {
+      need();
+      await delay(100);
+      const found = demoCompanySource(item);
+      if (!found) throw new ApiRequestError("item_not_found", 404);
+      return found;
     },
     async getHomeResults(period) {
       need();

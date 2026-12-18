@@ -10,11 +10,14 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
+import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
   type ApiErrorData,
+  type CompanyConfirmBody,
+  type CompanyDraftOp,
   type FinAccountInput,
   type FreshNumbers,
   type FreshSource,
@@ -2843,6 +2846,21 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
+    // «О компании» (решение 935): за выключателем по клиентам, вне его сервер отвечает 404 feature_off
+    getCompanyProfile: async () => normalizeCompanyProfile(await must<unknown>("GET", "/api/company-profile")),
+    startCompanyProfile: async () => ({ status: str(asObj(await must<unknown>("POST", "/api/company-profile/start")).status) }),
+    patchCompanyDraft: async (version: number, ops: CompanyDraftOp[]) => {
+      const r = asObj(await must<unknown>("PATCH", "/api/company-profile/draft", { version, ops }));
+      return { version: posInt(r.version, version), saved_at: str(r.saved_at) };
+    },
+    confirmCompanyProfile: async (body: CompanyConfirmBody) => normalizeCompanyConfirm(await must<unknown>("POST", "/api/company-profile/confirm", body)),
+    refreshCompanyProfile: async () => ({ status: str(asObj(await must<unknown>("POST", "/api/company-profile/refresh")).status) }),
+    getCompanyChanges: async () => normalizeCompanyChanges(await must<unknown>("GET", "/api/company-profile/changes")),
+    decideCompanyChanges: async (version: number, ids: string[], accept: boolean) => {
+      const r = asObj(await must<unknown>("POST", "/api/company-profile/changes/decide", { version, ids, accept }));
+      return { version: posInt(r.version, version) };
+    },
+    getCompanySource: async (item: string) => normalizeCompanySource(await must<unknown>("GET", `/api/company-profile/sources?item=${encodeURIComponent(item)}`)),
     getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),
     getPackage: async () => normalizePackageView(await must<unknown>("GET", "/api/package")),
     getPackageHistory: async (limit = 50, offset = 0) =>

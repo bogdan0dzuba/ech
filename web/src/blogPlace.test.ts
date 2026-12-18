@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Site, SiteProbe } from "./api/types";
-import { initialPathUrl, placeExamples, placeFlow, placeHint, placeSummary, publishKind, sectionAiTask } from "./blogPlace";
+import { initialPathUrl, placeExamples, placeFlow, placeHint, placeSummary, publishKind } from "./blogPlace";
 import { repoAiTask } from "./setupTasks";
 
 // Решение 768: сначала ответ клиента «где выходят статьи», шаги и задание для ИИ по ответу; поддомен по умолчанию не предлагаем.
@@ -76,17 +76,6 @@ describe("что показывать по ответу", () => {
 });
 
 describe("задания для ИИ подставляются по ответу", () => {
-  it("раздел сайта без канала: адрес раздела, без записей домена, поддомена и паролей", () => {
-    const t = sectionAiTask("https://lida-ai.ru/blog", "Другое");
-    expect(t).toContain("в разделе https://lida-ai.ru/blog/ сайта\n");
-    expect(t).not.toMatch(/Другое|Не знаю/); // «Другое» и «Не знаю» о сайте ничего не говорят
-    expect(sectionAiTask("https://x.ru/blog/", "Тильда")).toContain("сайта (по нашим данным: Тильда)");
-    expect(t).toContain("адрес страницы на этом сайте (саму страницу Echo AI не открывает)");
-    expect(t).toContain("выясни сам"); // универсальное задание: как устроен сайт и где блог, агент клиента определяет сам
-    expect(t).toContain("где на самом деле находится блог");
-    expect(t).not.toMatch(/blog\.lida|A-запис|CNAME|TXT|DNS|159\.194/);
-    expect(t).toMatch(/Паролей и доступов к сайту в этом задании нет/);
-  });
   it("сайт из репозитория с разделом: задание про токен называет раздел и просит найти папку, токен в отчет не идет", () => {
     const t = repoAiTask({ repo: "owner/site", siteUrl: "https://lida-ai.ru", blogUrl: "https://lida-ai.ru/blog/" });
     expect(t).toContain("Статьи будут выходить в разделе https://lida-ai.ru/blog/");

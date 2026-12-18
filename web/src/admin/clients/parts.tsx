@@ -1,8 +1,10 @@
-import type { AdminClient, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
+import { useEffect, useId, useRef, useState } from "react";
+import type { AdminClient, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
 import { Badge } from "../../ui/kit";
+import { fmtDateTime } from "../aiKeys";
 import { stateText } from "../payments";
 import type { PaymentsView } from "./useClientPayments";
-import { publishLabel, READY_LABEL, SOURCE, STAGE, STATE } from "./view";
+import { checkedText, publishLabel, READY_LABEL, reasonText, SOURCE, sourceAdvice, sourceLook, STAGE } from "./view";
 
 /** Этап подключения аналитики плашкой. Цвет по смыслу: подключена зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
 export function StageBadge({ stage, ready = false }: { stage: ClientStage; ready?: boolean }) {
@@ -15,23 +17,81 @@ export function StageBadge({ stage, ready = false }: { stage: ClientStage; ready
   );
 }
 
-/** Один источник чипом: значок, короткое имя, полное состояние в подписи для чтения с экрана и подсказке. */
-export function SourceChip({ source, state }: { source: ClientSourceKey; state: ClientSourceState }) {
-  const s = STATE[state];
-  const full = `${SOURCE[source].label}: ${s.label}`;
+const NO_DETAIL: ClientSourceDetail = { reason: null, checked_at: null, checked: null };
+
+/** Причина, дата последней проверки и что делать: одни и те же строки в подсказке при наведении и в окне по нажатию. */
+export function sourceLines(source: ClientSourceKey, state: ClientSourceState, d: ClientSourceDetail): { title: string; reason: string | null; checked: string; advice: string } {
+  return {
+    title: `${SOURCE[source].label}: ${sourceLook(source, state).label}`,
+    reason: state === "ok" ? null : reasonText(d.reason),
+    checked: checkedText(d, fmtDateTime),
+    advice: sourceAdvice(source, state, d),
+  };
+}
+
+/**
+ * Один источник значком: метка, короткое имя. Наведение показывает подсказку, нажатие (и с телефона) открывает окошко с
+ * причиной, датой последней проверки и рекомендуемым действием (решение 949). Закрывается повторным нажатием, Esc или
+ * нажатием вне окошка.
+ */
+export function SourceChip({ source, state, detail = NO_DETAIL }: { source: ClientSourceKey; state: ClientSourceState; detail?: ClientSourceDetail }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const box = useRef<HTMLSpanElement>(null);
+  const look = sourceLook(source, state);
+  const l = sourceLines(source, state, detail);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const hover = [l.title, l.reason, l.checked, `Что делать: ${l.advice}`].filter(Boolean).join("\n");
   return (
-    <span className={`cl-chip ${s.tone ?? "plain"}`} title={full} aria-label={full} role="img">
-      <span aria-hidden="true">{s.mark}</span>
-      <span aria-hidden="true">{SOURCE[source].short}</span>
+    <span className="cl-chip-box" ref={box}>
+      <button
+        type="button"
+        className={`cl-chip ${look.tone ?? "plain"}`}
+        data-source={source}
+        data-state={state}
+        title={hover}
+        aria-label={l.title}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span aria-hidden="true">{look.mark}</span>
+        <span aria-hidden="true">{SOURCE[source].short}</span>
+      </button>
+      {open && (
+        <span id={id} className="cl-pop" role="group" aria-label={l.title}>
+          <b>{l.title}</b>
+          {l.reason && <span>{l.reason}</span>}
+          <span className="muted">{l.checked}</span>
+          <span>
+            <span className="muted">Что делать: </span>
+            {l.advice}
+          </span>
+        </span>
+      )}
     </span>
   );
 }
 
-export function Sources({ c }: { c: Pick<AdminClient, "sources"> }) {
+export function Sources({ c }: { c: Pick<AdminClient, "sources"> & Partial<Pick<AdminClient, "source_details">> }) {
   return (
     <span className="cl-chips" role="group" aria-label="Источники данных">
       {(Object.keys(SOURCE) as ClientSourceKey[]).map((k) => (
-        <SourceChip key={k} source={k} state={c.sources[k]} />
+        <SourceChip key={k} source={k} state={c.sources[k]} detail={c.source_details?.[k]} />
       ))}
     </span>
   );

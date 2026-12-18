@@ -80,10 +80,12 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
     expect(screen.getAllByText("Аналитика подключена").length).toBeGreaterThan(0);
     expect(screen.queryByText("Готов к работе")).toBeNull(); // публикация connected, но отметки сервер не дал
-    expect(screen.getByRole("img", { name: "Яндекс Метрика: Данные идут" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Google Search Console: Нужно действие" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Google Analytics 4: Не подключено" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Яндекс Метрика: Данные поступают" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
+    // необязательный GSC в сбое: желтый, а не красный (решение 949)
+    const gsc = screen.getByRole("button", { name: "Google Search Console: Нужно действие клиента" });
+    expect(gsc.className).toContain("warn");
+    expect(screen.getByRole("button", { name: "Google Analytics 4: Не подключено (необязательно)" }).className).toContain("plain");
     expect(screen.getByText("Автоматически")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
     expect(screen.getByText("сегодня")).toBeTruthy();
@@ -195,6 +197,71 @@ describe("Клиенты: список", () => {
   });
 });
 
+describe("Клиенты: состояния источников (решение 949)", () => {
+  const echo = () =>
+    item("5", {
+      name: "Echo",
+      stage: "analytics_connected",
+      sources: { metrika: "no_visits", webmaster: "ok", gsc: "ok", ga4: "todo" },
+      source_details: {
+        metrika: { reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "data", fresh_visits: true },
+        webmaster: { reason: null, checked_at: "2026-12-18T08:44:00Z", checked: "data" },
+        gsc: { reason: "google_chosen", checked_at: "2026-12-18T09:00:00Z", checked: "access" },
+        ga4: { reason: "ga4_not_selected", checked_at: null, checked: null },
+      },
+    });
+
+  it("визитов за период нет: нейтральный значок, не «Нужно внимание»; GA4 не выбран нейтрально, без «?»", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([echo()])) });
+    const m = await screen.findByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" });
+    expect(m.className).toContain("plain");
+    expect(m.textContent).not.toContain("!");
+    expect(screen.queryByText("Нужно внимание")).toBeNull();
+    const ga4 = screen.getByRole("button", { name: "Google Analytics 4: Не выбрано (необязательно)" });
+    expect(ga4.className).toContain("plain");
+    expect(ga4.textContent).not.toContain("?");
+    expect(screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано" }).className).toContain("ok");
+  });
+
+  it("нажатие открывает причину, дату последней проверки и что делать; Esc закрывает", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([echo()])) });
+    const m = await screen.findByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" });
+    expect(m.getAttribute("title")).toContain("Последняя проверка данных: 18.12.2026, 16:40 МСК"); // и при наведении
+    expect(m.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(m);
+    expect(m.getAttribute("aria-expanded")).toBe("true");
+    const pop = screen.getByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" });
+    expect(pop.textContent).toContain("Метрика проверена: визитов за период анализа нет");
+    expect(pop.textContent).toContain("Последняя проверка данных: 18.12.2026, 16:40 МСК");
+    expect(pop.textContent).toContain("визиты за последние дни есть");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" })).toBeNull();
+    // Google: дата проверки доступа, не данных (решение 110)
+    fireEvent.click(screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано" }));
+    expect(screen.getByRole("group", { name: "Google Search Console: Подключено и выбрано" }).textContent).toContain("Последняя проверка доступа");
+  });
+
+  it("повторное разрешение и техническая ошибка различаются; старый ответ без подробностей: «нет данных»", async () => {
+    const row = item("6", { sources: { metrika: "reauth", webmaster: "error", gsc: "off", ga4: "off" }, problem: true });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    const re = await screen.findByRole("button", { name: "Яндекс Метрика: Нужно заново разрешить доступ" });
+    expect(re.className).toContain("crit");
+    fireEvent.click(re);
+    expect(screen.getByRole("group", { name: "Яндекс Метрика: Нужно заново разрешить доступ" }).textContent).toContain("подключить Яндекс заново");
+    expect(screen.getByRole("group", { name: "Яндекс Метрика: Нужно заново разрешить доступ" }).textContent).toContain("Последняя проверка: нет данных");
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс Вебмастер: Техническая ошибка" }));
+    expect(screen.getByRole("group", { name: "Яндекс Вебмастер: Техническая ошибка" }).textContent).toContain("Разобраться нам");
+    expect(screen.getByText("Нужно внимание")).toBeTruthy();
+  });
+
+  it("разбор подробностей: неизвестное не выдумывается", () => {
+    const r = normalizeAdminClients({ total: 1, items: [{ ...item("1"), sources: { metrika: "no_visits", webmaster: "reauth" }, source_details: { metrika: { reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "weird", fresh_visits: "yes" } } }] });
+    expect(r.items[0].sources).toMatchObject({ metrika: "no_visits", webmaster: "reauth", gsc: "off" });
+    expect(r.items[0].source_details.metrika).toEqual({ reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: null, fresh_visits: null });
+    expect(r.items[0].source_details.gsc).toEqual({ reason: null, checked_at: null, checked: null });
+  });
+});
+
 describe("Клиенты: разбор ответов", () => {
   it("неизвестное подключение и состояние: ничего хорошего не выдумываем", () => {
     const r = normalizeAdminClients({ total: "x", items: [{ ...item("1"), yandex: "weird", stage: "weird", sources: { metrika: "great" }, owner: { email: "  ", login_methods: ["yandex", "magic"] } }] });
@@ -290,6 +357,26 @@ describe("Клиенты: карточка", () => {
     openCard(row, {}, { sources: [{ key: "gsc", state: "ok", reason: null, parts: [{ key: "google_search", title: "Показы и клики в Google", status: "ok", reason: null, observed_at: null, have: 0, total: 0 }] }] });
     expect(await screen.findByText("Числа и даты Google видит только сам клиент.")).toBeTruthy();
     expect(screen.getByText(/данные от нет данных/)).toBeTruthy();
+  });
+
+  it("решение 949: Метрика без визитов в карточке не проблема, с датой проверки и действием", async () => {
+    const row = item("11", { stage: "analytics_connected", sources: { metrika: "no_visits", webmaster: "ok", gsc: "off", ga4: "off" } });
+    openCard(row, {}, {
+      stage: "analytics_connected",
+      next_action: { code: "check_counter", who: "client", reason: "metrika_no_visits" },
+      sources: [
+        { key: "metrika", state: "no_visits", reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "data", fresh_visits: false, parts: [] },
+        { key: "webmaster", state: "ok", reason: null, checked_at: "2026-12-18T08:44:00Z", checked: "data", parts: [] },
+        { key: "gsc", state: "off", reason: "google_not_connected", parts: [] },
+        { key: "ga4", state: "off", reason: "google_not_connected", parts: [] },
+      ],
+    });
+    expect(await screen.findByText("Метрика подключена, визитов за период нет")).toBeTruthy();
+    const m = document.querySelector('li[data-source="metrika"]') as HTMLElement;
+    expect(within(m).getByText("Подключено, визитов за период нет")).toBeTruthy();
+    expect(within(m).getByText("Последняя проверка данных: 18.12.2026, 16:40 МСК")).toBeTruthy();
+    expect(m.textContent).toContain("счетчик стоит на всех страницах");
+    expect(screen.queryByRole("list", { name: "Где проблема" })).toBeNull();
   });
 
   it("клиента нет: понятное сообщение и возврат к списку", async () => {

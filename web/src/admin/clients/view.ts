@@ -1,6 +1,6 @@
 // Подписи и правила показа раздела «Клиенты» (админка, 18.12.2026). Без React и сети.
 // Решает всегда сервер: здесь слова для админа. Нет данных = «нет данных», а не ноль и не «все хорошо».
-import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
+import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
 import type { Tone } from "../../ui/kit";
 
 /** Этапы подключения. «Приглашен» этапом клиента не является: приглашение живет до регистрации (блок приглашений). */
@@ -23,15 +23,78 @@ export const SOURCE: Record<ClientSourceKey, { label: string; short: string; opt
 };
 export const SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
 
-/** mark: значок рядом с названием, чтобы состояние читалось не только цветом. */
+/**
+ * Состояния источника (решение 949). mark: значок рядом с названием, чтобы состояние читалось не только цветом.
+ * Нулевые показатели и короткая история не ошибка: «визитов нет» нейтрально, красный только там, где нужно действие.
+ */
 export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark: string }> = {
-  ok: { label: "Данные идут", tone: "ok", mark: "✓" },
+  ok: { label: "Данные поступают", tone: "ok", mark: "✓" },
   stale: { label: "Данные давние", tone: "warn", mark: "~" },
-  waiting: { label: "Ждем первые данные", mark: "…" },
+  waiting: { label: "Подключено, данные ожидаются", mark: "…" },
+  no_visits: { label: "Подключено, визитов за период нет", mark: "○" },
   todo: { label: "Клиент не выбрал", tone: "warn", mark: "?" },
-  problem: { label: "Нужно действие", tone: "crit", mark: "!" },
+  reauth: { label: "Нужно заново разрешить доступ", tone: "crit", mark: "↻" },
+  problem: { label: "Нужно действие клиента", tone: "crit", mark: "!" },
+  error: { label: "Техническая ошибка", tone: "crit", mark: "×" },
   off: { label: "Не подключено", mark: "–" },
 };
+
+/**
+ * Вид значка с учетом источника. Необязательные GSC и GA4 (решение 802) не красные никогда: сбой желтый, «не выбран» и
+ * «не подключен» нейтральные (это выбор клиента, не неисправность). Google без чисел и дат для админа (решение 110): у него
+ * «данные поступают» звучит как «подключено и выбрано».
+ */
+export function sourceLook(source: ClientSourceKey, state: ClientSourceState): { label: string; tone?: Tone; mark: string } {
+  const s = STATE[state];
+  if (!SOURCE[source].optional) return s;
+  if (state === "ok") return { ...s, label: "Подключено и выбрано" };
+  if (state === "todo") return { label: "Не выбрано (необязательно)", mark: "–" };
+  if (state === "off") return { ...s, label: "Не подключено (необязательно)" };
+  if (s.tone === "crit") return { ...s, tone: "warn" };
+  return s;
+}
+
+/** Что делать по источнику: одна фраза для админа. Решает сервер (состояние и причина), здесь только слова. */
+export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, d: Pick<ClientSourceDetail, "reason" | "fresh_visits">): string {
+  const optional = SOURCE[source].optional === true;
+  const google = source === "gsc" || source === "ga4";
+  const service = google ? "Google" : "Яндекс";
+  const tail = optional ? " Источник необязательный: работу не останавливает." : "";
+  switch (state) {
+    case "ok":
+      return google ? "Ничего. Числа и даты Google видит только сам клиент." : "Ничего делать не нужно.";
+    case "stale":
+      return "Разобраться нам: подключение живо, а сбор давно не писал данные.";
+    case "waiting":
+      return "Ничего: сбор идет раз в сутки, первые данные появятся после ближайшего сбора. Если их нет больше суток, откройте карточку.";
+    case "no_visits":
+      if (d.fresh_visits === true) return "Ничего: визиты за последние дни есть, в числа для анализа они попадут через несколько дней (анализ заканчивается за 3 дня до сегодня).";
+      if (d.fresh_visits === false) return "Попросить клиента проверить, что счетчик стоит на всех страницах сайта и визиты видны в Метрике. Если счетчик поставлен только что, подождать.";
+      return "Если счетчик поставлен недавно, подождать: анализ заканчивается за 3 дня до сегодня. Иначе попросить клиента проверить, что счетчик стоит на сайте.";
+    case "todo":
+      if (optional) return "Ничего: ресурс не выбран, это выбор клиента, а не ошибка.";
+      return source === "metrika" ? "Клиенту выбрать счетчик Метрики в «Подключениях»." : "Клиенту выбрать сайт Вебмастера в «Подключениях».";
+    case "reauth":
+      return `Клиенту открыть «Подключения», подключить ${service} заново и разрешить доступ.${tail}`;
+    case "problem":
+      if (d.reason === "verification_needed" || d.reason === "verification_failed") return "Клиенту подтвердить права на сайт в Вебмастере (кнопка в «Подключениях»).";
+      if (d.reason === "host_mismatch") return "Клиенту выбрать в Вебмастере сайт с адресом своего сайта.";
+      if (d.reason === "host_not_found" || d.reason === "not_found") return `Клиенту проверить, что ${source === "metrika" ? "счетчик" : "сайт"} существует, и выбрать заново в «Подключениях».${tail}`;
+      return `Клиенту открыть «Подключения» и выполнить шаг, который там предложен.${tail}`;
+    case "error":
+      return `Разобраться нам: сбой сбора или сервиса. Сбор повторится сам; если ошибка держится больше суток, смотреть журнал сервера.${tail}`;
+    case "off":
+      if (d.reason === "site_missing") return "Сначала клиент добавляет сайт.";
+      if (optional) return d.reason === "google_scope_not_granted" ? "Ничего: это право Google клиент не выдал, работа идет без него." : "Ничего: подключается по желанию клиента.";
+      return "Клиенту подключить Яндекс в «Подключениях».";
+  }
+}
+
+/** Когда проверяли: «данные» (сбор чисел) или «доступ» (у Google только доступ, решение 110). Нет проверки: «нет данных». */
+export function checkedText(d: Pick<ClientSourceDetail, "checked_at" | "checked">, fmt: (iso: string | null) => string): string {
+  const what = d.checked === "access" ? "доступа" : "данных";
+  return d.checked_at ? `Последняя проверка ${what}: ${fmt(d.checked_at)}` : "Последняя проверка: нет данных";
+}
 
 export const LOGIN: Record<ClientLoginMethod, string> = {
   yandex: "Яндекс ID",
@@ -86,6 +149,15 @@ const REASON: Record<string, string> = {
   not_found: "Данных по этому объекту нет",
   unavailable: "Сервис не ответил",
   no_rows: "Сервис не вернул данных за период",
+  metrika_no_visits: "Метрика проверена: визитов за период анализа нет",
+  unknown: "Подключение требует действия",
+  quota_exceeded: "Исчерпан лимит запросов к сервису",
+  scope_missing: "Не выдано нужное право",
+  app_unavailable: "Приложение сервиса недоступно",
+  google_unknown: "Подключение Google требует действия",
+  google_token_rejected: "Google отклонил доступ, нужно подключить заново",
+  google_no_refresh_token: "Google не выдал право на продление доступа",
+  google_api_rejected: "Google отклонил запрос",
   google_no_rows: "Google пока не вернул данных за период",
   google_refresh_rejected: "Доступ к Google истек, нужно подключить заново",
   google_scopes_missing: "Google выдан не полностью",
@@ -122,6 +194,18 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
       return { title: "Клиент еще не добавил сайт", hint: "Напишите клиенту: сайт добавляется на первом шаге в «Подключениях». Пока его нет, остальное не начнется." };
     case "connect_yandex":
       return { title: "Клиент не подключил Яндекс", hint: "Нужен вход через Яндекс ID, у которого есть доступ к Метрике и Вебмастеру: кнопка «Подключить Яндекс» в «Подключениях»." };
+    case "reconnect_metrika":
+    case "reconnect_webmaster":
+      return { title: "Клиенту нужно заново разрешить доступ Яндекса", hint: (why ? why + ". " : "") + "В «Подключениях» нажать «Подключить Яндекс» и разрешить доступ." };
+    case "tech_error_metrika":
+    case "tech_error_webmaster":
+      return { title: `Техническая ошибка сбора ${code.endsWith("metrika") ? "Метрики" : "Вебмастера"}`, hint: (why ? why + ". " : "") + "Это на нашей стороне: сбор повторится сам; если держится больше суток, смотреть журнал сервера." };
+    case "tech_error_google":
+      return { title: "Техническая ошибка сбора Google", hint: (why ? why + ". " : "") + "Google необязателен для работы. Сбор повторится сам." };
+    case "visits_delayed":
+      return { title: "Визиты есть, анализ их еще не включил", hint: "Метрика подключена, визиты за последние дни есть. Числа для анализа заканчиваются за 3 дня до сегодня: визиты появятся в них сами." };
+    case "check_counter":
+      return { title: "Метрика подключена, визитов за период нет", hint: "Это не сбой. Если счетчик поставлен недавно, подождать; иначе попросить клиента проверить, что счетчик стоит на всех страницах сайта." };
     case "fix_metrika":
       return { title: "Подключение Метрики требует действия клиента", hint: why ?? "Клиент должен открыть «Подключения» и подключить Яндекс заново." };
     case "fix_webmaster":
@@ -157,7 +241,8 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
 export function problemWhere(where: string): string {
   if (where === "publish") return "Публикация статей";
   if (where === "paused") return "Публикации на паузе";
-  return SOURCE[where as ClientSourceKey]?.label ?? where;
+  const src = SOURCE[where as ClientSourceKey];
+  return src ? src.label + (src.optional ? " (необязательно)" : "") : where;
 }
 
 /** Домен для списка: без схемы, пути и www. Нет сайта: null. */

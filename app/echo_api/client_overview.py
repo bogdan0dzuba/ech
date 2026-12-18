@@ -130,8 +130,12 @@ def _domain(url: str | None) -> str | None:
 
 
 def problem_of(info: dict) -> bool:
-    """Нужно внимание: любой из четырех источников в сбое или публикация сломана."""
-    return any(v["state"] == "problem" for v in info["sources"].values()) or info.get("publish") == "error"
+    """Нужно внимание: обязательный источник (Метрика, Вебмастер) требует действия (повторное разрешение, действие
+    клиента, техническая ошибка) или публикация сломана. Нет визитов, ожидание первых данных и короткая история не
+    проблема; необязательные GSC и GA4 (решение 802) флаг не ставят, их сбой виден на их значке (решение 949)."""
+    src = info["sources"]
+    return (any(src[k]["state"] in stage_mod.ATTENTION for k in stage_mod.REQUIRED)
+            or info.get("publish") == "error")
 
 
 def _derive(db: Session, base: list[tuple]) -> list[dict]:
@@ -247,9 +251,13 @@ def card(db: Session, client: Client) -> dict:
     stage = stage_mod.stage_of(site is not None, bool(db.scalar(
         select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"])
     parts = source_titles(db, cid)
-    sources = [{"key": k, "state": v["state"], "reason": v["reason"], "parts": parts.get(k, [])}
+    sources = [{"key": k, "state": v["state"], "reason": v["reason"], "checked_at": v["checked_at"],
+                "checked": v["checked"], "fresh_visits": v.get("fresh_visits"), "parts": parts.get(k, [])}
                for k, v in info["sources"].items()]
-    problems = [{"where": k, "reason": v["reason"]} for k, v in info["sources"].items() if v["state"] == "problem"]
+    # Где нужно действие: все четыре источника, необязательные тоже (с пометкой на экране), но флаг списка ставят
+    # только обязательные (problem_of)
+    problems = [{"where": k, "reason": v["reason"], "state": v["state"]}
+                for k, v in info["sources"].items() if v["state"] in stage_mod.ATTENTION]
     # Неподключенный блог (action_required) проблемой не считается, как в списке (`problem_of`): это следующий шаг
     # публикации (`next_publish`), а не сбой; сбой доступа (error) остается проблемой (решение 926).
     if publish and publish["state"] == "error":

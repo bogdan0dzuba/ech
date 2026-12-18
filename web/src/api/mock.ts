@@ -1426,10 +1426,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
       owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false },
+      // решение 949: Метрика проверена, визитов в окне анализа нет, а в последних днях есть; GA4 не выбран (необязателен)
+      sources: { metrika: "no_visits", webmaster: "ok", gsc: "ok", ga4: "todo" },
+      source_details: {
+        metrika: { reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "data", fresh_visits: true },
+        webmaster: { reason: null, checked_at: "2026-12-18T08:44:00Z", checked: "data" },
+        gsc: { reason: "google_chosen", checked_at: "2026-12-18T09:00:00Z", checked: "access" },
+        ga4: { reason: "ga4_not_selected", checked_at: null, checked: null },
+      },
+      publish: "action_required", ready: false, problem: false },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" },
+      source_details: {
+        metrika: { reason: "not_connected", checked_at: null, checked: null, fresh_visits: null },
+        webmaster: { reason: "not_connected", checked_at: null, checked: null },
+        gsc: { reason: "google_not_connected", checked_at: null, checked: null },
+        ga4: { reason: "google_not_connected", checked_at: null, checked: null },
+      },
+      publish: null, ready: false, problem: false },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -3556,14 +3571,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         stage: c.stage,
         ready: c.ready,
         sources: [
-          { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
-          { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
-          { key: "gsc", state: c.sources.gsc, reason: null, parts: [] },
-          { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
+          { key: "metrika", state: c.sources.metrika, ...c.source_details.metrika, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
+          { key: "webmaster", state: c.sources.webmaster, ...c.source_details.webmaster, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
+          { key: "gsc", state: c.sources.gsc, ...c.source_details.gsc, parts: [] },
+          { key: "ga4", state: c.sources.ga4, ...c.source_details.ga4, parts: [] },
         ],
         publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
-        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "none", who: "none" },
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",

@@ -1305,6 +1305,8 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
+  /** Причина, дата проверки и что делать по каждому значку (решение 949); старый ответ без них: пустые подробности. */
+  source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
   /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
@@ -1315,8 +1317,20 @@ export interface AdminClient {
 /** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
-/** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
+/**
+ * Состояние источника (решение 949). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
+ * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ */
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+/** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
+export interface ClientSourceDetail {
+  reason: string | null;
+  checked_at: string | null;
+  checked: "data" | "access" | null;
+  /** Есть ли визиты в оперативных числах последних дней (решение 937); null: их нет. Только у Метрики. */
+  fresh_visits?: boolean | null;
+}
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {
   email: string | null;
@@ -1349,7 +1363,7 @@ export interface AdminClientCard {
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
-  problems: { where: string; reason: string | null }[];
+  problems: { where: string; reason: string | null; state?: ClientSourceState }[];
   /** Следующее действие по аналитике. */
   next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
   /** Следующее действие по публикации статей, отдельно от аналитики (решение 926). */
@@ -1358,10 +1372,9 @@ export interface AdminClientCard {
   row: AdminClient;
   can_rename_slug: boolean;
 }
-export interface AdminClientSource {
+export interface AdminClientSource extends ClientSourceDetail {
   key: ClientSourceKey;
   state: ClientSourceState;
-  reason: string | null;
   /** Из каких частей состоит источник: подпись, статус, дата данных (у Google даты нет, решение 110), сколько показателей получено. */
   parts: { key: string; title: string; status: string; reason: string | null; observed_at: string | null; have: number; total: number }[];
 }

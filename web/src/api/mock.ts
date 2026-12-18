@@ -60,6 +60,9 @@ import {
   type ManualState,
   type ManualText,
   type ArticleCard,
+  type ArticleReading,
+  type ReadingShares,
+  type ReadingWeek,
   type ArticleCardBlock,
   type PublishedList,
   type YandexWindow,
@@ -513,6 +516,38 @@ function buildArticleCard(a: ArticleDetail, item: PublishedResultItem | null, sc
     recommendation: { inputs: "age_only", rules_version: 1, status, status_text: { out_of_scope: "Вне охвата", observe: "Наблюдение продолжается", no_data: "Нет данных" }[status], reason, action: null, competing: null, limitations: [] },
     optimizations: { status: "none_recorded", items: [] },
     reading: { status: "not_collected" },
+  };
+}
+
+/** Чтение статьи для демо (GET /api/articles/{id}/reading): три закрытые недели, числа демонстрационные. */
+function buildArticleReading(a: ArticleDetail, item: PublishedResultItem | null, scenario: string): ArticleReading {
+  const base = { publication_id: `pub-${a.id}`, title: a.title, source: "Яндекс Метрика, контентная аналитика", boundary_confirmed: false, min_base: 30 };
+  const emptyWindow: ArticleReading["window"] = { series: null, weeks_total: 0, weeks_with_data: 0, weeks_without_rows: 0, complete: false, views: null, full_scroll: null, full_read: null, seconds: null, shares: null, other_series: [] };
+  if (a.status !== "published" || !item) return { ...base, url: null, published_on: null, status: "no_data", reason: "not_published", weeks: [], window: emptyWindow, goals: null };
+  if (scenario === "fresh" || scenario === "empty" || scenario === "failing") return { ...base, url: item.url, published_on: item.published_on, status: "no_data", reason: "not_collected_yet", weeks: [], window: emptyWindow, goals: null };
+  const monday = (n: number) => {
+    const d = new Date(Date.now() - 3 * 86_400_000);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7) - 7 * n);
+    return d.toISOString().slice(0, 10);
+  };
+  const plus = (iso: string, n: number) => new Date(Date.parse(iso) + n * 86_400_000).toISOString().slice(0, 10);
+  const share = (key: string, part: number, whole: number, text: string, basis: string) => ({ key, percent: Math.round((part * 1000) / whole) / 10, label: text.replace("%s", String(Math.round((part * 1000) / whole) / 10).replace(".", ",")), basis, base: whole, reason: null });
+  const shares = (v: number, sc: number, rd: number, sec: number): ReadingShares => ({
+    scrolled_of_views: share("scrolled_of_views", sc, v, "Долистали до конца %s% от всех просмотров", "от всех просмотров"),
+    read_of_scrolled: share("read_of_scrolled", rd, sc, "Дочитали %s% из долиставших до конца", "из долиставших до конца"),
+    read_of_views: share("read_of_views", rd, v, "Дочитали %s% от всех просмотров", "от всех просмотров"),
+    seconds_per_view: { key: "seconds_per_view", value: Math.round((sec * 10) / v) / 10, base: v, reason: null, label: `${Math.round((sec * 10) / v) / 10} с активности на просмотр`.replace(".", ","), basis: "сумма секунд активности, деленная на число просмотров; это не среднее время Метрики" },
+  });
+  const data = [{ v: 64, sc: 26, rd: 11, sec: 4900, u: 52, mv: 9 }, { v: 88, sc: 33, rd: 15, sec: 7100, u: 70, mv: 14 }];
+  const weeks: ReadingWeek[] = data.map((d, i) => {
+    const start = monday(data.length - i);
+    return { week_start: start, week_end: plus(start, 6), state: "ok", first_week: i === 0, markup: "echo_v2", tz: "Europe/Moscow", error: null, views: d.v, full_scroll: d.sc, full_read: d.rd, seconds: d.sec, users: d.u, recirculated: d.mv, time_state: "ok", recirc_state: "ok", shares: shares(d.v, d.sc, d.rd, d.sec), recirculation: share("recirculated_of_users", d.mv, d.u, "Перешли к другим материалам %s% читателей статьи", "от посетителей этой статьи за неделю") };
+  });
+  const v = data.reduce((x, d) => x + d.v, 0), sc = data.reduce((x, d) => x + d.sc, 0), rd = data.reduce((x, d) => x + d.rd, 0), sec = data.reduce((x, d) => x + d.sec, 0);
+  return {
+    ...base, url: item.url, published_on: item.published_on, status: "ok", reason: null, weeks,
+    window: { series: { markup: "echo_v2", tz: "Europe/Moscow", from: weeks[0].week_start, to: weeks[weeks.length - 1].week_end }, weeks_total: weeks.length, weeks_with_data: weeks.length, weeks_without_rows: 0, complete: true, views: v, full_scroll: sc, full_read: rd, seconds: sec, shares: shares(v, sc, rd, sec), other_series: [] },
+    goals: null,
   };
 }
 
@@ -2783,6 +2818,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
       return buildArticleCard(a, buildPublishedResults().items.find((i) => i.article_id === id) ?? null, state.scenario);
+    },
+    async getArticleReading(id: string): Promise<ArticleReading> {
+      need();
+      await delay(200);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      return buildArticleReading(a, buildPublishedResults().items.find((i) => i.article_id === id) ?? null, state.scenario);
     },
     async listAuditReports() {
       need();

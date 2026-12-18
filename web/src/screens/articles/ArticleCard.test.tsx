@@ -6,11 +6,13 @@ import { ApiProvider } from "../../api/context";
 import type { Api, ArticleCard as Card } from "../../api/types";
 import ArticleCard from "./ArticleCard";
 import { block, card, cardItem } from "./cardFixture";
+import { reading } from "./readingFixture";
 
 function show(c: Card | Error) {
   const getArticleCard = c instanceof Error ? vi.fn().mockRejectedValue(c) : vi.fn().mockResolvedValue(c);
+  const getArticleReading = vi.fn().mockResolvedValue(reading({ status: "no_data", reason: "not_collected_yet", weeks: [] }));
   render(
-    <ApiProvider api={{ getArticleCard } as unknown as Api}>
+    <ApiProvider api={{ getArticleCard, getArticleReading } as unknown as Api}>
       <MemoryRouter><ArticleCard articleId="a1" /></MemoryRouter>
     </ApiProvider>,
   );
@@ -107,8 +109,12 @@ describe("карточка статьи", () => {
     expect(r.textContent).toContain("Статья младше 28 дней: рано судить");
     expect(r.textContent).toContain("Echo AI продолжает работу сам, от вас ничего не требуется");
     expect(region("После улучшений").textContent).toContain("Улучшений статьи после выхода пока не записано");
-    const reader = document.querySelector('[data-slot="reader-behavior"]')!;
-    expect(reader.textContent).toContain("Данных нет, это не ноль");
+    const reader = await vi.waitFor(() => {
+      const found = document.querySelector('[data-slot="reader-behavior"]');
+      if (!found) throw new Error("ждем блок");
+      return found.textContent;
+    });
+    expect(reader).toContain("Чтение статьи еще не собрано");
     expect(document.body.textContent).not.toMatch(/правок не было/);
   });
 

@@ -758,6 +758,26 @@ def card(db: Session, client_id, publication_id, weeks: int = HISTORY_WEEKS, tod
     return body
 
 
+def card_for_article(db: Session, client_id, article_id, weeks: int = HISTORY_WEEKS, today: date | None = None) -> dict:
+    """То же чтение, но по статье (карточка кабинета знает article_id, а не publication_id): берется последняя вышедшая
+    запись «сайт» этой статьи. Статья есть, а вышедшей записи нет: ответ «не вышла» без чисел. Статьи нет у клиента:
+    NotFound (чужая и несуществующая неразличимы)."""
+    if isinstance(weeks, bool) or not isinstance(weeks, int) or not 1 <= weeks <= HISTORY_WEEKS:
+        raise ReadingError("bad_weeks")
+    article = db.scalar(select(Article).where(Article.id == article_id, Article.client_id == client_id))
+    if article is None:
+        raise NotFound("article")
+    pub = db.scalar(select(Publication).where(
+        Publication.article_id == article.id, Publication.client_id == client_id, Publication.channel == "site",
+        Publication.status == "published").order_by(Publication.published_at.desc().nulls_last(),
+                                                     Publication.id).limit(1))
+    if pub is None:
+        return {"publication_id": None, "title": article.title, "url": None, "published_on": None, "source": ORIGIN,
+                "boundary_confirmed": BOUNDARY_CONFIRMED, "status": "no_data", "reason": "not_published",
+                "weeks": [], "window": window([]), "goals": None, "min_base": MIN_BASE}
+    return card(db, client_id, pub.id, weeks, today)
+
+
 def listing(db: Session, client_id, weeks: int = 4, today: date | None = None) -> dict:
     """Ответ GET /api/site/articles-reading: чтение вышедших статей за последние закрытые недели (одна серия на
     статью, без смешения), новые статьи первыми, до MAX_LIST. Только чтение."""

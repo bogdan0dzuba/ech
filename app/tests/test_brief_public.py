@@ -71,6 +71,93 @@ def test_pii_ordinary_text_clean(text):
     assert pii.kinds(text) == []
 
 
+# Секреты и частые форматы личных данных, которые первая версия проверки пропускала (аудит A3-02, Issue #632).
+# Значения вымышленные; номер карты и ИНН построены с верной контрольной суммой.
+@pytest.mark.parametrize("text,kind", [
+    ("Звоните директору 79991234567 в любое время", "телефон"),
+    ("Телефон +7 999 12 34 567", "телефон"),
+    ("Пишите в WhatsApp wa.me/79991234567", "ссылка на аккаунт"),
+    ("Минск: +375 29 123-45-67", "телефон"),
+    ("восемь девятьсот девяносто девять сто двадцать три сорок пять шестьдесят семь", "телефон"),
+    ("Запись по телефону 123-45-67 (Тверь)", "телефон"),
+    ("Личный телеграм владельца @sergey_private_1985", "ссылка на аккаунт"),
+    ("Личный канал t.me/sergey_private_1985", "ссылка на аккаунт"),
+    ("Страница владельца vk.com/id123456789", "ссылка на аккаунт"),
+    ("Главный врач Хабибуллин Ильдар принимает по средам", "ФИО"),
+    ("Owner: Ivan Petrov", "ФИО"),
+    ("Живет директор: Москва, Ленинский 15, квартира 45", "адрес"),
+    ("серия 4510 номер 123456 выдан ОВД", "паспорт"),
+    ("реквизиты физлица 770123456703", "ИНН"),
+    ("перевод на карту 4276 1234 5678 9014", "банковская карта"),
+    ("карта 4276123456789014", "банковская карта"),
+    ("день рождения директора 12.03.1985", "дата рождения"),
+    ("Доступ в админку сайта: логин admin пароль Qwerty!2026", "секрет"),
+    ("Логин: admin", "секрет"),
+    ("Ключ API sk-live-51Hxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "секрет"),
+    ("токен бота 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "секрет"),
+    ("https://admin:S3cretPass@old.example.ru/wp-admin/", "секрет"),
+    ("пароль приложения abcd EFGH 1234 ijkl MNOP 5678", "секрет"),
+    ("token ghp_abcdefghijklmnopqrstuvwxyz0123456789", "секрет"),
+    ("-----BEGIN RSA PRIVATE KEY-----", "секрет"),
+    ("ключ a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8", "секрет"),
+    ("почта ivan sobaka mail tochka ru", "email"),
+    ("ivan(a)mail.ru", "email"),
+    ("Директор Хабибуллин Ильдар", "ФИО"),
+    ("директор Иван Петров ведет прием", "ФИО"),
+    ("родилась 1 февраля 1985 года", "дата рождения"),
+    ("pass Qwerty2024!", "секрет"),
+    ("admin / Qwerty123", "секрет"),
+    ("Личный канал telegram.me/sergey_1985", "ссылка на аккаунт"),
+    ("Личный канал https://t.me/s/sergey_1985", "ссылка на аккаунт"),
+])
+def test_pii_second_wave_found(text, kind):
+    assert kind in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Цена от 7 500 000 руб, сроки 14-21 день, 2026-12-16",
+    "Основана 01.09.1995, офис оф. 12, ISO 9001:2015, ГОСТ Р 52501-2005",
+    "Подключаем WordPress, ключ доступа выдает клиент в кабинете",
+    "Логин в личный кабинет занимает 2 минуты",
+    "Цены: 3500 руб за 10 000 знаков, пакет 25 000 руб в месяц, скидка 15%",
+    "Каталог из 12345678901234 позиций",
+    "Номер заказа 4276123456789010 (контрольная сумма не сходится)",
+    "Артикул 770123456704 не ИНН",
+    "Позвоните нам: номер указан на сайте компании",
+    "Подробности на example.com/very-long-page-name-with-digits-2026-and-more-text",
+    "восемь тысяч девятьсот рублей, пять тысяч двести рублей",
+    "Директор по развитию отвечает за проект",
+    "Ремонт квартиры 45 м²",
+    "Ремонт квартиры 1-3 комнатные и студии",
+    "Отделка квартира 2-комнатная под ключ",
+    "Канал компании t.me/acmekotly и страница vk.com/acmekotly",
+    "Менеджер Яндекс Директа настроит рекламу",
+    "Основатель Школы Котлов рассказывает о монтаже",
+    "Котел Navien с bypass DN20",
+    "Встроенный bypass 3/4\" и Encompass 2024 года",
+    "Компания родилась 1 февраля 2010 года",
+    "Менеджер Проектов Компании отвечает за сроки",
+    "Директор Магазина Строитель принимает заявки",
+])
+def test_pii_second_wave_ordinary_text_clean(text):
+    assert pii.kinds(text) == [], pii.kinds(text)
+
+
+def test_pii_company_name_fields_skip_role_names():
+    assert "ФИО" not in pii.kinds("Клиника доктора Смирнова Сергея", names=False)
+    assert "ФИО" not in pii.kinds("Директор Иван Петров основал клинику", names=False)
+    assert "ФИО" in pii.kinds("Директор Иван Петров основал клинику")
+
+
+def test_pii_hostile_input_is_fast():
+    import time
+    for text in ["пароль " + "а " * 80000, "7 " * 100000, "+7" + "-" * 100000, "@" + "a" * 100000,
+                 "1 " * 100000 + "руб", "восемь " * 60000, "abcd " * 60000, "a" * 200000, "логин " * 40000]:
+        t0 = time.time()
+        pii.kinds(text)
+        assert time.time() - t0 < 5, text[:20]
+
+
 def test_pii_rules_match_article_checker():
     """Шаблоны шести первых правил те же, что в проверке статей в CI: расхождение это дыра в одной из проверок."""
     path = Path(__file__).resolve().parents[2] / "scripts/check_articles.py"
@@ -127,7 +214,7 @@ def test_new_fields_saved_and_limited(web, db, gw):
     r = put(web, {"experience": "Работаем с 2010 года", "sources": "Свой сайт, ГОСТ 12.3", "topic": "вентиляция"})
     assert r.json()["data"]["sources"] == "Свой сайт, ГОСТ 12.3"
     r = web.put("/api/brief", json={"data": {"topic": "я" * 1001}}, headers=H)
-    assert r.status_code == 422 and r.json() == {"error": "too_long"}
+    assert r.status_code == 422 and r.json() == {"error": "too_long", "field": "topic", "limit": 1000}
 
 
 # ---------- клиентский просмотр ----------
@@ -369,6 +456,30 @@ def test_business_names_with_given_names_are_not_pii_in_name_fields(web, db, gw)
     put(web, {"services": "Работает мастер Иван Петров"})  # в остальных полях имя ловится
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("services", "ФИО")}
     put(web, {"services": "Стрижки", "company": "ИП Иванов Иван"})  # предприниматель это ПДн даже в названии
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
+def test_long_company_description_is_checked_for_names(web, db, gw):
+    """Описание компании в несколько абзацев это не название: имя в нем находится (приемка PR 796)."""
+    sign_in(web)
+    put(web, {"company": "Монтаж вентиляции.\n\nДиректор компании Анна Смирнова лично выезжает на объекты.",
+              "services": "Монтаж", "regions": "Казань"})
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Директор Анна Смирнова лично выезжает на объекты " + "и " * 60})  # длинная одна строка
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
+def test_company_name_line_stays_name_free_with_description_below(web, db, gw):
+    """Название в первой строке, описание ниже: «Салон Анна» не находка; граница первой строки 100 и 101 знак."""
+    sign_in(web)
+    put(web, {"company": "Салон Анна\nСтрижки и окрашивание.\nРаботаем с 2010 года", "services": "Стрижки",
+              "regions": "Казань"})
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Салон Анна " + "я" * 89})  # первая строка ровно 100 знаков: название, имя из словаря не ловим
+    assert pub(web)["findings"] == []
+    put(web, {"company": "Директор Анна Смирнова " + "я" * 78})  # 101 знак одной строкой: описание, имя ловится
+    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    put(web, {"company": "Салон Анна\nДиректор Анна Смирнова выезжает"})  # имя человека ниже первой строки
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
 
 

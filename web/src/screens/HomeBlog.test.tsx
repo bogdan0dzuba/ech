@@ -5,6 +5,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Engine, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 // Issue #567: шаг «Доступ» на «Обзоре» у сайта не на WordPress берет состояние у блога, а не «навсегда нет данных».
 
@@ -15,16 +16,17 @@ const meWith = (engine: Engine): Me => ({
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null, blog_place: "subdomain" },
 });
 function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <Home /> : null;
 }
-async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>) {
+async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>, brief: Record<string, string> = { company: "К", services: "У", regions: "Р" }) {
   const api = {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(me),
-    getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
+    getBrief: vi.fn().mockResolvedValue({ data: brief, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
     getBlog: getBlog ?? vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
@@ -39,6 +41,8 @@ async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>) {
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: /Здравствуйте/ });
+  // Пока идут ответы (бриф, доступ, блог), Главная не решает, показывать ли карточку запуска (не мигает): ждем решения.
+  await waitFor(() => expect(document.querySelector('[data-launch="loading"]')).toBeNull());
   return api;
 }
 // Список шагов: тот же шаг может стоять и в блоке «Нужно от вас» (Issue #568).
@@ -49,11 +53,14 @@ function steps() {
 describe("«Обзор»: шаг публикации у сайта не на WordPress", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("запрашивает блог и показывает его состояние словами", async () => {
-    const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }));
-    await waitFor(() => expect(screen.getByText("Блог blog.ventprom.example, домен подтвержден")).toBeTruthy());
+  it("запрашивает блог; готовый блог в карточке запуска не повторяется", async () => {
+    // Бриф не заполнен: карточка запуска со шагами на месте (у запущенного клиента вместо нее одна строка, B14.11).
+    const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }), {});
+    // готовый блог: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), бриф остался
+    await waitFor(() => expect(document.querySelector('[data-step="brief"]')).toBeTruthy());
     expect(api.getBlog).toHaveBeenCalled();
-    expect(screen.getByText("Блог для публикации статей")).toBeTruthy();
+    expect(document.querySelector('[data-step="access"]')).toBeNull();
+    expect(screen.queryByText("Блог blog.ventprom.example, домен подтвержден")).toBeNull();
   });
 
   it("блог не подключен: шаг «осталось», а не «нет данных»", async () => {

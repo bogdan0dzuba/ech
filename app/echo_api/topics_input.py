@@ -30,8 +30,8 @@ MESSAGES = {
     "no_site": "У клиента не сохранен сайт: набор тем не для чего готовить.",
     "public_client": "Для собственного клиента Echo AI вход пока не выгружается: его папка в публичном репозитории, "
                      "списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
-    "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка клиента в ech-content "
-                   "это slug).",
+    "slug_random": "Читаемое имя клиента (папка в ech-content) из адреса сайта не назначить: адрес сайта без имени "
+                   "или все варианты заняты: переименуйте клиента вручную в списке клиентов.",
     "service_hold": gen.MESSAGES["service_hold"],
     "no_brief": gen.MESSAGES["no_brief"],
     "brief_stale": "Облачный бриф изменился после просмотра: откройте выгрузку заново.",
@@ -58,7 +58,9 @@ def _check_client(db: Session, client: Client) -> None:
         raise TopicsInputError("no_site")
     if client.slug in brief_mod.PUBLIC_REPO_CLIENTS:
         raise TopicsInputError("public_client")
-    if client_slug.RANDOM_RE.fullmatch(client.slug):
+    # случайный slug выгрузка заменяет читаемым из адреса сайта (решение 825): отказ, только когда имя не назначить, а
+    # ручное переименование возможно; случайный slug с привязками остается папкой клиента навсегда
+    if client_slug.needs_manual(db, client):
         raise TopicsInputError("slug_random")
 
 
@@ -78,9 +80,10 @@ def _brief_block(state: dict, has_brief: bool) -> str | None:
 def preview(db: Session, client: Client) -> dict:
     """Что войдет в выгрузку: состояние брифа и число своих страниц. Журнал не пишется, текст брифа не отдается."""
     state = brief_mod.public_state(db, client.id)
-    out = {"slug": client.slug, "blocked": None, "pages": len(gen.site_pages(db, client.id)),
+    out = {"slug": client.slug, "slug_auto": None, "blocked": None, "pages": len(gen.site_pages(db, client.id)),
            "brief": {"ready": state["ready"], "approved": state["approved"], "full_sha": state["full_sha"],
                      "deletion_pending": state["deletion_pending"]}}
+    out["slug_auto"] = client_slug.auto_candidate(db, client)  # имя, которое выгрузка назначит сама
     try:
         _check_client(db, client)
         code = _brief_block(state, db.get(Brief, client.id) is not None)
@@ -94,7 +97,9 @@ def preview(db: Session, client: Client) -> dict:
 def export(db: Session, client: Client, admin_user, brief_sha) -> tuple[bytes, dict]:
     """Архив content/<slug>/ (brief-public.md, site-pages.tsv) и запись выгрузки брифа в журнал копий (решение 87).
     brief_sha это полный sha256 из просмотра: бриф, измененный после просмотра, не выгружается (409 brief_stale).
+    Случайный slug сначала заменяется читаемым из адреса сайта (решение 825), отказ дальше откатывает и его.
     Коммит делает вызывающий. Возвращает (zip, сводка для журнала платформы)."""
+    client_slug.auto_assign(db, client.id)
     _check_client(db, client)
     try:
         exported = brief_mod.export_public(db, client.id, brief_sha, admin_user.id, RECIPIENT)

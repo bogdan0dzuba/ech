@@ -76,6 +76,21 @@ describe("Темы помощи: данные", () => {
   });
 });
 
+describe("Помощь по Google: советы не отнимают выданное (Issue #561, #704)", () => {
+  const google = TOPICS.find((t) => t.id === "google");
+  const q = (name: string) => google?.problems.find((p) => p.q === name)?.a ?? "";
+  it("ресурс на другом аккаунте: сначала доступ подключенному аккаунту, замена аккаунта с оговоркой, пустой ресурс не советуем", () => {
+    const a = q("В списке нет ресурса Google Analytics");
+    expect(a).toContain("«Читатель»");
+    expect(a).toContain("заменит текущее");
+    expect(a).toContain("Ресурсы, у которых адрес сайта мы не проверили");
+    expect(a).not.toMatch(/ресурс можно создать/);
+  });
+  it("«дал только часть прав»: подключать заново нельзя, если отнимет выданное", () => {
+    expect(q("Я дал только часть прав")).toContain("перестанет работать");
+  });
+});
+
 describe("Тема по адресу страницы", () => {
   it.each([
     ["/", "", "start"],
@@ -93,6 +108,7 @@ describe("Тема по адресу страницы", () => {
     ["/articles/abc", "", "articles"],
     ["/published", "", "results"],
     ["/health", "", "results"],
+    ["/ai", "", "results"],
     ["/notifications", "", "notify"],
     ["/settings", "", "account"],
     ["/plan", "", "sitework"],
@@ -163,6 +179,15 @@ describe("Готовое сообщение нам", () => {
     expect(m).toContain("Проект: ВентПром (ventprom)");
     expect(m).toContain("Аккаунт: ivan");
     expect(m).toContain("- Яндекс Метрика: Не подключено");
+  });
+
+  it("Google в сообщении назван той же меткой, что на карточке: Search Console без GA4 «Подключено», выбранное без права «Подключено частично»", () => {
+    const g = { provider: "google" as const, status: "connected" as const, scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"], updated_at: null };
+    const siteOf = (ga4: string | null) => ({ url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: ga4 });
+    const m = buildHelpMessage({ me: me({ google_available: true, connections: [g], site: siteOf(null) }), skipped: new Set(), topic, from });
+    expect(m).toContain("- Google: Search Console и GA4: Подключено (Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию, только с вашего согласия))");
+    const stale = buildHelpMessage({ me: me({ google_available: true, connections: [{ ...g, scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] }], site: siteOf("5") }), skipped: new Set(), topic, from });
+    expect(stale).toContain("- Google: Search Console и GA4: Подключено частично (");
   });
 
   it("без сайта и без пояснения: нет данных, а не пустые значения", () => {

@@ -44,14 +44,15 @@ from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import service_hold, site_baseline
-from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
+from echo_api.models import Article, ArticleMedia, ArticleVariant, Client, Publication, PublisherGuard, Site
 
-from . import live_page, restore_guard
+from . import live_page, media, restore_guard
 from .base import (
     AMBIGUOUS,
     FOUND,
     NOT_FOUND,
     RECONCILE_MIN_DELAY,
+    Image,
     NotSent,
     NotSentFree,
     Outgoing,
@@ -63,7 +64,7 @@ from .base import (
     fit_target,
 )
 from .channels import blog_target
-from .content import audit, lock_client
+from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_bytes
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 
@@ -95,7 +96,19 @@ LIVE_SLOW = timedelta(hours=1)
 LIVE_ALERT = timedelta(hours=48)  # слит, страницы нет: «возможно, сборка сайта упала», needs_human, проверки раз в 6 часов
 LIVE_RARE = timedelta(hours=6)
 LIVE_MAX = timedelta(days=7)  # слит или без доступа, страницы нет 7 суток: failed
-OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting")
+# Тильда (Issue #807): запись в потоке уже есть, страница должна открыться сразу; дольше значит черновик в потоке или
+# другой текст на странице. Проверки раз в 15 минут первые 2 часа, потом раз в час; 6 часов: человеку; 48 часов: failed
+TILDA_PAGE_ALERT = timedelta(hours=6)
+TILDA_PAGE_MAX = timedelta(hours=48)
+TILDA_PREFIX = "tilda:"
+# автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от начала попытки (окно, чтобы владелец сайта
+# успел посмотреть или закрыть). PR открывается в той же попытке, а она идет не дольше 2 минут (контракт адаптера), поэтому
+# запас 5 минут: от открытия PR проходит не меньше часа, как обещано клиенту. Не больше MERGE_TRIES отказов на раунд
+# Окно отсчитывается и от включения согласия: PR, открытые до включения, тоже ждут час после него
+AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
+AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_protected",
+                      "auto_merge_stopped", "auto_merge_failed")
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting") + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
@@ -106,7 +119,13 @@ AWAITING_ALERTS = {
     "merged_not_live_7d": "PR слит 7 суток назад, страницы так и нет",
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
+    "tilda_page_not_live_6h": "запись в потоке Тильды есть, а страница на сайте за 6 часов не открылась или показывает "
+                              "другой текст: проверьте поток (черновик, скрытая запись) и страницу",
+    "tilda_page_not_live_48h": "запись в потоке Тильды есть, страница на сайте за 48 часов так и не подтвердилась: "
+                               "решите вручную, вышла ли статья",
     "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
+    "auto_merge_failed": "GitHub %d раза отказал в автослиянии PR статьи (правила ветки, проверки, конфликт или права): "
+                         "слейте вручную или разберитесь с правилами" % MERGE_TRIES,
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 
 
@@ -619,11 +638,11 @@ class Publisher:
                 report.add("follow_crash:" + type(e).__name__)
 
     def _set_awaiting(self, pub, now, **values) -> bool:
+        cond = [Publication.id == pub.id, Publication.attempt_id == pub.attempt_id, Publication.status == "awaiting"]
+        if "merge_tries" in values:  # счет отказов не затирает остановку, которую импорт поставил во время слияния
+            cond.append(func.coalesce(Publication.merge_tries, 0) < MERGE_STOPPED)
         with self._sessions() as db, db.begin():
-            return bool(db.execute(
-                update(Publication).where(Publication.id == pub.id, Publication.attempt_id == pub.attempt_id,
-                                          Publication.status == "awaiting")
-                .values(updated_at=now, **values)).rowcount)
+            return bool(db.execute(update(Publication).where(*cond).values(updated_at=now, **values)).rowcount)
 
     def _awaiting_to(self, pub, now, report, status: str, reason: str, **values) -> None:
         alert = status == "failed" or values.get("needs_human")
@@ -641,7 +660,33 @@ class Publisher:
         except Exception:  # проверка не удалась: «нет данных»
             return live_page.NOT_READY
 
+    def _follow_tilda_page(self, pub, art, now, report) -> None:
+        """Строка awaiting канала Тильды (Issue #807): запись в потоке есть, ждем, что публичная страница откроется с нашим
+        заголовком и началом текста. Версию файла сверять нечем (страницу собирает Тильда), но текст в браузер ушел только
+        после проверки согласованного хеша, поэтому в published_sha256 идет хеш попытки."""
+        live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
+        if live == live_page.OK:
+            self._awaiting_to(pub, now, report, "published", "published", published_at=now,
+                              published_sha256=pub.attempt_sha256, needs_human=False, reconcile_after=None,
+                              reconcile_errors=0)
+            return
+        waited = now - pub.attempt_started_at if pub.attempt_started_at is not None else timedelta(0)
+        if waited >= TILDA_PAGE_MAX:
+            self._awaiting_to(pub, now, report, "failed", "tilda_page_not_live_48h", needs_human=True, maybe_posted=True)
+        elif waited >= TILDA_PAGE_ALERT and not pub.needs_human:
+            self._awaiting_to(pub, now, report, "awaiting", "tilda_page_not_live_6h", needs_human=True,
+                              reconcile_after=now + LIVE_RARE, reconcile_errors=0)
+        else:
+            step = LIVE_FAST if waited < LIVE_FAST_FOR else (LIVE_RARE if pub.needs_human else LIVE_SLOW)
+            reason = pub.last_reason if pub.needs_human else (
+                "tilda_page_mismatch" if live == live_page.MISMATCH else "tilda_page_wait")
+            self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0, last_reason=reason)
+            report.add("follow_tilda_waiting")
+
     def _follow_address_only(self, pub, art, now, report) -> None:
+        if (pub.target or "").startswith(TILDA_PREFIX):
+            self._follow_tilda_page(pub, art, now, report)
+            return
         live = self._live_ok(pub, art.title, live_page.fragment_of(art.html))
         if live == live_page.OK:  # версию файла без доступа не сверить: вышла, но не подтверждено, что согласованная
             self._awaiting_to(pub, now, report, "published", "version_unchecked", published_at=now,
@@ -652,6 +697,82 @@ class Publisher:
             return
         self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, last_reason="awaiting_no_access")
         report.add("follow_no_access")
+
+    def _merge_allowed(self, pub, now) -> datetime | None:
+        """Перед каждым слиянием заново: согласие клиента действует (выключение действует сразу), клиент не на паузе и
+        не под остановкой обслуживания, нет запрета после восстановления, статья не снята и ее согласование действует.
+        Слияние это выпуск статьи, а проверка ожидающих идет и при паузе, и при запрете (только чтение). Строку тоже
+        перечитываем: импорт мог остановить автослияние (статью сняли), человек мог взять строку на себя.
+        Ответ: время включения согласия (от него тоже отсчитывается окно) или None, если сливать нельзя."""
+        from echo_api import repo_access  # здесь, а не наверху: модуль доступа тянет шифрование и формат
+        client_id, article_id = pub.client_id, pub.article_id
+        with self._sessions() as db:
+            row = db.get(Publication, pub.id)
+            if (row is None or row.status != "awaiting" or row.attempt_id != pub.attempt_id or row.needs_human
+                    or (row.merge_tries or 0) >= MERGE_TRIES):
+                return None
+            client = db.get(Client, client_id)
+            if client is None or client.publishing_paused_at is not None:
+                return None
+            if service_hold.service_hold(db, client_id, now) is not None or restore_guard.is_held(db):
+                return None
+            art = db.get(Article, article_id)
+            if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
+                    or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
+                return None
+            access = repo_access.get(db, client_id)
+            return access.auto_merge_at if repo_access.auto_merge_on(access) else None
+
+    def _auto_merge(self, pub, adapter, item, now, report) -> tuple[bool, str | None, dict, datetime | None]:
+        """Автослияние открытого PR (Issue #755). (шаг закончен, причина для строки, поля для записи, когда кончится
+        окно ожидания). Отказы GitHub считаются в merge_tries; на MERGE_TRIES строка получает needs_human и оповещение,
+        дальше сливает человек. Строку, которая ждет решения человека (needs_human: восстановление, 7 суток), не сливаем."""
+        if not getattr(adapter, "auto_merge", False) or not hasattr(adapter, "merge"):
+            return False, None, {}, None
+        tries = pub.merge_tries or 0
+        if tries >= MERGE_STOPPED:  # импорт остановил автослияние (статью сняли или изменили), в том числе до этого PR
+            return False, "auto_merge_stopped", {}, None
+        if tries >= MERGE_TRIES:  # отказались, владелец правил PR, у ветки правила: причина остается видна
+            keep = pub.last_reason if pub.last_reason in AUTO_MERGE_REASONS else None
+            return False, keep, {}, None
+        if pub.needs_human:
+            return False, None, {}, None
+        started = pub.attempt_started_at or now
+        if now - started < AUTO_MERGE_AFTER:
+            return False, "auto_merge_wait", {}, started + AUTO_MERGE_AFTER
+        enabled_at = self._merge_allowed(pub, now)
+        if enabled_at is None:
+            return False, None, {}, None
+        if now - enabled_at < AUTO_MERGE_AFTER:  # согласие включили недавно: час и от включения
+            return False, "auto_merge_wait", {}, enabled_at + AUTO_MERGE_AFTER
+
+        def still_allowed() -> bool:  # перед самим слиянием еще раз: выключение во время проверок PR тоже действует
+            return self._merge_allowed(pub, self._clock()) is not None
+
+        try:
+            res = adapter.merge(item, pub.external_id or "", pub.repo_blob_sha or "", allowed=still_allowed)
+        except Exception as e:  # сеть или доступ: строка ждет, решит следующая проверка (сбои follow считает follow)
+            report.add("auto_merge_error:" + type(e).__name__)
+            return False, None, {}, None
+        if res.merged:
+            ok = self._set_awaiting(pub, now, reconcile_after=now, reconcile_errors=0, last_reason="auto_merged")
+            report.add("auto_merged" if ok else "follow_stale_row")
+            if ok:
+                self._audit(pub.client_id, "publication_auto_merged", pub.id, now, pr=(pub.external_id or "")[:20])
+            return True, None, {}, None
+        report.add("auto_merge_" + res.code)
+        if res.code in ("not_open", "pending", "not_allowed"):
+            return False, None, {}, None
+        if res.code == "edited":  # владелец правил PR: сливает он сам, оповещения нет
+            return False, "auto_merge_edited", {"merge_tries": MERGE_TRIES}, None
+        if res.code == "protected":  # у основной ветки есть правила: сливает владелец, ключ администратора их не обходит
+            return False, "auto_merge_protected", {"merge_tries": MERGE_TRIES}, None
+        tries += 1
+        if tries >= MERGE_TRIES:
+            self._awaiting_to(pub, now, report, "awaiting", "auto_merge_failed", needs_human=True, merge_tries=tries,
+                              reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+            return True, None, {}, None
+        return False, "auto_merge_refused", {"merge_tries": tries}, None
 
     def _follow_one(self, pub, art, adapter, item, now, report) -> None:
         try:
@@ -671,14 +792,21 @@ class Publisher:
             return
         if fr.state != PR_MERGED:
             age = now - started
-            if age >= PR_OPEN_MAX:
+            if age >= PR_OPEN_MAX:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
-            elif age >= PR_OPEN_ALERT and not pub.needs_human:
+                return
+            done, note, extra, until = self._auto_merge(pub, adapter, item, now, report)
+            if done:
+                return
+            if age >= PR_OPEN_ALERT and not pub.needs_human:
                 self._awaiting_to(pub, now, report, "awaiting", "pr_open_7d", needs_human=True,
-                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0, **extra)
             else:
-                self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
-                                   last_reason="pr_open_7d" if pub.needs_human else "awaiting_merge")
+                step = FOLLOW_OPEN
+                if until is not None:  # окно до слияния кончается раньше обычной проверки
+                    step = max(min(FOLLOW_OPEN, until - now), timedelta(minutes=1))
+                self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
+                                   last_reason=note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
                 report.add("follow_open")
             return
         if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек
@@ -784,13 +912,18 @@ class Publisher:
                     self._fail_in_claim(db, pub, now, built, report)
                     continue
                 item, sha = built
+                if item.images and not getattr(adapter, "supports_media", False):
+                    # площадка не умеет картинки: статья ушла бы без них или со сломанными ссылками (Issue #806)
+                    self._fail_in_claim(db, pub, now, "media_unsupported: площадка не принимает картинки статьи", report)
+                    continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
-                            updated_at=now)
+                            merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
+                                             else_=0), updated_at=now)
                 ).rowcount
                 if done != 1:
                     continue
@@ -818,9 +951,13 @@ class Publisher:
         if pub.channel == "site":
             if sha256_text(art.html) != art.html_sha256:  # текст в базе изменен мимо импорта: это не согласованная версия
                 return "html_hash_mismatch"
+            images = self._images(db, art)
+            if isinstance(images, str):
+                return images
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
-                            description=art.meta_description or "", repo_round=pub.repo_round or 0), art.html_sha256
+                            description=art.meta_description or "", repo_round=pub.repo_round or 0,
+                            images=images, markdown=art.body_md or ""), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -838,6 +975,21 @@ class Publisher:
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
+
+    @staticmethod
+    def _images(db, art) -> tuple | str:
+        """Картинки версии статьи из базы (кортеж Image) или строка причины failed. Байты сверяются с хешем импорта, а
+        каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой."""
+        rows = db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
+                          .order_by(ArticleMedia.role, ArticleMedia.name)).all()
+        inline = {r.name for r in rows if r.role == "inline"}
+        if any(n not in inline for n in media.names_in(art.html)):
+            return "media_missing: в тексте ссылка на картинку, которой нет в базе"
+        for r in rows:
+            if sha256_bytes(r.data) != r.sha256:
+                return "media_hash_mismatch"
+        return tuple(Image(name=r.name, role=r.role, mime=r.mime, width=r.width, height=r.height, sha256=r.sha256,
+                           alt=r.alt, data=bytes(r.data)) for r in rows)
 
     def _fail_in_claim(self, db, pub, now, reason, report) -> None:
         db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
@@ -953,12 +1105,19 @@ class Publisher:
                                  attempt_id=None, not_before=now + timedelta(seconds=min(pause, 3600)))
         except Rejected as e:
             return self._outcome(c, "failed", report, last_reason=_reason(e))
+        except media.MediaUnresolved:  # адаптер не смог подставить адрес картинки до отправки: ничего не ушло (docs/ARTICLE-MEDIA.md)
+            return self._outcome(c, "failed", report, last_reason="media_unresolved")
         except Unknown as e:
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         except Exception as e:  # ошибка в коде адаптера после возможной отправки: считаем, что пост мог выйти
             return self._outcome(c, "unknown", report, last_reason=_reason(e))
         if not getattr(post, "url", ""):
             return self._outcome(c, "unknown", report, last_reason="published_without_url")
+        if _awaiting(post) and getattr(adapter, "platform", "") == "tilda":
+            # запись в потоке Тильды есть, страницы может не быть: первая проверка на ближайшем проходе (Issue #807)
+            return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+                                 last_reason="tilda_page_wait", reconcile_first=False, maybe_posted=True,
+                                 reconcile_after=self._clock())
         if _awaiting(post):  # PR открыт: страницы еще нет, «вышло» ставит только проверка ожидающих (решение 131)
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  repo_blob_sha=post.revision or None, last_reason="awaiting_merge",

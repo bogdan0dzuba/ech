@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArticleStatus } from "../api/types";
-import { articleBadge, articleDateCaption, publishBlocked, publishBlockLink, publishBlockText } from "./status";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./status";
 
 const fmt = (iso: string) => `d(${iso})`;
 const D = "2026-12-20T09:00:00Z";
@@ -61,5 +61,76 @@ describe("статья, которой некуда выйти (Issue #574)", ()
     expect(publishBlockText(unknown)).not.toContain("подключите блог");
     expect(publishBlockLink(unknown)).toBe("/connect?step=site");
     expect(publishBlockLink(none)).toBe("/connect?step=access");
+  });
+});
+
+describe("канал Тильды: статусы и подписи (Issue #807)", () => {
+  const t = (reason: "place_conflict" | "engine_changed" | "needs_attention" | "place_unknown" | "server_pending") => ({ ready: false, kind: "tilda", reason }) as const;
+  it("«ждет открытия страницы» известный статус, а не «вышла» и не «ждет слияния»", () => {
+    expect(articleBadge("awaiting_page", null).label).toBe("Ждет открытия страницы");
+  });
+  it("причины блока говорят про Тильду, а не про WordPress, репозиторий или поддомен", () => {
+    for (const reason of ["place_conflict", "engine_changed", "needs_attention"] as const) {
+      const text = publishBlockText(t(reason));
+      expect(text).toMatch(/Тильд/);
+      expect(text).not.toMatch(/WordPress|поддомен/);
+    }
+    expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
+    expect(publishBlockText(t("place_unknown"))).toMatch(/где выходят статьи/);
+  });
+  it("server_pending: ждем мы, это не блок доступа: свой бейдж и подпись, без «нет доступа»", () => {
+    const target = t("server_pending");
+    expect(publishBlocked("approved", target)).toBe(false);
+    expect(articleBadge("approved", target).label).toBe("Ждет настройки Echo AI");
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).toMatch(/команда Echo AI настроит/);
+    expect(articleDateCaption("approved", "2026-12-20T00:00:00Z", () => "20 дек", target)).not.toMatch(/доступ/);
+    expect(serverPending("approved", target)).toBe(true);
+    expect(serverPending("published", target)).toBe(false);
+  });
+  it("учетка Тильды на сервере еще не настроена: честный текст без просьбы ставить статью самим", () => {
+    const text = publishBlockText(t("server_pending"));
+    expect(text).toMatch(/Тильд/);
+    expect(text).toMatch(/ставить статью самим не надо/);
+  });
+});
+
+describe("канал «репозиторий сайта»: статусы и подписи (решение 131)", () => {
+  const pending = { ready: false, kind: "repo", reason: "format_pending" } as const;
+  const noAccess = { ready: false, kind: "repo", reason: "no_access" } as const;
+  it("«ждет слияния» известный статус, а не сырой код", () => {
+    expect(articleBadge("awaiting_merge", null).label).toBe("Ждет слияния");
+  });
+  it("формат ждет команду Echo AI: это не блок доступа клиента, бейдж и подпись об этом", () => {
+    expect(publishBlocked("approved", pending)).toBe(false);
+    expect(formatPending("approved", pending)).toBe(true);
+    expect(formatPending("in_review", pending)).toBe(false);
+    expect(articleBadge("scheduled", pending).label).toBe("Ждет настройки формата");
+    expect(articleDateCaption("approved", D, fmt, pending)).toMatch(/Echo AI настроит формат/);
+  });
+  it("нет доступа к репозиторию: блок клиента с текстом про репозиторий и без слова «WordPress»", () => {
+    expect(publishBlocked("approved", noAccess)).toBe(true);
+    expect(articleBadge("approved", noAccess).label).toBe("Ждет доступа к сайту");
+    expect(publishBlockText(noAccess)).toMatch(/репозитор/);
+    expect(publishBlockText(noAccess)).not.toMatch(/WordPress/);
+    expect(publishBlockText({ ...noAccess, reason: "needs_attention" })).toMatch(/перестал работать/);
+    expect(publishBlockLink(noAccess)).toBe("/connect?step=access");
+  });
+});
+
+describe("ответ «где выходят статьи» и площадка (решение 768)", () => {
+  it("спор ответа с подключенным каналом: статья ждет, текст называет, что отключить, кнопка на шаг «Доступ»", () => {
+    const blog = { ready: false, kind: "blog", reason: "place_conflict" } as const;
+    const repo = { ready: false, kind: "repo", reason: "place_conflict" } as const;
+    expect(publishBlocked("scheduled", blog)).toBe(true);
+    expect(articleBadge("scheduled", repo).label).toBe("Ждет доступа к сайту");
+    expect(publishBlockText(blog)).toMatch(/в разделе сайта, а блог на поддомене еще включен/);
+    expect(publishBlockText(repo)).toMatch(/на поддомене, а доступ к репозиторию сайта еще подключен/);
+    expect(publishBlockLink(repo)).toBe("/connect?step=access");
+  });
+  it("раздел сайта, куда ставит клиент: не блок доступа; без ответа: просим ответить", () => {
+    const manual = { ready: false, kind: "blog", reason: "manual_section" } as const;
+    expect(publishBlocked("scheduled", manual)).toBe(false);
+    expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
+    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Ответьте на шаге «Как будут выходить статьи»/);
   });
 });

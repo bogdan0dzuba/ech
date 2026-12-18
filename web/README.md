@@ -30,5 +30,7 @@ BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots   # desktop 1360×900 и iPh
 
 ## Выкат
 Caddy для app.echo-ai.tech отдает `/opt/echo/current/web` (см. `ops/Caddyfile`). `deploy.yml` собирает
-`web/` (тесты, `npm run build`, `check:bundle`) и кладет `web/dist` в релиз как `web/` рядом с `site/`. Автоматического запуска выката
-на изменения в `web/` нет: кабинет выкатывается вручную (workflow_dispatch) после решения владельца.
+`web/` (тесты, `npm run build`, `check:bundle`) и кладет `web/dist` в релиз как `web/` рядом с `site/`. После слияния в main
+изменения `web/` (кроме тестов) выкатываются сами (решение 739): `deploy.yml` ждет зеленых проверок коммита, затем
+`scripts/deploy_auto_gate.py` решает, можно ли без человека. Миграции, зависимости, `ops/`, стоп-кран и состояние после
+отката дают красный запуск «Нужен ручной выкат»: тогда координатор выкатывает `main` вручную (workflow_dispatch).

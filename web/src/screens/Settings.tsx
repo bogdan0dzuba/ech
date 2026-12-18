@@ -11,7 +11,7 @@ import { googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
-import { BlogCard } from "./BlogCard";
+import { BlogPlaceCard } from "./BlogPlace";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
@@ -130,7 +130,7 @@ export default function Settings() {
 
   return (
     <>
-      <PageHead title="Настройки" sub="Аккаунт и подключения." />
+      <PageHead title="Аккаунт и вход" sub="Аккаунт, вход и разрешения." />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="acc-h">
         <div className="panel-title">
@@ -197,7 +197,7 @@ export default function Settings() {
         )}
       </section>
       <PublishingCard />
-      {me.site && me.site.engine !== "wordpress" && <BlogCard />}
+      {me.site && me.site.engine !== "wordpress" && <BlogPlaceCard />}
       <section className="card stack" aria-labelledby="sess-h">
         <div className="panel-title">
           <h2 id="sess-h">Сессии</h2>
@@ -268,6 +268,20 @@ export default function Settings() {
       <PackageCard />
       <GoogleCard />
       {me.site?.engine === "wordpress" && <WordPressAccess />}
+      {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
+      {me.site?.engine === "wordpress" && (
+        <section className="card stack" aria-labelledby="edit-h">
+          <div className="panel-title">
+            <h2 id="edit-h">Правки наших записей на сайте</h2>
+          </div>
+          <p className="small muted">Разрешение нам исправлять заголовок и краткое описание записей, которые опубликовал Echo AI на вашем сайте WordPress. Каждую правку вы согласуете, ее можно откатить; страницы, меню, тема и плагины не затрагиваются.</p>
+          <div>
+            <Link className="btn sm" to="/edit">
+              Открыть разрешение и правки
+            </Link>
+          </div>
+        </section>
+      )}
       <DeletionCard />
     </>
   );

@@ -12,8 +12,9 @@
   страницы клиента, «обновление» своей статьи отложено (решение 33): обе в генерацию не идут, причина в `skipped`;
 - slug «новой» темы это транслитерация запроса; `ymyl` сервер не угадывает: его называет человек по каждой теме,
   без значения отказ с номером темы; запрос и актив темы проходят проверку ПДн (модуль pii), как облачный бриф;
-- план другого адреса или другого облачного брифа не выгружается; клиент со случайным slug `c-xxxxxxxx` не выгружается
-  (сначала переименование, Issue #457), собственный клиент Echo AI тоже: его папка лежит в публичном репозитории;
+- план другого адреса или другого облачного брифа не выгружается; случайный slug `c-xxxxxxxx` выгрузка сама заменяет
+  именем из адреса сайта (решение 825), отказ только если имя не назначить и slug свободен от привязок (тогда ручное
+  переименование, Issue #457); собственный клиент Echo AI не выгружается: его папка лежит в публичном репозитории;
 - в архиве нет контактов брифа и чисел Search Console и GA4: карточка темы их не содержит, бриф берется только из
   белого списка полей (brief.public_text).
 Архив детерминирован: одни данные дают одни байты (фиксированные даты записей, порядок файлов, без сжатия).
@@ -50,7 +51,8 @@ MESSAGES = {
     "site_changed": "План устарел: после согласования сменился адрес сайта. Нужна новая версия плана и согласование.",
     "brief_changed": "План устарел: после согласования изменился облачный бриф. Нужна новая версия и согласование.",
     "no_topics": "В плане нет тем для генерации (обновления страниц и статей, отклоненные темы не выгружаются).",
-    "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка статей это slug).",
+    "slug_random": "Читаемое имя клиента (папка статей) из адреса сайта не назначить: адрес сайта без имени или все "
+                   "варианты заняты: переименуйте клиента вручную в списке клиентов.",
     "public_client": "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
     "stale": "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
     "ymyl_missing": "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента.",
@@ -124,8 +126,10 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     used: set = set()
     rows, skipped = [], []
 
-    def skip(card, why):
-        skipped.append({"key": card.get("key"), "query": card.get("query"), "reason": why})
+    def skip(card, why, kind="not_new"):
+        # kind: not_new (не «новая»: обновление, отказ), topic_set (тема отсеяна, нужен исправленный набор тем),
+        # written (статья по теме уже есть); по нему шаг «ymyl» экрана «Стратегия» называет причину (PR #833)
+        skipped.append({"key": card.get("key"), "query": card.get("query"), "reason": why, "kind": kind})
 
     for card in plan_topics:
         query, asset = field(card.get("query")), field(card.get("asset"))
@@ -140,21 +144,21 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             skip(card, "%s: в генерацию не идет" % st.DECISIONS.get(card.get("decision"), "решение не принято"))
             continue
         if not query:
-            skip(card, "пустой запрос")
+            skip(card, "пустой запрос", "topic_set")
             continue
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)))
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
-            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found))
+            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
         if len(asset) < ASSET_MIN:
-            skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN)
+            skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN, "topic_set")
             continue
         base = translit(query)
         if not base:
-            skip(card, "из запроса не получился slug")
+            skip(card, "из запроса не получился slug", "topic_set")
             continue
         if base in taken:  # статья уже есть: генерация пропустила бы тему, а суффикс породил бы дубль статьи
-            skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base)
+            skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base, "written")
             continue
         slug, n = base, 1
         while slug in used or slug in taken:  # суффикс не совпадает ни с темой плана, ни со статьей клиента
@@ -182,7 +186,9 @@ def prepare(db: Session, client: Client) -> dict:
     rows, skipped = rows_of(db, client.id, plan["topics"])
     if not rows:
         raise GenerationError("no_topics", skipped=skipped)
-    if client_slug.RANDOM_RE.fullmatch(client.slug):  # после «нет тем»: нечего передавать важнее переименования
+    # после «нет тем»: нечего передавать важнее имени. Случайный slug выгрузка сама заменит читаемым из адреса сайта
+    # (решение 825), отказ только когда это невозможно
+    if client_slug.needs_manual(db, client):
         raise GenerationError("slug_random")
     return {"plan": plan, "rows": rows, "skipped": skipped}
 
@@ -213,6 +219,11 @@ def site_pages_tsv(pages: list) -> str:
     return "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
+def stored_ymyl(prep: dict) -> dict:
+    """ymyl, который человек назвал на экране «Стратегия» (PR #833): approved_plan несет его в карточке темы."""
+    return {t["key"]: t["ymyl"] for t in prep["plan"]["topics"] if t.get("ymyl")}
+
+
 def check_ymyl(rows: list, given) -> dict:
     """ymyl по ключу темы; нет значения у темы: отказ с номером темы (с нуля, как index в других ответах)."""
     given = given if isinstance(given, dict) else {}
@@ -241,6 +252,7 @@ def archive(slug: str, files: dict) -> bytes:
 def preview(db: Session, client: Client) -> dict:
     """Что получит админ: темы плана, пропущенные с причиной, состояние брифа. Журнал не пишется."""
     out = {"slug": client.slug, "blocked": None, "topics": [], "skipped": [], "ymyl_values": list(YMYL),
+           "slug_auto": client_slug.auto_candidate(db, client),  # имя, под которым выйдет архив (решение 825)
            "brief": None, "pages": len(site_pages(db, client.id))}
     state = brief_mod.public_state(db, client.id)
     out["brief"] = {"ready": state["ready"], "approved": state["approved"], "sha": state["sha"],
@@ -254,7 +266,8 @@ def preview(db: Session, client: Client) -> dict:
     plan = prep["plan"]
     out["version"], out["approved_at"], out["plan_sha"] = plan["version"], plan["approved_at"], plan["plan_sha"]
     shown = ("key", "slug", "primary_query", "decision", "closest", "demand")
-    out["topics"] = [{k: r[k] for k in shown} for r in prep["rows"]]
+    named = stored_ymyl(prep)
+    out["topics"] = [{**{k: r[k] for k in shown}, "ymyl": named.get(r["key"])} for r in prep["rows"]]
     out["skipped"] = prep["skipped"]
     code = ("deletion_pending" if state["deletion_pending"] else "incomplete" if state["missing"]
             else "pii_found" if state["findings"] else None if state["approved"] else "not_approved_brief")
@@ -265,11 +278,17 @@ def preview(db: Session, client: Client) -> dict:
 
 def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tuple[bytes, dict]:
     """Собрать архив и записать выгрузку облачного брифа в журнал (тот же brief.export_public, получатель ech-content).
+    Случайный slug сначала заменяется читаемым из адреса сайта (решение 825): архив и журнал копий брифа идут уже под
+    ним; отказ дальше откатывает и смену имени (вызывающий делает rollback).
     Коммит делает вызывающий. Возвращает (zip, сводка для журнала платформы)."""
+    client_slug.auto_assign(db, client.id)
     prep = prepare(db, client)
     if plan_sha != prep["plan"]["plan_sha"]:  # между просмотром и выгрузкой согласован другой план
         raise GenerationError("stale")
-    ymyl = check_ymyl(prep["rows"], ymyl_given)
+    given = ymyl_given if isinstance(ymyl_given, dict) else {}
+    named = stored_ymyl(prep)
+    # выбранное в выгрузке сильнее названного на экране «Стратегия»; не выбрано: берется названное (PR #833)
+    ymyl = check_ymyl(prep["rows"], {r["key"]: given.get(r["key"]) or named.get(r["key"]) for r in prep["rows"]})
     full_sha = brief_mod.public_state(db, client.id)["full_sha"]
     try:
         exported = brief_mod.export_public(db, client.id, full_sha, admin_user.id, RECIPIENT)

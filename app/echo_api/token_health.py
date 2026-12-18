@@ -530,6 +530,7 @@ def _main() -> int:
     from echo_api.yandex_api import YandexApi
 
     started = time.monotonic()
+    _weekly_report(session_factory)  # запасная точка сборки недельного отчета (Issue #719), первым шагом
     try:
         counts = run(session_factory(), YandexGateway(), YandexApi(), google=(g.GoogleGateway(), GoogleApi()))
     except Exception as e:  # база недоступна и т. п.: без этого прогон падал бы молча
@@ -544,6 +545,26 @@ def _main() -> int:
     numbers_failed = _collect_numbers(session_factory, started, counts)
     gate_failed = _index_gate(session_factory)
     return 1 if numbers_failed or gate_failed or failed else 0
+
+
+WEEKLY_REPORT_LIMIT = 60  # секунд на запасную сборку недельного отчета: только чтение базы
+
+
+def _weekly_report(session_factory) -> None:
+    """Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): запасная точка на случай выключенного
+    echo-notify.timer (откат сводок по runbook), тогда отчет собирается на следующее утро. Первым шагом, а не последним:
+    последний шаг под общим пределом сборщиков (METRICS_DEADLINE, решение 124) мог бы не успеть. Идемпотентно: неделю,
+    собранную из notify run, второй раз не собирает. Сбой не меняет итог проверки подключений; об ошибке сборки
+    оповещает сам запуск (alert_errors, раз в сутки, со slug и кодом)."""
+    from echo_api import weekly_report
+
+    try:
+        counts = weekly_report.safe_run(session_factory(), alerts.send, alert_errors=True,
+                                        deadline=time.monotonic() + WEEKLY_REPORT_LIMIT)
+    except Exception as e:  # noqa: BLE001 - база недоступна: проверка подключений скажет об этом сама
+        log.error("Недельный отчет: запуск не удался (%s)", type(e).__name__)
+        return
+    print("итог недельного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
 
 
 def _index_gate(session_factory) -> bool:
@@ -591,7 +612,38 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         at = time.monotonic()
         deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
         bad = step(session_factory, started, deadline) or bad
-    return bad
+    # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
+    # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
+    return _collect_days(session_factory, started, counts) or bad
+
+
+def _collect_days(session_factory, started: float, counts: Counter) -> bool:
+    """Задание metric_days. True = сбой (ключ шифрования, наша ошибка). Отказы сервисов и лимит не сбой: дни
+    перечитаются завтра. Без ключа Яндекса или Google соответствующий сервис не трогается."""
+    from echo_api import metric_days
+    from echo_api.gateway import YandexGateway
+    from echo_api.google_api import GoogleApi
+    from echo_api.yandex_api import YandexApi
+
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
+                                                                                          GoogleApi())
+    if yandex is None and google is None:
+        return False
+    try:
+        dcounts = metric_days.run(session_factory(), yandex, google, deadline=started + METRICS_DEADLINE,
+                                  hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Числа дня упали: %s", type(e).__name__)
+        alerts.send("Echo AI, догрузка чисел по дням упала (%s): смотрите журнал echo-token-health. Числа «Здоровья "
+                    "сайта» не затронуты." % type(e).__name__)
+        return True
+    print("итог чисел дня: " + (", ".join("%s=%d" % kv for kv in sorted(dcounts.items())) or "клиентов нет"))
+    if metric_days.failed(dcounts):
+        alerts.send("Echo AI, догрузка чисел по дням: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(dcounts))
+        return True
+    return False
 
 
 def _numbers_problem(c: Counter) -> str:

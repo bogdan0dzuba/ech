@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeAdminStrategyTopics, normalizeGenerationInput, normalizeTopicsInput } from "../api/client";
+import { normalizeAdminStrategyTopics, normalizeAdminWebmasterQueries, normalizeGenerationInput, normalizeTopicsInput } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type AdminStrategyTopics, type Api, type GenerationInputPreview } from "../api/types";
+import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type Api, type GenerationInputPreview } from "../api/types";
 import * as ledger from "./ledger";
 import StrategyTopicsPanel, { generationErrorText, strategyTopicsErrorText, topicsInputErrorText } from "./StrategyTopics";
 
@@ -26,15 +26,32 @@ const view = (over: Partial<AdminStrategyTopics> = {}): AdminStrategyTopics => (
   topic_set: null,
   month_articles: null,
   month_articles_source: "none",
-  month_articles_manual: null,
+  month_tariff: null,
+  month_override: null,
   brief_sha: "a".repeat(64),
   review: { version: null, stale: [], topics: [], pages: null },
+  steps: [],
+  current: null,
+  plan_topics: [],
+  ...over,
+});
+
+const step = (key: string, state: AdminStrategyStep["state"], over: Partial<AdminStrategyStep> = {}): AdminStrategyStep => ({
+  key,
+  title: `шаг ${key}`,
+  done: state === "done",
+  state,
+  who: state === "done" ? null : "admin",
+  text: `текст ${key}`,
+  action: null,
+  at: null,
   ...over,
 });
 
 function open(over: Record<string, unknown> = {}) {
   const api: Record<string, ReturnType<typeof vi.fn>> = {
     getClientStrategyTopics: vi.fn().mockResolvedValue(view()),
+    getClientWebmasterQueries: vi.fn().mockResolvedValue(normalizeAdminWebmasterQueries({ status: "no_data", reason: "disabled" })),
     importClientStrategyTopics: vi.fn().mockResolvedValue(view({ topic_set: { source: "manual", generator: null, count: 2, imported_at: "2026-12-15T10:00:00Z", brief_sha: "a".repeat(64) } })),
     setClientStrategyMonth: vi.fn().mockResolvedValue(view({ month_articles: 4 })),
     ...over,
@@ -48,22 +65,10 @@ function open(over: Record<string, unknown> = {}) {
 }
 
 describe("Набор тем стратегии (админка)", () => {
-  it("число тем со склонением: «4 темы», «1 тема», «5 тем» (Issue #696)", async () => {
-    for (const [count, text] of [[4, "4 темы"], [1, "1 тема"], [5, "5 тем"], [21, "21 тема"]] as const) {
-      const { unmount } = render(
-        <ApiProvider api={{ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ topic_set: { source: "manual", generator: null, count, imported_at: "2026-12-15T10:00:00Z", brief_sha: "a".repeat(64) } })) } as unknown as Api}>
-          <StrategyTopicsPanel clientId="c1" name="Магазин" onClose={() => {}} />
-        </ApiProvider>,
-      );
-      expect(await screen.findByText(new RegExp(`Набор тем: ${text}, ручной`))).toBeTruthy();
-      unmount();
-    }
-  });
-
-  it("показывает текущий brief_sha и что набора нет", async () => {
+  it("показывает текущий brief_sha и что набора нет (в техническом разделе)", async () => {
     open();
     expect((await screen.findByTestId("brief-sha")).textContent).toBe("a".repeat(64));
-    expect(screen.getByText("Набора нет")).toBeTruthy();
+    expect(screen.getByTestId("strategy-tech").textContent).toContain("Набор тем: не загружен");
   });
 
   it("загрузка: JSON уходит как есть, неверный JSON не отправляется", async () => {
@@ -86,25 +91,148 @@ describe("Набор тем стратегии (админка)", () => {
     expect(await screen.findByText(/спрос не принимается.*тема 1, поле demand/)).toBeTruthy();
   });
 
-  it("пока действует пакет услуги, поле держит ручное значение, а не потолок пакета", async () => {
-    const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_articles_manual: 5 })) });
-    const input = (await screen.findByLabelText(/Потолок статей в месяц/)) as HTMLInputElement;
-    expect(input.value).toBe("5");
-    expect(screen.getByText(/действует потолок открытого пакета услуги \(12\); ручное значение \(5\)/)).toBeTruthy();
-    expect(api.setClientStrategyMonth).not.toHaveBeenCalled();
+  it("потолок из тарифа показан с источником, исключение рядом с тарифом", async () => {
+    const tariff = { title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true };
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_tariff: tariff })) });
+    expect((await screen.findByTestId("month-cap")).textContent).toMatch(/12, из тарифа «Старт»/);
+    cleanup();
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_tariff: tariff, month_override: { articles: 5, reason: "по просьбе клиента", set_at: null, legacy: false, superseded: false } })) });
+    expect((await screen.findByTestId("month-cap")).textContent).toMatch(/5, исключение из тарифа \(по тарифу 12\)/);
+    expect(((await screen.findByLabelText(/Причина исключения/)) as HTMLInputElement).value).toBe("по просьбе клиента");
+    cleanup();
+    open();
+    expect((await screen.findByTestId("month-cap")).textContent).toMatch(/нет данных: нет тарифа/);
   });
 
-  it("потолок: целое 1-60 или пусто", async () => {
+  it("исключение: целое 1-60 и обязательная причина", async () => {
     const api = open();
-    const input = await screen.findByLabelText(/Потолок статей в месяц/);
+    const input = await screen.findByLabelText(/Исключение из тарифа: статей в месяц/);
     fireEvent.change(input, { target: { value: "99" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить потолок" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить исключение" }));
     expect(await screen.findByText(/от 1 до 60/)).toBeTruthy();
-    expect(api.setClientStrategyMonth).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: "4" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить потолок" }));
-    expect(await screen.findByText("Потолок сохранен.")).toBeTruthy();
-    expect(api.setClientStrategyMonth).toHaveBeenCalledWith("c1", 4);
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить исключение" }));
+    expect(await screen.findByText(/требует причину/)).toBeTruthy();
+    expect(api.setClientStrategyMonth).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/Причина исключения/), { target: { value: " договор " } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить исключение" }));
+    expect(await screen.findByText("Исключение сохранено.")).toBeTruthy();
+    expect(api.setClientStrategyMonth).toHaveBeenCalledWith("c1", 4, "договор");
+  });
+
+  it("перенесенное число: подсказка до тарифа и после его начала", async () => {
+    const ov = { articles: 5, reason: "задано вручную до тарифов", set_at: null, legacy: true, superseded: false };
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_override: ov })) });
+    expect((await screen.findByTestId("month-legacy")).textContent).toMatch(/когда начнется тариф, оно перестанет действовать/);
+    cleanup();
+    open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 12, month_articles_source: "package", month_override: { ...ov, superseded: true } })) });
+    expect((await screen.findByTestId("month-legacy")).textContent).toMatch(/не действует: тариф начался/);
+  });
+
+  it("снять исключение: потолок снова из тарифа", async () => {
+    const api = open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ month_articles: 5, month_articles_source: "override", month_override: { articles: 5, reason: "x", set_at: null, legacy: false, superseded: false } })) });
+    fireEvent.click(await screen.findByRole("button", { name: "Снять исключение" }));
+    expect(await screen.findByText(/Исключение снято/)).toBeTruthy();
+    expect(api.setClientStrategyMonth).toHaveBeenCalledWith("c1", null);
+  });
+
+  it("нормализация: тариф и исключение без мусора", () => {
+    const n = normalizeAdminStrategyTopics({ month_articles: 5, month_articles_source: "manual", month_tariff: { title: "Старт", articles_per_month: 0 }, month_override: "x", brief_sha: "x" });
+    expect([n.month_articles_source, n.month_tariff, n.month_override]).toEqual(["none", null, null]);
+    const ok = normalizeAdminStrategyTopics({ month_articles: 5, month_articles_source: "override", month_tariff: { title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true }, month_override: { articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z", legacy: true, superseded: true } });
+    expect(ok.month_tariff).toEqual({ title: "Старт", articles_per_month: 12, started_on: "2026-12-01", started: true });
+    expect(ok.month_override).toEqual({ articles: 5, reason: "r", set_at: "2026-12-17T10:00:00Z", legacy: true, superseded: true });
+  });
+
+  describe("шаги и ymyl плана (PR #833)", () => {
+    const steps = [
+      step("tariff", "done", { text: "12 статей в месяц по тарифу «Старт»." }),
+      step("brief", "current", { action: "open_brief", text: "Анкета заполнена: просмотрите и одобрите облачный бриф." }),
+      step("site", "pending", { who: "system" }),
+    ];
+
+    it("шаги по порядку, текущий выделен, у текущего одно действие; служебное свернуто", async () => {
+      const openBrief = vi.fn();
+      render(
+        <ApiProvider api={{ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ steps, current: "brief" })), getClientWebmasterQueries: vi.fn().mockResolvedValue(normalizeAdminWebmasterQueries({ status: "no_data", reason: "disabled" })) } as unknown as Api}>
+          <StrategyTopicsPanel clientId="c1" name="Магазин" onClose={() => {}} onOpenBrief={openBrief} />
+        </ApiProvider>,
+      );
+      const list = await screen.findByTestId("strategy-steps");
+      expect([...list.querySelectorAll("li")].map((li) => [li.getAttribute("data-step"), li.getAttribute("data-state")])).toEqual([
+        ["tariff", "done"],
+        ["brief", "current"],
+        ["site", "pending"],
+      ]);
+      expect(list.querySelector('[aria-current="step"]')?.getAttribute("data-step")).toBe("brief");
+      expect(screen.getByText("Сейчас: шаг brief")).toBeTruthy();
+      expect(list.textContent).toContain("Действует: Echo AI (админ).");
+      expect(list.querySelectorAll("button")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Открыть бриф клиента" }));
+      expect(openBrief).toHaveBeenCalled();
+      // brief_sha, JSON набора и выгрузки только в свернутом техническом разделе
+      const tech = screen.getByTestId("strategy-tech") as HTMLDetailsElement;
+      expect(tech.tagName).toBe("DETAILS");
+      expect(tech.open).toBe(false);
+      for (const el of [screen.getByTestId("brief-sha"), screen.getByLabelText(/Набор тем в JSON/), screen.getByRole("button", { name: "Выгрузить для генерации" })]) {
+        expect(tech.contains(el)).toBe(true);
+      }
+      expect(tech.contains(list)).toBe(false);
+      expect(list.textContent).not.toMatch(/brief_sha|c-[0-9a-f]{8}/);
+      // форма исключения тоже свернута, но в блоке тарифа
+      expect((screen.getByTestId("month-override-form") as HTMLDetailsElement).open).toBe(false);
+    });
+
+    it("ymyl плана: выбор сохраняется на сервере, пустой снимает", async () => {
+      const plan = [
+        { key: "k1", query: "кухонный уголок", ymyl: null },
+        { key: "k2", query: "кредит на мебель", ymyl: "финансы" },
+      ];
+      const api = open({
+        getClientStrategyTopics: vi.fn().mockResolvedValue(view({ plan_topics: plan, steps: [step("ymyl", "current", { action: "ymyl" })], current: "ymyl" })),
+        setClientStrategyYmyl: vi.fn().mockResolvedValue(view({ plan_topics: [{ ...plan[0], ymyl: "нет" }, plan[1]], steps: [step("ymyl", "done")] })),
+      });
+      expect(((await screen.findByLabelText("ymyl плана: кредит на мебель")) as HTMLSelectElement).value).toBe("финансы");
+      expect(screen.getByText(/блок «ymyl тем плана» ниже/)).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("ymyl плана: кухонный уголок"), { target: { value: "нет" } });
+      await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "нет"));
+      expect(await screen.findByText("ymyl темы сохранен.")).toBeTruthy();
+      expect(screen.getByText("Все шаги пройдены")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("ymyl плана: кредит на мебель"), { target: { value: "" } });
+      await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k2", null));
+    });
+
+    it("ymyl по прежнему брифу: показан и подтверждается кнопкой", async () => {
+      const api = open({
+        getClientStrategyTopics: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: null, ymyl_prev: "медицина" }] })),
+        setClientStrategyYmyl: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: "медицина", ymyl_prev: null }] })),
+      });
+      expect((await screen.findByTestId("ymyl-prev")).textContent).toContain("По прежнему брифу: медицина");
+      expect(screen.getByText(/туда сама не уходит/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Подтвердить «медицина»" }));
+      await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "медицина"));
+    });
+
+    it("выгрузка для генерации подставляет названный ymyl", async () => {
+      open({ getClientGenerationInput: vi.fn().mockResolvedValue(preview({ topics: preview().topics.map((x) => ({ ...x, ymyl: "право" })) })) });
+      fireEvent.click(await screen.findByRole("button", { name: "Выгрузить для генерации" }));
+      expect(((await screen.findByLabelText("ymyl: кухонный уголок")) as HTMLSelectElement).value).toBe("право");
+      expect((screen.getByRole("button", { name: "Скачать архив" }) as HTMLButtonElement).disabled).toBe(false);
+      // пустой выбор у темы с названным ymyl не закрывает скачивание: сервер возьмет названное
+      fireEvent.change(screen.getByLabelText("ymyl: кухонный уголок"), { target: { value: "" } });
+      expect((screen.getByRole("button", { name: "Скачать архив" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("нормализация шагов: незнакомые состояние, кто и действие отбрасываются", () => {
+      const n = normalizeAdminStrategyTopics({
+        steps: [{ key: "x", title: "T", done: "да", state: "weird", who: "boss", text: "t", action: "rm -rf", at: 5 }, 7],
+        current: 5,
+        plan_topics: [{ key: "k", query: "q", ymyl: 3 }, null],
+      });
+      expect(n.steps).toEqual([{ key: "x", title: "T", done: false, state: "pending", who: null, text: "t", action: null, at: null }]);
+      expect([n.current, n.plan_topics]).toEqual([null, [{ key: "k", query: "q", ymyl: null, ymyl_prev: null }]]);
+      expect(strategyTopicsErrorText(new ApiRequestError("bad_ymyl", 422))).toContain("ymyl");
+    });
   });
 
   it("нормализация: потолок вне 1-60 = не задан", () => {
@@ -209,7 +337,7 @@ describe("Набор тем стратегии (админка)", () => {
       expect(generationErrorText(new ApiRequestError("not_approved", 409))).toContain("согласованного плана");
       const n = normalizeGenerationInput({ slug: "a", blocked: { code: "x", message: "m" }, topics: [{ key: "k", slug: "s", primary_query: "q", decision: "новая", closest: "нет", demand: "нет данных", extra: 1 }, 5], pages: -1 });
       expect(n.blocked).toEqual({ code: "x", message: "m" });
-      expect(n.topics[0]).toEqual({ key: "k", slug: "s", primary_query: "q", decision: "новая", closest: "нет", demand: "нет данных" });
+      expect(n.topics[0]).toEqual({ key: "k", slug: "s", primary_query: "q", decision: "новая", closest: "нет", demand: "нет данных", ymyl: null });
       expect(n.pages).toBe(0);
     });
   });

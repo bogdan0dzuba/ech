@@ -134,6 +134,42 @@ def test_only_site_published_not_withdrawn_counts(db):
     assert v["reasons"] == ["waiting_site_merge", "publication_problem"]
 
 
+def test_tilda_awaiting_row_is_queue_not_merge(db):
+    """Запись Тильды ждет открытия страницы, а не слияния PR (решение 813): это очередь, слияние не называется."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = publish(db, client, date(2026, 10, 6), status="awaiting")
+    row = db.scalar(select(Publication).where(Publication.article_id == art.id))
+    row.target = "tilda:5001"
+    db.commit()
+    v = sp.view(db, pkg, date(2026, 11, 20))
+    assert v["pipeline"]["awaiting_site_merge"] == 0 and v["pipeline"]["queued"] == 1
+    assert "waiting_site_merge" not in v["reasons"]
+    row.target = "github:o/r"  # контроль: у репозитория то же состояние называется слиянием
+    db.commit()
+    assert sp.view(db, pkg, date(2026, 11, 20))["pipeline"]["awaiting_site_merge"] == 1
+
+
+def test_tilda_server_pending_is_not_a_missing_access(db, monkeypatch):
+    """Тильда подключена, учетку на сервере настраиваем мы: причина своя, «доступ к сайту не подключен» не пишем."""
+    from echo_api.models import Site
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    art = make_article(db, client, title="Статья", status="approved", approved=True)
+    art.created_at = at(date(2026, 10, 5))
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    if site is None:
+        site = Site(client_id=client.id, url="https://shop.ru")
+        db.add(site)
+    site.engine, site.blog_place, site.blog_url = "tilda", "path", "https://shop.ru/blog/"
+    site.tilda_project_id, site.tilda_feed_url = "5001", "https://tilda.cc/projects/feeds/?projectid=5001"
+    db.commit()
+    monkeypatch.delenv("ECHO_TILDA_SERVER", raising=False)
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue", "tilda_setup_pending"]
+    monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue"]
+
+
 def test_reasons_come_only_from_facts(db):
     client, _ = make_client(db)
     pkg = make_pkg(db, client)
@@ -317,9 +353,9 @@ def test_plan_validation(db):
 def test_month_cap_sources(db):
     client, _ = make_client(db)
     assert sp.month_cap(db, client.id) == (None, "none")
-    client.strategy_month_articles = 4
+    client.strategy_month_articles = 4  # прежнее ручное число (З3, миграция 0077): больше не читается
     db.commit()
-    assert sp.month_cap(db, client.id) == (4, "manual")
+    assert sp.month_cap(db, client.id) == (None, "none")
     make_pkg(db, client, apm=7)
     assert sp.month_cap(db, client.id) == (7, "package")
 
@@ -446,9 +482,10 @@ def test_strategy_month_cap_comes_from_package(web, db, gw, monkeypatch):
     cid = setup_site(web, db)
     b = boss_of(gw, monkeypatch)
     assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе"))).status_code == 201
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     v = b.get("/api/admin/clients/%s/strategy-topics" % cid).json()
-    assert (v["month_articles"], v["month_articles_source"]) == (5, "manual")
+    assert (v["month_articles"], v["month_articles_source"]) == (5, "override")
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": None}, headers=H)
     pid = str(plan_of(db, 12, 3).id)
     r = b.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": sp.today().isoformat()},
               headers=H)
@@ -593,10 +630,13 @@ def test_history_keeps_after_term_article_of_closed_package(db):
 
 def test_month_cap_ignores_package_that_has_not_started(db):
     client, _ = make_client(db)
-    client.strategy_month_articles = 7
-    db.commit()
     make_pkg(db, client, started=sp.today() + timedelta(days=30), apm=30)
-    assert sp.month_cap(db, client.id) == (7, "manual")
+    assert sp.month_cap(db, client.id) == (None, "none")  # тариф есть, но не начался: потолка нет
+    client.strategy_month_override = 7
+    client.strategy_month_override_reason = "до начала пакета"
+    client.strategy_month_override_at = sp.now()
+    db.commit()
+    assert sp.month_cap(db, client.id) == (7, "override")
 
 
 def test_package_that_has_not_started_can_be_replaced_by_any_valid_date(db):
@@ -635,16 +675,18 @@ def test_no_articles_reason_stays_next_to_pause(db):
     assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["no_articles_prepared", "publishing_paused_client"]
 
 
-def test_admin_strategy_view_keeps_manual_cap_next_to_package_cap(web, db, gw, monkeypatch):
+def test_admin_strategy_view_shows_override_next_to_tariff(web, db, gw, monkeypatch):
     from test_strategy_api import admin_import, setup_site, t, topics_body
 
     sign_in(web)
     cid = setup_site(web, db)
     b = boss_of(gw, monkeypatch)
     assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"))).status_code == 201
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 5, "reason": "по договору"}, headers=H)
     pid = str(plan_of(db, 12, 3).id)
     assert b.put("/api/admin/clients/%s/package" % cid, json={"plan_id": pid, "started_on": sp.today().isoformat()},
                  headers=H).status_code == 201
     v = b.get("/api/admin/clients/%s/strategy-topics" % cid).json()
-    assert (v["month_articles"], v["month_articles_source"], v["month_articles_manual"]) == (12, "package", 5)
+    assert (v["month_articles"], v["month_articles_source"]) == (5, "override")  # исключение сильнее тарифа
+    assert v["month_override"]["articles"] == 5 and v["month_override"]["reason"] == "по договору"
+    assert v["month_tariff"]["articles_per_month"] == 12 and v["month_tariff"]["started"] is True

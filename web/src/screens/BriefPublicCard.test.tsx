@@ -69,6 +69,14 @@ describe("облачный бриф: слова для клиента", () => {
   });
 });
 
+describe("облачный бриф: секреты", () => {
+  it("называет пароль и ключ доступа, а не личные данные", () => {
+    const p = briefPublicProblems({ findings: [{ field: "facts", kind: "секрет" }], missing: [] });
+    expect(p[0]).toContain("пароль, логин или ключ доступа");
+    expect(p[0]).not.toContain("личные данные");
+  });
+});
+
 describe("облачный бриф: смешение букв", () => {
   it("свой текст, без совета «в контакты»", () => {
     const p = briefPublicProblems({ findings: [{ field: "company", kind: "смешение букв" }], missing: [] });
@@ -152,17 +160,17 @@ describe("панель владельца: просмотр и выгрузка"
     expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"), "ech-content");
   });
 
-  it("случайный slug: просит сначала переименовать, «Выгрузить файл» закрыта; читаемый slug выгрузку не закрывает (Issue #696)", async () => {
+  it("случайный slug: просит сохранить сайт или переименовать, «Выгрузить файл» закрыта; читаемый slug выгрузку не закрывает (Issue #696)", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
     const { unmount } = open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/c-7f3a9b21/brief-public.md" }) });
-    expect(await screen.findByText(/случайный slug \(c-xxxxxxxx\): сначала переименуйте/)).toBeTruthy();
+    expect(await screen.findByText(/случайное имя папки \(c-xxxxxxxx\): сайт клиента не сохранен/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/ech-content/));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
     unmount();
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/ventprom/brief-public.md" }) });
     fireEvent.click(await screen.findByLabelText(/ech-content/));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/случайный slug/)).toBeNull();
+    expect(screen.queryByText(/случайное имя папки/)).toBeNull();
   });
 
   it("журнал выгрузки: копии вне России и отметка «Копия удалена»", async () => {

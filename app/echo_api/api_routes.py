@@ -1,8 +1,8 @@
 """Клиентский API кабинета (/api/*). Клиент берется из членства пользователя в сессии, не из запроса."""
 import re
 from ipaddress import ip_address
-from typing import Annotated
-from urllib.parse import urlsplit
+from typing import Annotated, Literal
+from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    client_slug,
     connections,
     crypto,
     google_oauth,
@@ -27,6 +28,7 @@ from echo_api import (
     wp_credentials,
 )
 from echo_api import auth_service as svc
+from echo_api import blog as client_blog
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
 from echo_api import webmaster as wm
@@ -36,7 +38,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, Site, now
+from echo_api.models import AppUser, Client, ClientBlog, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -149,9 +151,17 @@ def _site_view(site, db=None):
         "ga4_property_id": site.ga4_property_id,
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
+        # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
+        "blog_place": site.blog_place,
+        "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте
+        # блог на Тильде подключен админом (#807): при ответе path статьи ставим мы; проект и адрес не отдаем
+        "tilda_connected": site.tilda_project_id is not None,
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
         **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
+        # доступ к репозиторию сайта сохранен (любое состояние, кроме отключенного): публикатор выбирает его раньше
+        # блога и ручной публикации и при смене движка, поэтому кабинет ведет по нему, а не по движку (решение 768)
+        **({"repo_kept": repo_access.state(db, site.client_id) != "none"} if db is not None else {}),
     }
 
 
@@ -280,8 +290,9 @@ def discover(
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
         c["fits"] = resource_match.counter_fits(c, url, probe_ids)
+        # занят, только если подходит к сайту того проекта (решение 814); зеркала нужны и для этой сверки
+        c["in_other_project"] = resource_match.counter_holder(db, others, c)
         c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
-        c["in_other_project"] = resource_match.in_other(others["metrika"], c["id"])
         c["selected"] = site is not None and str(site.metrika_counter_id) == c["id"]
     for h in webmaster["items"]:
         h["suggested"] = bool(wanted) and host_of(h["url"]) == wanted
@@ -294,7 +305,8 @@ def _verify_counter(db, cur, gateway, api, counter, url):
     """Счетчик подходит к сайту url, иначе HTTPException. Счетчики берутся с токена клиента (как в discover, права
     не добавляются). 409 not_connected: Яндекс не подключен; 409 resource_unverifiable: списка нет (Яндекс недоступен,
     токен отвергнут, счетчиков больше предела списка): нет данных для сверки не считается ни «подходит», ни «не
-    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта."""
+    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта.
+    Возвращает элемент списка счетчиков (с зеркалами): по нему же сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
@@ -312,6 +324,7 @@ def _verify_counter(db, cur, gateway, api, counter, url):
                             "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
     if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
         raise HTTPException(422, "resource_mismatch")
+    return found
 
 
 @router.delete("/connections/yandex", status_code=204)
@@ -382,7 +395,7 @@ def put_site(
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
     Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет."""
-    if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
+    if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
         url = normalize_site_url(body.url)
@@ -396,8 +409,10 @@ def put_site(
     # счетчик при каждом сохранении), поэтому он сверяется заново, как новый
     site_moved = stored is not None and host_of(stored.url) != host_of(url)
     verified = counter is not None and (counter_changed or site_moved)
+    found = None
     if verified:
-        _verify_counter(db, cur, gateway, api, counter, url)  # до блокировок: вызов Яндекса не держит строки в базе
+        # до блокировок: вызов Яндекса не держит строки в базе
+        found = _verify_counter(db, cur, gateway, api, counter, url)
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
@@ -415,8 +430,9 @@ def put_site(
         db.rollback()
         raise HTTPException(409, "site_changed")  # сверка и снимок устарели (как в put_site_google)
     if verified:
-        # под блокировкой человека: два проекта не обгонят друг друга
-        if str(counter) in resource_match.other_projects(db, cur.user, cur.client.id)["metrika"]:
+        # под блокировкой человека: два проекта не обгонят друг друга; занимает только проект, к сайту которого
+        # счетчик подходит (решение 814)
+        if resource_match.counter_holder(db, resource_match.other_projects(db, cur.user, cur.client.id), found):
             db.rollback()
             raise HTTPException(409, "resource_in_other_project")
     if site is None:
@@ -447,14 +463,110 @@ def put_site(
             site.ga4_property_id = None
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
+    if host_of(site.url or "") != host_of(url):
+        # ответ «где выходят статьи» относился к прежнему сайту (адрес раздела там другой): спросим заново
+        site.blog_place, site.blog_url = None, None
+        # подключение Тильды (Issue #807) тоже относилось к прежнему сайту: проект и поток другого сайта не подойдут
+        site.tilda_project_id, site.tilda_feed_url = None, None
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
+    # случайный slug клиента (папка статей) сразу заменяется читаемым из адреса сайта (решение 825); не вышло: остается
+    client_slug.auto_assign(db, cur.client.id, url)
     db.commit()
     view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
     return view
+
+
+class BlogPlaceBody(BaseModel):
+    place: Literal["path", "subdomain", "none"]
+    url: str | None = Field(default=None, max_length=300)
+
+
+_BLOG_PATH = re.compile(r"^(/[A-Za-z0-9._~%-]+)+/?$")
+
+
+def blog_path_url(site_url: str, raw: str) -> str:
+    """Адрес раздела блога на основном сайте: https://хост-сайта/путь/. Принимает «lida-ai.ru/blog»,
+    «https://www.lida-ai.ru/blog/» и «/blog». Хост должен быть хостом сайта (www не важен), путь не пустой, без запроса,
+    якоря и «..». ValueError: не подходит, первым аргументом код ошибки (bad_blog_url или blog_url_other_site)."""
+    value = raw.strip()
+    if not value:
+        raise ValueError("bad_blog_url")
+    if value.startswith("/") and not value.startswith("//"):
+        path = value
+    else:
+        if "//" not in value:
+            value = "https://" + value
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+        except ValueError:
+            raise ValueError("bad_blog_url") from None
+        if parts.scheme not in ("http", "https") or parts.username or parts.password or port is not None:
+            raise ValueError("bad_blog_url")
+        if parts.query or parts.fragment or value.endswith(("?", "#")):
+            raise ValueError("bad_blog_url")
+        if host_of(value) != host_of(site_url):
+            raise ValueError("blog_url_other_site")
+        path = parts.path
+    # путь кириллицей, набранный руками («/блог/»), кодируем сами, как браузер; остальные знаки проверяет выражение
+    path = "".join(quote(c, safe="") if ord(c) > 127 else c for c in path)
+    plain = unquote(path)  # «%2e%2e», «%2f» и «%00» проверяем в раскрытом виде
+    if (not _BLOG_PATH.match(path) or any(seg in (".", "..") for seg in plain.split("/"))
+            or any(ord(c) < 32 or c in "\\\x7f" for c in plain) or "%" in plain or len(path) > 200):
+        raise ValueError("bad_blog_url")  # «%» после раскрытия: двойное кодирование (%252e), его не принимаем
+    full = site_url.rstrip("/") + path.rstrip("/") + "/"
+    if len(full) > 300:  # столбец site.blog_url: длинный адрес сайта и длинный путь вместе дали бы 500
+        raise ValueError("bad_blog_url")
+    return full
+
+
+@router.put("/site/blog-place")
+def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Ответ клиента «где выходят статьи» (решение 768): раздел основного сайта (place=path, url обязателен), блог
+    на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
+    сайта; 409 blog_active (раздел сайта при включенном подтвержденном блоге на поддомене: сначала выключить блог),
+    409 repo_active (поддомен или «блога нет» при подключенном доступе к репозиторию: сначала отключить доступ);
+    правило, какой канал действует при каком ответе, одно: publishing/live.py, place_conflict;
+    422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
+    site = db.scalar(
+        select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
+    )
+    if site is None:
+        raise HTTPException(409, "no_site")
+    blog_url = None
+    if body.place == "path":
+        if not body.url:
+            raise HTTPException(422, "blog_url_needed")
+        # работающий блог на поддомене публикатор выбирает раньше ответа (site_target, LiveSource): пока он включен и
+        # подтвержден, статьи продолжат уходить в него, а кабинет писал бы «ставите вы». Сначала выключить блог.
+        # строка блога берется под блокировкой и свежей (populate_existing): проверка DNS (`run_check`) подтверждает под
+        # той же блокировкой, поэтому подтверждение не проскочит между этой проверкой и выключением ниже
+        live = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cur.client.id).with_for_update()
+                         .execution_options(populate_existing=True))
+        if live is not None and live.enabled and live.verified_at is not None:
+            raise HTTPException(409, "blog_active")
+        try:
+            blog_url = blog_path_url(site.url, body.url)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        # Начатый, но не подтвержденный блог (остаток прежнего выбора по умолчанию) никогда не работал: ответ
+        # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
+        # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
+        # заново), в журнале blog_disabled.
+        # False: строку вставила и подтвердила другая транзакция между двумя чтениями (защита на всякий случай)
+        if client_blog.disable_unverified(db, cur.client, cur.user.id) is False:
+            raise HTTPException(409, "blog_active")  # подтвердили между чтением и блокировкой
+    elif repo_access.state(db, cur.client.id) != "none":
+        # доступ к репозиторию сайта публикатор выбирает раньше блога: статьи продолжат уходить PR в репозиторий
+        raise HTTPException(409, "repo_active")
+    site.blog_place, site.blog_url = body.place, blog_url
+    site.updated_at = now()
+    db.commit()
+    return _site_view(site, db)
 
 
 class ProbeBody(BaseModel):
@@ -518,7 +630,13 @@ def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = De
     try:
         row = brief_svc.save(db, cur.client.id, cur.user.id, body.data)
     except brief_svc.BriefError as e:
-        raise HTTPException(422, e.code) from None
+        # Кроме кода сообщаем поле и предел: кабинет пишет «в поле такое-то не больше N знаков».
+        body = {"error": e.code}
+        if e.field:
+            body["field"] = e.field
+        if e.limit:
+            body["limit"] = e.limit
+        return JSONResponse(body, status_code=422)
     return brief_svc.view(row)
 
 

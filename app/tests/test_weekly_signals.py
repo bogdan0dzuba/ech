@@ -1,0 +1,782 @@
+"""Сигналы недельного отчета, версия 1 (Issue #720, B5.9, docs/WEEKLY-REPORT.md, раздел 5, решение 786).
+Внешние сервисы не вызываются: числа кладутся в таблицы как их кладут сборщики."""
+import json
+import uuid
+from datetime import UTC, date, datetime, time, timedelta
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import func, select, text
+from test_support_mode import go as support_go
+from test_support_mode import setup_two
+from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
+    COUNTER,
+    HOST,
+    NOW,
+    SEARCH,
+    W0,
+    W_1,
+    build,
+    cid,
+    clock,
+    full,
+    goals,
+    parts_of,
+    seed,
+)
+from test_weekly_report_api import GSC, add_published, connect_google
+
+from echo_api import article_results as ar
+from echo_api import connections as conns
+from echo_api import crypto
+from echo_api import site_health as sh
+from echo_api import strategy as st
+from echo_api import weekly_report as wr
+from echo_api import weekly_signals as wsig
+from echo_api.database import session_factory
+from echo_api.models import (
+    ArticleResult,
+    ArticleSearchDay,
+    Client,
+    Site,
+    SiteMetric,
+    SiteMetricHistory,
+    WeeklySignal,
+    WmQuery,
+    YandexQaDay,
+)
+
+H = {"Origin": ORIGIN}
+TODAY = date(2026, 12, 30)
+
+
+@pytest.fixture(autouse=True)
+def health_clock(monkeypatch):
+    monkeypatch.setattr(sh, "now", lambda: NOW)  # свежесть источников «Здоровья сайта» считается от среды 30.12
+
+
+def subject_of(db, cid, key):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    return sh.norm_subject(sh.subject_of(key, site))
+
+
+def fresh(db, cid, source, data, period=(date(2026, 12, 14), date(2026, 12, 27))):
+    """Свежая запись источника в «Здоровье сайта» (статус ok): без нее empty_days не считает источник живым."""
+    stamp = NOW - timedelta(hours=3)
+    db.add(SiteMetric(client_id=cid, source=source, subject=subject_of(db, cid, source), status="ok", data=data,
+                      period_from=datetime.combine(period[0], time(0, 0), tzinfo=UTC),
+                      period_to=datetime.combine(period[1], time(0, 0), tzinfo=UTC), fetched_at=stamp,
+                      attempted_at=stamp))
+    db.commit()
+
+
+def fresh_both(db, cid):
+    fresh(db, cid, "search", SEARCH)
+    fresh(db, cid, "goals", goals(50))
+
+
+def rows_of(db, cid, week=W0, **where):
+    db.expire_all()
+    q = select(WeeklySignal).where(WeeklySignal.client_id == cid, WeeklySignal.week_start == week)
+    for k, v in where.items():
+        q = q.where(getattr(WeeklySignal, k) == v)
+    return db.scalars(q.order_by(WeeklySignal.rule, WeeklySignal.system, WeeklySignal.place)).all()
+
+
+def record(db, cid, rule, system, week=W0, google=False):
+    part = parts_of(db, cid, week)["signals_google" if google else "signals"]
+    return next(r for r in part.body["rules"] if r["rule"] == rule and r["system"] == system)
+
+
+def week_sums(total, days=7):
+    """Дни недели с суммой total (остаток в первый день): числа недели без дробей."""
+    each, rest = divmod(total, days)
+    return [each + (rest if i == 0 else 0) for i in range(days)]
+
+
+def seed_clicks(db, cid, prev_total, now_total, key="search", subject=None, impressions=1000, position=5.0):
+    """Клики по дням: прошлая неделя 14-20 декабря и неделя отчета 21-27 декабря с заданными суммами."""
+    values = week_sums(prev_total) + week_sums(now_total)
+    seed(db, cid, key, date(2026, 12, 14), date(2026, 12, 27), lambda i: {
+        "impressions": impressions, "clicks": values[i], "avg_position": position}, subject=subject)
+
+
+def pub_state(db, cid, pid, state):
+    db.add(ArticleResult(publication_id=pid, source="yandex_index", span="index", client_id=cid, subject=HOST,
+                         status="ok", state=state, fetched_at=NOW, attempted_at=NOW))
+    db.commit()
+
+
+def final_window(db, cid, monkeypatch, first=date(2026, 11, 30), last=date(2026, 12, 27), age=10):
+    """Мониторинг запросов Яндекса включен, каждый день окна прочитан окончательно."""
+    monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    for i in range((last - first).days + 1):
+        db.add(YandexQaDay(client_id=cid, day=first + timedelta(days=i), subject=HOST, read_at=NOW, read_age=age,
+                           impressions=0, clicks=0))
+    db.commit()
+
+
+def shows(db, cid, pid, impressions, clicks, position, day=date(2026, 12, 20)):
+    db.add(ArticleSearchDay(publication_id=pid, day=day, client_id=cid, subject=HOST, impressions=impressions,
+                            clicks=clicks, position=position, read_at=NOW))
+    db.commit()
+
+
+def subjects(db, cid, rule, system="yandex"):
+    return {r.subject for r in rows_of(db, cid, rule=rule, system=system)}
+
+
+# ---- «не считалось», а не «сигналов нет» -------------------------------------------------------------------------
+
+def test_rule_without_data_says_not_counted_and_writes_no_findings(db, full):
+    build(full)
+    assert rows_of(db, full) == []
+    parts = parts_of(db, full)
+    assert parts["signals"].status in ("partial", "ok") and parts["signals_google"].google is True
+    for rule, reason in (("yandex_not_in_search", "no_articles"), ("site_problems", "no_fresh_point")):
+        rec = record(db, full, rule, "yandex")
+        assert rec["status"] == "not_counted" and rec["reason"] == reason
+    for rule in ("near_top", "low_ctr", "no_impressions"):
+        assert record(db, full, rule, "yandex")["reason"] == "monitoring_not_enabled"
+        assert record(db, full, rule, "google", google=True)["reason"] == "google_window_not_collected"
+    # правила, у которых данные есть, считаются: source_stale всегда проверяет статусы «Здоровья сайта»
+    assert record(db, full, "source_stale", "yandex")["status"] == "counted"
+    view = wr.week_view(db, full, W0)["signals"]
+    assert view["status"] == "partial" and view["items"] == []
+    assert [r["reason"] for r in view["rules"] if r["status"] == "not_counted" and not r["reason_text"]] == []
+    assert all(r["rule"] != "site_problems" for r in view["rules"])  # правило команды клиенту не показывается
+    assert any(r["rule"] == "site_problems" for r in wr.week_view(db, full, W0, team=True)["signals"]["rules"])
+
+
+def test_old_week_without_signals_part_is_not_available(db, full):
+    build(full)
+    db.execute(text("DELETE FROM weekly_report_part WHERE part IN ('signals', 'signals_google')"))
+    db.commit()
+    assert wr.week_view(db, full, W0)["signals"] == {"status": "not_available", "reason": "signals_not_built_yet",
+                                                      "items": [], "rules": [], "google_counts": []}
+    assert wr.list_weeks(db, full, today=TODAY)["weeks"][0]["signals_new"] is None
+
+
+# ---- yandex_not_in_search ---------------------------------------------------------------------------------------
+
+def test_not_in_search_fires_after_14_days_and_not_at_14(db, full):
+    edge = add_published(db, full, "edge", date(2026, 12, 13))  # на воскресенье 27.12 ровно 14 дней
+    over = add_published(db, full, "over", date(2026, 12, 12))  # 15 дней
+    ok = add_published(db, full, "ok", date(2026, 12, 1))
+    unchecked = add_published(db, full, "unchecked", date(2026, 12, 2))
+    gone = add_published(db, full, "gone", date(2026, 12, 3), withdrawn=True)
+    for pid in (edge, over, gone):
+        pub_state(db, full, pid, "not_in_search")
+    pub_state(db, full, ok, "in_search")
+    build(full)
+    found = rows_of(db, full, rule="yandex_not_in_search")
+    assert [r.subject for r in found] == [str(over)]
+    one = found[0]
+    assert one.system == "yandex" and one.audience == "client" and one.subject_kind == "article" and one.place == 1
+    assert one.numbers["days_since_publish"] == 15 and one.numbers["wording"] == "not_found_in_sample"
+    assert one.refs[0]["table"] == "article_result" and one.score == 15
+    rec = record(db, full, "yandex_not_in_search", "yandex")
+    assert rec["status"] == "counted" and rec["skipped"] == [
+        {"subject": "articles", "reason": "articles_without_index_state", "count": 1}]
+    assert str(unchecked) not in json.dumps([r.numbers for r in found])  # нет состояния = не «не в поиске»
+
+
+def test_no_check_at_all_is_not_counted_not_zero(db, full):
+    add_published(db, full, "a", date(2026, 12, 1))
+    build(full)
+    assert record(db, full, "yandex_not_in_search", "yandex")["reason"] == "index_not_checked"
+
+
+# ---- site_problems, source_stale ---------------------------------------------------------------------------------
+
+def put_diagnostics(db, cid, day, **counts):
+    data = {"problems_fatal": 0, "problems_critical": 0, "problems_possible": 0, "problems_recommendation": 0}
+    data.update(counts)
+    db.add(SiteMetricHistory(client_id=cid, source="diagnostics", subject=subject_of(db, cid, "diagnostics"), day=day,
+                             grain="snapshot", origin="observed", data=data, fetched_at=NOW))
+    db.commit()
+
+
+def test_site_problems_counts_by_severity_for_team_and_old_point_is_not_used(db, full):
+    put_diagnostics(db, full, date(2026, 12, 20), problems_fatal=1, problems_possible=2)
+    put_diagnostics(db, full, date(2026, 12, 24), problems_fatal=2, problems_critical=0, problems_possible=3)
+    build(full)
+    found = {r.subject: r for r in rows_of(db, full, rule="site_problems")}
+    assert set(found) == {"fatal", "possible"} and all(r.audience == "team" for r in found.values())
+    assert found["fatal"].numbers["count"] == 2 and found["fatal"].numbers["previous_count"] == 1
+    assert found["fatal"].score == 200 and found["possible"].score == 3
+    assert found["fatal"].numbers["day"] == "2026-12-24"
+    # точка старше 3 дней до воскресенья не годится: «не считалось»
+    build(full, W_1, late=True)
+    assert record(db, full, "site_problems", "yandex", W_1)["reason"] == "no_fresh_point" or \
+        rows_of(db, full, W_1, rule="site_problems")  # на 20.12 точка есть: сигнал считался
+    assert [r.subject for r in rows_of(db, full, W_1, rule="site_problems")] == ["fatal", "possible"]
+    put_diagnostics(db, full, date(2026, 12, 1), problems_fatal=1)
+    cur = wr.week_view(db, full, W0)["signals"]
+    assert all(i["rule"] != "site_problems" for i in cur["items"])  # клиент team-находки не видит
+
+
+def test_source_stale_audience_error_is_team_and_action_required_is_client(db, full):
+    assert sh.record_error(db, full, "search", HOST, "yandex_unavailable")
+    db.execute(text("UPDATE connection SET status = 'needs_action', reason = 'api_rejected' "
+                    "WHERE client_id = :c AND provider = 'yandex'"), {"c": full})
+    db.commit()
+    build(full)
+    found = {(r.system, r.subject): r for r in rows_of(db, full, rule="source_stale")}
+    assert ("yandex", "connection") in found and found[("yandex", "connection")].audience == "client"
+    assert found[("yandex", "connection")].numbers["status"] == "action_required"
+    assert all(r.subject_kind == "source" and r.numbers["as_of"] == "2026-12-30" for r in found.values())
+    assert all(k[0] != "google" for k in found)
+
+
+# ---- empty_days -------------------------------------------------------------------------------------------------
+
+def search_days(db, cid, empty):
+    """Яндекс по дням: 7-29 декабря с числами, дни из empty проверены и пусты (нет показов и кликов)."""
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: None if date(2026, 12, 7) + timedelta(days=i) in empty else SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    fresh_both(db, cid)
+
+
+def test_empty_days_two_in_a_row_fires_one_or_split_does_not(db, cid):
+    search_days(db, cid, {date(2026, 12, 22), date(2026, 12, 23)})
+    build(cid)
+    found = rows_of(db, cid, rule="empty_days")
+    assert [(r.subject, r.audience) for r in found] == [("search", "client")]
+    assert found[0].numbers["longest_run"] == 2 and found[0].numbers["empty_days"] == ["2026-12-22", "2026-12-23"]
+    assert found[0].numbers["previous_week"] == 70 and found[0].score == 2
+    assert record(db, cid, "empty_days", "yandex")["status"] == "counted"
+
+
+def test_empty_days_counts_zero_days_written_by_decision_805(db, cid):
+    """Решение 805: тихий день внутри истории записан нулем сервиса, а не пустым. Провал посреди недели (два дня подряд
+    без кликов при прошлой неделе не ниже порога) сигнал все равно ловит."""
+    zero = {"impressions": 0, "clicks": 0, "avg_position": None}
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: zero if date(2026, 12, 7) + timedelta(days=i) in (date(2026, 12, 22), date(2026, 12, 23)) else SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    fresh_both(db, cid)
+    build(cid)
+    found = rows_of(db, cid, rule="empty_days")
+    assert [r.subject for r in found] == ["search"]
+    assert found[0].numbers["empty_days"] == ["2026-12-22", "2026-12-23"]
+
+
+def test_empty_days_ignores_days_with_impressions_but_no_clicks(db, cid):
+    """Приемка PR 805, С3: выходные малого сайта с показами и без кликов это настоящие числа сервиса, не пустые дни."""
+    no_clicks = {"impressions": 100, "clicks": 0, "avg_position": 6.0}
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: no_clicks if date(2026, 12, 7) + timedelta(days=i) in (date(2026, 12, 22), date(2026, 12, 23))
+         else SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 29), lambda i: goals(50))
+    fresh_both(db, cid)
+    build(cid)
+    assert rows_of(db, cid, rule="empty_days") == []
+
+
+@pytest.mark.parametrize("empty", [{date(2026, 12, 22)}, {date(2026, 12, 22), date(2026, 12, 24)}])
+def test_empty_days_one_day_or_not_consecutive_is_counted_without_finding(db, cid, empty):
+    search_days(db, cid, empty)
+    build(cid)
+    assert rows_of(db, cid, rule="empty_days") == []
+    assert record(db, cid, "empty_days", "yandex")["status"] == "counted"
+
+
+def test_empty_days_needs_previous_week_at_min_base_and_a_fresh_source(db, cid):
+    # прошлая неделя 19 кликов: порог малой выборки 20, сигнал не нужен (у малого сайта пустые дни обычны)
+    prev = [3, 3, 3, 3, 3, 2, 2]  # 19 кликов за 14-20 декабря
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: (
+        {"impressions": 100, "clicks": 0, "avg_position": 5.0} if i < 7 else
+        {"impressions": 100, "clicks": prev[i - 7], "avg_position": 5.0} if i < 14 else
+        None if 14 <= i < 16 else SEARCH))
+    fresh(db, cid, "search", SEARCH)
+    build(cid)
+    assert rows_of(db, cid, rule="empty_days") == []
+    assert {"subject": "search", "reason": "small_base"} in record(db, cid, "empty_days", "yandex")["skipped"]
+
+
+def test_empty_days_with_stale_source_is_not_counted(db, cid):
+    search_days(db, cid, {date(2026, 12, 22), date(2026, 12, 23)})
+    db.execute(text("DELETE FROM site_metric WHERE source IN ('search', 'goals')"))
+    db.commit()  # источник не собран свежо: падение до нуля не отличить от сбоя сбора
+    build(cid)
+    assert rows_of(db, cid, rule="empty_days") == []
+    rec = record(db, cid, "empty_days", "yandex")
+    assert rec["status"] == "not_counted" and rec["reason"] == "source_not_fresh"
+
+
+# ---- site_drop --------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("prev,now_total,fires", [(100, 70, True), (100, 71, False), (20, 14, True), (20, 15, False),
+                                                   (19, 0, False), (100, 100, False), (100, 180, False)])
+def test_site_drop_boundary_30_percent_with_min_base_20(db, cid, prev, now_total, fires):
+    seed_clicks(db, cid, prev, now_total)
+    seed(db, cid, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50))
+    build(cid)
+    found = rows_of(db, cid, rule="site_drop")
+    assert bool(found) is fires
+    rec = record(db, cid, "site_drop", "yandex")
+    assert rec["status"] == "counted"  # недели сравнимы: правило считалось и без находки
+    if fires:
+        assert (found[0].numbers["metric"], found[0].numbers["now"], found[0].numbers["before"]) == (
+            "clicks", now_total, prev)
+        assert found[0].score == prev - now_total and found[0].audience == "client"
+    if prev == 19:
+        assert {"subject": "search", "reason": "small_base"} in rec["skipped"]
+
+
+def test_site_drop_is_not_counted_when_week_has_no_full_numbers(db, cid):
+    seed_clicks(db, cid, 100, 70)
+    seed(db, cid, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50), skip={date(2026, 12, 24)})
+    build(cid)
+    rec = record(db, cid, "site_drop", "yandex")
+    assert rec["status"] == "counted" and {"subject": "goals", "reason": "days_incomplete"} in rec["skipped"]
+    assert [r.subject for r in rows_of(db, cid, rule="site_drop")] == ["search"]
+
+
+# ---- near_top, low_ctr, no_impressions: статьи Яндекса ----------------------------------------------------------
+
+CASES = [  # slug, показы, клики, позиция: near_top и low_ctr на границах порога
+    ("top8", 20, 1, 8.0), ("top79", 100, 50, 7.9), ("top20", 20, 1, 20.0), ("top201", 100, 5, 20.1),
+    ("s19", 19, 0, 12.0), ("low10", 50, 0, 10.0), ("ctr2", 50, 1, 9.0), ("pos101", 100, 0, 10.1),
+    ("s49", 49, 0, 5.0), ("ctr199", 100, 1, 5.0)]
+
+
+def test_article_rules_fire_on_the_threshold_and_not_next_to_it(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    ids = {}
+    for slug, impressions, clicks, pos in CASES:
+        ids[slug] = add_published(db, full, slug, date(2026, 10, 1))
+        shows(db, full, ids[slug], impressions, clicks, pos)
+    young = add_published(db, full, "young", date(2026, 12, 20))
+    shows(db, full, young, 100, 0, 9.0)
+    build(full)
+    by_slug = {str(v): k for k, v in ids.items()}
+    near = {by_slug[s] for s in subjects(db, full, "near_top")}
+    low = {by_slug[s] for s in subjects(db, full, "low_ctr")}
+    assert near == {"top8", "top20", "low10", "ctr2", "pos101"}
+    assert low == {"low10", "ctr199"}  # CTR ровно 2% не ниже порога
+    assert str(young) not in subjects(db, full, "near_top") | subjects(db, full, "low_ctr")  # статья младше 28 дней
+    rec = record(db, full, "near_top", "yandex")
+    assert rec["status"] == "counted" and {"subject": "articles", "reason": "too_young", "count": 1} in rec["skipped"]
+    top = rows_of(db, full, rule="near_top")[0]
+    assert top.score == max(r.score for r in rows_of(db, full, rule="near_top"))
+    assert top.refs[0]["table"] == "article_search_day" and top.numbers["window_days"] == 28
+
+
+def test_no_impressions_needs_28_days_and_fully_read_window_and_missing_row_is_zero_only_then(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    old = add_published(db, full, "old", date(2026, 10, 1))
+    edge = add_published(db, full, "edge", date(2026, 11, 29))  # на 27.12 ровно 28 дней
+    near = add_published(db, full, "near", date(2026, 11, 30))  # 27 дней
+    shown = add_published(db, full, "shown", date(2026, 10, 2))
+    shows(db, full, shown, 1, 0, 30.0)
+    build(full)
+    assert subjects(db, full, "no_impressions") == {str(old), str(edge)}
+    assert str(near) not in subjects(db, full, "no_impressions")
+    assert rows_of(db, full, rule="no_impressions")[0].numbers["impressions"] == 0
+
+
+def test_window_with_one_unread_day_is_not_counted_not_zero(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    db.execute(text("DELETE FROM yandex_qa_day WHERE day = '2026-12-10'"))  # день не прочитан: строки статьи нет не ноль
+    db.commit()
+    add_published(db, full, "old", date(2026, 10, 1))
+    build(full)
+    assert rows_of(db, full, rule="no_impressions") == []
+    assert record(db, full, "no_impressions", "yandex")["reason"] == "days_not_final"
+    # день прочитан, но еще не окончательно (read_age меньше порога)
+    db.add(YandexQaDay(client_id=full, day=date(2026, 12, 10), subject=HOST, read_at=NOW, read_age=1, impressions=0,
+                       clicks=0))
+    db.commit()
+    build(full, replace=True)
+    assert record(db, full, "no_impressions", "yandex")["reason"] == "days_not_final"
+
+
+def test_one_rule_with_30_findings_does_not_push_out_the_others(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    for i in range(30):
+        add_published(db, full, "o%02d" % i, date(2026, 9, 1) + timedelta(days=i))
+    top = add_published(db, full, "top", date(2026, 10, 1))
+    shows(db, full, top, 30, 1, 12.0)
+    build(full)
+    quiet = rows_of(db, full, rule="no_impressions")
+    assert len(quiet) == 10 and [r.place for r in quiet] == list(range(1, 11))
+    assert [r.score for r in quiet] == sorted((r.score for r in quiet), reverse=True)
+    assert record(db, full, "no_impressions", "yandex")["capped"] is True
+    assert [r.subject for r in rows_of(db, full, rule="near_top")] == [str(top)]
+    assert record(db, full, "near_top", "yandex")["capped"] is False
+
+
+# ---- запросы Вебмастера: ключ, а не текст -----------------------------------------------------------------------
+
+def put_queries(db, cid, rows=None, period_to=date(2026, 12, 27), status="ok"):
+    rows = rows if rows is not None else [
+        {"query": "кухонный уголок купить", "shows": 30, "clicks": 1, "position": 12.0},
+        {"query": "кухонный уголок москва", "shows": 20, "clicks": None, "position": 14.0},
+        {"query": "шкаф купе", "shows": 100, "clicks": 1, "position": 6.0},
+        {"query": "цена купить", "shows": 500, "clicks": 0, "position": 9.0}]
+    db.execute(text("DELETE FROM wm_query WHERE client_id = :c"), {"c": cid})
+    db.add(WmQuery(client_id=cid, host_id=sh.norm_subject(HOST), status=status, dropped_pii=0, rows=rows,
+                   period_from=period_to - timedelta(days=27), period_to=period_to, fetched_at=NOW, attempted_at=NOW))
+    db.commit()
+
+
+def test_query_findings_are_keyed_by_hmac_and_hold_no_query_text(db, full):
+    put_queries(db, full)
+    build(full)
+    key = st.topic_key("кухонный уголок купить")
+    assert key == st.topic_key("кухонный уголок москва") and not st.topic_key("цена купить")
+    near = rows_of(db, full, rule="near_top", system="yandex")
+    assert [r.subject for r in near] == [wsig.query_id(full, key)] and near[0].subject_kind == "query"
+    assert len(near[0].subject) == 32 and near[0].numbers["queries"] == 2 and near[0].numbers["clicks"] is None
+    assert near[0].numbers["impressions"] == 50 and near[0].numbers["position"] == 12.8  # позиция взвешена показами
+    low = rows_of(db, full, rule="low_ctr", system="yandex")
+    assert [r.subject for r in low] == [wsig.query_id(full, st.topic_key("шкаф купе"))]
+    assert {"subject": "queries", "reason": "empty_key", "count": 1} in record(db, full, "near_top", "yandex")["skipped"]
+    # в базе нет текста запросов: ни в находках, ни в частях отчета, ни в журнале строк
+    dump = json.dumps([[r.subject, r.numbers, r.refs] for r in rows_of(db, full)], ensure_ascii=False)
+    dump += json.dumps([p.body for p in parts_of(db, full).values()], ensure_ascii=False)
+    for word in ("кухон", "угол", "шкаф", "купе", "москва"):
+        assert word not in dump
+    assert db.scalar(text("SELECT count(*) FROM weekly_signal WHERE row_to_json(weekly_signal)::text ~* 'кухон|шкаф'")) == 0
+
+
+def test_query_text_is_joined_from_the_current_snapshot_and_fallen_out_query_has_none(db, full):
+    put_queries(db, full)
+    build(full)
+    items = {i["rule"]: i for i in wr.week_view(db, full, W0)["signals"]["items"]}
+    assert items["near_top"]["query"] == {"text": "кухонный уголок купить", "queries": 2}  # запрос с большим показом
+    assert items["low_ctr"]["query"] == {"text": "шкаф купе", "queries": 1}
+    put_queries(db, full, rows=[{"query": "диван", "shows": 5, "clicks": 0, "position": 30.0}])  # снимок обновился
+    items = {i["rule"]: i for i in wr.week_view(db, full, W0)["signals"]["items"]}
+    assert items["near_top"]["query"] == {"text": None, "reason": "not_in_snapshot"}
+    assert items["near_top"]["subject"] and "text" not in json.dumps(items["near_top"]["numbers"])
+    db.execute(text("DELETE FROM wm_query"))
+    db.commit()
+    assert wr.week_view(db, full, W0)["signals"]["items"][0]["query"]["text"] is None  # снимка нет совсем
+
+
+def test_same_query_gives_a_different_key_for_another_client(db, full):
+    other = full
+    assert wsig.query_id(other, "угол") != wsig.query_id(uuid.uuid4(), "угол")
+    assert wsig.query_id(other, "угол") == wsig.query_id(other, "угол")
+
+
+def test_query_snapshot_for_another_period_and_empty_or_failed_snapshot_are_not_counted(db, full, monkeypatch):
+    put_queries(db, full, period_to=date(2026, 12, 10))
+    build(full)
+    assert rows_of(db, full, rule="near_top") == []
+    assert {"subject": "queries", "reason": "snapshot_not_for_week"} in record(db, full, "near_top", "yandex")["skipped"]
+    put_queries(db, full, rows=[], status="empty")
+    build(full, replace=True)
+    assert {"subject": "queries", "reason": "empty"} in record(db, full, "near_top", "yandex")["skipped"]
+    put_queries(db, full)
+    monkeypatch.setattr(wsig.crypto, "derive", lambda label: (_ for _ in ()).throw(crypto.KeyUnavailable("no key")))
+    build(full, replace=True)
+    assert rows_of(db, full, rule="near_top") == []
+    assert {"subject": "queries", "reason": "key_unavailable"} in record(db, full, "near_top", "yandex")["skipped"]
+
+
+# ---- стирание: Яндекс и Google ----------------------------------------------------------------------------------
+
+def test_yandex_disconnect_erases_query_findings_only(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    put_queries(db, full)
+    add_published(db, full, "old", date(2026, 10, 1))
+    build(full)
+    kinds = {r.subject_kind for r in rows_of(db, full)}
+    assert kinds == {"query", "article"}
+    assert conns.revoke(db, full) is True
+    kinds = {r.subject_kind for r in rows_of(db, full)}
+    assert kinds == {"article"}  # находки по запросам стерты, остальные остаются
+    assert db.scalar(select(func.count()).select_from(WmQuery)) == 0
+
+
+def google_drop(db, cid):
+    connect_google(db, cid)
+    seed_clicks(db, cid, 140, 35, key="google_search", subject=GSC)
+
+
+def test_google_disconnect_erases_google_findings_and_google_does_not_push_out_yandex(db, cid):
+    full = cid
+    seed_clicks(db, full, 140, 35)
+    seed(db, full, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50))
+    google_drop(db, full)
+    build(full)
+    drops = {(r.system, r.place): r for r in rows_of(db, full, rule="site_drop")}
+    assert set(drops) == {("yandex", 1), ("google", 1)}  # у каждой системы свои места: Google Яндекс не вытесняет
+    google = drops[("google", 1)]
+    assert google.google is True and google.audience == "client" and google.numbers["before"] == 140
+    assert drops[("yandex", 1)].google is False
+    assert record(db, full, "site_drop", "google", google=True)["status"] == "counted"
+    assert conns.revoke(db, full, provider=conns.GOOGLE) is True
+    left = rows_of(db, full)
+    assert left and all(not r.google and r.system != "google" for r in left)
+    assert {r.rule for r in left} >= {"site_drop"}
+    assert "signals_google" not in parts_of(db, full)  # статусы правил Google стерты вместе с находками
+    assert wr.week_view(db, full, W0)["signals"]["items"] != []
+
+
+def test_google_numbers_hidden_from_support_and_team_findings_visible_only_to_support(web, db, gw, monkeypatch):
+    admin, petr, client = setup_two(web, gw, monkeypatch)
+    db.add(Site(client_id=client, url="https://site1.example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST))
+    db.commit()
+    seed_clicks(db, client, 140, 35)
+    seed(db, client, "goals", date(2026, 12, 14), date(2026, 12, 27), lambda i: goals(50))
+    google_drop(db, client)
+    put_diagnostics(db, client, date(2026, 12, 26), problems_fatal=1)
+    build(client)
+    own = petr.get("/api/reports/weekly/2026-12-21").json()["signals"]
+    assert {(i["rule"], i["system"]) for i in own["items"]} == {("site_drop", "yandex"), ("site_drop", "google")}
+    assert all(i["audience"] == "client" for i in own["items"])
+    assert any(r["system"] == "google" for r in own["rules"]) and own["google_counts"] == []
+    assert petr.get("/api/reports/weekly").json()["weeks"][0]["signals_new"] == 0
+    assert admin.post("/api/support/start", json=support_go(client), headers=H).status_code == 200
+    seen = admin.get("/api/reports/weekly/2026-12-21").json()["signals"]
+    pairs = {(i["rule"], i["system"]) for i in seen["items"]}
+    assert pairs == {("site_drop", "yandex"), ("site_problems", "yandex")}  # команда видит и свою находку
+    assert seen["google_counts"] == [{"rule": "site_drop", "count": 1}]  # у Google только число по правилу
+    assert all(r["system"] != "google" for r in seen["rules"])
+    assert "\"google\"" not in json.dumps(seen["items"]) and "35" not in json.dumps(
+        [i["numbers"] for i in seen["items"] if i["rule"] == "site_drop" and i["system"] != "yandex"])
+    assert admin.get("/api/reports/weekly").status_code == 200
+
+
+# ---- признак «новый» --------------------------------------------------------------------------------------------
+
+def two_articles(db, cid):
+    x = add_published(db, cid, "x", date(2026, 12, 1))  # 19 дней на 20.12, 26 на 27.12: не в поиске в обе недели
+    y = add_published(db, cid, "y", date(2026, 12, 10))  # 10 дней на 20.12, 17 на 27.12: попала в находки позже
+    return x, y
+
+
+def test_new_flag_compares_with_the_previous_report_and_first_report_has_none(db, full):
+    x, y = two_articles(db, full)
+    for pid in (x, y):
+        pub_state(db, full, pid, "not_in_search")
+    build(full, W_1, late=True)
+    first = rows_of(db, full, W_1, rule="yandex_not_in_search")
+    assert [r.subject for r in first] == [str(x)] and first[0].is_new is False  # первый отчет проекта: новых нет
+    build(full)
+    second = {r.subject: r.is_new for r in rows_of(db, full, rule="yandex_not_in_search")}
+    assert second == {str(x): False, str(y): True}
+    weeks = {w["week_start"]: w["signals_new"] for w in wr.list_weeks(db, full, today=TODAY)["weeks"]}
+    assert weeks == {"2026-12-21": 1, "2026-12-14": 0}
+
+
+def test_after_a_week_where_the_rule_was_not_counted_nothing_is_new(db, full):
+    x, y = two_articles(db, full)
+    build(full, W_1, late=True)  # состояний статей еще нет: правило не считалось
+    assert record(db, full, "yandex_not_in_search", "yandex", W_1)["status"] == "not_counted"
+    for pid in (x, y):
+        pub_state(db, full, pid, "not_in_search")
+    build(full)
+    assert {r.subject for r in rows_of(db, full, rule="yandex_not_in_search")} == {str(x), str(y)}
+    assert not any(r.is_new for r in rows_of(db, full))
+
+
+# ---- сбои и ограничения базы ------------------------------------------------------------------------------------
+
+def test_one_failing_rule_does_not_cancel_the_report_or_the_other_rules(db, full, monkeypatch):
+    put_diagnostics(db, full, date(2026, 12, 26), problems_fatal=1)
+    add_published(db, full, "old", date(2026, 10, 1))
+    final_window(db, full, monkeypatch)
+
+    def boom(ctx):
+        raise RuntimeError("secret-value")
+
+    monkeypatch.setattr(wsig, "_published_known", boom)
+    assert build(full) == "built"
+    rows = parts_of(db, full)
+    assert wsig.RULES_VERSION == 1 and rows["summary_yandex"].status in ("ok", "partial")
+    assert record(db, full, "yandex_not_in_search", "yandex")["reason"] == "internal"
+    assert record(db, full, "near_top", "google", google=True)["reason"] == "google_window_not_collected"  # свой проход
+    assert [r.subject for r in rows_of(db, full, rule="site_problems")] == ["fatal"]  # остальные правила считаются
+    assert "signals" in rows["header"].body["failed_parts"] and rows["header"].body["code"] == 1
+    assert "signals_google" not in rows["header_google"].body["failed_parts"]  # сбой Яндекса Google не задевает
+    assert "secret-value" not in json.dumps([p.body for p in rows.values()])
+
+
+def test_whole_signal_module_failure_gives_not_counted_internal_and_keeps_the_report(db, full, monkeypatch):
+    monkeypatch.setattr(wsig, "_previous", lambda ctx: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert build(full) == "built"
+    rows = parts_of(db, full)
+    assert rows_of(db, full) == [] and rows["header"].status == "ok"
+    for name in ("signals", "signals_google"):
+        assert rows[name].status == "no_data"
+        assert {r["reason"] for r in rows[name].body["rules"]} == {"internal"}
+    assert rows["header"].body["failed_parts"] == ["signals"] and rows["header"].body["code"] == 1
+
+
+def test_database_refuses_inconsistent_findings(db, full):
+    build(full)
+    base = {"c": full, "w": W0, "rv": 1}
+
+    def put(**over):
+        values = {"rule": "site_drop", "system": "yandex", "place": 5, "google": "false", "audience": "client",
+                  "kind": "source", "subject": "search"} | over
+        db.execute(text(
+            "INSERT INTO weekly_signal (client_id, week_start, rule, system, place, google, audience, subject_kind, "
+            "subject, numbers, refs, score, rules_version, built_at) VALUES (:c, :w, :rule, :system, :place, "
+            "CAST(:google AS boolean), :audience, :kind, :subject, '{}', '[]', 1, :rv, now())"), base | values)
+        db.commit()
+
+    for bad in ({"place": 11}, {"place": 0}, {"system": "google"},  # флаг google не совпал с системой
+                {"system": "google", "google": "true", "audience": "team"},  # находка на данных Google только client
+                {"audience": "all"}, {"kind": "text"}, {"subject": ""}, {"system": "bing"}):
+        with pytest.raises(Exception):
+            put(**bad)
+        db.rollback()
+    put()  # согласованная строка ложится
+    with pytest.raises(Exception):  # неделя не с понедельника
+        db.execute(text("UPDATE weekly_signal SET week_start = '2026-12-22' WHERE client_id = :c"), {"c": full})
+        db.commit()
+    db.rollback()
+
+
+def test_rebuild_replaces_signals_of_the_week_and_stays_in_one_client(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    add_published(db, full, "old", date(2026, 10, 1))
+    other = db.scalar(select(Client.id).where(Client.id != full)) if db.scalar(select(func.count()).select_from(
+        Client)) > 1 else None
+    build(full)
+    before = [(r.rule, r.system, r.place, r.subject) for r in rows_of(db, full)]
+    assert before
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    assert wr.rebuild(session_factory(), slug, W0, "проверка пересборки", TODAY) == "built"
+    assert [(r.rule, r.system, r.place, r.subject) for r in rows_of(db, full)] == before
+    assert other is None  # изоляция клиентов: см. test_signals_of_one_client_are_not_visible_to_another
+
+
+def test_signals_of_one_client_are_not_visible_to_another(db, full, monkeypatch):
+    final_window(db, full, monkeypatch)
+    add_published(db, full, "old", date(2026, 10, 1))
+    build(full)
+    stranger = uuid.uuid4()
+    assert wr.week_view(db, stranger, W0) is None
+    assert wsig.view(db, stranger, W0)["status"] == "not_available"
+    assert wsig.new_counts(db, stranger, [W0]) == {W0: None}
+    assert db.scalar(select(func.count()).select_from(WeeklySignal).where(WeeklySignal.client_id == stranger)) == 0
+
+
+def test_yandex_disconnect_during_a_build_waits_and_leaves_no_query_findings(db, full, monkeypatch):
+    """Гонка как у Google (приемка 744, С1): сборка прочитала снимок запросов, отключение Яндекса ждет ее блокировку
+    и стирает находки, которые она записала; иначе ключи запросов пережили бы отключение."""
+    import threading
+
+    put_queries(db, full)
+    done = []
+    real = wr.build_parts
+
+    def slow(ctx):
+        parts = real(ctx)
+
+        def disconnect():
+            with session_factory()() as s:
+                conns.revoke(s, full)
+            done.append(1)
+
+        worker = threading.Thread(target=disconnect)
+        worker.start()
+        worker.join(1.5)
+        assert worker.is_alive() and not done  # отключение ждет блокировку сборки
+        slow.worker = worker
+        return parts
+
+    monkeypatch.setattr(wr, "build_parts", slow)
+    assert build(full) == "built"
+    slow.worker.join(10)
+    assert done == [1]
+    assert [r for r in rows_of(db, full) if r.subject_kind == "query"] == []
+
+
+def test_build_during_yandex_disconnect_is_busy_and_retried_without_queries(db, full):
+    put_queries(db, full)
+    other = session_factory()()
+    try:
+        other.execute(select(func.pg_advisory_xact_lock(wr.LOCK_NS, wr._lock_key(full))))
+        assert build(full) == "busy"
+    finally:
+        other.rollback()
+        other.close()
+    assert rows_of(db, full) == []
+
+
+# ---- что видит клиент (правки приемки) --------------------------------------------------------------------------
+
+def test_client_response_has_no_team_rule_status_and_no_signal_parts(web, db, gw, monkeypatch):
+    admin, petr, client = setup_two(web, gw, monkeypatch)
+    db.add(Site(client_id=client, url="https://site1.example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST))
+    db.commit()
+    seed_clicks(db, client, 140, 35)
+    put_diagnostics(db, client, date(2026, 12, 26), problems_fatal=1)
+    build(client)
+    body = petr.get("/api/reports/weekly/2026-12-21").json()
+    assert "signals" not in body["parts"] and "signals_google" not in body["parts"]
+    assert all(r["rule"] != "site_problems" for r in body["signals"]["rules"])
+    assert "site_problems" not in json.dumps(body)
+    assert admin.post("/api/support/start", json=support_go(client), headers=H).status_code == 200
+    seen = admin.get("/api/reports/weekly/2026-12-21").json()
+    assert "signals" not in seen["parts"] and "signals_google" not in seen["parts"]
+    assert any(r["rule"] == "site_problems" for r in seen["signals"]["rules"])  # команде статус виден
+
+
+def test_source_stale_is_not_counted_for_a_system_with_every_source_closed(db, full):
+    build(full)  # Google клиенту не подключен: все его источники закрыты
+    rec = record(db, full, "source_stale", "google", google=True)
+    assert rec["status"] == "not_counted" and rec["reason"] == "google_not_connected"
+    assert wsig.reason_text("google_no_rows") != wsig.reason_text("google_refresh_rejected")
+    assert "обновить" not in wsig.reason_text("google_something_new")
+
+
+def test_google_failure_does_not_break_yandex_rules_or_the_general_header(db, cid, monkeypatch):
+    seed_clicks(db, cid, 140, 35)
+    google_drop(db, cid)
+    real = wr._source_numbers
+
+    def numbers(ctx, key):
+        if key == "google_search":
+            raise RuntimeError("google-secret")
+        return real(ctx, key)
+
+    monkeypatch.setattr(wr, "_source_numbers", numbers)
+    assert build(cid) == "built"
+    rows = parts_of(db, cid)
+    assert record(db, cid, "site_drop", "yandex")["status"] == "counted"  # правило Яндекса считалось
+    assert [r.system for r in rows_of(db, cid, rule="site_drop")] == ["yandex"]
+    assert record(db, cid, "site_drop", "google", google=True)["reason"] == "internal"
+    assert rows["header"].body["failed_parts"] == []  # общая шапка след сбоя Google не несет
+    assert "signals_google" in rows["header_google"].body["failed_parts"]
+    assert "google-secret" not in json.dumps([p.body for p in rows.values()])
+    conns.revoke(db, cid, conns.GOOGLE)  # после отключения Google в общих частях следа сбоя нет
+    rows = parts_of(db, cid)
+    assert "signals_google" not in json.dumps([p.body for p in rows.values()]) and "signals_google" not in rows
+
+
+def test_after_yandex_disconnect_past_weeks_do_not_say_counted_without_findings(db, full):
+    put_queries(db, full)
+    build(full)
+    before = record(db, full, "near_top", "yandex")
+    assert before["status"] == "counted" and before["kinds"] == ["query"]
+    assert [r.subject_kind for r in rows_of(db, full, rule="near_top")] == ["query"]
+    assert conns.revoke(db, full) is True
+    after = record(db, full, "near_top", "yandex")
+    assert after["status"] == "not_counted" and after["reason"] == "queries_erased"
+    assert {"subject": "queries", "reason": "queries_erased"} in after["skipped"]
+    view = wr.week_view(db, full, W0)["signals"]
+    rec = next(r for r in view["rules"] if r["rule"] == "near_top" and r["system"] == "yandex")
+    assert rec["status"] == "not_counted" and rec["reason_text"]
+
+
+def test_reconnected_yandex_does_not_make_every_query_new(db, full):
+    put_queries(db, full, period_to=date(2026, 12, 20))
+    build(full, W_1, late=True)
+    assert [r.is_new for r in rows_of(db, full, W_1, rule="near_top")] == [False]
+    assert conns.revoke(db, full) is True  # находки W-1 стерты, а правило в W-1 считалось по запросам
+    put_queries(db, full)
+    build(full)
+    assert [r.is_new for r in rows_of(db, full, rule="near_top")] == [False]  # вида «query» в прошлом отчете нет

@@ -18,22 +18,24 @@
   после него сводка отказывает целиком, а не обрезается;
 - в `site_metric` хранится только последнее значение источника, поэтому «число точек за 30 дней» из задачи заменено
   числом непустых показателей последней записи и датой периода; история по дням теперь в `site_metric_history`
-  (Issue #602), сводка ее пока не читает (хвост #553).
+  (Issue #602): строки `days <источник>` дают итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
+  число несобранных дней (решение 805), без значений.
 """
 import re
 import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
-from echo_api.models import Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.models import Client, Connection, Site, SiteMetric, SiteTrafficDay, SiteTrafficState, WmSync, now
 
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
@@ -98,6 +100,38 @@ def _connection(conn: Connection | None) -> dict:
         return {"status": "none", "reason": "-", "check": "-", "checked": "-"}
     return {"status": _code(conn.status, CONN_STATUSES), "reason": _code(conn.reason, CONN_REASONS),
             "check": _code(conn.check_result, CHECK_RESULTS), "checked": _date(conn.checked_at)}
+
+
+def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> tuple[str, str, str]:
+    """Признаки разреза по источнику визита (Issue #613) без значений, для живой сверки на счетчике Лиды:
+    sources= ok (сумма визитов разреза за окно источника goals равна его визитам без роботов: группировки не теряют
+    визитов), differ (не равна), nocmp (сравнить нечем: окно не собрано целиком или числа нет), error:<код>
+    (последний сбор разреза не удался; код: подробность из traffic_sources.DETAILS, иначе код сбоя из ERROR_CODES),
+    - (разрез не собирался для нынешнего счетчика); unknown= no, ids (пришли источники не из справочника), engines
+    (переходы из поиска без ссылающегося домена), both; ai_ads= yes (были рекламные переходы с домена нейросети:
+    ссылки ChatGPT с utm_source могут попадать в «Рекламу»), no, -."""
+    state = db.get(SiteTrafficState, client_id)
+    subject = sh.subject_of("goals", site) if site is not None else None
+    if state is None or subject is None or state.subject != subject:
+        return "-", "-", "-"
+    unknown = {(False, False): "no", (True, False): "ids", (False, True): "engines", (True, True): "both"}[
+        (state.unknown_sources > 0, state.unknown_engines > 0)]
+    ai_ads = "yes" if state.ai_ads > 0 else "no"
+    if state.status != "ok":
+        # причина сбоя из закрытого списка (подробность, иначе основной код): без значений и текстов (Issue #759)
+        code, detail = ts.unpack(state.error)
+        return "error:" + (detail or code or "error"), unknown, ai_ads
+    data = (row.data if row is not None and row.subject == subject else None) or {}
+    humans = data.get("visits_no_robots") if isinstance(data, dict) else None
+    if humans is None or row.period_from is None or row.period_to is None:
+        return "nocmp", unknown, ai_ads
+    first, last = row.period_from.astimezone(sh.MSK).date(), row.period_to.astimezone(sh.MSK).date()
+    days = db.execute(select(func.count(), func.coalesce(func.sum(SiteTrafficDay.visits), 0)).where(
+        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject, SiteTrafficDay.bucket == "total",
+        SiteTrafficDay.day >= first, SiteTrafficDay.day <= last)).one()
+    if days[0] != (last - first).days + 1:
+        return "nocmp", unknown, ai_ads
+    return ("ok" if days[1] == humans else "differ"), unknown, ai_ads
 
 
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
@@ -176,7 +210,96 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     }
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    out["report"] = _report(db, client.id)
+    goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
+    goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
+    out["days"] = _days(db, client.id)
     return out
+
+
+DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic")
+PERIOD_REASONS = frozenset({"not_collected_yet", "days_not_collected_yet", "incomplete_period", "history_short",
+                            "support_hidden", "site_missing", "host_not_selected", "counter_not_selected",
+                            "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected",
+                            "subject_changed", "data_unreadable", "internal", *(sh.ERROR_CODES - {"no_rows"})})
+
+
+def _days(db: Session, client_id) -> list[dict]:
+    """Числа по дням (Issue #643, решение 805): итог периодов 28 и 90 дней, как его видит клиент в «Аналитике», и
+    сколько дней 90-дневного периода не собрано. Только коды и счетчики дней; Google как в режиме поддержки (решение
+    110, п. 4): «есть числа» видно как support_hidden, без счетчиков дней и даты начала данных."""
+    from echo_api import metric_days as md
+
+    out = []
+    for key in DAY_KEYS:
+        item = {"key": key}
+        for period in ("28", "90"):
+            try:
+                got = md.periods(db, client_id, key, period)
+                if key in sh.GOOGLE_KEYS:
+                    got = md.hide_google(got)  # Google не шире, чем видит поддержка (решение 110, п. 4)
+            except Exception as exc:  # noqa: BLE001 - один источник не скрывает остальных; текст ошибки наружу не идет
+                db.rollback()
+                item["p" + period] = "failed/" + _code(type(exc).__name__.lower())
+                continue
+            item["p" + period] = "%s/%s" % (_code(got["status"], STATUSES), _code(got["reason"], PERIOD_REASONS))
+            if period == "90":
+                cur = got.get("current") or {}
+                item["missing"] = str(int(cur["days_missing"])) if isinstance(cur.get("days_missing"), int) else "-"
+                if key not in sh.GOOGLE_KEYS:
+                    item["empty"] = str(int(cur["days_empty"])) if isinstance(cur.get("days_empty"), int) else "-"
+                    item["since"] = _date(got.get("data_from"))
+        out.append(item)
+    return out
+
+
+REPORT_STATES = frozenset({"ok", "partial", "waiting", "late", "skipped", "no_sources", "error"})
+REPORT_REASONS = frozenset({"no_data_yet", "sources_incomplete", "not_built"})
+# sent=: отправка текста отчета в Telegram (Issue #722): ok отправлено, queued ждет окна 10:00-20:00 МСК, no_bot бот не
+# настроен (текст ждет и истечет), no_chat нет чата с видом weekly_report, expired не ушло за 48 часов, unknown исход
+# отправки неизвестен (повтора нет), failed отказ Telegram, skipped сказать нечего, cancelled отменено (пауза, отвязка,
+# снятая галочка, остановка), - пока нет строк
+REPORT_SENT = frozenset({"ok", "queued", "no_bot", "no_chat", "expired", "unknown", "failed", "skipped", "cancelled",
+                         "-"})
+
+
+def _report(db: Session, client_id) -> dict:
+    """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
+    (sent=, Issue #722). Только коды из закрытых списков."""
+    from echo_api import weekly_report
+
+    got = weekly_report.status_of(db, client_id)
+    return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
+            "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
+            "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]),
+            "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
+
+
+def _report_sent(db: Session, client_id, today=None) -> str:
+    """Код отправки текста отчета за последнюю полную неделю проекта по строкам notify_report_message (значений нет)."""
+    from echo_api import weekly_report
+    from echo_api.models import NotifyChat, NotifyReportMessage
+    from echo_api.notify import bot as bot_mod
+    from echo_api.notify.report import KIND
+
+    week = weekly_report.last_complete_week(today or weekly_report._today())
+    got = db.execute(select(NotifyReportMessage.status, NotifyReportMessage.error).where(
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week)).all()
+    if not got:
+        ticked = db.scalar(select(func.count()).select_from(NotifyChat).where(
+            NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.kinds.contains([KIND])))
+        return "no_chat" if not ticked else "-"
+    states = {status for status, _ in got}
+    if "sent" in states:
+        return "ok"
+    if states & {"pending", "sending"}:
+        return "no_bot" if bot_mod.get_row(db) is None else "queued"
+    for state in ("unknown", "failed"):
+        if state in states:
+            return state
+    if ("cancelled", "expired") in set(got):
+        return "expired"
+    return "skipped" if "skipped" in states else "cancelled"
 
 
 def _line(group: str, s: dict) -> str:
@@ -189,7 +312,8 @@ def _line(group: str, s: dict) -> str:
     if s["key"] == "sitemap":
         tail += " read=%s" % s["read"]
     if s["key"] == "goals":
-        tail += " robots=%s leads=%s" % (s["robots"], s["leads"])
+        tail += " robots=%s leads=%s sources=%s unknown=%s ai_ads=%s" % (
+            s["robots"], s["leads"], s.get("sources", "-"), s.get("unknown", "-"), s.get("ai_ads", "-"))
     return head + tail
 
 
@@ -210,10 +334,17 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             y["status"], y["reason"], y["check"], y["checked"]))
         lines.append("  connection google: status=%s reason=%s check=%s checked=%s scope_gsc=%s scope_ga4=%s" % (
             g["status"], g["reason"], g["check"], g["checked"], g["gsc"], g["ga4"]))
+        r = v["report"]
+        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
+            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
+        for d in v.get("days", []):
+            extra = "" if "empty" not in d else " empty90=%s since=%s" % (d["empty"], d["since"])
+            lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
+                                                                    d.get("missing", "-"), extra))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

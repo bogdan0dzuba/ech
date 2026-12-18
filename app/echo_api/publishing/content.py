@@ -5,6 +5,7 @@
 `pending -> publishing` не могут разойтись с параллельной правкой. Функции не делают commit: его делает вызывающий код
 (маршрут, CLI, публикатор), блокировка держится до конца транзакции.
 """
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -15,12 +16,16 @@ from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
-from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site
 from echo_api.models import now as utcnow
 
 from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -34,6 +39,11 @@ def _started(pub) -> bool:
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 # каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
 MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
+# автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. MERGE_STOPPED (больше любого счета)
+# ставит остановка автослияния импортом (статью сняли или изменили в main, пока публикация начата): дальше PR сливает
+# только владелец сайта. Счет отказов обнуляет новый захват, а остановку снимает только новый принятый импорт статьи
+MERGE_TRIES = 3
+MERGE_STOPPED = 100
 ROLES = ("client", "admin", "system")
 
 
@@ -64,6 +74,20 @@ class ImportedVariant:
 
 
 @dataclass(frozen=True)
+class ImportedMedia:
+    """Картинка версии статьи (Issue #806): файл из `<stem>.media/` с ролью и подписью. Проверена `media.inspect`."""
+    name: str
+    role: str            # inline или cover
+    alt: str
+    mime: str
+    width: int
+    height: int
+    size: int
+    sha256: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class ImportedArticle:
     slug: str
     title: str
@@ -75,6 +99,8 @@ class ImportedArticle:
     meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
     publish_after: datetime | None = None  # дата календаря (`date` статьи, начало дня по Москве); пусто: как позволит предел
+    body_md: str = ""    # текст статьи после front matter, как в файле (каналы, где тело уходит в markdown)
+    media: tuple[ImportedMedia, ...] = field(default_factory=tuple)  # картинки версии (Issue #806)
 
     def __post_init__(self):
         if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
@@ -90,6 +116,9 @@ class ImportedArticle:
         channels = [v.channel for v in self.variants]
         if len(set(channels)) != len(channels):
             raise ContentError("канал повторяется")
+        keys = [(m.name, m.role) for m in self.media]
+        if len(set(keys)) != len(keys) or any(m.role not in ("inline", "cover") for m in self.media):
+            raise ContentError("картинки: имя и роль повторяются или роль неверна")
         for v in self.variants:
             if v.channel == "site" or not CHANNEL_RE.match(v.channel) or not SHA_RE.match(v.content_sha256):
                 raise ContentError("вариант: канал или хеш")
@@ -119,6 +148,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
     if art is None:
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
+                      body_md=item.body_md,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       meta_description=item.meta_description,
                       pr_number=item.pr_number, merge_sha=item.merge_sha, source="import",
@@ -126,6 +156,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
                       updated_at=now)
         db.add(art)
         db.flush()
+        _put_media(db, client_id, art.id, item.media, now)
         db.add(Publication(client_id=client_id, article_id=art.id, channel="site", mode="auto",
                            idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
                            attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
@@ -140,17 +171,29 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     article_changed = art.content_sha256 != item.content_sha256
     if article_changed:
         if _started(site):
+            _stop_auto_merge(db, client_id, site, now, "article_changed")
             return ImportResult("refused", art.id, "article_%s" % site.status)
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.body_md = item.body_md
+        _put_media(db, client_id, art.id, item.media, now)
         art.meta_description = item.meta_description
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
+    else:
+        if art.body_md != item.body_md:
+            art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
+        if _media_differs(db, client_id, art.id, item.media):
+            # тот же хеш, а набор картинок в базе другой (строки потеряны, например откатом миграции 0073): хеш версии
+            # включает картинки, значит в main те же файлы; восстанавливаем строки, согласование не трогаем
+            _put_media(db, client_id, art.id, item.media, now)
     readmitted = art.withdrawn_at is not None
+    if site is not None and (site.merge_tries or 0) >= MERGE_STOPPED and (article_changed or readmitted):
+        site.merge_tries = 0  # новый текст принят (публикация не начата): автослияние снова возможно
     if readmitted:  # новый подтвержденный импорт (в том числе тех же байтов) возвращает право на согласование
         art.withdrawn_at, art.updated_at = None, now
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
@@ -165,7 +208,40 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     return ImportResult("unchanged", art.id)
 
 
-def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
+def _put_media(db: Session, client_id, article_id, media: tuple[ImportedMedia, ...], now: datetime) -> None:
+    """Картинки версии статьи заменяются целиком (новая версия или первая): старые строки удаляются, новые пишутся в той же
+    транзакции, что статья. Хеш байтов считается заново: строка не принимается, если байты не совпали с sha256 импорта."""
+    db.execute(delete(ArticleMedia).where(ArticleMedia.article_id == article_id, ArticleMedia.client_id == client_id))
+    for m in media:
+        if sha256_bytes(m.data) != m.sha256 or len(m.data) != m.size:
+            raise ContentError("картинка %s: байты не совпали с хешем" % m.name)
+        db.add(ArticleMedia(article_id=article_id, client_id=client_id, name=m.name, role=m.role, mime=m.mime,
+                            width=m.width, height=m.height, size=m.size, sha256=m.sha256, alt=m.alt, data=m.data,
+                            created_at=now))
+
+
+def _media_differs(db: Session, client_id, article_id, media: tuple[ImportedMedia, ...]) -> bool:
+    have = {(r[0], r[1], r[2], r[3]) for r in db.execute(
+        select(ArticleMedia.name, ArticleMedia.role, ArticleMedia.sha256, ArticleMedia.alt)
+        .where(ArticleMedia.article_id == article_id, ArticleMedia.client_id == client_id)).all()}
+    return have != {(m.name, m.role, m.sha256, m.alt) for m in media}
+
+
+def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -> None:
+    """Начатую публикацию импорт не трогает, но автослияние ее PR останавливается: в main статья снята или стала
+    другой, а в PR прежний текст. Слить его теперь может только владелец сайта (как без согласия). Слитый или вышедший
+    PR это не меняет. Остановку не снимают ни автоматический повторный захват (после unknown или NotSent PR откроется
+    с прежним текстом), ни повтор человеком: только новый принятый импорт статьи (`import_article`)."""
+    if site.status not in ("publishing", "awaiting", "unknown") or (site.merge_tries or 0) >= MERGE_STOPPED:
+        return
+    site.merge_tries = MERGE_STOPPED
+    if site.status == "awaiting" and site.last_reason in ("awaiting_merge", "auto_merge_wait", "auto_merge_refused"):
+        site.last_reason = "auto_merge_stopped"
+    site.updated_at = now
+    audit(db, client_id, "auto_merge_stopped", role="system", object_id=site.id, now=now, reason=reason)
+
+
+def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason: str = "draft_in_main") -> ImportResult:
     """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
@@ -178,6 +254,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
         return ImportResult("skipped", None, "draft")
     site = _pub(db, art.id, "site")
     if _started(site):
+        _stop_auto_merge(db, client_id, site, now, reason)
         return ImportResult("refused", art.id, "draft_article_%s" % site.status)
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
@@ -191,7 +268,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
     art.updated_at = now
     for v in variants:
         v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
-    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main",
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason=reason,
           was_approved=was_approved)
     return ImportResult("withdrawn", art.id, "draft")
 
@@ -428,6 +505,7 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
                                   Publication.status == "failed")
         .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
                 auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
+                merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries), else_=0),
                 last_reason="human:retry", reconcile_first=Publication.maybe_posted, reconcile_errors=0,
                 # владелец сайта закрыл PR без слияния: повтор человеком идет новым раундом, новой веткой (решение 131)
                 repo_round=case((Publication.last_reason.contains("pr_closed"), Publication.repo_round + 1),
@@ -534,6 +612,10 @@ def site_ready(db: Session, client_id, art: Article) -> None:
         raise ManualError(gate, "нет запечатанного исходного среза показателей сайта")
     if sha256_text(art.html) != art.html_sha256:
         raise ManualError("text_changed", "текст статьи изменен мимо импорта")
+    if " src=\"echo-media:" in art.html or db.scalar(select(ArticleMedia.name).where(
+            ArticleMedia.article_id == art.id, ArticleMedia.client_id == client_id).limit(1)) is not None:
+        # у статьи есть картинки: «Скопировать текст» отдал бы ссылки echo-media:, на сайте клиента их нет (решение 812)
+        raise ManualError("media_manual_unsupported", "у статьи есть картинки: вручную их не выложить, нужна площадка с картинками")
 
 
 def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:

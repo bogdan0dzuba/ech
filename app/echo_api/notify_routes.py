@@ -17,11 +17,14 @@ from echo_api.database import get_db
 from echo_api.models import NotifyChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
-from echo_api.notify.digest import KINDS, SLOTS
+from echo_api.notify.digest import KINDS as DIGEST_KINDS
+from echo_api.notify.digest import SLOTS
+from echo_api.notify.report import KIND as REPORT_KIND
 from echo_api.publishing.content import audit as client_audit
 
 router = APIRouter(prefix="/api/notify/telegram")
 FREQUENCIES = tuple(SLOTS)
+KINDS = DIGEST_KINDS + (REPORT_KIND,)  # виды сообщений: сводки и недельный отчет (по умолчанию ничего не выбрано)
 UNAVAILABLE_KINDS = ("positions",)  # нет сборщика позиций: галочку выбрать нельзя (нет данных, а не ноль)
 BLOCKED_STATES = ("blocked",)
 
@@ -119,6 +122,8 @@ def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db
             db.rollback()
             return _error("invalid_request")
         if kinds != list(chat.kinds or []):
+            if REPORT_KIND in (chat.kinds or []) and REPORT_KIND not in kinds:
+                link.cancel_pending(db, [chat.id], "kind_removed", digests=False)  # снятая галочка: отчет не уйдет
             chat.kinds = kinds
             detail["kinds"] = kinds
         if kinds and chat.consent_at is None:  # первое сохранение с непустым выбором = согласие на отправку в чат

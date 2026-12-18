@@ -1,10 +1,12 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
@@ -18,6 +20,8 @@ from echo_api import (
     admin_repo_routes,
     admin_routes,
     admin_strategy_routes,
+    admin_tilda_routes,
+    ai_bots_routes,
     ai_panel_routes,
     api_routes,
     article_results_routes,
@@ -31,6 +35,7 @@ from echo_api import (
     deletion_routes,
     email_routes,
     finance_routes,
+    github_app_routes,
     google_routes,
     lead_goals_routes,
     manual_routes,
@@ -41,15 +46,20 @@ from echo_api import (
     projects_routes,
     publisher_guard_routes,
     publishing_routes,
+    repo_routes,
     site_edit_routes,
     site_health_routes,
     site_plan_routes,
     strategy_routes,
     support_routes,
     team_routes,
+    tg_routes,
+    traffic_sources_routes,
     webmaster_routes,
+    weekly_report_routes,
     wp_routes,
 )
+from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
@@ -57,9 +67,22 @@ from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
 from echo_api.notify import webhook as notify_webhook
+from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
-app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    """При запуске набор живых сессий ограничителя заполняется из базы (Issue #715), иначе после каждого выката люди с
+    сессией считались бы анонимными. Сбой базы не останавливает службу: сессии вернутся по первому запросу каждой."""
+    try:
+        loaded = await run_in_threadpool(load_sessions)
+        logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
+    except Exception:
+        logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+    yield
+
+
+app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -115,6 +138,9 @@ class SplitCORS:
 
 # Предел размера тела (A2-02): внутри CORS, чтобы ответ 413 получал заголовки CORS; снаружи охраны Origin.
 app.add_middleware(BodyLimit)
+# Ограничитель запросов по адресу (Issue #715): снаружи предела тела (отказ раньше чтения тела), внутри CORS
+# (429 с заголовками).
+app.add_middleware(RateLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
@@ -125,6 +151,9 @@ app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
+app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
+app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
+app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
@@ -134,7 +163,10 @@ app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
+app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
+app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
+app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
@@ -155,6 +187,7 @@ app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
+app.include_router(admin_tilda_routes.router)  # подключение Тильды у клиента (Issue #807)
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)

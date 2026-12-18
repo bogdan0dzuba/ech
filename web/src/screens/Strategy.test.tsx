@@ -51,7 +51,7 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
       topics,
       month_plan: planKeys.length
         ? { status: "ok", reason: null, month_articles: 4, topics: planKeys }
-        : { status: "no_data", reason: "потолок статей в месяц еще не задан (задает Echo AI по договору)", month_articles: null, topics: [] },
+        : { status: "no_data", reason: "нет тарифа: потолок статей в месяц берется из тарифа клиента", month_articles: null, topics: [] },
       topic_set: { source: "manual", generator: null, imported_at: "2026-12-15T09:00:00Z", count: topics.length, brief_match: true },
       note: "Стратегия не обещает ни позиций, ни трафика.",
     },
@@ -64,19 +64,19 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
   ...over,
 });
 
-const me = (role: "owner" | "member"): Me => ({
+const me = (role: "owner" | "member", platform: Me["platform_role"] = "client"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "Магазин", slug: "m" },
-  platform_role: "client",
+  platform_role: platform,
   membership_role: role,
   admin_sections: [],
   connections: [],
   site: null,
 });
 
-function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "owner") {
+function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "owner", platform: Me["platform_role"] = "client") {
   const api = {
-    me: vi.fn().mockResolvedValue(me(role)),
+    me: vi.fn().mockResolvedValue(me(role, platform)),
     getStrategy: vi.fn().mockResolvedValue(state()),
     buildStrategy: vi.fn().mockResolvedValue(state()),
     rejectStrategyTopic: vi.fn().mockResolvedValue(state()),
@@ -110,7 +110,14 @@ describe("Стратегия продвижения", () => {
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
     expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
-    expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
+    // «Что сделать на сайте» клиенту не показываем: это работа команды
+    expect(screen.queryByTestId("site-actions")).toBeNull();
+  });
+
+  it("команда видит «Что сделать на сайте до статей»", async () => {
+    show({}, "owner", "admin");
+    await screen.findByRole("table", { name: "План месяца" });
+    expect((await screen.findByTestId("site-actions")).textContent).toContain("план оптимизации еще не составлялся");
   });
 
   it("заметка плана со строчной (сервер) идет отдельным предложением с заглавной (Issue #696)", async () => {
@@ -201,7 +208,7 @@ describe("Стратегия продвижения", () => {
 
   it("план пуст: причина словами, согласовывать нечего", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic()], [])) });
-    expect(await screen.findByText(/Плана нет: потолок статей в месяц еще не задан/)).toBeTruthy();
+    expect(await screen.findByText(/Плана нет: нет тарифа/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 

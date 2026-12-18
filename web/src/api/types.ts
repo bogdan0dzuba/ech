@@ -27,7 +27,8 @@ export interface Connection {
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
 
-export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown";
+/** static: сайт собран генератором из git-репозитория (Astro, Hugo, Next.js и др.), статьи выходят запросом на слияние (решение 131). */
+export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown" | "static";
 
 export interface Site {
   url: string;
@@ -45,7 +46,20 @@ export interface Site {
    * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
    */
   webmaster_rights?: WebmasterRights | null;
+  /**
+   * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение 768). path: раздел основного сайта
+   * (blog_url, например https://lida-ai.ru/blog/); subdomain: блог на поддомене, который ведем мы; none: блога нет.
+   * null или нет поля: клиент еще не ответил, поддомен по умолчанию не предлагаем.
+   */
+  blog_place?: BlogPlace | null;
+  blog_url?: string | null;
+  /** доступ к репозиторию сайта сохранен (не отключен): кабинет ведет по нему, как публикатор (решение 768) */
+  repo_kept?: boolean;
+  /** админ Echo AI подключил блог на Тильде: у ответа path статьи ставим мы, клиент их не ставит (Issue #807); проекта и адреса потока нет */
+  tilda_connected?: boolean;
 }
+
+export type BlogPlace = "path" | "subdomain" | "none";
 
 /** Цель счетчика Метрики (POST /api/site/lead-goals/list); chosen: отмечена заявкой. */
 export interface LeadGoal {
@@ -252,6 +266,8 @@ export interface GoogleDiscoverResponse {
 export interface GoogleSiteInput {
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Явное согласие клиента на GA4: без него новый ресурс GA4 сервер не сохраняет (422 ga4_consent_required, решение 802). */
+  ga4_consent?: boolean;
 }
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
 export interface GoogleRevokeResult {
@@ -409,6 +425,8 @@ export type ArticleStatus =
   | "in_review"
   | "approved"
   | "scheduled"
+  | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+  | "awaiting_page" // запись в потоке блога на Тильде есть, публичная страница еще не подтверждена (Issue #807)
   | "published"
   | "revision_requested"
   | "rejected"
@@ -531,17 +549,36 @@ export interface ArticleSummary {
    * needs_attention (проверка доступа WordPress не прошла или он относится к другому адресу), engine_unknown (доступ WordPress есть, а движок сайта не определен), engine_changed (доступ WordPress есть, а движок сайта другой известный). У статьи на ручной публикации null.
    */
   publish_target?: PublishTarget | null;
+  /**
+   * Состояние строки сайта канала «репозиторий сайта» (решение 131). awaiting: PR открыт (merged false), слит (merged true) или состояние неизвестно (merged null: причина строки о PR не говорит), ждем выкладку
+   * сайта (merged true); pr_url null, если доступ отключен (нет данных). published_note: статья вышла не согласованной версией
+   * (owner_edited: владелец сайта поправил текст в PR, version_unchecked: версию нечем сравнить). Нет поля или null: ничего
+   * особенного.
+   */
+  site_state?: ArticleSiteState | null;
 }
+export type ArticleSiteState =
+  | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
+  | { kind: "awaiting_page"; mismatch: boolean; stuck: boolean } // Тильда: страница не открылась (mismatch: открылась, но текст не тот; stuck: 6 часов без подтверждения)
+  | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
-  kind: "wordpress" | "blog";
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | null;
+  kind: "wordpress" | "blog" | "repo" | "tilda"; // tilda: наша учетка пишет в поток блога на Тильде (Issue #807)
+  /**
+   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
+   * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
+   * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
+   * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
+   */
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
   meta_description: string;
-  /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
+  /** Блоки: h2, h3, p, ul, table, image. Текст без разметки, экранируется при показе. */
   blocks: ArticleBlock[];
+  /** Обложка записи (Issue #806): файл берется методом getArticleMedia. null: обложки нет. */
+  cover: ArticleCover | null;
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
@@ -551,7 +588,10 @@ export interface ArticleDetail extends ArticleSummary {
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
 export type ArticleBlock =
   | { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }
-  | { type: "table"; header: boolean; rows: string[][] };
+  | { type: "table"; header: boolean; rows: string[][] }
+  /** Картинка статьи (Issue #806): name это имя файла для getArticleMedia, alt подпись для поиска и людей. */
+  | { type: "image"; name: string; alt: string; width: number; height: number };
+export interface ArticleCover { name: string; alt: string; width: number; height: number }
 export type ArticleDecisionBody =
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
@@ -713,7 +753,7 @@ export interface NotifyBot {
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
-export type NotifyKind = "published" | "awaiting" | "connections" | "positions";
+export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
 export type NotifyPurpose = "private" | "group" | "channel";
 export type NotifyChatStatus = "active" | "stopped" | "blocked" | "unlinked";
 export interface NotifyChat {
@@ -958,6 +998,12 @@ export interface WebmasterStatus {
   fail_text: string | null;
   checked_at: string | null;
   instructions: WebmasterInstructions | null;
+  /**
+   * Только у ответа «Проверить права» (Issue #758): два первых чтения ежедневного сбора: права по списку сайтов и сводка сайта (поиск и диагностику читает только сбор). ok: список подтверждает сайт и сводка получена;
+   * refused: отказ (403, сайта нет в Вебмастере, «не подтвержден»), он запомнен; unknown: Яндекс не ответил, нет данных. null или нет
+   * поля: чтения не было (сайт не подтвержден или другой ответ).
+   */
+  read?: "ok" | "refused" | "unknown" | null;
 }
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
@@ -1009,6 +1055,69 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
+  baseline: AdminClientBaseline;
+}
+/** no_site: адреса нет; sealed: срез текущего адреса запечатан (и после первой статьи); late: не запечатан, а сайт уже менялся нашей стороной, срез «до» снять поздно, стоп не ставится; none, draft: срез не снят или не запечатан; unknown: ответ без состояния. */
+export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
+export interface AdminClientBaseline {
+  state: BaselineListState;
+  /** Строки сайта с согласованной статьей, которые можно выпускать сейчас (публикатором или вручную), но держит срез (0, если срез не мешает). */
+  waiting: number;
+}
+export type BaselineSource = "indexing" | "search" | "goals" | "speed";
+export interface BaselineItem {
+  id: string;
+  source: BaselineSource;
+  origin: string;
+  status: "ok" | "unavailable";
+  reason: string | null;
+  subject: string;
+  region: string | null;
+  query: string | null;
+  device: string | null;
+  method: string;
+  target_version: string | null;
+  data: Record<string, number | null> | null;
+  period_from: string | null;
+  period_to: string | null;
+  captured_at: string;
+  recorded_at: string;
+}
+export interface BaselineHint {
+  title: string;
+  origin: string;
+  origin_title: string;
+  /** Объект, выбранный в кабинете (сайт Вебмастера, счетчик, адрес); null: не выбран. */
+  subject: string | null;
+  /** С каким объектом записывать «нет данных». */
+  record_subject: string;
+  /** Предложенная причина «нет данных»; выбирает человек (решение 85). */
+  suggest: string | null;
+  /** Подписи чисел источника из каталога «Здоровья сайта». */
+  metrics: Record<string, string>;
+}
+/** Исходный срез клиента в админке (GET /api/admin/clients/{id}/baseline, решение 85, Issue #625). */
+export interface AdminBaseline {
+  state: "none" | "draft" | "sealed";
+  site_url_now: string | null;
+  changed: boolean;
+  /** null: публикация на сайт может идти; baseline_missing или baseline_unsealed: первая статья стоит. */
+  gate: string | null;
+  missing: BaselineSource[];
+  all_unavailable: boolean;
+  late: boolean;
+  sealed_at: string | null;
+  created_at: string | null;
+  control: { url: string | null; reason: string | null };
+  other_site_baselines: number;
+  waiting: number;
+  items: BaselineItem[];
+  hints: Partial<Record<BaselineSource, BaselineHint>>;
+  reasons: Record<string, string>;
+  control_reasons: Record<string, string>;
+  /** Итог последнего действия: у capture {источник: added или код пропуска}. */
+  result?: unknown;
 }
 export interface PublishingState {
   site: { url: string; engine: string } | null;
@@ -1139,7 +1248,8 @@ export interface AdminClientList {
 }
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
-export type ClientStatus = "trial" | "active" | "suspended" | "closed";
+/** deleted: заглушка после исполнения удаления данных (Issue #627); ставит только исполнение, экран его не меняет. */
+export type ClientStatus = "trial" | "active" | "suspended" | "closed" | "deleted";
 /** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
 export interface PaymentState {
@@ -1480,6 +1590,241 @@ export interface SiteHealth {
 }
 
 /**
+ * Числа источника за период (GET /api/site/health/periods, Issue #643, решение 148): только из чисел одного дня.
+ * Ключи источников с числами по дням: search (Яндекс), goals (Метрика), google_search, google_genai, google_traffic.
+ * Период: 28, 90 или start («с начала сотрудничества», средний месяц против исходного среза, no_control = true).
+ * null у числа = «нет данных», не ноль.
+ */
+export type MetricPeriod = "28" | "90" | "start";
+export type MetricDaySource = "search" | "goals" | "google_search" | "google_genai" | "google_traffic";
+export interface MetricChange {
+  delta: number | null;
+  pct: number | null;
+}
+export interface MetricWindow {
+  from: string;
+  to: string;
+  days: number;
+  values: Record<string, number | null>;
+  /** Дни без точки (не собирали, сбой): число с таким днем = null. Есть только у нынешнего окна. */
+  days_missing?: number;
+  /** Дни, за которые сервис строки не прислал: «проверено, чисел нет». */
+  days_empty?: number;
+  days_backfilled?: number;
+  /** month: счетные числа приведены к среднему месяцу (период start). */
+  scale?: "month";
+}
+export interface MetricPeriods {
+  source: string;
+  title: string;
+  origin: string;
+  period: MetricPeriod;
+  /** ok: числа есть; иначе причина в reason (not_collected_yet, start_unknown, too_early, incomplete_period, support_hidden...). */
+  status: HealthStatus;
+  reason: string | null;
+  metrics: { key: string; label: string; unit: string }[];
+  current: MetricWindow | null;
+  /** Прежний период той же длины; у start исходный срез (нулевая точка). */
+  previous: MetricWindow | null;
+  changes: Record<string, MetricChange> | null;
+  /** Почему сравнения нет: no_previous_period, no_baseline. */
+  compare_reason: string | null;
+  /** true: сравнение без контрольной группы (период start), нашей заслугой не называется. */
+  no_control: boolean | null;
+  /** reason history_short: первый день периода, с которого у сервиса есть числа (YYYY-MM-DD). */
+  data_from?: string;
+}
+
+/**
+ * Ряд источника по дням (GET /api/site/health/history, Issue #602, решение 136). У источников с периодом точка дня это
+ * сумма за окно сборщика (28 дней), закончившееся в этот день, а не число одного дня. День без сбора: values = null.
+ */
+export interface MetricPoint {
+  day: string;
+  values: Record<string, number | null> | null;
+  period: { from: string; to: string } | null;
+  fetched_at: string | null;
+  origin: "observed" | "backfilled" | null;
+}
+export interface MetricSeries {
+  source: string;
+  title: string;
+  origin: string;
+  status: HealthStatus;
+  reason: string | null;
+  /** window: точка = сумма за 28 дней; snapshot: точка = состояние на день (индексация). */
+  kind: "window" | "snapshot";
+  weeks: number;
+  from: string | null;
+  to: string | null;
+  metrics: { key: string; label: string; unit: string }[];
+  points: MetricPoint[];
+}
+
+/** Визиты и заявки по источнику визита (GET /api/site/traffic-sources?days=28|90, Issue #613, решение 149). */
+export interface TrafficLine {
+  key: string;
+  label: string;
+  visits: number | null;
+  /** null: заявок нет данных (цели не выбраны или посчитаны по другому набору). */
+  leads: number | null;
+  previous: { visits: number | null; leads: number | null } | null;
+  change: { visits: MetricChange; leads: MetricChange } | null;
+}
+export interface TrafficSources {
+  status: HealthStatus;
+  reason: string | null;
+  days: 28 | 90;
+  period: { from: string; to: string } | null;
+  previous_period: { from: string; to: string } | null;
+  previous_reason: string | null;
+  /** Первый день с визитами, если он позже начала окна: экран подписывает «данные с ...». */
+  data_from: string | null;
+  fetched_at: string | null;
+  /** ok, not_chosen (цели-заявки не выбраны), no_data; null: окна нет. */
+  leads: "ok" | "not_chosen" | "no_data" | null;
+  leads_text: string | null;
+  rows: TrafficLine[];
+  ai: TrafficLine[];
+  total: TrafficLine | null;
+  notes: string[];
+}
+
+/**
+ * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
+ * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
+ */
+export type AiRunNote = "small_sample" | "not_done" | "limit";
+export interface AiRunRow {
+  planned_for: string;
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  measured_on: string;
+  status: "done" | "limit" | "failed";
+  panel_version: number;
+  conclusion: boolean;
+  mention_share: number | null;
+  link_share: number | null;
+  note: AiRunNote | null;
+  general_total: number;
+  general_answered: number;
+  branded: { total: number; answered: number; linked: number };
+  /** Версия списка вопросов сменилась: с предыдущим замером не сравнивать. */
+  series_break: boolean;
+}
+export interface AiSystemRow {
+  system: string;
+  kind: "search" | "model";
+  model: string | null;
+  model_version: string | null;
+  region_applied: string | null;
+  /** От новых к старым. */
+  history: AiRunRow[];
+}
+export interface AiAnswerFlags {
+  system: string;
+  kind: "search" | "model";
+  status: "ok" | "partial" | "no_answer" | "limit";
+  /** Название или домен в ответе. null = нет данных (ответа нет или он оборван). */
+  mentioned: boolean | null;
+  linked: boolean | null;
+}
+export interface AiQuestionRow {
+  key: string;
+  kind: "general" | "branded";
+  text: string;
+  answers: AiAnswerFlags[];
+}
+export interface AiResults {
+  /** null = список вопросов еще не утвержден. */
+  panel_version: number | null;
+  /** Около какой даты следующий замер; null, пока расписание не работает (дату не обещаем). */
+  next_planned: string | null;
+  systems: AiSystemRow[];
+  questions: AiQuestionRow[];
+}
+/** GET /api/ai-panel/results/{key}: ответы последнего замера каждой системы на один вопрос. */
+export interface AiAnswer extends AiAnswerFlags {
+  planned_for: string;
+  measured_on: string;
+  model: string | null;
+  /** null: ответа нет или текст удален по сроку хранения (purged). */
+  text: string | null;
+  purged: boolean;
+  sources: string[];
+}
+export interface AiQuestionAnswers {
+  key: string;
+  text: string;
+  answers: AiAnswer[];
+}
+
+/**
+ * GET /api/ai-bots (Issue #611, docs/AI-BOTS.md): заходы роботов ИИ на статьи блога на нашем поддомене. Визит робота не
+ * цитирование и не рекомендация. Состояния без чисел (no_blog, blog_not_live, no_collector, unknown) это «нет данных», не ноль.
+ * Адресов и строк агента в ответе нет. В режиме поддержки 403.
+ */
+export type AiBotsState = "ok" | "no_blog" | "blog_not_live" | "no_collector" | "unknown";
+export interface AiBotClass {
+  class: string;
+  label: string;
+  hits: number;
+  confirmed: number;
+}
+export interface AiBotFamily {
+  family: string;
+  publisher: string;
+  class: string;
+  hits: number;
+}
+export interface AiBots {
+  state: AiBotsState;
+  days: number;
+  since: string | null;
+  until: string | null;
+  host: string | null;
+  /** Служба подсчета писала не позже 30 минут назад. null: состояние службы не пришло. */
+  fresh: boolean | null;
+  flushed_at: string | null;
+  classes: AiBotClass[];
+  families: AiBotFamily[];
+  /** Заходы, не прошедшие проверку адреса: в числа не входят. */
+  fake_hits: number;
+  top_paths: { path: string; hits: number }[];
+}
+
+/**
+ * GET /api/site/traffic-sources (Issue #613, решение 149): переходы людей из нейросетей по ссылке из ответа (Метрика, без
+ * роботов). Из ответа берем только нужное блоку «Люди из нейросетей». Нет данных = null, не ноль.
+ * В режиме поддержки 403 (маршрута нет в списке разрешенных).
+ */
+export type TrafficLeads = "ok" | "not_chosen" | "no_data";
+export interface TrafficAiRow {
+  key: string;
+  label: string;
+  visits: number;
+  /** null: заявки не посчитаны (цели не выбраны или нет данных). */
+  leads: number | null;
+  /** Визиты и заявки прежнего окна; null: прежнего окна нет. */
+  previous: { visits: number; leads: number | null } | null;
+}
+export interface TrafficAi {
+  status: HealthStatus;
+  reason: string | null;
+  days: number;
+  period: { from: string; to: string } | null;
+  previous_period: { from: string; to: string } | null;
+  data_from: string | null;
+  fetched_at: string | null;
+  leads: TrafficLeads | null;
+  leads_text: string | null;
+  /** Группа «нейросети» целиком; null: окно без чисел. */
+  total: TrafficAiRow | null;
+  /** По системам, только с переходами в одном из двух окон. */
+  systems: TrafficAiRow[];
+  notes: string[];
+}
+
+/**
  * План оптимизации сайта (GET и POST /api/site/plan, Issue #364): что исправить, где, почему, насколько срочно и кто может.
  * Сайт только читается. Нет данных = status no_data у проверки с причиной, не «в порядке» и не ноль.
  */
@@ -1715,7 +2060,87 @@ export interface WordPressInput {
   path?: string;
 }
 
+/**
+ * Доступ к репозиторию сайта (GET /api/repo-access, решение 131). Токен обратно не возвращается никогда, только маска.
+ * none: доступа нет (reason: site_changed или client, если его стерли); no_format: доступ сохранен, а формат статьи еще не
+ * подтвердила команда Echo AI (публикация ждет); active: можно публиковать; needs_action: доступ перестал работать (reason).
+ */
+export type RepoAccessStatus = "none" | "no_format" | "active" | "needs_action";
+export interface RepoFormatView {
+  dir: string | null;
+  url: string | null;
+}
+export interface RepoAccess {
+  status: RepoAccessStatus;
+  reason: string | null;
+  repo: string | null;
+  /** «…» и последние 4 знака токена. */
+  token_mask: string | null;
+  /** Срок токена из ответа GitHub; null: GitHub срок не сообщил (бессрочный, нет данных). */
+  expires_at: string | null;
+  checked_at: string | null;
+  format: RepoFormatView | null;
+  /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
+  consent_version: string;
+  /** Нынешний доступ сохранен с действующим текстом согласия; false: текст обновился, нужно подтвердить заново. */
+  consent_current: boolean;
+  /** Автослияние запросов со статьями по согласию (Issue #755): действует ли. */
+  auto_merge: boolean;
+  /** Согласие на автослияние давалось к прежнему тексту: не действует, пока его не подтвердят заново. */
+  auto_merge_outdated: boolean;
+  /** Версия текста согласия на автослияние, которую ждет сервер. */
+  auto_merge_version: string;
+  /** Способ доступа: token (ключ клиента), app (приложение Echo AI на GitHub), null: доступа нет. */
+  method: RepoMethod | null;
+  /** Сервер умеет подключать через приложение GitHub; false: кнопку приложения не показываем. */
+  app_available: boolean;
+  /** Версия текста согласия для подключения через приложение, которую ждет сервер. */
+  app_consent_version: string;
+  /** Публичная страница приложения на GitHub (там «Configure»: сменить репозитории или удалить); null: приложения нет. */
+  app_page: string | null;
+}
+export type RepoMethod = "token" | "app";
+/** Репозиторий, который клиент выбирает после установки приложения (GET /api/repo-access/github-app/choices). */
+export interface GithubAppChoice {
+  installation_id: number;
+  repository_id: number;
+  repo: string;
+  account: string;
+}
+/** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
+export interface GithubAppChoices {
+  items: GithubAppChoice[];
+  more: boolean;
+  wholeAccount: boolean;
+}
+export interface RepoAccessInput {
+  repo: string;
+  token: string;
+  consent: boolean;
+  consent_version: string;
+}
+/** Итог проверки: problem: временный сбой GitHub (network, unexpected), статус тогда не менялся. */
+export type RepoAccessCheck = RepoAccess & { problem: string | null };
+
 export interface Api {
+  /** GET /api/repo-access: доступ к репозиторию сайта (читают все участники клиента). */
+  getRepoAccess(): Promise<RepoAccess>;
+  /** PUT /api/repo-access (только владелец): проверить доступ чтением и сохранить токен зашифрованным; нужно согласие. */
+  saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess>;
+  /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
+  checkRepoAccess(): Promise<RepoAccessCheck>;
+  /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
+  disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
+  /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
+  startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
+  /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
+  getGithubAppChoices(): Promise<GithubAppChoices>;
+  /** POST /api/repo-access/github-app/choose (только владелец): привязать выбранный репозиторий. */
+  chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess>;
+  /** Подтвердить новый текст согласия без нового ключа (POST /api/repo-access/consent). */
+  reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess>;
+  /** Включить (с версией текста) или выключить автослияние (PUT /api/repo-access/auto-merge). */
+  setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
   /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */
@@ -1806,8 +2231,12 @@ export interface Api {
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
-  /** POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено. */
-  startGoogleConnect(): Promise<string>;
+  /**
+   * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
+   * ga4: клиент явно согласился на GA4 (или право на GA4 уже выдано и его нельзя терять): согласие просит и GA4; без него только Search Console
+   * (решение 802). 422 ga4_consent_required: сервер предлагает только GA4, а согласия нет.
+   */
+  startGoogleConnect(opts?: { ga4?: boolean }): Promise<string>;
   /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
   discoverGoogle(): Promise<GoogleDiscoverResponse>;
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
@@ -1815,6 +2244,8 @@ export interface Api {
   /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
   revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
+  /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
+  saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site>;
   /** POST /api/site/lead-goals/list (только владелец): цели выбранного счетчика Метрики с отметкой «заявка». */
   listLeadGoals(): Promise<LeadGoalsList>;
   /** PUT /api/site/lead-goals (только владелец): цели-заявки счетчика counterId; пустой список снимает выбор. */
@@ -1825,6 +2256,20 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/site/health/periods: числа источника за 28 или 90 дней или «с начала» и сравнение. 422 not_daily_source, bad_period. */
+  getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
+  /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
+  getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
+  /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
+  getTrafficSources(days: 28 | 90): Promise<TrafficSources>;
+  /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
+  getAiResults(): Promise<AiResults>;
+  /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
+  getAiAnswers(key: string): Promise<AiQuestionAnswers>;
+  /** GET /api/ai-bots: заходы роботов ИИ на статьи блога на нашем поддомене за 30 дней. В режиме поддержки 403. */
+  getAiBots(): Promise<AiBots>;
+  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). В режиме поддержки 403. */
+  getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
@@ -1863,6 +2308,8 @@ export interface Api {
   getBriefPublic(): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
+  /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
+  getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
@@ -1960,16 +2407,39 @@ export interface Api {
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
+  getClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline: начать срез (черновик) текущего адреса сайта. 409 exists, already_changed, site_missing. */
+  startClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/capture: копия свежих чисел «Здоровья сайта»; result по источнику added или причина пропуска. */
+  captureClientBaseline(clientId: string): Promise<AdminBaseline>;
+  /** POST .../baseline/items: запись «нет данных» с причиной из закрытого списка. */
+  addClientBaselineNoData(clientId: string, source: BaselineSource, origin: string, subject: string, reason: string): Promise<AdminBaseline>;
+  /** PUT .../baseline/control: контрольная страница того же сайта либо причина ее отсутствия. */
+  setClientBaselineControl(clientId: string, body: { control_url: string } | { control_reason: string }): Promise<AdminBaseline>;
+  /** POST .../baseline/seal: печать; после нее срез неизменен. 409 incomplete, control_missing, already_changed. */
+  sealClientBaseline(clientId: string): Promise<AdminBaseline>;
   /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
+  /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
+  getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
+  /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
+  getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
+  /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
+  suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
+  /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
-  setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
+  /** value: исключение из тарифа (1-60, причина обязательна); null снимает исключение, потолок снова из тарифа. */
+  setClientStrategyMonth(clientId: string, value: number | null, reason?: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews: решение человека по теме последней версии (Issue #624). 409 not_check, 422 reason_required. */
   reviewClientStrategyTopic(clientId: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics>;
   /** POST .../strategy-reviews/remove: снять решение, тема возвращается к решению правила. */
   unreviewClientStrategyTopic(clientId: string, key: string): Promise<AdminStrategyTopics>;
+  /** PUT .../strategy-ymyl (PR #833): ymyl темы согласованного плана (null снимает). 422 bad_ymyl, 404 topic_not_found, 409 not_approved. */
+  setClientStrategyYmyl(clientId: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
   /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
@@ -2073,6 +2543,10 @@ export interface ApiErrorData {
   /** Номер темы и поле при отказе загрузки набора тем стратегии (Issue #452). */
   index?: number;
   field?: string;
+  /** Предел в знаках при отказе too_long и too_large брифа. */
+  limit?: number;
+  /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
+  detail?: string;
 }
 
 /** Тариф справочника (Issue #601): статей в месяц и срок; цен нет. */
@@ -2125,7 +2599,8 @@ export type PackageReason =
   | "publishing_paused"
   | "publishing_paused_client"
   | "revision_requested"
-  | "no_publish_target";
+  | "no_publish_target"
+  | "tilda_setup_pending";
 
 /** Пакет услуги клиента с учетом по месяцам (Issue #601, B14.5). package null: тариф еще не назначен. */
 export interface PackageView {
@@ -2151,18 +2626,108 @@ export interface PackageHistoryItem {
 }
 
 /** Набор тем стратегии и потолок статей в админке (Issue #452, docs/STRATEGY.md). */
+/** Популярный запрос Яндекс Вебмастера (Issue #679): null у показателя = нет данных, не ноль. */
+export interface WebmasterQueryRow {
+  query: string;
+  shows: number;
+  clicks: number | null;
+  position: number | null;
+}
+
+/** Формат файла статьи в репозитории сайта (docs/SITE-REPO.md, раздел 3). Проверяет сервер. */
+export interface AdminRepoFormat {
+  generator: string;
+  dir: string;
+  file: string;
+  url: string;
+  fields: Record<string, string>;
+  date_format: string;
+  static: Record<string, string | number | boolean>;
+  body: string;
+}
+
+export interface AdminRepoAccess {
+  /** none: доступа нет; no_format: доступ есть, формат не подтвержден; active: статьи выходят; needs_action: доступ сломан */
+  status: "none" | "no_format" | "active" | "needs_action";
+  reason: string | null;
+  repo: string | null;
+  checked_at: string | null;
+  format: AdminRepoFormat | null;
+}
+
+export interface AdminRepoFormatSuggestion {
+  repo: string;
+  format: AdminRepoFormat | null;
+  /** коды предупреждений (тексты в admin/repoFormat.ts) */
+  warnings: string[];
+  evidence: {
+    branch: string | null;
+    dir: string | null;
+    dirs: { dir: string; count: number }[];
+    files: Record<string, number>;
+    samples: number | null;
+    unfilled_keys: string[];
+    /** null: адрес не проверялся (формат не предложен раньше) */
+    url_confirmed: boolean | null;
+    deploy_workflows: string[];
+    /** прочитано файлов workflow и всего их в репозитории (читаем не больше 10) */
+    workflows_read: number | null;
+    workflows_total: number | null;
+    any_branch_workflows: string[];
+    /** Файлы сборки, запуск которых сервер не разобрал (предупреждение workflow_filter_unparsed). */
+    unparsed_workflows: string[];
+  };
+}
+
+/** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
+export interface AdminWebmasterQueries {
+  /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
+  status: "ok" | "empty" | "error" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  fetched_at: string | null;
+  stale: boolean;
+  total: number | null;
+  dropped_pii: number;
+  enabled: boolean;
+  rows: WebmasterQueryRow[];
+}
+
 export interface AdminStrategyTopics {
   site: string | null;
   topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
   month_articles: number | null;
-  /** Откуда потолок: открытый пакет услуги (Issue #601), ручное значение или не задан. */
-  month_articles_source: "package" | "manual" | "none";
-  /** Ручное значение потолка: отдельно от действующего, пока открыт пакет услуги. */
-  month_articles_manual: number | null;
+  /** Откуда потолок (PR #825, З3): исключение из тарифа, тариф клиента (пакет услуги, Issue #601) или нет данных (нет тарифа). */
+  month_articles_source: "override" | "package" | "none";
+  /** Тариф клиента (открытый пакет): показывается и тогда, когда его перекрывает исключение или пакет еще не начался. */
+  month_tariff: { title: string; articles_per_month: number; started_on: string; started: boolean } | null;
+  /** Исключение из тарифа: число и обязательная причина. legacy: перенесено миграцией («задано вручную до тарифов»), действует, пока нет начавшегося тарифа; superseded: тариф начался, число не действует. */
+  month_override: { articles: number; reason: string; set_at: string | null; legacy: boolean; superseded: boolean } | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
   /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */
   review: AdminStrategyReview;
+  /** Шаги подготовки стратегии (PR #833): считает сервер, по порядку tariff, brief, site, topics, review, plan, ymyl. */
+  steps: AdminStrategyStep[];
+  /** Ключ текущего шага (первый неготовый) или null, если готово все. */
+  current: string | null;
+  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null }[];
+}
+
+export interface AdminStrategyStep {
+  key: string;
+  title: string;
+  done: boolean;
+  state: "done" | "current" | "pending";
+  /** Кто действует, пока шаг не готов: админ, клиент или система. */
+  who: "admin" | "client" | "system" | null;
+  text: string;
+  /** Единственное действие админа на шаге: форма исключения, экран брифа, вход набора тем, решения по темам, ymyl. */
+  action: "month_override" | "open_brief" | "topics_input" | "review" | "ymyl" | null;
+  at: string | null;
 }
 
 export interface AdminStrategyReviewTopic {
@@ -2186,9 +2751,12 @@ export interface AdminStrategyReview {
 /** Выгрузка согласованного плана стратегии во вход генерации (Issue #514, docs/STRATEGY.md, раздел 6б). */
 export interface GenerationInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, под которым выйдет архив (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string }[];
+  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;
@@ -2201,6 +2769,8 @@ export interface GenerationInputPreview {
 /** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
 export interface TopicsInputPreview {
   slug: string;
+  /** Случайный slug: читаемое имя из адреса сайта, которое выгрузка назначит сама (решение 825); иначе null. */
+  slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
   /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */

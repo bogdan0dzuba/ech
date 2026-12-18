@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
-import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
+import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE, googleAddAdvice, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -37,7 +37,8 @@ describe("неполное согласие", () => {
     expect(googleGrants(undefined)).toEqual({ gsc: null, ga4: null });
   });
   it("одно право из двух: честно называем, какого сервиса нет", () => {
-    expect(googlePartialText(conn({ scopes: [GSC_SCOPE] }))).toContain("только к Search Console");
+    // выдан только Search Console: полное подключение, GA4 необязателен (решение 802)
+    expect(googlePartialText(conn({ scopes: [GSC_SCOPE] }))).toBeNull();
     expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }))).toContain("только к GA4");
     expect(googlePartialText(conn({}))).toBeNull();
     expect(googlePartialText(conn({ scopes: [] }))).toBeNull();
@@ -114,14 +115,36 @@ describe("набор прав сервера (google_offered)", () => {
     expect(googleOffers({ google_offered: ["ga4"] })).toEqual({ gsc: false, ga4: true });
     expect(googleOffers({ google_offered: ["gsc", "ga4"] })).toEqual({ gsc: true, ga4: true });
   });
-  it("выдан только Search Console: совет «подключите заново» только если GA4 предлагается", () => {
+  it("выдан только Search Console: не «частично» и без совета подключить заново при любом наборе сервера (решение 802)", () => {
     const c = conn({ scopes: [GSC_SCOPE] });
-    expect(googlePartialText(c)).toContain("подключите Google заново и отметьте оба права");
-    expect(googlePartialText(c, { gsc: true, ga4: true })).toContain("отметьте оба права");
+    expect(googlePartialText(c)).toBeNull();
+    expect(googlePartialText(c, { gsc: true, ga4: true })).toBeNull();
     expect(googlePartialText(c, GSC_ONLY)).toBeNull();
+    // выдан только GA4, предлагаются оба: Search Console нужен для продвижения, честно «частично» с советом
+    expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }))).toContain("отметьте оба права");
     // выдан только GA4, а сервер предлагает только Search Console: совет «отметьте оба права» неверен, говорим про одно право
     expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }), GA4_ONLY)).toBeNull();
-    expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }), { gsc: true, ga4: false })).toContain("отметьте это право");
+    // выдан только GA4, а сервер предлагает только Search Console: «подключите заново» отнимет GA4 (решение 103, п. 2, Issue #561): так не советуем
+    const lossy = googlePartialText(conn({ scopes: [GA4_SCOPE] }), { gsc: true, ga4: false });
+    expect(lossy).toContain("только вместо GA4");
+    expect(lossy).toContain("GA4 перестанет собираться");
+    expect(lossy).not.toContain("подключите Google заново");
+    expect(lossy).not.toContain("отметьте");
+    // зеркально: выдан только Search Console, предлагается только GA4: неполным не считается, GA4 по желанию
+    expect(googlePartialText(conn({ scopes: [GSC_SCOPE] }), GA4_ONLY)).toBeNull();
+  });
+  it("googleReconnectLoses: теряется выданный сервис, которого сервер не предлагает; нет данных о правах: ничего", () => {
+    expect(googleReconnectLoses(conn({ scopes: [GA4_SCOPE] }), GSC_ONLY)).toEqual(["ga4"]);
+    expect(googleReconnectLoses(conn({ scopes: [GSC_SCOPE] }), GA4_ONLY)).toEqual(["gsc"]);
+    expect(googleReconnectLoses(conn({ scopes: [GSC_SCOPE, GA4_SCOPE] }), GSC_ONLY)).toEqual(["ga4"]);
+    expect(googleReconnectLoses(conn({ scopes: [GA4_SCOPE] }), { gsc: true, ga4: true })).toEqual([]);
+    expect(googleReconnectLoses(conn({ scopes: [] }), GSC_ONLY)).toEqual([]);
+    expect(googleReconnectLoses(undefined, GSC_ONLY)).toEqual([]);
+  });
+  it("googleAddAdvice: без потерь прежний совет, с потерей честный текст", () => {
+    expect(googleAddAdvice(conn({ scopes: [GSC_SCOPE] }), { gsc: true, ga4: true })).toBe("Чтобы добавить его, подключите Google заново и отметьте оба права.");
+    expect(googleAddAdvice(conn({ scopes: [] }), GSC_ONLY)).toBe("Чтобы добавить его, подключите Google заново и отметьте это право.");
+    expect(googleAddAdvice(conn({ scopes: [GA4_SCOPE] }), GSC_ONLY)).toBe("Сейчас его можно подключить только вместо GA4: после повторного подключения GA4 перестанет собираться.");
   });
   it("нейтральный текст про сервис, которого нет: без призыва переподключиться и без «оба права»", () => {
     const t = googleNotOfferedText("ga4");
@@ -144,8 +167,21 @@ describe("набор прав сервера (google_offered)", () => {
     expect(n.ok).toBe(true);
     expect(n.text).not.toContain("частично");
     expect(n.text).not.toContain("GA4");
-    // тот же состав прав, но сервер предлагает оба: честно «частично»
-    expect(googleReturnNotice(withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] })).text).toContain("частично");
+    // тот же состав прав, а сервер предлагает оба: тоже не «частично», GA4 необязателен (решение 802)
+    expect(googleReturnNotice(withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] })).text).not.toContain("частично");
+  });
+  it("возврат из Google: ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: «частично», без «выбирать заново не нужно»", () => {
+    const me = withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] });
+    const n = googleReturnNotice({ ...me, site: { ...me.site!, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "123456789" } });
+    expect(n.text).toContain("частично");
+    expect(n.text).toContain("числа GA4 не собираются");
+    expect(n.text).not.toContain("выбирать его заново не нужно");
+  });
+  it("возврат из Google: выдан только GA4, предлагается Search Console: без «подключите заново», честно «только вместо GA4» (Issue #561)", () => {
+    const n = googleReturnNotice(withG({ scopes: [GA4_SCOPE] }, { google_offered: ["gsc"] }));
+    expect(n.text).toContain("только вместо GA4");
+    expect(n.text).not.toContain("подключите Google заново");
+    expect(n.text).not.toContain("отметьте");
   });
   it("«нужно действие» при выключенном Google на сервере: прямо говорим, что подключить заново нельзя, отключить можно в настройках", () => {
     const n = googleReconnectNotice(withG({ status: "action_required", reason: "refresh_rejected" }, { google_available: false }));
@@ -156,8 +192,8 @@ describe("набор прав сервера (google_offered)", () => {
 });
 
 describe("GOOGLE_NOW", () => {
-  it("числа выводятся в «Здоровье сайта» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
-    expect(GOOGLE_NOW).toContain("«Здоровье сайта»");
+  it("числа выводятся на «Главной» и в «Аналитике» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
+    expect(GOOGLE_NOW).toContain("«Аналитике»");
     expect(GOOGLE_NOW).toContain("раз в сутки");
     expect(GOOGLE_NOW).toContain("не обещаем");
     expect(GOOGLE_NOW).not.toMatch(/пока не выводятся|сохраняет доступ/);

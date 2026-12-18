@@ -17,6 +17,15 @@
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
+- Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
+  принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
+  (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
+  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (свой статус: в итоге `capped 1` не путается с
+  `refused 1`, статьей уже в публикации), код выхода 3; файл остается в main и принимается
+  при следующем импорте, когда потолок вырос или место освободилось. Уже принятая статья своего месяца потолком не
+  отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца, а прежняя версия при этом снимается
+  (как черновик). Месяц раньше текущего для новой или перенесенной статьи отклоняется `capped month_cap_past_month`. Потолка нет
+  (`None`: ни исключения, ни начавшегося тарифа) значит нет и ограничения.
 - Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
 - Файл с управляющими символами и скрытыми разделителями строк (NEL, VT, FF, U+2028, U+2029) не принимается; строки
@@ -31,18 +40,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from echo_api import service_hold
-from echo_api.models import BriefExport, Client
+from echo_api.models import Article, BriefExport, Client
 
+from . import media as article_media
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
     GIT_SHA_RE,
     ContentError,
     ImportedArticle,
+    ImportedMedia,
     ImportedVariant,
+    ImportResult,
     import_article,
+    lock_client,
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
@@ -77,6 +90,8 @@ class ParsedArticle:
     content_sha256: str
     html: str
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
+    body_md: str = ""
+    media: tuple[ImportedMedia, ...] = field(default_factory=tuple)
 
     @property
     def publish_after(self) -> datetime:
@@ -179,7 +194,8 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
     channels = tuple(c.strip().lower() for c in meta.get("channels", "site").split(",") if c.strip()) or ("site",)
     if channels[0] != "site" or len(set(channels)) != len(channels) or any(not CHANNEL_RE.match(c) for c in channels):
         raise ImportFileError("channels: коды без повторов, site первым")
-    html = render_markdown(body)
+    files, media_rows = _read_media(path, client_root, stem, meta, body)
+    html = render_markdown(body, stem=stem, media={m.name: (m.width, m.height) for m in files.values()})
     variants = []
     if status == "published":  # у черновика варианты не читаем
         extra = path.parent / "channels"
@@ -191,7 +207,24 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), client_root, stem, ch) for ch in sorted(wanted)]
     return ParsedArticle(path=path, slug=slug, stem=stem, title=title, description=description, date=day,
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
-                         content_sha256=hashlib.sha256(raw).hexdigest(), html=html, variants=tuple(variants))
+                         content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
+                         variants=tuple(variants), body_md=body, media=media_rows)
+
+
+def _read_media(path: Path, client_root: Path, stem: str, meta: dict, body: str):
+    """Картинки статьи (Issue #806): (файлы каталога `<stem>.media` по имени, строки для базы). Нет каталога и нет ссылок на
+    картинки в тексте и обложке: пусто. Любое нарушение контракта это ImportFileError с короткой причиной."""
+    media_dir = path.parent / article_media.media_dir_name(stem)
+    assert_inside(media_dir, client_root)
+    try:
+        files = article_media.load_dir(media_dir)
+        used = article_media.uses(stem, meta, body, files)
+    except article_media.MediaError as e:
+        raise ImportFileError("%s: %s" % (e.code, e)) from None
+    rows = tuple(ImportedMedia(name=u.name, role=u.role, alt=u.alt, mime=files[u.name].mime, width=files[u.name].width,
+                               height=files[u.name].height, size=files[u.name].size, sha256=files[u.name].sha256,
+                               data=files[u.name].data) for u in used)
+    return files, rows
 
 
 # ---------- поиск файлов и запуск ----------
@@ -248,7 +281,7 @@ def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") 
 @dataclass(frozen=True)
 class FileReport:
     path: str
-    status: str   # created, updated, readmitted, unchanged, refused, withdrawn, skipped, error
+    status: str   # created, updated, readmitted, unchanged, refused, capped, withdrawn, skipped, error
     reason: str = ""
     slug: str = ""
 
@@ -294,6 +327,45 @@ def brief_sha_reason(db, client_id, brief_sha: str) -> str:
     return "" if found is not None else "brief_mismatch"
 
 
+def _month_of(moment: datetime | None) -> tuple[int, int] | None:
+    if moment is None:
+        return None
+    local = moment.astimezone(MOSCOW)
+    return local.year, local.month
+
+
+def _active_month(db, client_id, slug: str) -> tuple[int, int] | None:
+    """Месяц (по Москве) неснятой статьи клиента со slug; нет статьи или она снята: None."""
+    return _month_of(db.scalar(select(Article.publish_after).where(
+        Article.client_id == client_id, Article.slug == slug, Article.withdrawn_at.is_(None))))
+
+
+def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *, now: datetime) -> str:
+    """Потолок статей месяца при импорте (З4). Пусто: принять. Иначе причина отказа: `month_cap_exceeded ГГГГ-ММ N/потолок
+    источник` или `month_cap_past_month ГГГГ-ММ` (новая или перенесенная статья с месяцем раньше текущего по Москве, пока
+    потолок задан: CI проверяет прошлую дату только у добавленных файлов, а публикатор выпустил бы такую статью сразу,
+    в обход потолка текущего месяца). Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и
+    этой самой; `extra_new` это поправка пробы (в базе принятых в этом запуске нет, откат). Вызывать после `lock_client`
+    в той же транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
+    from echo_api.service_package import month_cap
+
+    cap, source = month_cap(db, client_id)
+    if cap is None:
+        return ""
+    start = datetime(parsed.date.year, parsed.date.month, 1, tzinfo=MOSCOW)
+    end = datetime(parsed.date.year + (parsed.date.month == 12), parsed.date.month % 12 + 1, 1, tzinfo=MOSCOW)
+    in_month = (Article.client_id == client_id, Article.withdrawn_at.is_(None),
+                Article.publish_after >= start, Article.publish_after < end)
+    if db.scalar(select(Article.id).where(*in_month, Article.slug == parsed.slug)) is not None:
+        return ""  # статья уже занимает место этого месяца
+    if _month_of(parsed.publish_after) < _month_of(now):
+        return "month_cap_past_month %04d-%02d" % (parsed.date.year, parsed.date.month)
+    taken = db.scalar(select(func.count()).select_from(Article).where(*in_month)) + extra_new
+    if taken >= cap:
+        return "month_cap_exceeded %04d-%02d %d/%d %s" % (parsed.date.year, parsed.date.month, taken, cap, source)
+    return ""
+
+
 def _lock_client_slug(db, client_id, client_slug: str) -> None:
     """Первое действие транзакции файла: строка клиента под FOR KEY SHARE с проверкой, что slug все еще прежний
     (Issue #457). Переименование slug берет FOR UPDATE той же строки, поэтому либо оно ждет эту транзакцию и после ее
@@ -328,6 +400,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
         return [FileReport(path.relative_to(client_root).as_posix() if client_root in path.parents else path.name,
                            "skipped", HOLD_REASON) for path in article_files(root)]
     dups = _duplicate_slugs(client_root)
+    probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) поправка к числу статей месяца: принятые и ушедшие
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
@@ -347,6 +420,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     db.rollback()
                     reports.append(FileReport(rel, "skipped", HOLD_REASON, parsed.slug))
                     continue
+                prior = _active_month(db, client_id, parsed.slug)  # месяц статьи до этого файла (None: нет или снята)
+                month = (parsed.date.year, parsed.date.month)
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
                 else:
@@ -354,12 +429,32 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     if bad:  # чужой или неизвестный бриф: файл не импортируется, остальные файлы идут своим порядком
                         reports.append(FileReport(rel, "error", bad, parsed.slug))
                         continue
-                    item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
-                                           content_sha256=parsed.content_sha256, merge_sha=merge_sha,
-                                           brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
-                                           meta_description=parsed.description, publish_after=parsed.publish_after)
-                    result = import_article(db, client_id, item, now=now)
+                    lock_client(db, client_id)  # потолок месяца считается под той же блокировкой, что и импорт
+                    over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
+                    if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
+                        db.rollback()
+                        reports.append(FileReport(rel, "capped", over, parsed.slug))
+                        continue
+                    if over:  # принятая статья перенесена в месяц без места: прежняя версия снимается (как черновик)
+                        w = withdraw_article(db, client_id, parsed.slug, now=now, reason="month_cap")
+                        result = (ImportResult("capped", w.article_id, over) if w.status == "withdrawn" else
+                                  ImportResult(w.status, w.article_id, w.reason.replace("draft_article_", "month_cap_article_")))
+                    else:
+                        item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
+                                               content_sha256=parsed.content_sha256, merge_sha=merge_sha,
+                                               brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
+                                               meta_description=parsed.description, publish_after=parsed.publish_after,
+                                               body_md=parsed.body_md, media=parsed.media)
+                        result = import_article(db, client_id, item, now=now)
                 if dry_run:
+                    # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не видят)
+                    now_active = (month if result.status in ("created", "updated", "readmitted") else
+                                  None if result.status in ("withdrawn", "capped") else prior)
+                    if prior != now_active:
+                        if prior is not None:
+                            probe_new[prior] = probe_new.get(prior, 0) - 1
+                        if now_active is not None:
+                            probe_new[now_active] = probe_new.get(now_active, 0) + 1
                     db.rollback()
                 else:
                     db.commit()

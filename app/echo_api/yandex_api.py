@@ -28,7 +28,14 @@ METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
 METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # единственный фильтр отчета, который мы передаем (Issue #606, B5.26)
 METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS})
+METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете по дням: догрузка просит не больше metric_days.DAYS_MAX
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
+# группировки отчета, которые мы просим (Issue #613): дата визита, источник визита по последнему переходу, адрес
+# ссылающейся страницы. Имена взяты из движка кейса Лиды (docs/LIDA-ANALYTICS-CASE.md), где отчеты с ними шли на
+# живом счетчике; другие группировки не принимаются (bad_dimension)
+METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer")
+METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
+METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -53,9 +60,16 @@ DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ,])")
 SEARCH_INDICATORS = ("TOTAL_SHOWS", "TOTAL_CLICKS", "AVG_SHOW_POSITION")
 DIAG_SEVERITIES = ("FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION")
 HISTORY_MAX_VALUE = 10**12  # больше за день ни в одной истории Вебмастера быть не может: это уже непонятный ответ
+POPULAR_LIMIT = 500  # популярных запросов за один вызов (справочник Вебмастера: limit 1-500); больше не просим
 IN_SEARCH_PAGE = 100  # адресов в одном запросе выборки
 IN_SEARCH_MAX_PAGES = 30  # предел вызовов за прогон: больше 3000 адресов в поиске = «полного списка нет»
 MAX_URL_LEN = 2048
+# мониторинг запросов по адресам (Issue #608, решение 154, docs/research/yandex-query-analytics-2026-12.md)
+QA_PAGE = 100  # адресов в одном ответе: 500 адресов по 14 дней дают ответ больше MAX_BODY
+QA_MAX_PAGES = 30  # больше 3000 адресов с показами за две недели: «полного списка нет»
+QA_FIELDS = {"IMPRESSIONS": "impressions", "CLICKS": "clicks", "POSITION": "position"}  # остальные поля не берем
+QA_KNOWN = frozenset((*QA_FIELDS, "CTR", "DEMAND"))  # известные поля ответа; незнакомое поле пропускается
+QA_LOCATION = "WEB_LOCATION"  # только веб-выдача; 400 = bad_request без повтора: числа другого охвата не смешиваем
 MAX_SITEMAP_URL = 500
 
 
@@ -85,12 +99,45 @@ def _sitemap_address(value):
 
 class ApiError(RuntimeError):
     """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов.
-    retry_after: секунд до повтора, только у rate_limited."""
+    retry_after: секунд до повтора, только у rate_limited.
+    detail: закрытая подробность для диагностики, без тел ответов и значений; None, если подробности нет. Два вида:
+    у Метрики http_bad_request, http_other, shape (Issue #759); у отказа 403 вызова Вебмастера (forbidden) метка кода
+    ошибки Яндекса из белого списка, строчными буквами и «_» до 24 знаков (access_forbidden, nocode без кода, у вызова
+    номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
+    в итог (ClientRun._detail). Третий вид (решение 805, раздел (6)): у unavailable из ответа 5xx вызова с записью
+    (_http_call) http_<статус>; в цифрах, поэтому шаблон [a-z_] сборщика и список DETAILS разреза источников его не
+    пропускают, читает только проба методов Вебмастера (webmaster_probe)."""
 
-    def __init__(self, code, retry_after=None):
+    def __init__(self, code, retry_after=None, detail=None):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+        self.detail = detail
+
+
+def _metrika_numbers(values, count: int) -> list:
+    """Показатели строки отчета: ровно count чисел или None; иное (строка, bool, бесконечность, за пределами
+    METRIKA_MAX_VALUE, другое количество) это ValueError, вызывающий превращает его в bad_response."""
+    if not isinstance(values, list) or len(values) != count:
+        raise ValueError("metrics")
+    for v in values:
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                              or (isinstance(v, float) and not math.isfinite(v)) or abs(v) > METRIKA_MAX_VALUE):
+            raise ValueError("metric")
+    return list(values)
+
+
+def _metrika_dim(value) -> dict:
+    """Значение группировки: {"id", "name"}, каждое строка (не длиннее METRIKA_DIM_MAX) или None."""
+    if not isinstance(value, dict):
+        raise TypeError("dimension")
+    out = {}
+    for key in ("id", "name"):
+        v = value.get(key)
+        if isinstance(v, bool) or (v is not None and not isinstance(v, str | int)):
+            raise TypeError(key)
+        out[key] = None if v is None else str(v)[:METRIKA_DIM_MAX]
+    return out
 
 
 def _positive_id(value):
@@ -176,8 +223,8 @@ def _http_call(method, url, headers, body=None):
         raise ApiError("unavailable") from None
     if status == 429:
         raise ApiError("rate_limited", _retry_after(raw, retry_header))
-    if status >= 500:
-        raise ApiError("unavailable")
+    if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
+        raise ApiError("unavailable", detail="http_%d" % status if status < 600 else None)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:
@@ -201,6 +248,14 @@ def _write_error(status, code):
     if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
         return "bad_url"
     return None
+
+
+def _forbidden_detail(status, code, prefix=""):
+    """Метка отказа для диагностики (ApiError.detail): только у 403, код Яндекса уже прошел белый список _error_code."""
+    if status != 403:
+        return None
+    label = (prefix + (code or "NOCODE").lower())[:24]
+    return label if re.fullmatch(r"[a-z_]{1,24}", label) else prefix + "other"
 
 
 def host_of(url):
@@ -374,7 +429,11 @@ class YandexApi:
         status, data = self.request("GET", url, self._auth(token))
         if 200 <= status < 300:
             return data
-        raise ApiError({401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status, "bad_response"))
+        known = {401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status)
+        if known is not None:
+            raise ApiError(known)
+        # 400 (Метрика не приняла сам запрос) и прочие 4xx различаются только в диагностике (Issue #759)
+        raise ApiError("bad_response", detail="http_bad_request" if status == 400 else "http_other")
 
     def metrika_counter(self, token, counter_id):
         """GET /management/v1/counter/{id}: {"id", "name", "site"} счетчика клиента. Чужой или удаленный: not_found
@@ -458,6 +517,117 @@ class YandexApi:
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
 
+    def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort=False):
+        """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
+        dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
+        ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
+        по справочнику, не проверен); metrics и filters как у metrika_totals; offset с 1, limit до METRIKA_TABLE_LIMIT.
+        Возвращает {"rows": [{"dims": [{"id", "name"} по каждой группировке], "values": [...]}], "total_rows",
+        "totals", "sampled"}; id и name это строка или None (визит без ссылающейся страницы). Строка, у которой число
+        показателей или группировок не то, и число вне границ это bad_response: частичного отчета не отдаем."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(METRIKA_DIMENSIONS)
+                or len(set(dimensions)) != len(dimensions) or any(d not in METRIKA_DIMENSIONS for d in dimensions)):
+            raise ApiError("bad_dimension")
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to:
+            raise ApiError("bad_period")
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        for n, high in ((offset, 10**9), (limit, METRIKA_TABLE_LIMIT)):
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= high:
+                raise ApiError("bad_page")
+        params = {"ids": cid, "dimensions": ",".join(dimensions), "metrics": ",".join(metrics),
+                  "date1": date_from.isoformat(), "date2": date_to.isoformat(), "accuracy": "full",
+                  "offset": offset, "limit": limit}
+        if include_undefined:
+            # по справочнику API отчетов Метрики параметр включает строки с неопределенным значением ПЕРВОЙ группировки
+            # (визит без ссылающейся страницы: ее вызывающий ставит первой). У Лиды и Echo AI он расхождение сумм не
+            # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
+            # оставлен, он безвреден
+            params["include_undefined"] = "true"
+        if sort:
+            params["sort"] = ",".join(dimensions)  # порядок строк между страницами не плавает (offset)
+        if filters is not None:
+            params["filters"] = filters
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        try:
+            raw_rows, total = data["data"], data.get("total_rows")
+            if not isinstance(raw_rows, list) or len(raw_rows) > limit:
+                raise TypeError("data")
+            if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
+                raise TypeError("total_rows")
+            totals = data.get("totals")
+            if totals is not None:
+                totals = _metrika_numbers(totals, len(metrics))
+            rows = []
+            for r in raw_rows:
+                dims = r["dimensions"]
+                if not isinstance(dims, list) or len(dims) != len(dimensions):
+                    raise TypeError("dimensions")
+                rows.append({"dims": [_metrika_dim(d) for d in dims],
+                             "values": _metrika_numbers(r["metrics"], len(metrics))})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response", detail="shape") from None  # форма ответа не та (Issue #759)
+        return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
+
+    def metrika_daily(self, token, counter_id, metrics, date_from, date_to, filters=None):
+        """GET /stat/v1/data с группировкой ym:s:date: те же показатели, что у metrika_totals, по дням
+        date_from..date_to (догрузка и числа одного дня, Issue #643). Возвращает
+        {"days": {"YYYY-MM-DD": [число или None по каждому показателю]}, "sampled": bool}. Дня без визитов Метрика
+        строкой не присылает (по справочнику, не проверено): такого дня в ответе нет, и вызывающий нулем его не
+        считает. Проверки аргументов те же, что у metrika_totals; строк не больше METRIKA_DAILY_LIMIT (диапазон
+        длиннее отклоняется до запроса, bad_period)."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to or (date_to - date_from).days + 1 > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_period")
+        if filters is not None and filters not in METRIKA_FILTERS:
+            raise ApiError("bad_filter")
+        params = {"ids": cid, "metrics": ",".join(metrics), "dimensions": "ym:s:date", "date1": date_from.isoformat(),
+                  "date2": date_to.isoformat(), "accuracy": "full", "limit": METRIKA_DAILY_LIMIT, "sort": "ym:s:date"}
+        if filters is not None:
+            params["filters"] = filters
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        rows = data.get("data")
+        if not isinstance(rows, list) or len(rows) > METRIKA_DAILY_LIMIT:
+            raise ApiError("bad_response")
+        days = {}
+        for row in rows:
+            try:
+                name = row["dimensions"][0]["name"]
+                values = row["metrics"]
+            except (KeyError, TypeError, IndexError):
+                raise ApiError("bad_response") from None
+            if not (isinstance(name, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", name)) \
+                    or not date_from.isoformat() <= name <= date_to.isoformat() or name in days \
+                    or not isinstance(values, list) or len(values) != len(metrics):
+                raise ApiError("bad_response")
+            for v in values:
+                if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                      or (isinstance(v, float) and not math.isfinite(v))
+                                      or abs(v) > METRIKA_MAX_VALUE):
+                    raise ApiError("bad_response")
+            days[name] = list(values)
+        return {"days": days, "sampled": data.get("sampled") is True}
+
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
     def forget_tokens(self):
         """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
@@ -474,7 +644,9 @@ class YandexApi:
         if token not in self._uids:
             status, data = self._write_call("GET", WEBMASTER_USER, token)
             if not 200 <= status < 300:
-                raise ApiError(_write_error(status, _error_code(data)) or "unavailable")
+                code = _error_code(data)
+                raise ApiError(_write_error(status, code) or "unavailable",
+                               detail=_forbidden_detail(status, code, "u_"))
             try:
                 self._uids[token] = int(data["user_id"])
             except (KeyError, TypeError, ValueError):
@@ -494,7 +666,7 @@ class YandexApi:
         code = _error_code(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
-        raise ApiError(_write_error(status, code) or "unavailable")
+        raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code))
 
     def _wm_get(self, token, host_id, tail, query=None):
         url = self._wm_url(token, host_id, tail)
@@ -525,14 +697,27 @@ class YandexApi:
         return self._wm_data(status, data)  # всегда ApiError: 2xx выше
 
     def webmaster_host_verified(self, token, host_id):
-        """GET .../hosts/{host-id}/ (чтение, право webmaster:hostinfo): подтверждены ли права на сайт. True или False;
-        None, если поля нет или оно не логическое («нет данных»). Формат по справочнику Яндекса, живьем не проверен.
-        Ничего не создает в аккаунте клиента (в отличие от GET .../verification, который выдает код)."""
-        data = self._wm_get(token, host_id, "")
-        if not isinstance(data, dict) or data.get("host_id", host_id) != host_id:
-            return None  # ответ не словарь или про другой сайт: за сайт клиента не принимаем
-        flag = data.get("verified")
-        return flag if isinstance(flag, bool) else None
+        """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
+        verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
+        нет в списке,
+        а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
+        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
+        кабинету
+        «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
+        Яндекса, живьем не проверен."""
+        if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
+            raise ApiError("bad_host_id")
+        data = self._wm_data(*self._write_call("GET", WEBMASTER_HOSTS % self._wm_user_id(token), token))
+        hosts = data.get("hosts") if isinstance(data, dict) else None
+        if not isinstance(hosts, list):
+            raise ApiError("bad_response")
+        for h in hosts:
+            if isinstance(h, dict) and h.get("host_id") == host_id:
+                flag = h.get("verified")
+                return flag if isinstance(flag, bool) else None
+        if len(hosts) >= MAX_ITEMS:
+            return None  # список мог быть обрезан: отсутствие в нем ничего не доказывает
+        raise ApiError("host_not_found")
 
     def webmaster_summary(self, token, host_id):
         """GET .../summary/: число страниц в поиске и исключенных; нет поля = None («нет данных»), не 0."""
@@ -603,6 +788,59 @@ class YandexApi:
             out[name] = days
         return out
 
+    def webmaster_popular_queries(self, token, host_id, date_from, date_to):
+        """GET .../search-queries/popular (Issue #679, справочник Вебмастера «host-search-queries-popular»; чтение,
+        право webmaster:hostinfo): популярные запросы сайта за период, сортировка по показам, одна страница до
+        POPULAR_LIMIT строк (Яндекс отдает не больше 3000 лучших запросов, страница до 500). date_from, date_to: date.
+
+        Возвращает {"rows": [{"query", "shows", "clicks", "position"}], "total", "date_from", "date_to"}: total это
+        поле count ответа (сколько запросов у Яндекса всего, None если нет), даты периода из ответа (YYYY-MM-DD или
+        None). Показатель, которого нет у строки, это None («нет данных»), не 0; строка без показов отбрасывается
+        (сортировать и сравнивать ее не по чему). 404 HOST_NOT_INDEXED (сайт еще не в поиске): ApiError("not_indexed").
+        Форма ответа по справочнику и клиентам npm и PyPI, живьем на нашем приложении не проверена: любое отклонение
+        (не словарь, не список, число вне формы) дает ApiError("bad_response"), строки не выдумываются."""
+        query = [("order_by", "TOTAL_SHOWS"), *[("query_indicator", name) for name in SEARCH_INDICATORS],
+                 ("device_type_indicator", "ALL"), ("date_from", date_from.isoformat()),
+                 ("date_to", date_to.isoformat()), ("offset", 0), ("limit", POPULAR_LIMIT)]
+        url = self._wm_url(token, host_id, "search-queries/popular") + "?" + urllib.parse.urlencode(query)
+        status, data = self._write_call("GET", url, token)
+        if status == 404 and _error_code(data) == "HOST_NOT_INDEXED":
+            raise ApiError("not_indexed")
+        data = self._wm_data(status, data)
+        items = data.get("queries") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ApiError("bad_response")
+        rows = []
+        for item in items[:POPULAR_LIMIT]:
+            if not isinstance(item, dict) or not isinstance(item.get("indicators"), dict):
+                raise ApiError("bad_response")
+            text_ = item.get("query_text")
+            if not isinstance(text_, str):
+                raise ApiError("bad_response")
+            ind = item["indicators"]
+            values = {}
+            for name in SEARCH_INDICATORS:
+                value = ind.get(name)
+                if value is None:
+                    values[name] = None
+                    continue
+                if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) \
+                        or value < 0 or value > HISTORY_MAX_VALUE:
+                    raise ApiError("bad_response")
+                values[name] = value
+            if not values["TOTAL_SHOWS"]:
+                continue  # без показов (или без числа показов) строка ничего не говорит о спросе
+            position = values["AVG_SHOW_POSITION"]
+            rows.append({"query": text_, "shows": int(round(values["TOTAL_SHOWS"])),
+                         "clicks": None if values["TOTAL_CLICKS"] is None else int(round(values["TOTAL_CLICKS"])),
+                         "position": round(position, 2) if position is not None and position >= 1 else None})
+
+        def day(value):
+            return value[:10] if isinstance(value, str) and DAY_RE.match(value) else None
+
+        return {"rows": rows, "total": _count(data.get("count")), "date_from": day(data.get("date_from")),
+                "date_to": day(data.get("date_to"))}
+
     # Истории для свежести (Issue #607, уточнение решения 117): даты и значения, чтобы найти последний ненулевой день.
     # Пути и параметры НЕ из реестра и НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое
     # отклонение (код, форма ответа) это ApiError, вызывающий считает «даты реального наблюдения нет» и числа
@@ -648,6 +886,61 @@ class YandexApi:
                 days[day[:10]] = days.get(day[:10], 0) + value
         return days
 
+    def _wm_post(self, token, host_id, tail, body):
+        """(статус, данные) POST по сайту Вебмастера. Для чтения через POST (мониторинг запросов): ничего не меняет."""
+        return self._write_call("POST", self._wm_url(token, host_id, tail), token, body)
+
+    def webmaster_query_analytics_urls(self, token, host_id, check=None):
+        """POST .../query-analytics/list, text_indicator=URL (Issue #608, решение 154): показы, клики и средняя позиция
+        по адресам страниц сайта по дням. Метод только читает (POST здесь не запись: в аккаунте клиента ничего не
+        создается и не меняется, закрытый список записи решения 44 не затронут), право webmaster:hostinfo. Яндекс
+        хранит только последние две недели. Формат по справочнику (выдержки) и открытым клиентам API, живьем в нашем
+        коде не проверен (docs/research/yandex-query-analytics-2026-12.md, разделы 2 и 6).
+
+        Страницами по QA_PAGE до общего числа строк count, не больше QA_MAX_PAGES. Повтор адреса (порядок строк между
+        страницами не задан) не считается дважды. Возвращает {"urls": {адрес: {"YYYY-MM-DD": {"impressions",
+        "clicks", "position"}}}, "bad_urls": [адрес], "count", "unique", "dupes", "rows", "pages", "complete"}.
+        complete только если уникальных адресов ровно count: иначе отсутствие адреса ничего не доказывает. Строка с
+        неверными числами (bad_urls) считается для полноты, но дней не несет: решает вызывающий (record_search).
+        400 (Яндекс не принял тело, например search_location) это bad_request без повтора без поля: числа другого
+        охвата выдачи смешались бы с прежними днями и дали бы ложные пересмотры (приемка PR 690, С4).
+        check: функция без аргументов перед каждой страницей (предел времени клиента, collect_budget)."""
+        body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": "URL",
+                "search_location": QA_LOCATION}
+        urls, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
+        for _ in range(QA_MAX_PAGES):
+            if check is not None:
+                check()
+            status, data = self._wm_post(token, host_id, "query-analytics/list", body)
+            if status == 400:
+                raise ApiError("bad_request")
+            data = self._wm_data(status, data)
+            items = data.get("text_indicator_to_statistics") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise ApiError("bad_response")
+            pages += 1
+            count = _count(data.get("count"))
+            total = count if count is not None else total
+            fresh = 0
+            for item in items:
+                address, days, broken = _qa_row(item)
+                rows += 1
+                if address in urls:
+                    dupes += 1
+                    continue
+                urls[address] = days
+                if broken:
+                    bad.add(address)
+                fresh += 1
+            if not items or not fresh:
+                break  # пустая страница или ничего нового (offset не работает): дальше не идем
+            body["offset"] += len(items)
+            if total is not None and len(urls) >= total:
+                break
+        return {"urls": {u: d for u, d in urls.items() if d is not None}, "bad_urls": sorted(bad), "count": total,
+                "unique": len(urls), "dupes": dupes, "rows": rows, "pages": pages,
+                "complete": total is not None and len(urls) == total}
+
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
         проверенные не входит (undefined); unchecked: важности, у которых есть непроверенные проблемы, у них нуля мы не
@@ -675,6 +968,74 @@ class YandexApi:
                 counts[severity] += 1
         counts["checked"], counts["undefined"], counts["unchecked"] = checked, undefined, frozenset(unchecked)
         return counts
+
+
+class _BadRow(Exception):
+    """Числа строки мониторинга запросов неверны: строка считается для полноты списка, дней не несет."""
+
+
+def _qa_row(item):
+    """Строка мониторинга запросов: (адрес, {день: {"impressions", "clicks", "position"}} или None, неверна ли).
+    Неверная форма строки (не тот тип, нет адреса, незнакомая дата) это bad_response для всего чтения: без адреса
+    полноту не посчитать. Неверные числа одного адреса (повтор показателя за день, отрицательное, бесконечное или
+    нецелое число показов и кликов, у дня нет показов или кликов, кликов больше показов) делают неверной только эту
+    строку (третье значение True, дней нет): одна аномальная строка не отнимает у клиента весь сайт (приемка PR 690,
+    С5), а решает, что с ней делать, record_search. Адрес длиннее MAX_URL_LEN считается для полноты, дней не несет.
+    Позиция меньше 1 = позиции нет (None). Известные ненужные поля (CTR, DEMAND) и незнакомые поля из заглавных букв
+    пропускаются."""
+    if not isinstance(item, dict):
+        raise ApiError("bad_response")
+    ind = item.get("text_indicator")
+    address = ind.get("value") if isinstance(ind, dict) and ind.get("type") == "URL" else None
+    if not isinstance(address, str) or not address:
+        raise ApiError("bad_response")
+    stats = item.get("statistics")
+    if not isinstance(stats, list):
+        raise ApiError("bad_response")
+    try:
+        days = _qa_days(stats)
+    except _BadRow:
+        return address, None, True
+    return address, (days if len(address) <= MAX_URL_LEN else None), False
+
+
+def _qa_days(stats):
+    days = {}
+    for point in stats:
+        if not isinstance(point, dict):
+            raise ApiError("bad_response")
+        day, field, value = point.get("date"), point.get("field"), point.get("value")
+        if not (isinstance(day, str) and DAY_RE.match(day)) or not isinstance(field, str):
+            raise ApiError("bad_response")
+        try:
+            date.fromisoformat(day[:10])
+        except ValueError:
+            raise ApiError("bad_response") from None
+        if field not in QA_FIELDS:
+            if field in QA_KNOWN or _ERROR_CODE_RE.fullmatch(field):
+                continue  # CTR, DEMAND и новые поля не берем
+            raise ApiError("bad_response")
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            raise _BadRow
+        slot = days.setdefault(day[:10], {})
+        key = QA_FIELDS[field]
+        if key in slot or key == "position" and "_no_position" in slot:
+            raise _BadRow
+        if key == "position":
+            if value >= 1:  # позиции меньше 1 не бывает (у дня без показов Яндекс может прислать 0): нет позиции
+                slot[key] = float(value)
+            else:
+                slot.setdefault("_no_position", True)
+        else:
+            if value < 0 or value != int(value) or value > HISTORY_MAX_VALUE:
+                raise _BadRow
+            slot[key] = int(value)
+    for slot in days.values():
+        slot.pop("_no_position", None)
+        if "impressions" not in slot or "clicks" not in slot or slot["clicks"] > slot["impressions"]:
+            raise _BadRow  # нет показов или кликов (в примерах есть всегда) или кликов больше
+        slot.setdefault("position", None)
+    return days
 
 
 def _normalize_verification(data):

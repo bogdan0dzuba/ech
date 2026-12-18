@@ -1,16 +1,32 @@
 name: Выкат
 
-# Сайт-заглушка (site/) выкатывается новым релизом в /opt/echo/releases/<sha>,
-# current переключается симлинком, затем проверка по HTTPS; при сбое откат.
+# Релиз (сайт site/, блог content/echo-ai/, кабинет web/, API app/) выкатывается в /opt/echo/releases/<sha>,
+# current переключается симлинком, затем проверка по HTTPS; при сбое откат. После слияния в main выкат идет сам
+# (решение 739), кроме миграций, зависимостей, alembic.ini, ops/, стоп-крана и состояния после ручного отката.
 # API (app/) едет в релизе как api/: код + wheelhouse с проверкой хэшей из requirements.lock. Пока API не включен
 # (docs/LAUNCH-CABINET.md), выкат только кладет окружение. Когда API работает, перед переключением выполняется
 # echo-ctl migrate: свежая внешняя копия, проверенное восстановление, затем alembic (решение 21, расширяющие миграции).
 on:
+  # Автовыкат (Issue 728, решение 739, этап 1 решения 143): push в main по всем путям релиза, задание verify ждет зеленых
+  # обязательных проверок этого коммита. Без человека только если scripts/deploy_auto_gate.py разрешил (нет стоп-крана
+  # deploy-freeze, последним не был ручной откат, с текущего релиза не менялись миграции, app/requirements.lock,
+  # app/alembic.ini, ops/); иначе запуск красный с причиной и нужен ручной запуск. Список путей сверяет
+  # scripts/test_deploy_auto_gate.py с RELEASE_PATHS скрипта.
+  # Раньше push выкатывал только site/ и content/echo-ai/, код кабинета и API ждал ручного запуска
+  # (docs/research/pr-to-deploy-2026-12.md: медиана 27 минут от слияния до сервера). workflow_run это этап 3 (отложен).
   push:
     branches: [main]
     paths:
       - 'site/**'
       - 'content/echo-ai/**'
+      - 'web/**'
+      - '!web/e2e/**'
+      - '!web/**/*.test.ts'
+      - '!web/**/*.test.tsx'
+      - 'app/echo_api/**'
+      - 'app/migrations/**'
+      - 'app/alembic.ini'
+      - 'app/requirements.lock'
   workflow_dispatch:
     inputs:
       ref:
@@ -42,8 +58,12 @@ jobs:
     permissions:
       contents: read
       checks: read
+      actions: read
+      issues: read
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
+      # закрыто по умолчанию: на push без итога шага гейта (пропущен, упал) выката нет
+      go: ${{ github.event_name != 'push' && 'true' || steps.auto.outputs.go }}
     steps:
       - id: pick
         name: Какой коммит выкатывать (main или полный sha из main)
@@ -72,19 +92,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/wait-checks.sh
+          sparse-checkout: |
+            scripts/wait-checks.sh
+            scripts/deploy_auto_gate.py
           sparse-checkout-cone-mode: false
       - name: Обязательные проверки CI этого коммита прошли
         env:
           SHA: ${{ steps.pick.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/wait-checks.sh "$SHA"
+      - id: auto
+        name: 'Автовыкат: можно ли без человека (миграции и зависимости только вручную)'
+        if: ${{ github.event_name == 'push' }}
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deploy_auto_gate.py --stage verify "$SHA"
 
   build:
     name: Сборка
     # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md); коммит выбран и проверен заданием verify.
     needs: verify
-    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
+    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -135,6 +164,9 @@ jobs:
         run: |
           mkdir -p release-api/api
           cp -r app/echo_api app/migrations app/alembic.ini app/requirements.lock release-api/api/
+          # справочник обновлений поиска для недельного отчета (Issue #719): записи читает echo_api/search_updates.py
+          mkdir -p release-api/api/echo_api/assets
+          cp -r content/echo-ai/updates/records release-api/api/echo_api/assets/updates_records
           find release-api -name __pycache__ -type d -prune -exec rm -rf {} +
           python -m pip download --only-binary=:all: --require-hashes --no-deps -r app/requirements.lock -d release-api/api/wheelhouse
           test -n "$(ls release-api/api/wheelhouse)"
@@ -173,13 +205,23 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
+    # queue: max: ждут все выкаты по порядку постановки (FIFO, до 100). По умолчанию ожидает один, и новый ожидающий
+    # отменяет прежний, даже если прежний новее: вершина main могла молча не выкатиться (приемка PR 739).
     concurrency:
       group: deploy-production
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    outputs:
+      switched: ${{ steps.switch.outcome == 'success' }}
     env:
       SHA: ${{ needs.build.outputs.sha }}
       MTIME: ${{ needs.build.outputs.mtime }}
+      GO: '1'
     steps:
       # Скрипты задания (upload-chunks, check-health, check-api, deploy-recover) из вершины main, а не из выкатываемого
       # коммита (Issue 617): выкатываемый коммит входит в main (задание verify), но может быть старше ее вершины.
@@ -210,7 +252,17 @@ jobs:
           echo "$out"
           prev=$(printf '%s\n' "$out" | sed -n 's/^current=//p')
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
+      - name: 'Автовыкат: повторная проверка по факту сервера (стоп-кран, откат, миграции, более новый коммит)'
+        id: regate
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/deploy_auto_gate.py --stage deploy --prev "$PREV" "$SHA" | tee "$RUNNER_TEMP/regate.out"
+          grep -qx 'go=true' "$RUNNER_TEMP/regate.out" || echo "GO=0" >> "$GITHUB_ENV"
       - name: Не старее текущего релиза (возврат только входом rollback или revert-коммитом)
+        if: ${{ env.GO == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -239,6 +291,7 @@ jobs:
             esac
           fi
       - name: Загрузить релиз (новый каталог, готовый релиз не меняется)
+        if: ${{ env.GO == '1' }}
         run: |
           set -o pipefail
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
@@ -271,6 +324,7 @@ jobs:
             ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; [ \"\$(cat $up/p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1)\" = $full ]; cat $up/p.[0-9][0-9][0-9][0-9] | tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d; rm -rf -- $up" < /dev/null
           fi
       - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)
+        if: ${{ env.GO == '1' }}
         run: |
           set +e
           ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; rc=$?
@@ -295,6 +349,7 @@ jobs:
           fi
       - name: Переключить релиз
         id: switch
+        if: ${{ env.GO == '1' }}
         run: |
           # Код 10: перезапуск echo-api на новом релизе не удался, сервер сам вернул предыдущий релиз и перезапустил его;
           # 11: откат не удался; (повтор уже текущего релиза откатывается на previous, поэтому PREV в сообщениях не называется); другое (1, 255): отказ до изменений или обрыв связи. Состояние сверяет следующий шаг по status.
@@ -308,9 +363,11 @@ jobs:
           esac
       - name: Проверка здоровья по HTTPS
         id: health
+        if: ${{ env.GO == '1' }}
         run: ops/check-health.sh "$SHA"
       - name: Проверка API (версия в /health; обязательна, если API работал до выката)
         id: apihealth
+        if: ${{ env.GO == '1' }}
         run: ops/check-api.sh "$SHA" "$API_REQ"
       - name: Откат при сбое (по фактическому состоянию сервера)
         # Не только при сбое проверок здоровья: если переключение оборвалось (сбой перезапуска, потеря связи), шаги проверки
@@ -322,10 +379,13 @@ jobs:
       - name: Журнал выката на сервере
         if: ${{ always() }}
         run: |
-          line="$(date -u +%FT%TZ) run=${{ github.run_id }} sha=$SHA prev=$PREV result=${{ job.status }}"
+          # GO=0 (повторная проверка автовыката не пустила): релиз не переключался, в журнал skipped, а не success (#745 С-Ж3)
+          res='${{ job.status }}'
+          [ "${GO:-1}" = 1 ] || res="skipped"
+          line="$(date -u +%FT%TZ) run=${{ github.run_id }} sha=$SHA prev=$PREV result=$res"
           ssh $SSH_OPTS echo "printf '%s\n' '$line' >> /var/log/echo-deploy/deploy.log" || echo "::warning::журнал на сервере не записан"
       - name: Оставить 5 последних релизов (текущий и предыдущий не трогать)
-        if: ${{ success() }}
+        if: ${{ success() && env.GO == '1' }}
         run: |
           ssh $SSH_OPTS echo 'bash -s' <<'REMOTE'
           set -e
@@ -342,17 +402,24 @@ jobs:
           ls -1 | wc -l
           REMOTE
       - name: Итог
-        if: ${{ success() }}
+        if: ${{ success() && env.GO == '1' }}
         run: echo "### Выкачен релиз $SHA (было $PREV). Проверка по HTTPS пройдена." >> "$GITHUB_STEP_SUMMARY"
+      - name: Итог (выкат не нужен)
+        if: ${{ success() && env.GO != '1' }}
+        run: |
+          echo "### $SHA не выкатывался (причина в повторной проверке выше). На сервере $PREV." >> "$GITHUB_STEP_SUMMARY"
 
   rollback:
     name: Ручной откат
     if: ${{ inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
+    # queue: max и здесь: иначе выкат, вставший в очередь позже, отменил бы ожидающий откат. Откат ждет выкатов, уже
+    # стоящих в очереди; каждый из них перед переключением видит этот откат (повторная проверка) и не выкатывается.
     concurrency:
       group: deploy-production
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -378,3 +445,11 @@ jobs:
           want=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p' || true)
           ssh $SSH_OPTS echo "printf '%s\n' '$(date -u +%FT%TZ) run=${{ github.run_id }} manual-rollback to=${want:-none} result=$rc' >> /var/log/echo-deploy/deploy.log" || true
           exit "$rc"
+
+  # Живые проверки без входа сразу после успешного выката (Issue 728): тот же workflow, что и ручной, без секретов.
+  # server-verify.yml (окружение production) остается ручным до этапа 3 решения 143.
+  live-checks:
+    name: Живые проверки после выката
+    needs: deploy
+    if: ${{ needs.deploy.outputs.switched == 'true' }}
+    uses: ./.github/workflows/live-checks.yml

@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 const me: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -13,7 +14,7 @@ const me: Me = {
   membership_role: "owner",
   admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
-  site: { url: "https://ventprom.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
+  site: { url: "https://ventprom.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null },
 };
 function Ready() {
   const { state } = useSession();
@@ -21,6 +22,7 @@ function Ready() {
 }
 async function show(meOver: Me = me) {
   const api = {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(meOver),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
@@ -36,6 +38,8 @@ async function show(meOver: Me = me) {
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: /Здравствуйте/ });
+  // Пока идут ответы (бриф, доступ, блог), Главная не решает, показывать ли карточку запуска (не мигает): ждем решения.
+  await waitFor(() => expect(document.querySelector('[data-launch="loading"]')).toBeNull());
 }
 
 describe("обзор и пропущенные подключения (Issue #437)", () => {
@@ -58,7 +62,7 @@ describe("обзор и пропущенные подключения (Issue #43
 
   it("права на сайт Вебмастера не подтверждены: «Обзор» не называет Вебмастер подключенным (Issue #454)", async () => {
     await show({ ...me, site: { ...me.site!, engine: "wordpress", metrika_counter_id: "1", webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" } });
-    expect(screen.getAllByText(/Нужно подтвердить права на сайт в Вебмастере/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Нет доступа к данным сайта в Вебмастере/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/ventprom\.example:443/)).toBeNull();
   });
 });

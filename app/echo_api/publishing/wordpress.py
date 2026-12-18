@@ -21,6 +21,10 @@
 - Пароль приложения не попадает в repr, исключения, журналы и в тексты ответов. Тела ответов площадки в ошибки не копируются,
   только короткий код WordPress из белого списка символов.
 - Размер читаемого ответа ограничен, общий срок вызова не больше двух минут (правило 3 раздела «Публикация без дублей»).
+  Предел действует до того, как ответ занимает память (A2-01, Issue #615): сайт получает `Accept-Encoding: identity`, ответ
+  читается сырыми байтами (`iter_raw`), заявленный Content-Length сверх предела отвергается без чтения, а сжатый ответ
+  (сайт сжал вопреки просьбе) распаковывается кусками с пределом на выход: распаковка в httpx идет без предела, 200 КБ gzip
+  давали пик 142 МиБ, два уровня сжатия (`gzip, gzip`) 664 байта давали пик 602 МиБ (опыт автора, решение 737; аудит: 822 байта, 846 МБ). Глубина JSON тоже предел: RecursionError разбора считается неразобранным ответом.
 """
 import concurrent.futures
 import hashlib
@@ -31,6 +35,7 @@ import re
 import socket
 import ssl
 import time
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -56,7 +61,8 @@ from .base import (
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
 RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычно 6 запросов)
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
-MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать
+MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать (после распаковки: предел один и тот же)
+SMALL_BODY = 1024 * 1024     # ответы «кто я», проверка пароля, отзыв пароля: в них нет списков и текстов записей
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
 SLUG_VARIANTS = 20           # slug, slug-2 ... slug-20 при проверке неоднозначных
 DNS_TIMEOUT = 10.0
@@ -135,6 +141,79 @@ class _NoResolve(Exception):
     """Имя не разрешилось: запрос не отправлялся."""
 
 
+class _TooLarge(httpx.ReadError):
+    """Ответ площадки больше предела: читать дальше нельзя. Потомок httpx.ReadError: для вызывающего кода это обрыв чтения
+    после отправки запроса (publish дает unknown, как раньше при превышении срока чтения)."""
+
+
+def _loads(raw):
+    """json.loads; слишком глубокая вложенность (RecursionError) это тот же «не JSON», а не сбой процесса."""
+    try:
+        return json.loads(raw)
+    except RecursionError:
+        raise ValueError("слишком глубокая вложенность") from None
+
+
+class _Inflater:
+    """Распаковка gzip и deflate кусками с пределом на выход (zlib.decompressobj, max_length). Нужна только для сайта,
+    который сжал ответ вопреки Accept-Encoding: identity."""
+
+    def __init__(self, kind, limit):
+        self._limit, self._out = limit, 0
+        self._raw_fallback = kind == "deflate"  # deflate бывает со служебными байтами zlib и без них
+        self._d = zlib.decompressobj(31 if kind == "gzip" else 15)
+        self._first = True
+
+    def feed(self, chunk):
+        room = self._limit - self._out
+        try:
+            out = self._d.decompress(chunk, room + 1)
+        except zlib.error:
+            if not (self._first and self._raw_fallback):
+                raise httpx.DecodingError("ответ площадки не распаковывается") from None
+            self._d, self._raw_fallback = zlib.decompressobj(-15), False
+            try:
+                out = self._d.decompress(chunk, room + 1)
+            except zlib.error:
+                raise httpx.DecodingError("ответ площадки не распаковывается") from None
+        self._first = False
+        self._out += len(out)
+        if self._out > self._limit or self._d.unconsumed_tail:
+            raise _TooLarge("ответ после распаковки больше предела")
+        return out
+
+
+def _read_limited(r, limit, deadline, clock):
+    """Тело ответа не больше limit байт (и сырое, и после распаковки). Лишнее не читается и не накапливается."""
+    declared = r.headers.get("content-length", "").strip()
+    if declared.isdigit() and int(declared) > limit:
+        raise _TooLarge("заявленный размер ответа больше предела")
+    if r.is_stream_consumed:  # ответ уже прочитан целиком (поддельный транспорт тестов): сетевого чтения нет
+        if len(r.content) > limit:
+            raise _TooLarge("ответ больше предела")
+        if clock() > deadline:
+            raise httpx.ReadTimeout("срок вызова вышел при чтении ответа")
+        return r.content
+    kind = r.headers.get("content-encoding", "").strip().lower()
+    if kind in ("", "identity"):
+        inflater = None
+    elif kind in ("gzip", "x-gzip", "deflate"):
+        inflater = _Inflater("gzip" if "gzip" in kind else "deflate", limit)
+    else:
+        raise httpx.DecodingError("кодирование ответа площадки не поддерживается")
+    body, raw_total = bytearray(), 0
+    for chunk in r.iter_raw():
+        raw_total += len(chunk)
+        if raw_total > limit or clock() > deadline:
+            raise _TooLarge("ответ слишком большой или слишком долгий") if raw_total > limit \
+                else httpx.ReadTimeout("срок вызова вышел при чтении ответа")
+        piece = inflater.feed(chunk) if inflater else chunk
+        if len(body) + len(piece) > limit:
+            raise _TooLarge("ответ больше предела")
+        body += piece
+    return bytes(body)
+
+
 def _system_resolver(host, port):
     """getaddrinfo без срока может висеть минутами: ограничиваем 10 секундами (поток-одиночка, зависший остается фоном)."""
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -187,7 +266,8 @@ class WordPressAdapter:
         self._auth = httpx.BasicAuth(creds.username, creds.app_password.strip())
         # trust_env=False: переменные HTTP(S)_PROXY сервера не должны менять путь, по которому уходит пароль
         self._client = httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, trust_env=False,
-                                    headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+                                    headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                                             "Accept-Encoding": "identity"})
 
     def _token(self, key):
         return hmac.new(self._secret, key.encode(), hashlib.sha256).hexdigest()[:24]
@@ -249,11 +329,12 @@ class WordPressAdapter:
     # --- транспорт -------------------------------------------------------------------------------------------------
 
     def _request(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
-                 abs_path=None):
+                 abs_path=None, max_body=MAX_BODY):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
         порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел).
         auth=False: без заголовка Authorization (поиск страницы «Разрешить», пароля еще нет). abs_path: полный путь
-        от корня хоста (переход по перенаправлению на тот же хост), подкаталог установки не добавляется."""
+        от корня хоста (переход по перенаправлению на тот же хост), подкаталог установки не добавляется. max_body: предел
+        ответа в байтах (до и после распаковки), превышение это _TooLarge без накопления лишнего."""
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
         urls, headers, ext = self._target(with_path=abs_path is None)
         last = None
@@ -267,12 +348,7 @@ class WordPressAdapter:
                 with self._client.stream(method, base + path, params=params, json=payload,
                                          headers=headers, extensions=ext, timeout=timeout,
                                          auth=self._auth if auth else None) as r:
-                    body = bytearray()
-                    for chunk in r.iter_bytes():
-                        body += chunk
-                        if len(body) > MAX_BODY or self._clock() > deadline:
-                            raise httpx.ReadTimeout("ответ слишком большой или слишком долгий")
-                    return r.status_code, r.headers, bytes(body)
+                    return r.status_code, r.headers, _read_limited(r, max_body, deadline, self._clock)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 if _ssl_cause(e):
                     raise
@@ -359,7 +435,7 @@ class WordPressAdapter:
         if status != 200:
             raise ReconcileError("неожиданный ответ площадки (HTTP %d)" % status)
         try:
-            return json.loads(raw), headers
+            return _loads(raw), headers
         except ValueError:
             raise ReconcileError("ответ площадки не JSON") from None
 
@@ -394,7 +470,8 @@ class WordPressAdapter:
         Лишние права (администратор и т.п.) дают ok=False, problem='excessive_rights': пароль с такими правами не принимаем."""
         err = None
         try:
-            status, _, raw = self._request("GET", "/users/me", params={"context": "edit"}, deadline=deadline)
+            status, _, raw = self._request("GET", "/users/me", params={"context": "edit"}, deadline=deadline,
+                                           max_body=SMALL_BODY)
         except _Blocked:
             return AccessReport(False, "url")
         except _NoResolve:
@@ -414,7 +491,7 @@ class WordPressAdapter:
         if status == 404:
             return AccessReport(False, "rest_disabled")
         try:
-            caps = json.loads(raw).get("capabilities") if status == 200 else None
+            caps = _loads(raw).get("capabilities") if status == 200 else None
         except (ValueError, AttributeError):
             caps = None
         if not isinstance(caps, dict):
@@ -466,7 +543,7 @@ class WordPressAdapter:
         пароль): такой доступ не принимаем; ("unknown", None) проверить нельзя (WordPress 5.6, плагин, сеть)."""
         try:
             status, _, raw = self._request("GET", "/users/me/application-passwords/introspect", params={"context": "edit"},
-                                          deadline=deadline)
+                                          deadline=deadline, max_body=SMALL_BODY)
         except Exception:  # без цепочки: в ней запрос с паролем
             return "unknown", None
         if status == 404 and _code(raw) == "rest_no_authenticated_app_password":
@@ -474,7 +551,7 @@ class WordPressAdapter:
         if status != 200:
             return "unknown", None
         try:
-            uuid = json.loads(raw).get("uuid")
+            uuid = _loads(raw).get("uuid")
         except (ValueError, AttributeError):
             return "unknown", None
         return ("app_password", uuid.lower()) if isinstance(uuid, str) and _UUID_RE.match(uuid.lower()) else ("unknown", None)
@@ -485,13 +562,14 @@ class WordPressAdapter:
         if not isinstance(uuid, str) or not _UUID_RE.match(uuid):
             return False
         try:
-            status, _, raw = self._request("DELETE", "/users/me/application-passwords/" + uuid, deadline=deadline)
+            status, _, raw = self._request("DELETE", "/users/me/application-passwords/" + uuid, deadline=deadline,
+                                          max_body=SMALL_BODY)
         except Exception:
             return False
         if status != 200:
             return False
         try:
-            return json.loads(raw).get("deleted") is True
+            return _loads(raw).get("deleted") is True
         except (ValueError, AttributeError):
             return False
 
@@ -560,7 +638,7 @@ class WordPressAdapter:
 def _authorize_endpoint(raw):
     """Строка authentication["application-passwords"]["endpoints"]["authorization"] из ответа корня REST API или None."""
     try:
-        node = json.loads(raw)
+        node = _loads(raw)
         for key in ("authentication", "application-passwords", "endpoints", "authorization"):
             node = node[key]
     except (ValueError, KeyError, TypeError):
@@ -610,7 +688,7 @@ def _published(post):
 
 def _code(raw):
     try:
-        code = json.loads(raw).get("code")
+        code = _loads(raw).get("code")
     except (ValueError, AttributeError):
         return ""
     return code if isinstance(code, str) and _CODE_RE.match(code) else ""
@@ -619,7 +697,7 @@ def _code(raw):
 def _post_result(status, headers, raw):
     if status in (200, 201):
         try:
-            d = json.loads(raw)
+            d = _loads(raw)
             if isinstance(d, dict) and isinstance(d.get("id"), int) and isinstance(d.get("link"), str):
                 return _published(d)
         except ValueError:
@@ -652,7 +730,7 @@ def _edit_net_error(e, write=False):
 def _edit_json(status, raw, write):
     if status in (200, 201):
         try:
-            data = json.loads(raw)
+            data = _loads(raw)
         except ValueError:
             raise EditError("unexpected", sent=write) from None
         return data

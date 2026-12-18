@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
@@ -7,13 +7,49 @@ import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
-import { articleBadge, articleDateCaption, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleSiteNote, safePrUrl } from "../repoAccess";
+import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
+
+/** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
+function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
+  const api = useApi();
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let made: string | null = null;
+    setUrl(null);
+    setFailed(false);
+    api.getArticleMedia(id, name).then(
+      (blob) => {
+        if (!alive) return;
+        made = URL.createObjectURL(blob);
+        setUrl(made);
+      },
+      () => alive && setFailed(true),
+    );
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [api, id, name]);
+  if (failed) return <p className="hint">Картинка не загрузилась. Подпись: {alt}</p>;
+  if (!url) return <div className="hint" role="img" aria-label={alt} style={{ minHeight: 48 }}>Загружаем картинку…</div>;
+  return <img src={url} alt={alt} width={width || undefined} height={height || undefined} loading="lazy" style={{ maxWidth: "100%", height: "auto" }} />;
+}
 
 function Body({ a }: { a: ArticleDetail }) {
   return (
     <div className="article">
+      {a.cover && (
+        <figure className="article-cover" style={{ margin: "0 0 16px" }}>
+          <ArticleImage id={a.id} name={a.cover.name} alt={a.cover.alt} width={a.cover.width} height={a.cover.height} />
+          <figcaption className="small">Обложка записи: {a.cover.alt}</figcaption>
+        </figure>
+      )}
       {a.blocks.map((b, i) => {
+        if (b.type === "image") return <figure key={i} style={{ margin: "16px 0" }}><ArticleImage id={a.id} name={b.name} alt={b.alt} width={b.width} height={b.height} /></figure>;
         // Текст показывается как текст: разметки из статьи в страницу не попадает.
         if (b.type === "h2") return <h2 key={i}>{b.text}</h2>;
         if (b.type === "h3") return <h3 key={i}>{b.text}</h3>;
@@ -161,9 +197,11 @@ export default function ArticleView() {
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
-            {isOwner(me) ? (
+            {a.publish_target.kind === "tilda" && a.publish_target.reason === "needs_attention" ? (
+              "Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее."
+            ) : isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
-                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : "Подключить доступ к сайту"}
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Ответить, где выходят статьи" : a.publish_target.reason === "place_conflict" ? "Открыть «Как будут выходить статьи»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
             ) : (
               "Подключить доступ может владелец проекта."
@@ -171,12 +209,41 @@ export default function ArticleView() {
           </p>
         </Banner>
       )}
+      {serverPending(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
+        </Banner>
+      )}
+      {formatPending(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
+        </Banner>
+      )}
+      {manualSection(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-manual-section>Статья утверждена. Сами класть статьи в раздел вашего сайта мы пока не умеем: поставьте ее на сайт по блоку «Публикация статьи» ниже и укажите адрес страницы: мы сверим, что он на вашем сайте, и отметим статью вышедшей.</p>
+        </Banner>
+      )}
+      {a.site_state && articleSiteNote(a.site_state) && (
+        <Banner kind={a.site_state.kind === "published_note" || (a.site_state.kind === "awaiting_page" && a.site_state.stuck) ? "warn" : "info"}>
+          <p data-site-state={a.site_state.kind}>{articleSiteNote(a.site_state)}</p>
+          {a.site_state.kind === "awaiting" && (
+            <p className="small">
+              {safePrUrl(a.site_state.pr_url) ? (
+                <a href={safePrUrl(a.site_state.pr_url) ?? undefined} target="_blank" rel="noopener noreferrer">Открыть запрос на слияние на GitHub</a>
+              ) : (
+                "Ссылки на запрос нет: доступ к репозиторию отключен или репозиторий сменился. Найдите запрос в вашем репозитории, в ветках echo/…"
+              )}
+            </p>
+          )}
+        </Banner>
+      )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {(a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+      {a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
       {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
     </>
   );

@@ -9,7 +9,7 @@
 """
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 # ключ идемпотентности echo-<client_id>-<article_id>: только безопасные символы (он попадает в HTML-комментарий)
@@ -64,12 +64,29 @@ class ReconcileTooEarly(ReconcileError):
 
 
 @dataclass(frozen=True)
+class Image:
+    """Картинка версии статьи для площадки (Issue #806, docs/ARTICLE-MEDIA.md). Файл проверен при импорте; байты не
+    перекодируются: sha256 это хеш того, что лежит в main и что уйдет на площадку. role: inline (в тексте, `echo-media:<имя>`
+    в html) или cover (обложка записи)."""
+    name: str
+    role: str
+    mime: str
+    width: int
+    height: int
+    sha256: str
+    alt: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class ArticlePayload:
     key: str          # echo-<client_id>-<article_id>, не меняется между попытками
     slug: str         # уникален в клиенте
     title: str
     html: str         # готовый HTML тела, одинаковый для читателя и робота
     excerpt: str = ""
+    images: tuple = ()   # Image: картинки текста и обложка; в html ссылки `echo-media:<имя>`, адрес подставляет адаптер
+    markdown: str = ""   # текст статьи после front matter (каналы, где тело уходит в markdown)
 
     def __post_init__(self):
         if not KEY_RE.match(self.key):
@@ -128,6 +145,8 @@ class Outgoing:
     content_sha256: str = ""  # sha256 согласованного текста body (hex); Тильда сверяет его с sha256(html) перед входом в браузер
     description: str = ""  # описание статьи (meta_description): канал «репозиторий сайта» пишет его во frontmatter
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
+    images: tuple = ()   # Image: картинки версии (только канал site); адаптер без `supports_media` их не получает, публикатор не вызывает
+    markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
 
     def __post_init__(self):
         if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):
@@ -138,6 +157,8 @@ class ChannelAdapter(Protocol):
     platform: str        # wordpress, tilda, blog, telegram
     channel: str         # какой канал обслуживает
     auto_reconcile: bool  # True: итог сверки меняет состояние сам; False: unknown решает человек (кнопки «вышло»/«не вышло»)
+    supports_media: bool  # необязательный признак (по умолчанию False): адаптер сам загружает картинки статьи (Issue #806);
+    # статья с картинками на адаптер без признака не уходит: строка failed `media_unsupported` до вызова площадки
 
     def target(self) -> str:
         """Куда пишет адаптер: платформа и стабильный идентификатор места (WordPress `wordpress:хост/подкаталог`,

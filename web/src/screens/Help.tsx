@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { CONTACT_URL } from "../config";
-import { firstOpenService, serviceViews, STATE_LABEL, useSkipped } from "../connections";
+import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from "../connections";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
@@ -37,13 +37,14 @@ export default function Help() {
   const me = useMe();
   const api = useApi();
   const [params] = useSearchParams();
-  const { topic, from } = resolveTopic(params, me.site?.engine);
+  const { topic, from } = resolveTopic(params, me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const skipped = useSkipped(me.client.id);
   // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
-  const isWp = me.site?.engine === "wordpress";
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
-  const extras = { wordpress, blog };
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
+  const extras = { wordpress, repo, blog };
   const views = serviceViews(me, skipped, extras);
   const [openedAt] = useState(() => new Date());
   const attention = attentionFor(topic, views);
@@ -73,7 +74,7 @@ export default function Help() {
         {attention.length > 0 && (
           <Banner kind="warn">
             <b>Сейчас у вас:</b>{" "}
-            {attention.map((v) => `${v.title}: ${STATE_LABEL[v.state].label.toLowerCase()}${v.note ? ` (${v.note})` : ""}`).join("; ")}.
+            {attention.map((v) => `${v.title}: ${badgeOf(v).label.toLowerCase()}${v.note ? ` (${v.note})` : ""}`).join("; ")}.
           </Banner>
         )}
         <div>

@@ -3,6 +3,7 @@
 Миграция 0035, решение 88 (Issue #382, замечание A-DB-02 аудита, Issue #309). Справка для того, кто выкатывает миграцию, восстанавливает базу или пишет новый код, создающий эти строки.
 
 ## Что гарантирует база
+- Картинка статьи (`article_media`, решение 812) принадлежит тому же клиенту, что статья: ключ `fk_article_media_article` (article_id, client_id) -> article (id, client_id), удаление статьи убирает картинки.
 - Вариант статьи (`article_variant`) принадлежит тому же клиенту, что статья: ключ `fk_article_variant_article` (article_id, client_id) -> article (id, client_id), удаление статьи убирает варианты, как раньше.
 - Публикация (`publication`) принадлежит тому же клиенту, что статья: ключ `fk_publication_article`, без каскада (статью с публикацией удалить нельзя, решение 47).
 - Публикация варианта относится к той же статье, тому же клиенту и тому же каналу, что вариант: ключ `fk_publication_variant` (variant_id, client_id, article_id, channel) -> article_variant (id, client_id, article_id, channel).

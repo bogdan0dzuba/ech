@@ -7,7 +7,10 @@
    (docs/SEO-INTEGRATIONS.md, раздел 7): все визиты и визиты без роботов (фильтр `ym:s:isRobot=='No'`, Issue #606)
    и заявки, то есть достижения только тех целей, которые клиент отметил заявками (Issue #603, echo_api.lead_goals);
    цели читаются только когда что-то отмечено, чтобы проверить, что отмеченные цели еще есть в счетчике;
-3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error.
+3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error;
+4. после удачной записи итогов тем же токеном собираются визиты и заявки по источнику визита по дням
+   (echo_api.traffic_sources, Issue #613); их сбой пишется отдельно и итоги не меняет, наша ошибка в них дает исход
+   sources_error.
 
 Правила (решения 6, 78 и 115; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
 номеру до слияния PR 308; AGENTS.md «Честность»):
@@ -50,6 +53,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import crypto, lead_goals, service_hold
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.models import Connection, Site, SiteMetric, now
@@ -173,7 +177,8 @@ def _fail(db: Session, client_id, subject: str, code: str, started: datetime) ->
         db.rollback()  # отброшенная запись оставляет сессию в транзакции
 
 
-def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = None) -> str:
+def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = None,
+                    notes: Counter | None = None) -> str:
     started = now()  # начало прогона: после захвата блокировки, поэтому не раньше конца предыдущего
     with factory() as db:
         site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -211,7 +216,22 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 log.info("метрика клиента %s: числа не приняты (%s)", client_id, e)
                 return "bad_numbers"
             db.rollback()
-            return "ok" if wrote else "superseded"
+            if not wrote:
+                return "superseded"
+            # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
+            # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
+            sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(),
+                                           picked if numbers["leads"] is not None else (), started, budget)
+            if sliced == "ok":
+                if notes is not None:
+                    for source in rest:  # источники, где визиты «без страницы» взяты остатком основы (Issue #759)
+                        notes["rest_" + source] += 1
+                    for source in big:  # остаток не меньше половины визитов источника за окно
+                        notes["rest_big_" + source] += 1
+                return "ok"
+            # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
+            # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)
+            return "sources_error" if sliced == "error" else "sources_" + (why or sliced)
         except crypto.KeyUnavailable:
             db.rollback()
             raise
@@ -237,18 +257,24 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             return "error"
 
 
-def collect_client(factory, gateway, api, client_id, budget: Budget | None = None) -> str:
+def collect_client(factory, gateway, api, client_id, budget: Budget | None = None,
+                   notes: Counter | None = None) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
     bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
-    timeout). service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
+    timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
+    sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
+    код сбоя, например sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
+    notes: счетчик, в который сбор добавляет служебные пометки (rest_<источник>: у клиента визиты без ссылающейся
+    страницы взяты остатком основы этого источника), не исходы клиента.
+    service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"
-        return _collect_locked(factory, gateway, api, client_id, budget)
+        return _collect_locked(factory, gateway, api, client_id, budget, notes)
 
 
 def due_clients(factory) -> list:
@@ -281,7 +307,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
             counts["not_collected"] = len(ids) - n
             break
         try:
-            outcome = collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop))
+            outcome = collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop), counts)
         except crypto.KeyUnavailable:
             counts["key_unavailable"] += 1
             log.error("ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
@@ -297,7 +323,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
 # оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
-                 "bad_filter", "client_timeout")
+                 "bad_filter", "client_timeout", "sources_error")
 
 
 def failed(counts: Counter) -> bool:

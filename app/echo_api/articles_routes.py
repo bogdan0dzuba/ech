@@ -9,16 +9,19 @@ from html.parser import HTMLParser
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, StrictStr
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
+from echo_api import repo_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, Publication, now
+from echo_api.models import Article, ArticleMedia, Publication, now
 from echo_api.publishing import content
 from echo_api.publishing.live import site_target
+from echo_api.publishing.media import NAME_RE
+from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
 
 router = APIRouter(prefix="/api/articles")
 
@@ -30,6 +33,14 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в бриф
 
 def _error(code: str, status: int) -> JSONResponse:
     return JSONResponse({"error": code}, status_code=status)
+
+
+def _int(value) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return n if 0 < n <= 4000 else 0
 
 
 class _Blocks(HTMLParser):
@@ -99,8 +110,16 @@ class _Blocks(HTMLParser):
             self._href = href if href and not href.startswith("#") else None  # якорь внутри страницы не показываем
             self._href_at = len(self._buf)
         elif tag == "img":
-            alt = " ".join((dict(attrs).get("alt") or "").split())
-            self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
+            data = dict(attrs)
+            alt = " ".join((data.get("alt") or "").split())
+            src = data.get("src") or ""
+            if src.startswith(MEDIA_SCHEME) and self._table is None and self._depth == 0 and not self._skip:
+                # картинка статьи из нашей базы (Issue #806): отдельный блок; адрес файла в карточку добавляет _detail
+                self._flush()
+                self.blocks.append({"type": "image", "name": src[len(MEDIA_SCHEME):][:70], "alt": alt,
+                                    "width": _int(data.get("width")), "height": _int(data.get("height"))})
+            else:
+                self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
         elif tag == "br":
             self._buf.append(" ")
 
@@ -166,6 +185,10 @@ def blocks_of(html: str) -> list[dict]:
     return parser.blocks
 
 
+def _is_tilda(site: Publication) -> bool:
+    return (site.target or "").startswith("tilda:")
+
+
 def _status(art: Article, site: Publication | None) -> str:
     """Статус для клиента из статуса статьи и строки публикации на сайт.
 
@@ -182,13 +205,59 @@ def _status(art: Article, site: Publication | None) -> str:
         return "published"
     if site.status in ("failed", "unknown"):
         return "failed"
-    # awaiting (PR в репозитории сайта ждет слияния, решение 131): еще не вышла; показ PR этапом 3
-    if site.status in ("publishing", "awaiting") or art.publish_after is not None:
+    if site.status == "awaiting":  # PR в репозитории сайта открыт или слит, страницы еще нет (решение 131)
+        if _is_tilda(site):  # запись в потоке Тильды есть, страница еще не подтверждена (Issue #807)
+            return "awaiting_page"
+        return "awaiting_merge"
+    if site.status == "publishing" or art.publish_after is not None:
         return "scheduled"
     return "approved"
 
 
-def _summary(art: Article, site: Publication | None, target: dict | None = None) -> dict:
+# Причины строки awaiting, по которым состояние PR известно точно. Остальные (pr_open_7d: после слияния публикатор
+# при needs_human оставляет прежнюю причину; restore_awaiting, awaiting_no_access, follow_failing: …) состояния PR
+# не говорят: merged null, «неизвестно».
+_PR_MERGED = frozenset({"merged_waiting_live", "merged_not_live_48h", "pr_files_foreign", "auto_merged"})
+# автослияние (Issue #755): ждем окна, GitHub отказал, владелец правил PR, у ветки правила, статью сняли или изменили
+# в main: PR открыт. auto_merge_failed (needs_human)
+# как pr_open_7d: после ручного слияния причина остается прежней, поэтому «неизвестно»
+_PR_OPEN = frozenset({"awaiting_merge", "auto_merge_wait", "auto_merge_refused", "auto_merge_edited",
+                      "auto_merge_protected", "auto_merge_stopped"})
+
+
+def _pr_merged(reason: str | None) -> bool | None:
+    if reason in _PR_MERGED:
+        return True
+    return False if reason in _PR_OPEN else None
+
+
+def _site_state(site: Publication | None, repo: str | None) -> dict | None:
+    """Что клиенту сказать о строке сайта канала «репозиторий сайта» (решение 131, SITE-REPO.md, раздел 5).
+
+    awaiting: PR открыт (`merged` false) или слит и ждем выкладку сайта (`merged` true); `pr_url` только пока у нас
+    есть доступ к тому же репозиторию, где открыт PR (после отключения или смены репозитория: null).
+    published_note: статья вышла не согласованной версией (`owner_edited`: правка владельца сайта в PR,
+    `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
+    if site is None:
+        return None
+    if site.status == "awaiting" and _is_tilda(site):
+        # страница строки Тильды не подтверждена: wait (проверяем) или mismatch (страница есть, а заголовок или начало
+        # текста не те); needs_human: ждем решения команды (6 часов без страницы)
+        reason = site.last_reason or ""
+        return {"kind": "awaiting_page", "mismatch": reason == "tilda_page_mismatch",
+                "stuck": bool(site.needs_human)}
+    if site.status == "awaiting":
+        number = site.external_id if (site.external_id or "").isdigit() else None
+        # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет
+        same = bool(repo) and (site.target or "").startswith("repo:github:%s/" % repo.lower())
+        url = "https://github.com/%s/pull/%s" % (repo, number) if same and number else None
+        return {"kind": "awaiting", "merged": _pr_merged(site.last_reason), "pr_url": url}
+    if site.status == "published" and site.last_reason in ("owner_edited", "version_unchecked"):
+        return {"kind": "published_note", "note": site.last_reason}
+    return None
+
+
+def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -203,15 +272,30 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None)
         # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
         "publish_target": None if manual or status not in ("approved", "scheduled") else target,
+        "site_state": _site_state(site, repo),
     }
 
 
-def _detail(art: Article, site: Publication | None, target: dict | None = None) -> dict:
+def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict], dict | None]:
+    """Блоки карточки с картинками статьи и обложка. Адреса файлов не отдаем: кабинет берет их запросом
+    `GET /api/articles/{id}/media/{имя}` с выбранным проектом (заголовок вкладки)."""
+    blocks = blocks_of(art.html)
+    for b in blocks:
+        if b["type"] == "image" and not NAME_RE.fullmatch(b["name"]):
+            b["type"], b["text"] = "p", "[изображение без описания]"  # имя не нашего вида: файл не запрашивается
+    cover_json = {"name": cover.name, "alt": cover.alt, "width": cover.width, "height": cover.height} if cover else None
+    return blocks, cover_json
+
+
+def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
+            cover: ArticleMedia | None = None) -> dict:
     status = _status(art, site)
+    blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target),
+        **_summary(art, site, target, repo),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
-        "blocks": blocks_of(art.html),
+        "blocks": blocks,
+        "cover": cover_json,
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
     }
@@ -219,6 +303,17 @@ def _detail(art: Article, site: Publication | None, target: dict | None = None) 
 
 def _site_pub(db: Session, article_id) -> Publication | None:
     return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
+
+
+def _cover(db: Session, art: Article) -> ArticleMedia | None:
+    return db.scalar(select(ArticleMedia).options(defer(ArticleMedia.data)).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == "cover"))
+
+
+def _repo_name(db: Session, client_id) -> str | None:
+    """Репозиторий сайта клиента для ссылки на PR: только пока доступ не отключен."""
+    row = repo_access.get(db, client_id)
+    return row.repo if row is not None and row.status != "revoked" else None
 
 
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
@@ -239,7 +334,8 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     ).all()
     # один раз на клиента, и только если есть утвержденная статья
     target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
-    return [_summary(a, p, target) for a, p in rows]
+    repo = _repo_name(db, cur.client.id) if any(p is not None and p.status == "awaiting" for _, p in rows) else None
+    return [_summary(a, p, target, repo) for a, p in rows]
 
 
 @router.get("/{article_id}")
@@ -247,7 +343,26 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))
+    pub = _site_pub(db, art.id)
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+
+
+@router.get("/{article_id}/media/{name}")
+def get_media(article_id: str, name: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Файл картинки версии статьи для карточки (Issue #806). Только участники клиента статьи: чужая статья и чужое
+    имя это 404, как у карточки. Файл отдается как картинка, без угадывания типа и без исполнения (имя и тип
+    проверены при импорте)."""
+    art = _article(db, cur.client.id, article_id)
+    if art is None or not NAME_RE.fullmatch(name):
+        return _error("not_found", 404)
+    row = db.scalar(select(ArticleMedia).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == cur.client.id, ArticleMedia.name == name)
+        .order_by(ArticleMedia.role).limit(1))
+    if row is None:
+        return _error("not_found", 404)
+    return Response(bytes(row.data), media_type=row.mime, headers={
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": "inline"})
 
 
 class Decision(BaseModel):
@@ -302,4 +417,5 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
-    return _detail(art, _site_pub(db, art.id), site_target(db, cur.client.id))
+    pub = _site_pub(db, art.id)
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))

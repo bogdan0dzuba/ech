@@ -1,7 +1,9 @@
 """Единственная точка доступа к схеме `finance` (docs/ADMIN.md, раздел 3). Вызывается только из маршрутов админки
-с разделом «finance». Клиентские таблицы и ScopedDb эту схему не знают. Исключение одно: client_has_finance_records
-для слияния аккаунтов (auth_service), только факт «есть запись про клиента», без сумм и содержимого."""
-from sqlalchemy import select
+с разделом «finance». Клиентские таблицы и ScopedDb эту схему не знают. Исключения: client_has_finance_records
+для слияния аккаунтов (auth_service), только факт «есть запись про клиента», без сумм и содержимого; правила и два
+шага исполнения удаления данных клиента (deletion_rules, client_delete, Issue #627): число строк и удаление правил
+сопоставления плательщика, без сумм и содержимого."""
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api.database import Base
@@ -29,3 +31,35 @@ def client_has_finance_records(db: Session, client_id) -> bool:
         if db.scalar(select(table.c.client_id).where(table.c.client_id == client_id).limit(1)) is not None:
             return True
     return False
+
+
+# Правила удаления данных клиента для схемы finance (Issue #627, docs/DATA-DELETION.md, раздел 3, группа И):
+# таблица -> (правило, группа, категория для акта). deletion_rules.DELETION_RULES берет их отсюда.
+DELETION_RULES_FINANCE = {
+    "finance.client_payment": ("keep_finance", "И", "оплаты клиента"),
+    "finance.fin_transaction": ("keep_finance", "И", "банковские операции"),
+    "finance.fin_import": ("keep_finance", "И", "загрузки выписок"),
+    "finance.fin_counterparty_rule": ("delete", "И", "правила сопоставления плательщика с клиентом"),
+    "finance.fin_account": ("not_client_data", "К", "счета компании"),
+    "finance.fin_balance_check": ("not_client_data", "К", "сверки остатков"),
+    "finance.fin_category": ("not_client_data", "К", "статьи учета"),
+}
+_KEPT = ("finance.client_payment", "finance.fin_transaction")
+_DELETED = "finance.fin_counterparty_rule"
+
+
+def client_deletion_counts(db: Session, client_id) -> dict:
+    """Число строк клиента в finance для сухого прогона и акта удаления: хранимые оплаты и метки операций, удаляемые
+    правила сопоставления. Только числа."""
+    out = {}
+    for name in _KEPT + (_DELETED,):
+        table = Base.metadata.tables[name]
+        out[name] = db.scalar(select(func.count()).select_from(table).where(table.c.client_id == client_id))
+    return out
+
+
+def delete_client_counterparty_rules(db: Session, client_id) -> int:
+    """Исполнение удаления: правила сопоставления плательщика с клиентом удаляются (их название и ИНН плательщика
+    больше не нужны), оплаты и операции остаются (обязательное хранение). Без commit."""
+    table = Base.metadata.tables[_DELETED]
+    return db.execute(delete(table).where(table.c.client_id == client_id)).rowcount

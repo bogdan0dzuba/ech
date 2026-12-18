@@ -16,7 +16,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import Client, NotifyChat, NotifyLinkCode, NotifyMessage, now
+from echo_api.models import Client, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyReportMessage, now
 from echo_api.publishing.content import audit as client_audit
 
 CODE_TTL = timedelta(minutes=30)
@@ -159,10 +159,15 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     return Redeemed("ok", name, chat_id)
 
 
-def cancel_pending(db: Session, chat_ids, reason: str) -> int:
-    """Неотправленные сводки этих чатов -> cancelled. Строки sending не трогаем: запрос уже мог уйти."""
+def cancel_pending(db: Session, chat_ids, reason: str, reports: bool = True, digests: bool = True) -> int:
+    """Неотправленные сводки и тексты отчета этих чатов -> cancelled. Строки sending не трогаем: запрос уже мог уйти.
+    reports/digests: какие очереди (снятие вида weekly_report отменяет только отчет, сводки идут по своим видам)."""
     ids = list(chat_ids)
     if not ids:
         return 0
-    return db.execute(update(NotifyMessage).where(NotifyMessage.chat_id.in_(ids), NotifyMessage.status == "pending")
-                      .values(status="cancelled", error=reason[:64])).rowcount
+    done = 0
+    for use, model in ((digests, NotifyMessage), (reports, NotifyReportMessage)):
+        if use:
+            done += db.execute(update(model).where(model.chat_id.in_(ids), model.status == "pending")
+                               .values(status="cancelled", error=reason[:64])).rowcount
+    return done

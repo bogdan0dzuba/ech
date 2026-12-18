@@ -1,4 +1,48 @@
 // Сценарии e2e. Демо-сценарий сервера выбирается параметром ?mock=...
+// Главная (B14.11): карточка запуска или строка подключений появляются после ответов о брифе, доступе и блоге.
+const homeReady = async (page) => {
+  await page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor();
+  // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
+  await page.locator('[data-launch][data-pending="false"]').first().waitFor();
+};
+/** Строка Google на «Подключениях»: метка видна, не заходит на заметку, строка не разъезжается на 360, 700, 1024 и 1280 px (приемка PR 752, О2 и О3). */
+const googleRowLayout = async (page, check, label) => {
+  const row = page.locator('[data-service="google"]');
+  await row.waitFor();
+  const orig = page.viewportSize();
+  for (const w of [360, 700, 1024, 1280]) {
+    await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
+    await page.waitForTimeout(150);
+    const m = await row.evaluate((el) => {
+      const r = (q) => el.querySelector(q)?.getBoundingClientRect();
+      const badge = el.querySelector(".badge");
+      const cs = getComputedStyle(badge);
+      const b = badge.getBoundingClientRect();
+      const n = r(".cx-note");
+      const overlap = !(b.right <= n.left + 1 || b.left >= n.right - 1 || b.bottom <= n.top + 1 || b.top >= n.bottom - 1);
+      return { h: el.getBoundingClientRect().height, text: badge.textContent, hidden: cs.position === "absolute" || cs.clip !== "auto", overlap, noteW: n.width, cls: badge.className };
+    });
+    // «Подключено» на узком списке скрыто только визуально (галочка говорит то же), «Подключено частично» видно всегда
+    const shown = !m.hidden || (label === "Подключено" && w < 700);
+    check(m.text === label && shown, `${w} px: метка «${label}» ${m.hidden ? "скрыта" : "видна"} (${m.text}, ${m.cls})`);
+    check(m.hidden || !m.overlap, `${w} px: метка не заходит на заметку`);
+    check(m.h < (w < 500 ? 260 : 130) && m.noteW > 120, `${w} px: строка Google не разъезжается (высота ${Math.round(m.h)}, заметка ${Math.round(m.noteW)})`);
+  }
+  if (orig) await page.setViewportSize(orig);
+};
+/** Кто вошел, видно в кнопке аккаунта: на компьютере в боковом меню, на телефоне в листе «Меню». */
+const accountShows = async (page, text) => {
+  const mobile = await page.locator(".burger").isVisible();
+  if (!mobile) return page.locator(".side .acct").getByText(text).isVisible();
+  await page.getByRole("button", { name: "Открыть меню" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  const seen = await dialog.getByText(text).first().isVisible();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  return seen;
+};
+
 export const scenarios = {
   async login({ page, check, go, noOverflow, noYo, shot }) {
     await go("/?mock=fresh&mock_login=0");
@@ -15,8 +59,11 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
     await noOverflow("обзор");
     await noYo("обзор");
-    check(await page.getByText("Вы вошли как ivan.petrov").isVisible(), "шаг входа готов");
-    check((await page.getByText("Нет данных").count()) >= 1, "бриф: нет данных, а не пусто");
+    // готовый шаг входа на Главной не повторяется (решение 134): кто вошел, видно в кнопке аккаунта
+    check(await accountShows(page, "ivan.petrov"), "вход виден в кнопке аккаунта");
+    // пока ответ о брифе в пути, шаг не мелькает «Нет данных» (B14.11); после ответа на месте с понятным действием
+    await page.locator('[data-step="brief"]').waitFor();
+    check(await page.locator('[data-step="brief"]').getByText(/Расскажите о компании/).isVisible(), "бриф: шаг с действием, а не пусто");
     await shot("2-home-fresh");
     await go("/settings");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
@@ -48,7 +95,7 @@ export const scenarios = {
     await page.getByLabel("Код из письма").fill("123456");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText("Вы вошли как ivan@example.ru").isVisible(), "шаг входа: почта");
+    check(await accountShows(page, "ivan@example.ru"), "вход по почте виден в кнопке аккаунта");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
@@ -169,12 +216,13 @@ export const scenarios = {
     await shot("9-connect-done");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    // Метки сайта, Метрики и Вебмастера те же, что на «Подключениях» (Issue #568): «Подключено»; у входа «Готово».
-    const stepBadge = (id) => page.locator(`[data-step="${id}"]`);
+    await homeReady(page);
+    // Главная (решение 134): в карточке запуска только то, что осталось; готовые вход, сайт, Метрика и Вебмастер не повторяются,
+    // их метки на «Подключениях» (Issue #568), а сводка подключений та же
     check(
-      (await stepBadge("login").getByText("Готово", { exact: true }).count()) === 1 &&
-        (await Promise.all(["site", "metrika", "webmaster"].map((id) => stepBadge(id).getByText("Подключено", { exact: true }).count()))).every((n) => n === 1),
-      "на обзоре готовы вход, сайт, Метрика, Вебмастер",
+      (await Promise.all(["login", "site", "metrika", "webmaster"].map((id) => page.locator(`[data-step="${id}"]`).count()))).every((n) => n === 0) &&
+        (await page.getByTestId("conn-summary").isVisible()),
+      "на главной готовые вход, сайт, Метрика, Вебмастер не повторяются, сводка на месте",
     );
   },
 
@@ -198,9 +246,106 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
-    check(await page.getByText(/это не мешает, блог на своем адресе подходит любому сайту/).isVisible(), "для «не знаю» сказано, что это не мешает");
-    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "для «не знаю» есть инструкция про блог на поддомене");
+    check(await page.getByText(/Вы не знаете, на чем сделан сайт: это не мешает/).isVisible(), "для «не знаю» сказано, что это не мешает");
+    // решение 768: сначала вопрос «где выходят статьи», поддомен и записи домена по умолчанию не предлагаются
+    check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "сначала вопрос, где выходят статьи");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается до ответа");
+    check((await page.getByRole("button", { name: "Скопировать для ИИ" }).count()) === 0, "задания про записи домена до ответа нет");
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "после ответа «поддомен» для «не знаю» есть инструкция про блог на поддомене");
     check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
+  },
+
+  // Решение 768: блог в разделе сайта (как у Лиды, /blog/): сначала вопрос, подсказка по проверке сайта, без записей домена.
+  async blogSection({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1");
+    await page.locator("#site-url").fill("https://cloudflare.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("group", { name: "Где будут выходить статьи?" }).waitFor();
+    const path = page.getByRole("radio", { name: /В разделе моего сайта/ });
+    await page.waitForFunction(() => document.querySelector("#blog-place-url") !== null);
+    check(await path.isChecked(), "проверка сайта нашла /blog/: раздел отмечен");
+    check((await page.getByLabel("Адрес раздела, где выходят статьи").inputValue()) === "https://cloudflare.example/blog/", "адрес раздела подставлен");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается");
+    await noOverflow(page, "вопрос о блоге");
+    await noYo(page, "вопрос о блоге");
+    await shot("blog-section-ask");
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    check((await page.getByText(/blog\.cloudflare\.example/).count()) === 0, "после ответа «раздел» поддомена нет");
+    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
+    await page.getByText("Показать текст задания").click();
+    const task = await page.locator(".ai-task-text").first().innerText();
+    check(task.includes("Задание: помочь Echo AI публиковать статьи в разделе https://cloudflare.example/blog/"), "задание для ИИ про раздел /blog/");
+    check(!/CNAME|TXT|A-запис/.test(task), "в задании нет записей домена");
+    await noOverflow(page, "раздел сайта");
+    await noYo(page, "раздел сайта");
+    await shot("blog-section-manual");
+    // решения 804 и 809: строки «Адрес указан» и «Настроено» (раздел сайта) видны и на телефоне (не прячутся как «Подключено»), у раздела нет зеленой галочки, сводка не «Все подключено»
+    await go("/connect");
+    const blogRow = page.locator('[data-service="blog"]');
+    await blogRow.waitFor();
+    for (const [id, label] of [["site", "Адрес указан"], ["blog", "Настроено"]]) {
+      const b = page.locator(`[data-service="${id}"] .badge`);
+      const seen = await b.evaluate((el) => { const cs = getComputedStyle(el); return { text: el.textContent, hidden: cs.position === "absolute" || cs.clip !== "auto" }; });
+      check(seen.text === label && !seen.hidden, `метка «${label}» видна (${JSON.stringify(seen)})`);
+    }
+    check((await blogRow.locator(".cx-ico.ok").count()) === 0, "у раздела, где статьи ставит клиент, нет зеленой галочки");
+    check(!/Все подключено/.test(await page.getByRole("heading", { level: 2 }).first().innerText()), "сводка не «Все подключено»");
+    await go("/connect?step=access&guided=1");
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    await page.getByRole("button", { name: "Да, сайт из репозитория GitHub" }).click();
+    await page.getByText(/статья приходит в ваш репозиторий запросом на слияние/).waitFor();
+    check(await page.getByText(/в раздел https:\/\/cloudflare\.example\/blog\//).first().isVisible(), "у сайта из GitHub назван раздел");
+    await noOverflow(page, "раздел через репозиторий");
+    await shot("blog-section-repo");
+  },
+
+  // Решение 768, остаток блога на поддомене (случай Лиды): был начат поддомен, потом клиент ответил «в разделе сайта».
+  // Блока поддомена, статуса «Ждет подтверждения домена» и задания про записи домена нет; обратный ответ возвращает поддомен,
+  // а раздела /blog/ при поддомене нет.
+  async blogLeftover({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1");
+    await page.locator("#site-url").fill("https://nocounter.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    await page.getByRole("button", { name: "Подключить блог" }).click();
+    await page.getByText("Ждет подтверждения домена").waitFor();
+    check((await page.getByText(/в разделе вашего сайта/).count()) === 0, "при поддомене раздела /blog/ нет");
+    await noOverflow(page, "поддомен начат");
+    await shot("blog-leftover-subdomain");
+    // меняем ответ: сначала выключать блог не нужно, он не подтвержден
+    await page.getByRole("button", { name: "Изменить" }).click();
+    await page.getByRole("radio", { name: /В разделе моего сайта/ }).check();
+    await page.getByLabel("Адрес раздела, где выходят статьи").fill("nocounter.example/blog/");
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    check((await page.getByText("Ждет подтверждения домена").count()) === 0, "после ответа «раздел» статуса ожидания домена нет");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "блока поддомена нет");
+    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
+    check((await page.getByText(/blog\.nocounter\.example/).count()) === 0, "поддомена blog.* нет на экране");
+    await noOverflow(page, "раздел после поддомена");
+    await noYo(page, "раздел после поддомена");
+    await shot("blog-leftover-section");
+    // и обратно: поддомен возвращает карточку блога, а раздела нет
+    await page.getByRole("button", { name: "Изменить" }).click();
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    check((await page.getByText(/Статьи будут выходить в разделе/).count()) === 0, "при поддомене блока раздела нет");
+    check((await page.getByText(/https:\/\/nocounter\.example\/blog\//).count()) === 0, "при поддомене адреса раздела /blog/ нет");
   },
 
   // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать для ИИ».
@@ -212,6 +357,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
+    // решение 768: блог на поддомене только по ответу клиента
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
     // Случай владельца: в поле вставлен адрес с путем. Подсказка у поля и видна на экране (на телефоне тоже), запрос не уходит.
     await page.getByRole("button", { name: "Другой адрес" }).click();
@@ -315,7 +463,7 @@ export const scenarios = {
     await page.locator("#site-url").fill("closed.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось\. Сайт не отвечает или закрыт/).waitFor();
-    check((await page.getByRole("radio").count()) === 5, "движок не определен: вопрос про него остается");
+    check((await page.getByRole("radio").count()) === 6, "движок не определен: вопрос про него остается");
     await shot("18-connect-no-data");
     await page.getByRole("radio", { name: "WordPress" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
@@ -328,7 +476,7 @@ export const scenarios = {
     await page.locator("#site-url").fill("ratelimited.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/раз в полминуты/).waitFor();
-    check((await page.getByRole("radio").count()) === 5, "проверка недоступна: движок выбирается вручную");
+    check((await page.getByRole("radio").count()) === 6, "проверка недоступна: движок выбирается вручную");
     await page.locator("#site-url").fill("broken.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Проверка сайта сейчас недоступна/).waitFor();
@@ -410,6 +558,7 @@ export const scenarios = {
     await shot("22-hub-skipped");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeReady(page);
     check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
     // Issue #568: второго списка подключений на обзоре нет, сводка из того же источника, что у экрана «Подключения».
     check(await page.getByTestId("conn-summary").getByText(/пропущено: 1/).isVisible(), "на обзоре сводка подключений с пропуском");
@@ -501,7 +650,9 @@ export const scenarios = {
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
-    await page.getByText("Заполнен").waitFor();
+    await homeReady(page);
+    // заполненный бриф: шаг выполнен, в карточке запуска его больше нет
+    check((await page.locator('[data-step="brief"]').count()) === 0, "бриф заполнен: шага нет среди оставшихся");
   },
 
   async briefDraft({ page, check, noOverflow, noYo, shot, start }) {
@@ -1238,14 +1389,15 @@ export const scenarios = {
     await noOverflow("здоровье сайта");
     await noYo("здоровье сайта");
     await shot("38-site-health");
-    // меню ведет на страницу
+    // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("link", { name: "Здоровье сайта" }).click();
-    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    check((await nav.getByRole("link", { name: "Здоровье сайта" }).count()) === 0, "клиенту «Здоровья сайта» в меню нет");
+    await nav.getByRole("link", { name: "Аналитика" }).click();
+    await page.getByRole("heading", { name: "Аналитика", level: 1 }).waitFor();
   },
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");
@@ -1301,12 +1453,15 @@ export const scenarios = {
     await noOverflow("настройки, Google не подключен");
     await noYo("настройки, Google не подключен");
     await shot("g1-settings-google");
+    // GA4 необязателен и подключается только с согласия клиента (решение 802): первое подключение просит один Search Console
     await page.getByRole("button", { name: "Подключить Google" }).click();
-    await page.getByText(/Google подключен\. Теперь выберите сайт Search Console и ресурс GA4/).waitFor();
+    await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
+    check((await page.getByText(/ресурс GA4|частично/).count()) === 0, "возврат из Google: GA4 выбирать не зовем, не «частично»");
     check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
-    check(await page.getByText("Google Analytics 4 (GA4)").first().isVisible(), "шаг GA4 в запуске");
-    check((await page.getByText("По желанию").count()) >= 4, "шаги аналитики помечены «по желанию»");
+    await homeReady(page);
+    check((await page.locator('[data-step="ga4"]').count()) === 0, "шага GA4 в запуске нет");
+    check((await page.locator('[data-step="search_console"]').getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");
     await noOverflow("обзор после возврата из Google");
     await noYo("обзор после возврата из Google");
     await shot("g2-home-google");
@@ -1314,34 +1469,85 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
-    check(await page.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее");
+    check((await page.getByRole("group", { name: "Ресурс в GA4" }).count()) === 0, "без согласия выбора ресурса GA4 нет");
+    check(await page.locator("[data-ga4-extra]").getByText("Дополнительно: Google Analytics 4 (GA4)").isVisible(), "GA4 в блоке «Дополнительно»");
+    check(await page.locator("[data-ga4-why] summary").isVisible(), "есть пояснение, почему GA4 подключен не у всех");
+    check((await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).count()) === 0, "без согласия GA4 не просим");
     check((await page.getByText(/unverified\.example/).count()) === 0, "чужой сайт Search Console по умолчанию скрыт");
     await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
-    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (3)" }).click();
     check((await page.getByRole("radio", { name: /unverified\.example/ }).count()) === 0, "чужой сайт Search Console выбрать нельзя");
     check(await page.getByText(/Не выбираются: относятся к другому сайту/).first().isVisible(), "пояснение «относятся к другому сайту»");
-    check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» названы честно");
+    // согласие на GA4: доступа к нему нет, зовем подключить Google еще раз с GA4
+    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
+    await page.locator("[data-ga4-connect]").getByText(/Доступ к GA4 вы не выдали/).waitFor();
+    check(await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).isVisible(), "после согласия кнопка «с доступом к GA4»");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
     await shot("g3-step-google");
-    // один из двух: ресурс GA4 снимаем
-    const ga4None = page.getByRole("group", { name: "Ресурс в GA4" }).getByText("Не выбирать", { exact: true });
-    await ga4None.evaluate((el) => el.scrollIntoView({ block: "center" })); // на телефоне нижняя панель может перекрыть строку у края
-    await ga4None.click();
-    await page.getByRole("button", { name: "Сохранить и дальше" }).click();
+    await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
     // Повторный вход в шаг внутри мастера не повторяет поиск (сервер пускает один в 15 секунд): список на месте, ошибки нет
     await page.getByRole("button", { name: "Назад" }).first().click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторный вход в шаг без ошибки поиска");
-    await go("/connect?step=google");
-    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
-    check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "выбор Search Console сохранен");
-    check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).isChecked(), "ресурс GA4 не выбран");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check(await page.getByText("Сайт ventprom.example", { exact: true }).isVisible(), "в запуске выбранный сайт Search Console");
+    await homeReady(page);
+    // выбранный сайт Search Console: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), шага GA4 нет совсем
+    check((await page.locator('[data-step="search_console"], [data-step="ga4"]').count()) === 0, "в запуске нет ни Search Console, ни GA4");
+    // Search Console выбран, GA4 нет: Google «Подключено» (GA4 по желанию), строка не ломает сетку на 360, 700, 1024 и 1280 px
+    await go("/connect");
+    await googleRowLayout(page, check, "Подключено");
+    check(await page.locator('[data-service="google"]').getByText(/GA4: не подключен \(по желанию, только с вашего согласия\)/).isVisible(), "строка Google: GA4 по желанию");
+    check((await page.getByText(/частично/).count()) === 0, "на «Подключениях» нет «частично»");
+    // GA4 по согласию: подключить Google с доступом к GA4 и выбрать уже установленный счетчик
+    await go("/connect?step=google");
+    // согласие, отмеченное раньше в этой вкладке, помнится (решение 802, п. 3): отмечать заново не нужно
+    await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).waitFor();
+    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие помнится в этой вкладке");
+    await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).click();
+    // возврат в тот же шаг: согласие, данное до перехода в Google, отмечать заново не нужно
+    await page.getByText("Google подключен.", { exact: true }).waitFor();
+    const ga4 = page.getByRole("group", { name: "Ресурс в GA4" });
+    await ga4.waitFor();
+    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие сохранилось после возврата из Google");
+    await ga4.getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check(!(await ga4.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked()), "ресурс GA4 заранее не выбран: выбирает сам клиент");
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).last().click();
+    check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» назван честно");
+    check(await page.getByRole("radio", { name: /Потоки не читали/ }).isEnabled(), "непроверенный ресурс GA4 можно выбрать, сервер проверит при сохранении");
+    check((await page.getByRole("radio", { name: /Старый сайт/ }).count()) === 0, "чужой ресурс GA4 выбрать нельзя");
+    const vent = ga4.getByRole("radio", { name: /ВентПром, сайт/ });
+    await vent.evaluate((el) => el.scrollIntoView({ block: "center" })); // на телефоне нижняя панель может перекрыть строку у края
+    await vent.check();
+    await noOverflow("шаг Google, GA4 по согласию");
+    await shot("g3b-step-google-ga4");
+    await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+    // сохранение закончилось: строка Google на «Подключениях» уже говорит про выбранный GA4
+    await page.locator('[data-service="google"]').getByText(/GA4: подключен, ресурс №/).waitFor();
+    await go("/connect?step=google");
+    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "выбор GA4 сохранен");
+    check((await page.locator("[data-ga4-consent]").count()) === 0, "ресурс выбран: повторно согласия не спрашиваем");
+    // Ресурс GA4 выбран, а при новом подключении доступ к GA4 не выдан: числа GA4 не собираются, это «частично»
+    await go("/settings?mock_google=partial");
+    await page.getByRole("button", { name: "Подключить Google" }).click();
+    await page.getByText(/Google подключен частично\. Ресурс GA4 у вас выбран/).waitFor();
+    await go("/connect");
+    await googleRowLayout(page, check, "Подключено частично");
+  },
+  // Согласие на GA4 до первого подключения и главная кнопка «Подключить Google»: GA4 просится, после возврата галочка стоит и выбор открыт (решение 802, п. 3; приемка «сломай» PR 802, О1)
+  async googleConsentFirst({ page, check, noOverflow, start }) {
+    await start("connected", "/connect?step=google");
+    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
+    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
+    await page.getByText("При подключении Google выше мы попросим и доступ к GA4.").waitFor();
+    await page.getByRole("button", { name: "Подключить Google", exact: true }).click();
+    await page.getByText("Google подключен.", { exact: true }).waitFor();
+    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие сохранилось после возврата из Google");
+    await noOverflow("шаг Google после согласия до подключения");
   },
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -1383,6 +1589,8 @@ export const scenarios = {
     await noOverflow("настройки, gsc, GA4 выдан раньше");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
+    // GA4 по-прежнему только с согласия клиента (решение 802): после согласия читается и выбирается
+    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
     check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
   },
@@ -1403,18 +1611,22 @@ export const scenarios = {
     check((await page.locator('[data-service="google"]').count()) === 0, "карточки Google на экране подключений нет");
     await noYo("без Google");
   },
+  // Выдан только Search Console (Google дал снять галочку GA4): это полное подключение, GA4 по желанию (решение 802)
   async googlePartial({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=partial");
     await page.getByRole("button", { name: "Подключить Google" }).click();
-    await page.getByText(/Google подключен частично\. Выдан доступ только к Search Console/).waitFor();
+    await page.getByText(/Google подключен\. Теперь выберите сайт Search Console/).waitFor();
+    check((await page.getByText(/частично|Выдан доступ только/).count()) === 0, "без GA4 не «частично»");
     await go("/connect?step=google");
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
+    check((await page.getByText(/Доступ к GA4 вы не выдали/).count()) === 0, "без согласия на GA4 не упрекаем, что доступ не выдан");
+    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
     await page.getByText(/Доступ к GA4 вы не выдали/).waitFor();
-    check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isVisible(), "список Search Console есть");
-    await noOverflow("частичное согласие");
-    await noYo("частичное согласие");
+    await noOverflow("только Search Console, согласие на GA4");
+    await noYo("только Search Console, согласие на GA4");
     await shot("g4-partial");
     await go("/settings");
-    await page.getByText("GA4: доступ не выдан").waitFor();
+    await page.getByText("GA4: не подключен (по желанию, только с вашего согласия)").waitFor();
     await page.getByText("Search Console: доступ выдан").waitFor();
   },
   async googleDenied({ page, check, noYo, start }) {
@@ -1422,7 +1634,8 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Вы не дали доступ в Google/).waitFor();
     check(!page.url().includes("connect_error") && !page.url().includes("provider="), "параметры возврата убраны из адреса");
-    check((await page.getByText(/Яндексе/).count()) === 0, "текст про Google, не про Яндекс");
+    // на Главной есть плитка «Показы в Яндексе» (B14.11): проверяем текст отказа, а не всю страницу
+    check((await page.getByText(/доступ в Яндексе/).count()) === 0, "текст про Google, не про Яндекс");
     await noYo("отказ в согласии Google");
   },
   async googleDisconnect({ page, check, noOverflow, noYo, shot, start }) {

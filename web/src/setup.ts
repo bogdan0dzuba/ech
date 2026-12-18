@@ -1,6 +1,7 @@
-import type { BlogView, Connection, Me, WebmasterRights, WordPressAccess } from "./api/types";
-import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
+import type { BlogView, Connection, Me, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
+import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
+import { publishKind } from "./blogPlace";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
 export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped" | "not_offered";
@@ -20,8 +21,8 @@ export interface SetupStep {
  */
 export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: string; note: string }> = {
   needs_confirm: {
-    what: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта",
-    note: "Нужно подтвердить права на сайт в Вебмастере: Яндекс не дал прочитать данные сайта. Откройте шаг «Вебмастер» и нажмите «Проверить права»",
+    what: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать",
+    note: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать. Откройте шаг «Вебмастер», там написано, что сделать, и нажмите «Проверить права»",
   },
   host_missing: {
     what: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права",
@@ -36,6 +37,23 @@ export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: st
     note: "Яндекс не ответил при проверке прав на сайт, мы проверим еще раз сами. Можно и нажать «Проверить права» на шаге",
   },
 };
+
+/**
+ * Сайт в Вебмастере подтвержден, а Яндекс не дает читать его данные (403): один вывод и шаги для новичка,
+ * вместо двух противоречащих плашек. Причина не доказана (список сайтов тем же доступом читается, чтение одного сайта получает 403):
+ * называем возможные и первым шагом даем переподключение. Логин не называем: подключенный Яндекс ID мог отличаться от того, под которым входят в кабинет.
+ */
+export function webmasterReadRefused(): { title: string; why: string; steps: string[] } {
+  return {
+    title: "Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные",
+    why: "Точную причину Яндекс не называет. Возможные: доступ к Яндексу выдан не полностью или устарел, либо подключен не тот Яндекс ID, что указан владельцем сайта.",
+    steps: [
+      "Нажмите «Подключить Яндекс заново» ниже и разрешите все запрошенные права.",
+      "В окне Яндекса выберите тот Яндекс ID, который указан владельцем сайта: в Вебмастере откройте сайт и раздел «Управление доступом». Если выберете другой Яндекс ID, выбор сайта в Вебмастере сбросится, выберите сайт на этом шаге заново; Метрика тоже будет читаться этим Яндекс ID, у него должен быть доступ к вашему счетчику.",
+      "Вернитесь сюда и нажмите «Проверить права»: кнопка проверит подтверждение сайта и прочитает сводку сайта у Яндекса, как начало ежедневного сбора. Остальные числа соберет ближайший сбор.",
+    ],
+  };
+}
 
 /** Шаг «Вебмастер» в «Обзоре»: сделан, только если права на сайт не опровергнуты. Нет данных о правах ничего не меняет. */
 function webmasterStep(me: Me, base: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> {
@@ -89,6 +107,9 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
+  // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
+  if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: не выбрано, где выходят статьи, ответить можно позже" } : { state: "todo", note: "Ответьте, где будут выходить статьи: в разделе сайта, на поддомене или блога пока нет" };
+  if (me.site.blog_place === "path") return { state: "done", note: me.site.tilda_connected ? `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` : `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
@@ -120,7 +141,33 @@ function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<strin
   return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
 }
 
-/** Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен. */
+
+/** Ответ сервера о доступе к репозиторию сайта (GET /api/repo-access): loading и failed дают «нет данных», не «не выдан». */
+export type RepoLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: RepoAccess };
+
+const SKIPPED_PUBLISHING_REPO: Pick<SetupStep, "state" | "note"> = { state: "skipped", note: "Пропущено, статьи на сайт не выйдут: подключить можно позже" };
+
+/**
+ * Шаг «Доступ» у сайта из репозитория GitHub (решение 131): состояние по ответу сервера о токене, те же правила, что у строки
+ * «Доступ к репозиторию сайта» на «Подключениях». Нет ответа (не запрашивали, грузится, сбой) = unknown.
+ */
+function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+  if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
+  if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
+  const s = repo.data.status;
+  if (s === "active") return { state: "done", note: "Доступ к репозиторию сохранен: статьи выходят запросом на слияние, сливаете их вы" };
+  if (s === "needs_action") return { state: "attention", note: "Доступ к репозиторию перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
+  // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
+  if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
+  if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;
+  return { state: "todo", note: "Токен репозитория не выдан: без него статьи на сайт не выйдут" };
+}
+
+/**
+ * Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен.
+ * GA4 необязателен и по умолчанию не предлагается (решение 802): его шаг есть, только когда ресурс GA4 уже выбран
+ * (тогда видно, работает ли он) или когда сервер предлагает один GA4 без Search Console. Невыбранный GA4 не попадает ни в «осталось», ни в «Нужно от вас».
+ */
 function googleSteps(me: Me): SetupStep[] {
   if (!googleVisible(me)) return [];
   const g = google(me);
@@ -133,19 +180,19 @@ function googleSteps(me: Me): SetupStep[] {
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
-    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан: подключите Google заново и отметьте ${offers.gsc && offers.ga4 ? "оба права" : "это право"}` };
+    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers, Boolean(site?.ga4_property_id))}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
-    return chosen ? { ...base, state: "done", note: chosenNote } : { ...base, state: "todo", note: "Выберите в мастере подключения" };
+    if (chosen) return { ...base, state: "done", note: chosenNote };
+    return { ...base, state: "todo", note: "Выберите в мастере подключения" };
   };
-  return [
-    make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),
-    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`),
-  ];
+  const steps = [make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`)];
+  if (site?.ga4_property_id || (offers.ga4 && !offers.gsc)) steps.push(make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`));
+  return steps;
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
-export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad }): SetupStep[] {
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad; repo?: RepoLoad }): SetupStep[] {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
@@ -164,8 +211,10 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
-    site && site.engine !== "wordpress"
-      ? { id: "access", title: "Блог для публикации статей", ...blogStep(me, opts.blog, opts.skipped) }
+    site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"
+      ? { id: "access", title: "Доступ к репозиторию сайта", ...repoStep(opts.repo, opts.skipped) }
+      : site && site.engine !== "wordpress"
+      ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Где выходят статьи", ...blogStep(me, opts.blog, opts.skipped) }
       : site
         ? { id: "access", title: "Доступ к сайту для публикации", ...wordpressStep(opts.wordpress, opts.skipped) }
         : { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },

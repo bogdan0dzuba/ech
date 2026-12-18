@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, alerts
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
-from echo_api.database import Base
+from echo_api.database import Base, session_factory
 from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
@@ -24,6 +24,8 @@ from echo_api.models import (
     UserSession,
     now,
 )
+from echo_api.source_limit import KNOWN_MAX
+from echo_api.source_limit import sessions as known_sessions
 
 TOUCH_EVERY = timedelta(hours=1)
 ABSOLUTE_SESSION_DAYS = 90  # скользящее продление не дольше этого срока от создания сессии
@@ -242,6 +244,14 @@ MERGE_RULES = {
     "site": BLOCK,
     "site_metric": BLOCK,
     "site_metric_history": BLOCK,  # история чисел по дням (Issue #602): как site_metric, каскад стер бы ее молча
+    # визиты и заявки по источнику визита по дням и итог их сбора (Issue #613): как site_metric_history
+    "site_traffic_day": BLOCK,
+    "site_traffic_state": BLOCK,
+    # части недельного отчета клиенту (Issue #719): снимок недели, пересобрать его по прежним данным нельзя; каскад при
+    # слиянии стер бы все молча
+    "weekly_report_part": BLOCK,
+    # сигналы недельного отчета (Issue #720): часть того же снимка недели, пересобрать по прежним данным нельзя
+    "weekly_signal": BLOCK,
     # контрольные вопросы к нейросетям (Issue #658): панель утверждает админ, замеры стоят денег, текст ответа это
     # доказательство; каскад при слиянии стер бы все молча
     "ai_panel": BLOCK,
@@ -250,6 +260,8 @@ MERGE_RULES = {
     "ai_probe_run": BLOCK,
     "ai_probe_answer": BLOCK,
     "ai_probe_spend": BLOCK,
+    # визиты роботов нейросетей на блоге (Issue #611): счет по журналу Caddy, восстановить нельзя (журнал не хранится)
+    "ai_bot_visit": BLOCK,
     "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 117)
     "indexnow_submission": BLOCK,  # журнал уведомлений IndexNow по блогу клиента: привязан к имени блога (решение 128)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его
@@ -257,6 +269,7 @@ MERGE_RULES = {
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
     "repo_access": BLOCK,  # зашифрованный токен репозитория сайта и формат статьи (решение 131)
+    "tg_channel": BLOCK,  # зашифрованный токен бота клиента и его канал Telegram (Issue #109)
     # безопасная правка сайта (решение 109): разрешение, правки и журнал; каскад стер бы доказательство
     "site_edit_setting": BLOCK,
     "site_edit": BLOCK,
@@ -265,11 +278,15 @@ MERGE_RULES = {
     "brief": BLOCK,
     "article": BLOCK,
     "article_variant": BLOCK,
+    "article_media": BLOCK,
     "publication": BLOCK,
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
+    "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
+    "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
+    "notify_report_message": BLOCK,  # тексты недельного отчета в Telegram (Issue #722): как сводки
     "audit_report": BLOCK,  # привязанный отчет аудита, ON DELETE SET NULL (Issue #360, решение 70)
     "deletion_request": BLOCK,  # любая заявка, даже решенная: ON DELETE SET NULL, запись истории (решение 79)
     # журнал выгрузки облачного брифа: копия вне России, ON DELETE SET NULL, запись переживает клиента (Issue #371)
@@ -284,6 +301,7 @@ MERGE_RULES = {
     "strategy_topic_veto": BLOCK,
     "service_package": BLOCK,  # оплаченный объем и учет услуги (Issue #601): каскад стер бы его молча
     "strategy_topic_review": BLOCK,  # решения Echo AI по темам (Issue #624): каскад стер бы их молча
+    "strategy_topic_ymyl": BLOCK,  # ymyl тем, названный человеком (PR #833, миграция 0078): каскад стер бы его молча
     # восстанавливает одна кнопка или человек сам: подключение Яндекса, проба сайта; одноразовый код привязки чата тоже
     # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается
     "connection": DROP,
@@ -292,6 +310,8 @@ MERGE_RULES = {
     # индекс страниц сайта для стратегии (Issue #624): заново наполняет следующий запуск плана оптимизации
     "site_index": DROP,
     "site_index_page": DROP,
+    # популярные запросы Вебмастера (Issue #679): снимок соберет заново сборщик; уходит вместе с подключением Яндекса
+    "wm_query": DROP,
     "notify_link_code": DROP,
 }
 
@@ -347,6 +367,7 @@ def _drop_account(db: Session, user: AppUser):
     Согласия не теряются: факт согласия переносит вызывающий код."""
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
     db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    known_sessions.forget_user(user.id)
     for cid in clients:
         db.execute(delete(Client).where(Client.id == cid))
     db.delete(user)
@@ -441,6 +462,8 @@ def create_session(db: Session, user: AppUser, settings: Settings) -> str:
         )
     )
     db.commit()
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=settings.session_days * 86400)
     return raw
 
 
@@ -454,22 +477,50 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
         return None
     sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
     if sess is None:
+        known_sessions.forget(raw)
         return None
     current = now()
     hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
     if _aware(sess.expires_at) <= current or hard_limit <= current:
         db.delete(sess)
         db.commit()
+        known_sessions.forget(raw)
         return None
     user = db.get(AppUser, sess.user_id)
     if user is None or user.disabled_at is not None:
+        known_sessions.forget(raw)
         return None
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
         sess.expires_at = min(current + timedelta(days=settings.session_days), hard_limit)
         db.commit()
+    # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит, а сверяет cookie с
+    # набором живых сессий; срок записи равен сроку сессии
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=max(1.0, (min(_aware(sess.expires_at), hard_limit) - current).total_seconds()))
     return user, sess, touched
+
+
+def load_sessions(limit: int = KNOWN_MAX) -> int:
+    """Занести в набор `source_limit.sessions` все живые сессии (при запуске службы; Issue #715): не просроченные, не
+    старше абсолютного срока, у не отключенных людей. Берутся самые свежие по последнему запросу, не больше limit.
+    Возвращает число записей. Ничего не продлевает и не удаляет."""
+    current = now()
+    with session_factory()() as db:
+        rows = db.execute(
+            select(UserSession.token_hash, UserSession.expires_at, UserSession.created_at, UserSession.user_id,
+                   AppUser.platform_role)
+            .join(AppUser, AppUser.id == UserSession.user_id)
+            .where(UserSession.expires_at > current,
+                   UserSession.created_at > current - timedelta(days=ABSOLUTE_SESSION_DAYS),
+                   AppUser.disabled_at.is_(None))
+            .order_by(UserSession.last_seen_at.desc()).limit(limit)).all()
+    for token_hash, expires_at, created_at, user_id, role in reversed(rows):  # самые свежие в конец набора
+        left = min(_aware(expires_at), _aware(created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)) - current
+        known_sessions.mark_hash(bytes(token_hash), admin=role in ("admin", "super_admin"), user_id=user_id,
+                                 ttl=max(1.0, left.total_seconds()))
+    return len(rows)
 
 
 def seconds_left(sess: UserSession) -> int:
@@ -481,6 +532,7 @@ def end_session(db: Session, raw: str | None):
     if raw:
         db.execute(delete(UserSession).where(UserSession.token_hash == hash_token(raw)))
         db.commit()
+        known_sessions.forget(raw)
 
 
 def client_for_user(db: Session, user: AppUser, requested=None):

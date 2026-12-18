@@ -17,6 +17,7 @@ def _patch_entry(monkeypatch, token_counts=None):
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(article_results, "run", lambda *a, **k: Counter(ok=1))  # статьи идут шагом Google (#453)
     monkeypatch.setattr(index_gate, "run", lambda *a, **k: Counter())  # калитка (#609): tests/test_index_gate.py
+    monkeypatch.setattr("echo_api.metric_days.run", lambda *a, **k: Counter())  # числа дня последними (#643)
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     return sent
@@ -117,7 +118,8 @@ def test_without_yandex_key_collectors_do_not_run_but_google_key_alone_does_not_
 def test_metrika_run_stops_taking_clients_after_deadline(monkeypatch):
     seen = []
     monkeypatch.setattr(metrika_collect, "due_clients", lambda f: ["c1", "c2", "c3"])
-    monkeypatch.setattr(metrika_collect, "collect_client", lambda f, g, a, c, budget=None: seen.append(c) or "ok")
+    monkeypatch.setattr(metrika_collect, "collect_client",
+                        lambda f, g, a, c, budget=None, notes=None: seen.append(c) or "ok")
     counts = metrika_collect.run(None, None, None, deadline=0.0)  # срок уже прошел
     assert seen == [] and counts["not_collected"] == 3 and metrika_collect.failed(counts)
     counts = metrika_collect.run(None, None, None)

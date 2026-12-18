@@ -37,11 +37,20 @@ class World:
         self.fail = {}
         self.gate = None  # (event входа, event выхода): остановить запрос на время теста гонки
 
-    def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None):
-        """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов."""
+    def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
+            table_page=None, table_totals=None, table_sampled=False, drop_undefined=False):
+        """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
+        table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
+        достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
+        table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: True как у Метрики без
+        параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
+        их содержит; "always" не отдает их и с параметром."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
-                                  "reaches": reaches if reaches is not None else {g: 1 for g in goals}}
+                                  "reaches": reaches if reaches is not None else {g: 1 for g in goals},
+                                  "table": list(table or []), "table_page": table_page,
+                                  "table_totals": table_totals, "table_sampled": table_sampled,
+                                  "drop_undefined": drop_undefined}
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -52,7 +61,9 @@ class World:
         if self.gate:
             self.gate[0].set()
             self.gate[1].wait(10)
-        if parts.path.startswith("/stat/v1/data"):
+        if parts.path.startswith("/stat/v1/data") and "dimensions" in params:
+            kind, cid = "table", int(params["ids"])
+        elif parts.path.startswith("/stat/v1/data"):
             kind, cid = ("statf" if "filters" in params else "stat"), int(params["ids"])
         else:
             tail = parts.path.split("/counter/")[1].split("/")
@@ -72,6 +83,8 @@ class World:
             return 200, {"counter": {"id": cid, "name": "Счетчик", "site2": {"site": "example.ru"}}}
         if kind == "goals":
             return 200, {"goals": [{"id": g, "name": "g%d" % g, "type": "action"} for g in c["goals"]]}
+        if kind == "table":
+            return 200, self.table(c, params)
         values = []
         for m in params["metrics"].split(","):
             if m == "ym:s:visits":
@@ -81,6 +94,42 @@ class World:
                 values.append(c["reaches"][int(m[len("ym:s:goal"):-len("reaches")])])
         return 200, {"query": {}, "data": [{"dimensions": [], "metrics": values}], "totals": values,
                      "sampled": c["sampled"]}
+
+    def table(self, c, params):
+        """Ответ отчета с группировками по строкам table: только дни периода, без роботов (фильтр обязателен)."""
+        assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
+        by_referer = params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
+        assert by_referer or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"  # отчет и основа (Issue #759)
+        d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
+        names = params["metrics"].split(",")
+        rows = []
+        for day, source, referer, visits, reaches in c["table"]:
+            if not d1 <= day <= d2:
+                continue
+            values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
+                                        for m in names[1:]]
+            src = {"id": source, "name": "Источник %s" % source}
+            dims = ([{"name": referer, "id": None}, {"name": day.isoformat()}, src] if by_referer
+                    else [{"name": day.isoformat()}, src])
+            rows.append({"dimensions": dims, "metrics": values})
+        if not by_referer:  # основа: строки дня и источника сложены (визиты без ссылающейся страницы внутри)
+            merged = {}
+            for r in rows:
+                key = (r["dimensions"][0]["name"], r["dimensions"][1]["id"])
+                if key in merged:
+                    merged[key]["metrics"] = [a + b for a, b in zip(merged[key]["metrics"], r["metrics"], strict=True)]
+                else:
+                    merged[key] = r
+            rows = list(merged.values())
+        totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
+        if by_referer and c["drop_undefined"] and (c["drop_undefined"] == "always"
+                                                    or params.get("include_undefined") != "true"):
+            first = lambda r: r["dimensions"][0]  # noqa: E731 - include_undefined действует только на первую группировку
+            rows = [r for r in rows if first(r).get("name") is not None or first(r).get("id") is not None]
+        offset, limit = int(params["offset"]), int(params["limit"])
+        page = c["table_page"] or limit
+        return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
+                "totals": (c["table_totals"] if not by_referer else None) or totals, "sampled": c["table_sampled"]}
 
     def api(self):
         return YandexApi(request=self.request)
@@ -305,7 +354,7 @@ def test_collect_writes_visits_and_leads_with_both_period_edges(db, gw, world):
     assert r.period_from == first and r.period_to == last and r.period_from < r.period_to
     assert (last - first).days == metrika_collect.PERIOD_DAYS - 1 and last < before  # день окончен, сегодня не берем
     assert before <= r.attempted_at <= r.fetched_at  # attempted_at: начало прогона, не конец
-    stat = [c for c in world.calls if c[1].startswith("/stat")]
+    stat = [c for c in world.calls if c[1].startswith("/stat") and "dimensions" not in c[2]]
     assert len(stat) == 2  # все визиты и заявки одним запросом, визиты без роботов вторым
     for call in stat:
         assert (call[2]["date1"], call[2]["date2"]) == (first.date().isoformat(), last.date().isoformat())
@@ -368,7 +417,7 @@ def test_repeated_goal_id_is_not_counted_twice(db, gw, world):
     world.add(111, "TOKEN-A", goals=[5, 5, 6], visits=10, reaches={5: 4, 6: 3})
     assert collect(gw, world, cid) == "ok"
     assert row(db, cid).data == nums(10, 7, [5, 6])
-    first = next(c for c in world.calls if c[1].startswith("/stat"))
+    first = next(c for c in world.calls if c[1].startswith("/stat") and "dimensions" not in c[2])
     assert first[2]["metrics"] == "ym:s:visits,ym:s:goal5reaches,ym:s:goal6reaches"
     assert lead_goals.normalize([5, "5", 6, 5]) == [5, 6]
 
@@ -378,7 +427,7 @@ def test_max_chosen_goals_fit_one_report_request(db, gw, world):
     cid = make_client(db, picked=goals)
     world.add(111, "TOKEN-A", goals=goals + [99], visits=1000, reaches={g: g for g in goals + [99]})
     assert collect(gw, world, cid) == "ok"
-    stat = [c for c in world.calls if c[1].startswith("/stat") and "filters" not in c[2]]
+    stat = [c for c in world.calls if c[1].startswith("/stat") and "dimensions" not in c[2] and "filters" not in c[2]]
     assert [len(c[2]["metrics"].split(",")) for c in stat] == [20]  # visits плюс 19 целей: один запрос
     assert row(db, cid).data == nums(1000, sum(goals), goals)
     assert lead_goals.MAX_CHOSEN + 1 == METRIKA_MAX_METRICS
@@ -420,7 +469,8 @@ def test_sampled_robot_free_answer_is_not_presented_as_exact(db, gw, world):
         return status, data
 
     world.request = request
-    assert collect(gw, world, cid) == "ok"
+    # итоги записаны, а отчет с группировками тоже по выборке: разрез не принят, причина видна (Issue #759)
+    assert collect(gw, world, cid) == "sources_sampled"
     assert row(db, cid).data == nums(70, None, robots=None) | {"visits_no_robots": None}
 
 

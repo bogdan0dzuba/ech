@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
-import { connectionsSummary, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
+import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
@@ -50,6 +50,7 @@ function primaryLabel(v: ServiceView): string {
   if (v.id === "site") return v.state === "connected" ? "Изменить" : "Указать сайт";
   switch (v.state) {
     case "connected":
+    case "configured":
       return "Изменить";
     case "in_progress":
       return "Продолжить";
@@ -110,9 +111,10 @@ export function Connections() {
   const me = useMe();
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
-  const isWp = me.site?.engine === "wordpress";
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && isWp);
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && !isWp);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   const [confirming, setConfirming] = useState<ServiceId | null>(null);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -127,7 +129,11 @@ export function Connections() {
     setFocusReq(null);
   }, [focusReq]);
 
-  const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blog : undefined });
+  const views = serviceViews(me, skipped, {
+    wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
+    repo: me.site && kind === "repo" ? repo : undefined,
+    blog: me.site && kind === "blog" ? blog : undefined,
+  });
 
   const ya = yandex(me);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
@@ -137,12 +143,12 @@ export function Connections() {
   const yaRow: RowModel = yaInfo.skippedWithServices
     ? { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: "skipped", note: yaInfo.note, badge: STATE_LABEL.skipped }
     : { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: yaInfo.state, note: yaInfo.note, badge: yaStatus };
-  const rows: RowModel[] = views.map((v) => ({ id: v.id, title: v.title, about: v.about, state: v.state, note: v.note, badge: STATE_LABEL[v.state], v }));
+  const rows: RowModel[] = views.map((v) => ({ id: v.id, title: v.title, about: v.about, state: v.state, note: v.note, badge: badgeOf(v), v }));
   rows.splice(1, 0, yaRow); // порядок шагов: сайт, доступ к Яндексу, Метрика, Вебмастер, ...
 
   const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
   let cur = rows.findIndex(isBad);
-  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
+  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
   // Сводка из той же функции, что у «Обзора» (Issue #568): одни числа на обоих экранах.
   const title = connectionsSummary(me, views).title;
 
@@ -185,7 +191,7 @@ export function Connections() {
             <h2 id="c-summary">{title}</h2>
             <div className="progress" aria-hidden="true">
               {rows.map((r, i) => (
-                <span key={r.id} className={r.state === "connected" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+                <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
               ))}
             </div>
           </div>
@@ -200,7 +206,7 @@ export function Connections() {
                 reconnect={Boolean(ya && ya.status !== "not_connected")}
                 confirming={r.v ? confirming === r.v.id : false}
                 busy={r.v ? busy === r.v.id : false}
-                onRetry={r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
+                onRetry={r.id === "access" && kind === "repo" && repo.status === "failed" ? repo.retry : r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
                 onYandex={yaConnect}
                 onSiteSaved={() => setFocusReq({ id: "site", act: "heading" })}
                 onSkip={(on) => r.v && mark(r.v, on)}
@@ -309,9 +315,14 @@ function ServiceRow({
     fn();
   };
 
+  // Частично подключенное (у Google: выбранное не работает; невыбранный GA4 не в счет, решение 802) без зеленой галочки: она значила бы «все готово».
   const icon =
-    state === "connected" ? (
+    state === "connected" && !v?.partial ? (
       <span className="cx-ico ok" aria-hidden="true">
+        {CHECK}
+      </span>
+    ) : state === "configured" ? (
+      <span className="cx-ico" aria-hidden="true">
         {CHECK}
       </span>
     ) : state === "action_required" ? (
@@ -377,17 +388,17 @@ function ServiceRow({
   }
 
   return (
-    <li className={`cx-row${open ? " is-open" : ""}`} data-service={row.id} data-state={state}>
+    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : v?.longNote && state === "connected" ? " cx-long" : ""}`} data-service={row.id} data-state={state}>
       {icon}
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
       </h3>
       {!open && row.note && (
-        <p className="cx-note" title={row.note}>
+        <p className={`cx-note${v?.partial || v?.longNote ? " wrap" : ""}`} title={row.note}>
           {row.note}
         </p>
       )}
-      <span className={`badge ${row.badge.tone ?? ""} st-${state}`}>{row.badge.label}</span>
+      <span className={`badge ${row.badge.tone ?? ""} st-${state === "connected" && v?.partial ? "partial" : state === "connected" && v?.badge ? "own" : state}`}>{row.badge.label}</span>
       <span className="cx-act">
         {action}
         {onRetry && (

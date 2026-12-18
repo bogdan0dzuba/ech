@@ -11,6 +11,7 @@ export function briefPublicProblems(v: Pick<BriefPublic, "findings" | "missing">
   const out: string[] = [];
   for (const f of v.findings) {
     if (f.kind === "смешение букв") out.push(`«${label(f.field)}»: в слове русские буквы смешаны с буквами другого алфавита, похожими на русские (например, латинская «e» вместо «е»). Если это не опечатка, напишите слово одним алфавитом.`);
+    else if (f.kind === "секрет") out.push(`«${label(f.field)}»: похоже на пароль, логин или ключ доступа. Доступы в бриф не вписывают: уберите их, мы попросим их отдельно, когда понадобятся.`);
     else out.push(`«${label(f.field)}»: похоже на личные данные (${f.kind}). Уберите их или перенесите в блок «Контакт для связи».`);
   }
   for (const m of v.missing) out.push(`«${label(m)}»: поле обязательно для запуска.`);

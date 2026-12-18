@@ -355,7 +355,8 @@ def test_trend_breaks_the_series_on_a_new_panel_version_and_hides_fake_runs(db):
 
 def test_client_tables_list_covers_every_table_of_the_feature(db):
     names = {r[0] for r in db.execute(text(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'ai\\_%'"))}
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'ai\\_%' "
+        "AND table_name NOT LIKE 'ai\\_bot\\_%'"))}  # ai_bot_*: роботы нейросетей (Issue #611), не замеры
     assert names == set(st.CLIENT_TABLES)
 
 

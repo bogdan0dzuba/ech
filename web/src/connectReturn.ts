@@ -5,7 +5,7 @@
 import type { Me } from "./api/types";
 import { googleReturnNotice } from "./google";
 
-export type ConnectProvider = "yandex" | "google";
+export type ConnectProvider = "yandex" | "google" | "github";
 
 const KEY = "echo.connect.return.v1";
 const TTL_MS = 15 * 60 * 1000;
@@ -44,13 +44,14 @@ export function takeReturn(provider: ConnectProvider, now: number = Date.now()):
   }
 }
 
-/** Параметры возврата с согласия: ?connected=1, ?connected=google, ?connect_error=<код>[&provider=google]. */
-export const RETURN_PARAMS = ["connected", "connect_error", "provider"] as const;
+/** Параметры возврата с согласия: ?connected=1, ?connected=google, ?connected=github[&choose=1], ?connect_error=<код>[&provider=google|github]. */
+export const RETURN_PARAMS = ["connected", "connect_error", "provider", "choose"] as const;
 
 export function returnProvider(params: URLSearchParams): ConnectProvider | null {
   if (params.get("connected") === "google") return "google";
+  if (params.get("connected") === "github") return "github";
   if (params.get("connected") === "1") return "yandex";
-  if (params.has("connect_error")) return params.get("provider") === "google" ? "google" : "yandex";
+  if (params.has("connect_error")) return params.get("provider") === "google" ? "google" : params.get("provider") === "github" ? "github" : "yandex";
   return null;
 }
 
@@ -85,4 +86,42 @@ export function googleReturnText(me: Me, where: ReturnPlace): { ok: boolean; tex
   if (where === "home" || !n.ok) return n;
   if (where === "list") return { ok: true, text: n.text.replace(/ в мастере подключения\.$/, " ниже.") };
   return n.text.startsWith("Google подключен частично") ? { ok: true, text: n.text.replace(/ Сайт и ресурс можно выбрать в мастере подключения\.$/, "") } : { ok: true, text: "Google подключен." };
+}
+
+/** Возврат с GitHub: ?connected=github (репозиторий подключен) или ?connected=github&choose=1 (репозиториев несколько, выбирает клиент). */
+export function githubReturnText(params: URLSearchParams): { ok: boolean; text: string } {
+  return params.get("choose") === "1" ? { ok: true, text: "Приложение установлено. Выберите репозиторий сайта ниже." } : { ok: true, text: "Репозиторий подключен через приложение GitHub." };
+}
+
+// Выбор репозитория после установки: параметры возврата убирает экран, поэтому «нужно выбрать» помнится в этой вкладке.
+// Список на сервере живет 10 минут, запись держим столько же (дольше смысла нет: сервер ответит 404 no_choice).
+const CHOOSE_KEY = "echo.github.choose.v1";
+const CHOOSE_TTL_MS = 10 * 60 * 1000;
+
+/** Запомнить, что после возврата с GitHub нужно выбрать репозиторий (?connected=github&choose=1). */
+export function markGithubChoose(now: number = Date.now()): void {
+  try {
+    window.sessionStorage.setItem(CHOOSE_KEY, String(now));
+  } catch {
+    /* хранилище закрыто: выбор можно начать кнопкой «Приложение уже установлено» */
+  }
+}
+
+/** Ждет ли выбор репозитория (без снятия отметки: экран снимает ее сам, когда выбор сделан или список устарел). */
+export function githubChoosePending(now: number = Date.now()): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(CHOOSE_KEY);
+    const at = raw === null ? NaN : Number(raw);
+    return Number.isFinite(at) && now >= at && now - at <= CHOOSE_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function clearGithubChoose(): void {
+  try {
+    window.sessionStorage.removeItem(CHOOSE_KEY);
+  } catch {
+    /* нечего снимать */
+  }
 }

@@ -101,8 +101,8 @@ def test_full_flow(web, db, gw, monkeypatch):
     r = admin_import(b, cid, body)
     assert r.status_code == 201, r.text
     assert r.json()["topic_set"]["count"] == 4
-    assert b.put(url + "/strategy-month", json={"month_articles": 99}, headers=H).status_code == 422
-    assert b.put(url + "/strategy-month", json={"month_articles": 2}, headers=H).json()["month_articles"] == 2
+    assert b.put(url + "/strategy-month", json={"month_articles": 99, "reason": "по договору"}, headers=H).status_code == 422
+    assert b.put(url + "/strategy-month", json={"month_articles": 2, "reason": "по договору"}, headers=H).json()["month_articles"] == 2
     log = db.scalars(select(PlatformAuditLog.action).where(PlatformAuditLog.action.like("strategy.%"))).all()
     assert sorted(log) == ["strategy.month", "strategy.topics_import"]
 
@@ -158,7 +158,7 @@ def test_site_change_blocks_approved_plan(web, db, gw, monkeypatch):
     cid = setup_site(web, db)
     b = sign_boss(gw, monkeypatch)
     admin_import(b, cid, topics_body(db, cid, t("кухонный уголок")))
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H).status_code == 200
     web.put("/api/site", json={"url": "other.ru", "engine": "wordpress"}, headers=H)
@@ -259,7 +259,7 @@ def test_member_cannot_approve_or_restore(web, db, gw, monkeypatch):
     cid = setup_site(web, db)
     b = sign_boss(gw, monkeypatch)
     admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе на заказ")))
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     key = s["result"]["topics"][1]["key"]
     assert web.post("/api/strategy/topics/reject", json={"key": key}, headers=H).status_code == 200
@@ -376,7 +376,7 @@ def test_approved_plan_needs_same_site(web, db, gw, monkeypatch):
     cid = setup_site(web, db)
     b = sign_boss(gw, monkeypatch)
     admin_import(b, cid, topics_body(db, cid, t("кухонный уголок")))
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3, "reason": "по договору"}, headers=H)
     s = web.post("/api/strategy", headers=H).json()["strategy"]
     assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H).status_code == 200
     db.expire_all()
@@ -392,10 +392,10 @@ def test_stale_on_month_and_plan_change(web, db, gw, monkeypatch):
     sign_in(web)
     cid = setup_site(web, db)
     b = sign_boss(gw, monkeypatch)
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3, "reason": "по договору"}, headers=H)
     web.post("/api/strategy", headers=H)
     assert web.get("/api/strategy").json()["stale"] == []
-    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 4}, headers=H)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 4, "reason": "по договору"}, headers=H)
     assert web.get("/api/strategy").json()["stale"] == ["month_changed"]
     web.post("/api/strategy", headers=H)
     plan, _ = plan_of(good_site())
@@ -414,7 +414,7 @@ def test_admin_limits(web, db, gw, monkeypatch):
     cid = setup_site(web, db)
     b = sign_boss(gw, monkeypatch)
     url = "/api/admin/clients/%s" % cid
-    assert b.put(url + "/strategy-month", json={"month_articles": 0}, headers=H).status_code == 422
+    assert b.put(url + "/strategy-month", json={"month_articles": 0, "reason": "по договору"}, headers=H).status_code == 422
     limit = st.MAX_BYTES
     monkeypatch.setattr(st, "MAX_BYTES", 400)
     r = admin_import(b, cid, topics_body(db, cid, *[t("тема номер %d" % i) for i in range(10)]))

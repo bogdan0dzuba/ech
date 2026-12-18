@@ -37,6 +37,8 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
                 <Route index element={<span>экран</span>} />
                 <Route path="settings" element={<Where />} />
                 <Route path="notifications" element={<span>уведомления</span>} />
+                {/* вкладки разделов: /brief, /published, /strategy */}
+                <Route path="*" element={<span>уведомления</span>} />
               </Route>
             </Route>
           </Routes>
@@ -57,7 +59,10 @@ describe("пункт «Ключи ИИ» в меню", () => {
     await show("client");
     expect(screen.queryByRole("link", { name: /Ключи и боты/ })).toBeNull();
     expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
-    expect(screen.getAllByRole("link", { name: /О компании/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: /Аналитика/ }).length).toBeGreaterThan(0);
+    // технические экраны клиенту в меню не показываются (решение 134): группа «Работа по сайту» только у команды
+    expect(screen.queryByRole("group", { name: /Работа по сайту/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
   for (const role of ["admin", "super_admin"] as const) {
@@ -225,15 +230,30 @@ describe("меню клиента: подписи и пункты", () => {
   });
   const sideLinks = () => within(screen.getByRole("navigation", { name: "Разделы кабинета" }));
 
-  it("Обзор, Статьи, Подключения, О компании ведут на свои адреса; старых подписей нет", async () => {
+  it("шесть разделов по порядку (решение 134): Главная, Аналитика, Нейросети, Статьи, Подключения, Настройки", async () => {
     await show("client");
     const nav = sideLinks();
-    expect(nav.getByRole("link", { name: "Обзор" }).getAttribute("href")).toBe("/");
-    expect(nav.getByRole("link", { name: "Статьи" }).getAttribute("href")).toBe("/articles");
-    expect(nav.getByRole("link", { name: "Подключения" }).getAttribute("href")).toBe("/connect");
-    expect(nav.getByRole("link", { name: "О компании" }).getAttribute("href")).toBe("/brief");
-    for (const old of ["Блог", "Подключение", "Бриф"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
+    const names = nav.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(names).toEqual([
+      ["Главная", "/"],
+      ["Аналитика", "/analytics"],
+      ["Нейросети", "/ai"],
+      ["Статьи", "/articles"],
+      ["Подключения", "/connect"],
+      ["Настройки", "/settings"],
+    ]);
+    for (const old of ["Обзор", "Вышедшие", "Стратегия", "О компании", "План оптимизации", "Безопасная правка", "Аудит сайта", "Здоровье сайта"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
+    expect(document.querySelector(".nav-soon")).toBeNull();
   });
+
+  for (const [path, label] of [["/brief", "Настройки"], ["/published", "Статьи"], ["/strategy", "Статьи"]] as const) {
+    it(`на ${path} подсвечен раздел «${label}»`, async () => {
+      await show("client", undefined, undefined, path);
+      const link = sideLinks().getByRole("link", { name: label });
+      expect(link.className).toContain("active");
+      expect(link.getAttribute("aria-current")).toBe("page");
+    });
+  }
 
   it("на «Уведомлениях» подсвечены «Настройки»", async () => {
     await show("client", undefined, undefined, "/notifications");
@@ -248,18 +268,18 @@ describe("меню клиента: подписи и пункты", () => {
     expect(link.getAttribute("href")).toBe("/settings");
   });
 
-  it("«Аналитика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки; «Диагностика» не показывается (есть «План оптимизации»)", async () => {
-    await show("client");
-    const nav = sideLinks();
-    expect(nav.queryByText("Диагностика")).toBeNull();
-    for (const label of ["Аналитика", "Нейросети"]) {
-      expect(nav.queryByRole("link", { name: new RegExp(label) })).toBeNull();
-      const item = nav.getByText(label).closest(".nav-soon");
-      expect(item).toBeTruthy();
-      expect(item?.tagName).not.toBe("A");
-      expect(item?.querySelector("a, button")).toBeNull();
-      expect(item?.textContent).toContain("скоро");
-    }
+  for (const role of ["admin", "super_admin"] as const) {
+    it(`${role} видит «Работу по сайту»: здоровье, план оптимизации, правка, аудит`, async () => {
+      await show(role);
+      const group = within(screen.getAllByRole("group", { name: /Работа по сайту/ })[0]);
+      expect(group.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/health", "/plan", "/edit", "/audit"]);
+    });
+  }
+
+  it("режим поддержки видит «Работу по сайту»", async () => {
+    const who = { ...me("client", []), support: { expires_at: new Date(Date.now() + 600_000).toISOString() } } as Me;
+    await show("client", [], who);
+    expect(screen.getAllByRole("group", { name: /Работа по сайту/ }).length).toBeGreaterThan(0);
   });
 
   it("карточка сайта: имя клиента и адрес (сайт не указан)", async () => {
@@ -269,12 +289,22 @@ describe("меню клиента: подписи и пункты", () => {
     expect(side.getByText("сайт не указан")).toBeTruthy();
   });
 
-  it("мобильная панель: Обзор, Статьи, Подключения, Меню", async () => {
+  it("мобильная панель: Главная, Аналитика, Статьи, Подключения, Меню", async () => {
     await show("client");
     const bar = within(screen.getByRole("navigation", { name: "Быстрые разделы" }));
-    expect(bar.getAllByRole("link").map((a) => a.textContent)).toEqual(["Обзор", "Статьи", "Подключения"]);
+    expect(bar.getAllByRole("link").map((a) => a.textContent)).toEqual(["Главная", "Аналитика", "Статьи", "Подключения"]);
     expect(bar.getByRole("button", { name: "Меню" })).toBeTruthy();
   });
+
+  for (const path of ["/strategy", "/published"]) {
+    it(`мобильная панель: на ${path} подсвечены «Статьи»`, async () => {
+      await show("client", undefined, undefined, path);
+      const bar = within(screen.getByRole("navigation", { name: "Быстрые разделы" }));
+      const link = bar.getByRole("link", { name: "Статьи" });
+      expect(link.className).toContain("active");
+      expect(link.getAttribute("aria-current")).toBe("page");
+    });
+  }
 
   it("«Меню» открывает лист с тем же содержимым и кнопкой аккаунта", async () => {
     const user = userEvent.setup();

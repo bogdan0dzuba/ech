@@ -7,8 +7,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from echo_api.body_limit import DEFAULT_LIMIT, IMPORT_LIMIT, BodyLimit
+from echo_api.body_limit import ANON_LIMIT, DEFAULT_LIMIT, IMPORT_LIMIT, BodyLimit
 from echo_api.main import app
+from echo_api.source_limit import sessions
 
 MIB = 1024 * 1024
 
@@ -124,12 +125,15 @@ def test_refusal_is_a_single_complete_response():
     assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]  # ответ приложения отброшен
 
 
-def test_override_only_for_exact_method_and_path():
+def test_override_only_for_exact_method_and_path_and_only_for_admin():
     layer = BodyLimit(Recorder(), default=100, overrides={("POST", "/big"): 1000})
-    assert layer.limit_for({"method": "POST", "path": "/big"}) == 1000
-    assert layer.limit_for({"method": "PUT", "path": "/big"}) == 100
-    assert layer.limit_for({"method": "POST", "path": "/big/"}) == 100
-    assert layer.limit_for({"method": "POST", "path": "/api/big"}) == 100
+    assert layer.route({"method": "POST", "path": "/big"}, "admin") == (1000, layer.big)
+    assert layer.route({"method": "PUT", "path": "/big"}, "admin") == (100, layer.pool)
+    assert layer.route({"method": "POST", "path": "/big/"}, "admin") == (100, layer.pool)
+    assert layer.route({"method": "POST", "path": "/api/big"}, "admin") == (100, layer.pool)
+    # без проверенной сессии и у клиента (не админа) исключения нет: общий предел и общий бюджет
+    assert layer.route({"method": "POST", "path": "/big"}, None) == (100, layer.pool)
+    assert layer.route({"method": "POST", "path": "/big"}, "user") == (100, layer.pool)
 
 
 def test_non_http_scope_is_passed_through():
@@ -186,17 +190,32 @@ def test_cabinet_route_with_forged_origin_refused_without_session(anon):
 def test_normal_requests_still_reach_the_handlers(anon):
     r = anon.post("/public/audit", json={"url": "не адрес"})
     assert r.status_code != 413  # обычное тело доходит до проверки модели
-    r = anon.post("/public/audit", content=b"x" * (MIB - 10), headers={"content-type": "application/json"})
-    assert r.status_code == 422  # у самого предела: ответ обработчика, не слоя
+    # у предела анонимного тела (64 КиБ) и у предела вошедшего (1 МиБ): ответ обработчика, не слоя
+    r = anon.post("/public/audit", content=b"x" * (ANON_LIMIT - 10), headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    r = anon.post("/public/audit", content=b"x" * (ANON_LIMIT + 10), headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.json() == {"error": "too_large"}  # анонимному больше 64 КиБ не нужно
+    sessions.mark("signed-in-cookie")
+    r = anon.post("/public/audit", content=b"x" * (MIB - 10),
+                  headers={"content-type": "application/json", "cookie": "echo_session=signed-in-cookie"})
+    assert r.status_code == 422  # с проверенной сессией действует общий предел 1 МиБ
 
 
-def test_statement_upload_gets_its_own_limit(anon):
-    """Выписка до 12 МиБ доходит до проверки входа (401/403), выше этого предела слой отвечает 413."""
+def test_statement_upload_gets_its_own_limit_for_a_checked_admin_only(anon):
+    """Выписка до 12 МиБ доходит до проверки входа (401/403) только у администратора с проверенной сессией (набор
+    sessions заполняет приложение после проверки по базе; здесь он заполнен прямо). Остальным 413 уже с 1 МиБ."""
     r = anon.post("/api/admin/finance/imports", content=b"x" * (5 * MIB))
-    assert r.status_code in (401, 403)
-    r = anon.post("/api/admin/finance/imports", content=b"x" * (13 * MIB))
+    assert r.status_code == 413  # без сессии
+    sessions.mark("adm-cookie", admin=True)
+    ADMIN = {"cookie": "echo_session=adm-cookie"}
+    sessions.mark("usr-cookie", admin=False)
+    r = anon.post("/api/admin/finance/imports", content=b"x" * (5 * MIB), headers={"cookie": "echo_session=usr-cookie"})
+    assert r.status_code == 413  # вошедший клиент
+    r = anon.post("/api/admin/finance/imports", content=b"x" * (5 * MIB), headers=ADMIN)
+    assert r.status_code in (401, 403)  # сам обработчик отвечает: сессии в базе нет
+    r = anon.post("/api/admin/finance/imports", content=b"x" * (13 * MIB), headers=ADMIN)
     assert r.status_code == 413
-    r = anon.put("/api/admin/finance/imports", content=b"x" * (5 * MIB))
+    r = anon.put("/api/admin/finance/imports", content=b"x" * (5 * MIB), headers=ADMIN)
     assert r.status_code == 413  # другой метод: общий предел
     r = anon.post("/api/admin/finance/imports/x/confirm", content=b"x" * (2 * MIB))
     assert r.status_code == 413

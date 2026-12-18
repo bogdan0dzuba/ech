@@ -3,15 +3,14 @@ import { Link } from "react-router-dom";
 import type { Ga4Property, GoogleDiscoverResponse, GscSite } from "../api/types";
 import { guideUrl } from "../guides";
 import { gscLabel } from "../google";
-import { isFit, resourceKind, splitResources } from "../resources";
-import { gscDomain, gscRecordName, googleAiTask, parseGaId, parseGscToken } from "../setupTasks";
+import { isFit, resourceKind, savedOutsideCutList, splitResources } from "../resources";
+import { gscDomain, gscRecordName, googleAiTask, parseGscToken } from "../setupTasks";
 import { CopyForAi } from "./CopyForAi";
 import { DnsRecordCard } from "./DnsRecordCard";
 import { CopyButton } from "./ProviderGuide";
 import { StepHead } from "./SetupSteps";
 
 const SC_URL = "https://search.google.com/search-console";
-const GA_URL = "https://analytics.google.com/";
 
 /** Шаг GA4: missing ресурса для сайта нет; unchecked адрес сайта в ресурсах прочитать не удалось (нет данных, новый не создавать). */
 export type Ga4Need = "missing" | "unchecked" | null;
@@ -28,7 +27,8 @@ export function googleNeeds(data: GoogleDiscoverResponse, saved: { gsc: string |
   const gaItems: Ga4Property[] = ga.status === "ok" ? ga.items : [];
   const scFit = scItems.filter(isFit);
   const scVerified = scFit.some((x) => x.verified);
-  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4).list.length > 0;
+  // те же правила, что у списка выбора в GoogleAccess (checkUncheckedOnSave): устаревшему selected у непроверенного ресурса не верим
+  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4, () => true, { checkUncheckedOnSave: true }).list.length > 0 || savedOutsideCutList(gaItems, saved.ga4, (x) => x.property_id);
   const gaOpen = (ga.status === "none" || ga.status === "ok") && !gaListed;
   // Непроверенный ресурс может оказаться ресурсом этого сайта: «не найден» тут неправда, а новый ресурс разрезал бы статистику.
   const ga4: Ga4Need = gaOpen ? (gaItems.some((x) => resourceKind(x) === "unchecked") ? "unchecked" : "missing") : null;
@@ -65,7 +65,7 @@ function Field({ name, value }: { name: string; value: string }) {
 
 /**
  * Шаги «как в панели» для того, чего не хватает в Google (Issue #670): доменный ресурс Search Console с подтверждением
- * записью домена и ресурс GA4 с тегом на сайте. Состояние шагов из ответа поиска; проверка только по кнопке «Проверить снова»
+ * записью домена. Ресурс GA4 и тег на сайте не предлагаем (решение 802: GA4 необязателен, подключаем только уже установленный). Состояние шагов из ответа поиска; проверка только по кнопке «Проверить снова»
  * (повтор поиска). Строку подтверждения и идентификатор потока клиент может вставить сюда: они не секретные, не сохраняются
  * и попадают только в задание для ИИ и в карточку записи. Задание не просит доступа к аккаунту Google (setupTasks.ts).
  */
@@ -75,6 +75,7 @@ export function GoogleSetup({
   saved,
   checkAccount = false,
   onCheck,
+  ga4 = false,
 }: {
   data: GoogleDiscoverResponse;
   siteUrl: string;
@@ -82,18 +83,22 @@ export function GoogleSetup({
   /** Подходящего нет ни в Search Console, ни в GA4: возможно, подключен не тот аккаунт Google, сначала проверить его. */
   checkAccount?: boolean;
   onCheck: () => void;
+  /**
+   * Клиент открыл GA4 (согласился или ресурс уже выбран). GA4 необязателен (решение 802): без этого шагов GA4 нет вовсе,
+   * а создать ресурс и поставить тег не предлагаем никогда, только подсказку про непроверенные ресурсы.
+   */
+  ga4?: boolean;
 }) {
   const [tokenRaw, setTokenRaw] = useState("");
-  const [gaRaw, setGaRaw] = useState("");
   const need = googleNeeds(data, saved);
   const domain = gscDomain(siteUrl);
   const gsc = need.gsc && domain !== null;
-  if (!gsc && !need.ga4) return null;
+  const gaUnchecked = ga4 && need.ga4 === "unchecked";
+  if (!gsc && !gaUnchecked) return null;
   const token = parseGscToken(tokenRaw);
-  const gaId = parseGaId(gaRaw);
   const rec = domain ? gscRecordName(domain, siteUrl) : null;
-  const site = siteUrl.replace(/\/+$/, "");
-  const aiText = googleAiTask({ siteUrl, gsc, gscToken: token, ga4: need.ga4 === "missing", gaId });
+  // Задание для ИИ только про запись домена Search Console: ставить счетчик GA4 не просим (решение 802).
+  const aiText = googleAiTask({ siteUrl, gsc, gscToken: token, ga4: false, gaId: null });
   let n = 0;
 
   return (
@@ -103,7 +108,7 @@ export function GoogleSetup({
           Сначала проверьте, что подключен нужный аккаунт Google: иначе ресурсы появятся не там.
         </p>
       )}
-      {aiText && <CopyForAi text={aiText}>Запись домена и тег на сайте. Доступ к вашему Google в задании не нужен.</CopyForAi>}
+      {aiText && <CopyForAi text={aiText}>Запись домена. Доступ к вашему Google в задании не нужен.</CopyForAi>}
       <ol className="steps">
         {gsc && rec && (
           <>
@@ -151,48 +156,15 @@ export function GoogleSetup({
             </li>
           </>
         )}
-        {need.ga4 === "unchecked" && (
+        {gaUnchecked && (
           <li className="step" data-step="ga4-unchecked">
             <StepHead n={++n} state={{ label: "не удалось проверить" }}>
               Ресурс в Google Analytics
             </StepHead>
             <p className="small" style={{ margin: 0 }}>
-              Адрес сайта в ваших ресурсах прочитать не удалось. Новый ресурс не создавайте: проверьте снова позже или откройте другие ресурсы выше.
+              Адрес сайта мы прочитали не у всех ваших ресурсов. Новый ресурс не создавайте: выберите нужный в списке выше или введите его номер, мы проверим его при сохранении.
             </p>
           </li>
-        )}
-        {need.ga4 === "missing" && (
-          <>
-            <li className="step" data-step="ga4-create">
-              <StepHead n={++n} state={{ label: "не найден", tone: "warn" }}>
-                Создайте ресурс в Google Analytics
-              </StepHead>
-              <p className="small" style={{ margin: 0 }}>
-                <Ext href={GA_URL}>Откройте Google Analytics</Ext>, «Администратор», «Создать», «Ресурс». Платформа «Веб», адрес сайта:
-              </p>
-              <Field name="Адрес сайта" value={site} />
-            </li>
-            <li className="step" data-step="ga4-tag">
-              <StepHead n={++n}>Поставьте тег Google на сайт</StepHead>
-              <div className="field">
-                <label htmlFor="ga-id">Идентификатор потока (G-…)</label>
-                <input
-                  id="ga-id"
-                  className="input mono"
-                  value={gaRaw}
-                  onChange={(e) => setGaRaw(e.target.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={gaRaw.trim() !== "" && !gaId}
-                  aria-describedby="ga-id-hint"
-                />
-                <p id="ga-id-hint" className="hint">
-                  {gaRaw.trim() !== "" && !gaId ? "Идентификатор начинается с G-, например G-AB12CD34EF." : "Попадет в задание для ИИ."}{" "}
-                  <Link to={guideUrl("google-tag-install")}>Как поставить самому</Link>
-                </p>
-              </div>
-            </li>
-          </>
         )}
         <li className="step" data-step="check">
           <StepHead n={++n}>Проверьте</StepHead>

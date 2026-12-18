@@ -8,6 +8,7 @@ on:
       - 'scripts/check_articles.py'
       - 'scripts/test_check_articles.py'
       - 'scripts/requirements-articles.txt'
+      - 'app/echo_api/publishing/media.py'
       - '.github/workflows/content-ci.yml'
 
 permissions:

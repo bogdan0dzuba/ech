@@ -1,0 +1,805 @@
+"""Числа одного дня, догрузка и периоды 28, 90 дней и «с начала» (Issue #643, решение 148).
+Внешние сервисы не вызываются: API Яндекса и Google подменены, разбор ответов проверяется на подставленных телах."""
+import json
+from collections import Counter
+from datetime import date, datetime, time, timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, text
+from test_google_metrics import FakeGoogle, connect, genv, ggw  # noqa: F401 - фикстуры подключения Google
+
+from echo_api import google_api as ga
+from echo_api import metric_days as md
+from echo_api import site_health as sh
+from echo_api import yandex_api as ya
+from echo_api import yandex_oauth as y
+from echo_api.collect_budget import Budget
+from echo_api.database import session_factory
+from echo_api.models import Connection, Site, SiteMetric, SiteMetricHistory, now
+
+H = {"Origin": ORIGIN}
+COUNTER = 114964106
+
+
+def today():
+    return now().astimezone(sh.MSK).date()
+
+
+def cid_of(db):
+    return db.scalar(select(Connection.client_id).where(Connection.provider == "yandex"))
+
+
+@pytest.fixture
+def client(web, db, gw):
+    sign_in(web)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id="https:example.ru:443", wm_state="VERIFIED"))
+    db.commit()
+    return cid
+
+
+def days_rows(db, cid, source="goals"):
+    db.expire_all()
+    return {r.day: r for r in db.scalars(select(SiteMetricHistory).where(
+        SiteMetricHistory.client_id == cid, SiteMetricHistory.source == source, SiteMetricHistory.grain == "day"))}
+
+
+def put(db, cid, source, first, last, make, origin="observed", subject=None, skip=()):
+    days = {first + timedelta(days=i): make(i) for i in range((last - first).days + 1)
+            if first + timedelta(days=i) not in skip}
+    md.remember_days(db, cid, source, subject or str(COUNTER), days, origin, now())
+    db.commit()
+
+
+def periods(web, source="goals", period="28", client=None):
+    r = (client or web).get("/api/site/health/periods?source=%s&period=%s" % (source, period))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ---- запись чисел дня -------------------------------------------------------------------------------------------
+
+def test_remember_days_checks_catalog_and_rejects_whole_batch(web, db, client):
+    d = today() - timedelta(days=5)
+    with pytest.raises(sh.MetricError):  # день из будущего
+        md.remember_days(db, client, "goals", str(COUNTER), {today() + timedelta(days=1): {"visits": 1}},
+                         "observed", now())
+    db.rollback()
+    with pytest.raises(sh.MetricError):  # клики больше показов: вся пачка отклонена, хороший день тоже не лег
+        md.remember_days(db, client, "search", "https:example.ru:443",
+                         {d: {"impressions": 10, "clicks": 3}, d - timedelta(days=1): {"impressions": 1, "clicks": 5}},
+                         "observed", now())
+    db.rollback()
+    with pytest.raises(sh.MetricError):
+        md.remember_days(db, client, "indexing", "x", {d: {}}, "observed", now())  # источник без чисел по дням
+    db.rollback()
+    assert days_rows(db, client, "search") == {}
+
+
+def test_empty_day_is_stored_as_checked_without_numbers_not_zero(web, db, client):
+    d = today() - timedelta(days=5)
+    md.remember_days(db, client, "goals", str(COUNTER), {d: None, d - timedelta(days=1): {"visits": None}},
+                     "backfilled", now())
+    db.commit()
+    rows = days_rows(db, client)
+    assert len(rows) == 2 and all(r.data == {} for r in rows.values())
+    assert all(r.origin == "backfilled" and r.grain == "day" for r in rows.values())
+
+
+def test_backfill_never_overwrites_observed_but_observed_replaces_backfill(web, db, client):
+    d = today() - timedelta(days=6)
+    md.remember_days(db, client, "goals", str(COUNTER), {d: {"visits": 10}}, "observed", now())
+    db.commit()
+    md.remember_days(db, client, "goals", str(COUNTER), {d: {"visits": 99}, d - timedelta(days=1): {"visits": 5}},
+                     "backfilled", now())
+    db.commit()
+    rows = days_rows(db, client)
+    assert (rows[d].origin, rows[d].data["visits"]) == ("observed", 10)
+    assert rows[d - timedelta(days=1)].origin == "backfilled"
+    md.remember_days(db, client, "goals", str(COUNTER), {d - timedelta(days=1): {"visits": 6}}, "observed", now())
+    db.commit()
+    rows = days_rows(db, client)
+    assert (rows[d - timedelta(days=1)].origin, rows[d - timedelta(days=1)].data["visits"]) == ("observed", 6)
+
+
+def test_window_series_does_not_read_day_points(web, db, client):
+    """Ряд окна сборщика (GET /history, решение 136) числа одного дня не читает: суммы окна и дни не смешиваются."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=10), end, lambda i: {"visits": 5})
+    body = web.get("/api/site/health/history?source=goals").json()
+    assert body["status"] == "no_data" and body["reason"] == "not_collected_yet"
+
+
+# ---- периоды ------------------------------------------------------------------------------------------------------
+
+def test_period_28_sums_days_and_compares_with_previous_same_period(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"visits": 10, "visits_no_robots": 8}, origin="backfilled")
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 15, "visits_no_robots": 12})
+    body = periods(web)
+    assert body["status"] == "ok" and body["period"] == "28"
+    cur, prev = body["current"], body["previous"]
+    assert (cur["from"], cur["to"], cur["days"]) == ((end - timedelta(days=27)).isoformat(), end.isoformat(), 28)
+    assert cur["values"] == {"visits_no_robots": 336, "visits": 420, "leads": None}
+    assert prev["values"]["visits"] == 280 and prev["days_backfilled"] == 28 and cur["days_backfilled"] == 0
+    assert body["changes"]["visits"] == {"delta": 140, "pct": 50.0}
+    assert body["changes"]["leads"] == {"delta": None, "pct": None}
+
+
+def test_incomplete_period_is_no_data_not_partial_sum(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 15},
+        skip={end - timedelta(days=4)})
+    body = periods(web)
+    assert body["status"] == "no_data" and body["reason"] == "incomplete_period"
+    assert body["current"]["values"]["visits"] is None and body["current"]["days_missing"] == 1
+    md.remember_days(db, client, "goals", str(COUNTER), {end - timedelta(days=4): None}, "observed", now())
+    db.commit()
+    body = periods(web)  # день проверен, чисел нет: тоже «нет данных», а не ноль
+    assert body["current"]["values"]["visits"] is None and body["current"]["days_empty"] == 1
+    assert body["compare_reason"] == "no_previous_period"
+
+
+def test_ctr_and_position_are_weighted_not_summed_and_ga4_users_not_added(web, db, client):
+    end = today() - timedelta(days=3)
+    db.execute(text("UPDATE site SET gsc_site_url = 'sc-domain:example.ru', ga4_property_id = '111'"))
+    db.add(Connection(client_id=client, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly "
+                             "https://www.googleapis.com/auth/analytics.readonly"))
+    db.commit()
+    # 27 дней по 100 показов, позиция 10; один день 1000 показов, позиция 2: взвешенная позиция, не средняя по дням
+    put(db, client, "google_search", end - timedelta(days=27), end,
+        lambda i: {"impressions": 1000 if i == 0 else 100, "clicks": 10, "ctr": 1.0 if i == 0 else 10.0,
+                   "avg_position": 2.0 if i == 0 else 10.0}, subject="sc-domain:example.ru")
+    body = periods(web, "google_search")
+    v = body["current"]["values"]
+    assert (v["impressions"], v["clicks"]) == (3700, 280)
+    assert v["ctr"] == round(280 * 100 / 3700, 2)
+    assert v["avg_position"] == round((1000 * 2 + 2700 * 10) / 3700, 2)
+    put(db, client, "google_traffic", end - timedelta(days=27), end, lambda i: {"sessions": 5, "users": 4},
+        subject="111")
+    v = periods(web, "google_traffic")["current"]["values"]
+    assert v == {"sessions": 140, "users": None}  # уникальные пользователи дня не складываются
+
+
+def test_leads_of_period_only_with_current_goal_set_every_day(web, db, client):
+    from echo_api import lead_goals
+    db.execute(text("UPDATE site SET lead_goal_ids = '[7]', lead_goals_counter = :c"), {"c": COUNTER})
+    db.commit()
+    fp = lead_goals.fingerprint([7])
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=27), end,
+        lambda i: {"visits": 3, "leads": 1, "leads_set": fp if i else fp + 1})
+    assert periods(web)["current"]["values"]["leads"] is None  # один день посчитан по другому набору целей
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 3, "leads": 1, "leads_set": fp})
+    assert periods(web)["current"]["values"]["leads"] == 28
+
+
+def test_period_90_and_bad_requests(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=89), end, lambda i: {"visits": 2})
+    body = periods(web, period="90")
+    assert body["current"]["values"]["visits"] == 180 and body["current"]["days"] == 90
+    assert body["compare_reason"] == "no_previous_period"
+    assert web.get("/api/site/health/periods?source=indexing&period=28").status_code == 422
+    assert web.get("/api/site/health/periods?source=goals&period=7").status_code == 422
+    assert web.get("/api/site/health/periods?source=nope&period=28").status_code == 422
+
+
+def test_start_period_needs_start_date_and_marks_no_control(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=59), end, lambda i: {"visits": 2})
+    body = periods(web, period="start")
+    assert (body["status"], body["reason"]) == ("no_data", "start_unknown")  # пакета услуги (#601) нет
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=59))
+    assert got["status"] == "ok" and got["no_control"] is True
+    assert got["current"]["values"]["visits"] == 60 and got["current"]["scale"] == "month"  # 120 за 60 дней
+    assert got["compare_reason"] == "no_baseline"
+    assert md.periods(db, client, "goals", "start", start=end + timedelta(days=1))["reason"] == "too_early"
+
+
+def test_start_period_compares_month_average_with_baseline(web, db, client):
+    from echo_api import site_baseline
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=29), end, lambda i: {"visits": 4})
+    user = db.scalar(text("SELECT id FROM app_user LIMIT 1"))
+    site_baseline.create(db, client, type("U", (), {"id": user, "role": "admin"})())
+    p_from = datetime.combine(end - timedelta(days=200), time.min, sh.MSK)
+    p_to = datetime.combine(end - timedelta(days=187), time(23, 59, 59), sh.MSK)  # 14 дней
+    site_baseline.add_item(db, client, type("U", (), {"id": user, "role": "admin"})(), source="goals",
+                           origin="yandex_metrika", status="ok", subject=str(COUNTER), method="api",
+                           data={"visits": 28, "visits_no_robots": 28}, period_from=p_from, period_to=p_to,
+                           captured_at=p_to, region="all", query="all", device="all", target_version="none")
+    db.commit()
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=29))
+    assert got["previous"]["values"]["visits"] == 60 and got["previous"]["days"] == 14  # 28 за 14 дней = 60 в месяц
+    assert got["current"]["values"]["visits"] == 120
+    assert got["changes"]["visits"] == {"delta": 60, "pct": 100.0} and got["no_control"] is True
+
+
+def test_support_mode_sees_no_google_periods(web, db, gw, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    pid = petr.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=pid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                gsc_site_url="sc-domain:example.ru"))
+    db.add(Connection(client_id=pid, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+    db.commit()
+    end = today() - timedelta(days=3)
+    put(db, pid, "google_search", end - timedelta(days=27), end,
+        lambda i: {"impressions": 3331, "clicks": 7, "ctr": 0.21, "avg_position": 4.0}, subject="sc-domain:example.ru")
+    assert periods(petr, "google_search")["current"]["values"]["impressions"] == 3331 * 28
+    assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка периодов"},
+                    headers=H).status_code == 200
+    seen = periods(web, "google_search")
+    assert (seen["status"], seen["reason"], seen["current"]) == ("no_data", "support_hidden", None)
+    assert str(3331 * 28) not in json.dumps(seen)
+
+
+def test_support_mode_sees_no_google_previous_when_current_incomplete(web, db, gw, monkeypatch):
+    """Нынешнее окно неполное (сервер отвечает no_data), прошлое полное: числа прошлого периода поддержке не уходят."""
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    pid = petr.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=pid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                gsc_site_url="sc-domain:example.ru"))
+    db.add(Connection(client_id=pid, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+    db.commit()
+    end = today() - timedelta(days=3)
+    put(db, pid, "google_search", end - timedelta(days=55), end,
+        lambda i: {"impressions": 3331, "clicks": 7, "ctr": 0.21, "avg_position": 4.0}, subject="sc-domain:example.ru",
+        skip=(end - timedelta(days=5),))
+    own = periods(petr, "google_search")
+    assert own["status"] != "ok" and own["previous"]["values"]["impressions"] == 3331 * 28
+    assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка периодов"},
+                    headers=H).status_code == 200
+    seen = periods(web, "google_search")
+    assert (seen["current"], seen["previous"], seen["changes"]) == (None, None, None)
+    assert str(3331 * 28) not in json.dumps(seen)
+    hist = web.get("/api/site/health/history", params={"source": "google_search", "weeks": 13})
+    assert hist.status_code == 200 and "3331" not in hist.text
+
+
+# ---- разбор ответов с разрезом по дням ----------------------------------------------------------------------------
+
+def test_metrika_daily_parses_days_and_refuses_garbage():
+    seen = []
+
+    def request(method, url, headers, body=None):
+        seen.append(url)
+        return 200, {"data": [{"dimensions": [{"name": "2026-12-01"}], "metrics": [5, 1]},
+                              {"dimensions": [{"name": "2026-12-03"}], "metrics": [7, None]}],
+                     "totals": [12, 1], "sampled": False}
+
+    api = ya.YandexApi(request=request)
+    got = api.metrika_daily("t", COUNTER, ["ym:s:visits", "ym:s:goal7reaches"], date(2026, 12, 1), date(2026, 12, 3))
+    assert got == {"days": {"2026-12-01": [5, 1], "2026-12-03": [7, None]}, "sampled": False}
+    q = {k: v[0] for k, v in parse_qs(urlsplit(seen[0]).query).items()}
+    assert q["dimensions"] == "ym:s:date" and q["accuracy"] == "full" and q["date2"] == "2026-12-03"
+    with pytest.raises(ya.ApiError):  # дата вне диапазона
+        ya.YandexApi(request=lambda *a, **k: (200, {"data": [{"dimensions": [{"name": "2026-11-01"}],
+                                                              "metrics": [1]}]})).metrika_daily(
+            "t", COUNTER, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 3))
+    with pytest.raises(ya.ApiError) as e:  # диапазон длиннее предела отклоняется до запроса
+        api.metrika_daily("t", COUNTER, ["ym:s:visits"], date(2025, 1, 1), date(2026, 12, 3))
+    assert e.value.code == "bad_period" and len(seen) == 1
+
+
+def test_gsc_and_ga4_daily_parse_days_and_refuse_garbage():
+    def gsc(method, url, headers, body=None):
+        assert body["dimensions"] == ["date"] and body["dataState"] == "final"
+        rows = [{"keys": ["2026-12-01"], "impressions": 10, "clicks": 1, "ctr": 0.1, "position": 3.5}]
+        if body.get("scope") == "generativeAi":
+            rows = [{"keys": ["2026-12-02"], "impressions": 4, "clicks": 0, "ctr": 0.0}]
+        return {"rows": rows}
+
+    api = ga.GoogleApi(request=gsc)
+    assert api.gsc_daily("t", "sc-domain:example.ru", "2026-12-01", "2026-12-03") == {
+        "2026-12-01": {"impressions": 10, "clicks": 1, "ctr": 0.1, "avg_position": 3.5}}
+    assert api.gsc_generative_daily("t", "sc-domain:example.ru", "2026-12-01", "2026-12-03") == {
+        "2026-12-02": {"impressions": 4, "clicks": 0, "ctr": 0.0}}
+    general = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": ["2026-12-01"], "impressions": 1, "clicks": 0,
+                                                              "ctr": 0.0, "position": 2.0}]})
+    with pytest.raises(ga.ApiError):  # позиция в генеративном ответе: параметр не подействовал
+        general.gsc_generative_daily("t", "sc-domain:example.ru", "2026-12-01", "2026-12-03")
+    ga4 = ga.GoogleApi(request=lambda *a, **k: {"rows": [
+        {"dimensionValues": [{"value": "20261202"}], "metricValues": [{"value": "9"}, {"value": "8"}]}]})
+    assert ga4.ga4_daily("t", "111", "2026-12-01", "2026-12-03") == {"2026-12-02": {"sessions": 9, "users": 8}}
+    bad = ga.GoogleApi(request=lambda *a, **k: {"rows": [
+        {"dimensionValues": [{"value": "2026-12-02"}], "metricValues": [{"value": "9"}, {"value": "8"}]}]})
+    with pytest.raises(ga.ApiError):
+        bad.ga4_daily("t", "111", "2026-12-01", "2026-12-03")
+
+
+# ---- задание: догрузка и дни после нее ----------------------------------------------------------------------------
+
+class FakeYandex:
+    """Метрика по дням: visits по дням из словаря (нет дня = Метрика строки не прислала)."""
+
+    def __init__(self, days=None):
+        self.calls = []
+        self.days = days
+        self.fail = None
+
+    def metrika_counter(self, token, counter):
+        self.calls.append(("counter", token))
+        if self.fail:
+            raise self.fail
+        return {"id": counter}
+
+    def metrika_goals(self, token, counter):
+        return []
+
+    def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+        self.calls.append(("daily", first, last, filters))
+        days = self.days if self.days is not None else {
+            (first + timedelta(days=i)).isoformat(): 10 for i in range((last - first).days + 1)}
+        return {"days": {d: [v if filters is None else v - 1] for d, v in days.items()}, "sampled": False}
+
+    def webmaster_search_history(self, token, host_id, first, last):
+        self.calls.append(("wm", first, last))
+        keys = [(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+        return {"TOTAL_SHOWS": {k: 50.0 for k in keys}, "TOTAL_CLICKS": {k: 5.0 for k in keys},
+                "AVG_SHOW_POSITION": {k: 3.0 for k in keys}}
+
+
+def run_client(db, cid, gw, api, day=None):
+    return md.collect_client(session_factory(), cid, (gw, api), None, Budget(60), today=day)
+
+
+def test_first_run_backfills_depth_then_next_day_is_observed_and_complete_run_makes_no_call(web, db, client, gw):
+    api = FakeYandex()
+    t = today()
+    counts = run_client(db, client, gw, api, day=t - timedelta(days=1))
+    assert counts["ok"] == 2  # Метрика и Вебмастер (права на сайт подтверждены)
+    rows = days_rows(db, client)
+    assert len(rows) == md.DEPTH_DAYS and {r.origin for r in rows.values()} == {"backfilled"}
+    assert rows[max(rows)].data == {"visits": 10, "visits_no_robots": 9, "leads": None, "leads_set": None}
+    assert len(days_rows(db, client, "search")) == md.DEPTH_DAYS
+    api.calls.clear()
+    counts = run_client(db, client, gw, api, day=t)  # следующий день: читается только новый день
+    daily = [c for c in api.calls if c[0] == "daily"]
+    assert daily and all((c[1], c[2]) == (t - timedelta(days=3), t - timedelta(days=3)) for c in daily)
+    assert days_rows(db, client)[t - timedelta(days=3)].origin == "observed"
+    api.calls.clear()
+    counts = run_client(db, client, gw, api, day=t)
+    assert api.calls == [] and counts["complete"] == 2  # все дни есть: ни одного вызова
+
+
+def test_days_without_rows_are_checked_once_and_refreshed_only_recent(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    api = FakeYandex(days={end.isoformat(): 4})  # Метрика прислала один день
+    run_client(db, client, gw, api, day=t)
+    rows = days_rows(db, client)
+    assert len(rows) == md.DEPTH_DAYS and sum(1 for r in rows.values() if r.data) == 1
+    api.calls.clear()
+    run_client(db, client, gw, api, day=t)  # пустые последние дни перечитываются, старые пустые нет
+    first = [c for c in api.calls if c[0] == "daily"][0]
+    assert first[1] == end - timedelta(days=md.REFRESH_DAYS - 1) and first[2] == end
+
+
+def test_service_error_writes_nothing_and_revoked_connection_is_skipped(web, db, client, gw):
+    api = FakeYandex()
+    api.fail = ya.ApiError("rate_limited")
+    counts = run_client(db, client, gw, api)
+    assert counts["error_rate_limited"] == 1 and days_rows(db, client) == {}
+    assert counts["skipped"] == 1  # Вебмастер после общего отказа Яндекса не вызывается
+    assert db.get(SiteMetric, (client, "goals")) is None  # экран «Здоровье сайта» заданием не меняется
+    api.fail = None
+    db.execute(text("UPDATE connection SET status = 'revoked' WHERE provider = 'yandex'"))
+    db.commit()
+    assert run_client(db, client, gw, api) == Counter()  # отключено: нечего читать
+
+
+def test_subject_change_starts_new_backfill_and_old_days_stay_apart(web, db, client, gw):
+    api = FakeYandex()
+    first = run_client(db, client, gw, api)
+    assert first["ok"] == 2, first
+    assert {r.subject for r in days_rows(db, client).values()} == {str(COUNTER)}
+    db.execute(text("UPDATE site SET metrika_counter_id = 222"))
+    db.commit()
+    api.calls.clear()
+    run_client(db, client, gw, api)
+    subjects = Counter(db.scalars(select(SiteMetricHistory.subject).where(SiteMetricHistory.source == "goals")))
+    assert subjects == {str(COUNTER): md.DEPTH_DAYS, "222": md.DEPTH_DAYS}
+    assert periods(web)["current"]["values"]["visits"] == 280  # только новый счетчик
+
+
+def test_webmaster_collector_writes_observed_days_from_same_answer(web, db, gw):
+    from test_webmaster_collect import FakeSite, FakeWm, setup_client
+
+    from echo_api import webmaster_collect as wc
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    wc.run(session_factory(), gw, api, fetch=FakeSite())
+    rows = days_rows(db, cid, "search")
+    assert len(rows) == wc.SEARCH_WINDOW_DAYS and {r.origin for r in rows.values()} == {"observed"}
+    assert next(iter(rows.values())).data == {"impressions": 100, "clicks": 7, "avg_position": 4.5}
+    assert [n for n in api.names() if n == "history"] == ["history"]  # тот же один вызов истории
+
+
+@pytest.mark.parametrize("broken", [{"TOTAL_CLICKS": None}, {"TOTAL_CLICKS": {}}, {"AVG_SHOW_POSITION": {}}])
+def test_webmaster_collector_skips_days_when_indicator_lost_whole(web, db, gw, broken):
+    # С7 приемки PR 681: та же проверка, что в задании дня (md.search_history_whole); окно сборщик пишет как раньше
+    from test_webmaster_collect import FakeSite, FakeWm, setup_client
+
+    from echo_api import webmaster_collect as wc
+
+    class Lost(FakeWm):
+        def webmaster_search_history(self, token, host_id, date_from, date_to):
+            return {**super().webmaster_search_history(token, host_id, date_from, date_to), **broken}
+
+    cid, _ = setup_client(web, db, gw)
+    wc.run(session_factory(), gw, Lost(), fetch=FakeSite())
+    assert days_rows(db, cid, "search") == {}
+    assert db.scalar(select(SiteMetric).where(SiteMetric.client_id == cid, SiteMetric.source == "search")) is not None
+
+
+def test_search_history_whole_is_one_rule():
+    full = {"TOTAL_SHOWS": {"2026-12-01": 5}, "TOTAL_CLICKS": {"2026-12-01": 1}, "AVG_SHOW_POSITION": {"2026-12-01": 3}}
+    assert md.search_history_whole(full)
+    assert md.search_history_whole({"TOTAL_SHOWS": {}, "TOTAL_CLICKS": {}, "AVG_SHOW_POSITION": {}})  # чисел нет
+    assert md.search_history_whole({**full, "TOTAL_SHOWS": {"2026-12-01": 0}, "AVG_SHOW_POSITION": {}})  # без показов
+    assert not md.search_history_whole({**full, "TOTAL_CLICKS": None})
+    assert not md.search_history_whole({**full, "TOTAL_CLICKS": {}})
+    assert not md.search_history_whole({**full, "AVG_SHOW_POSITION": {}})
+
+
+def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatch):
+    from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
+    order = []
+    for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a")):
+        monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (#609) отдельно
+    monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
+    assert token_health.main() == 0 and order[-1] == "d" and sent == []  # лимит сервиса не сбой: завтра заново
+    monkeypatch.setattr(md, "run", lambda *a, **k: Counter(client_failed=1))
+    assert token_health.main() == 1 and len(sent) == 1
+
+
+class FakeGoogleDays:
+    def __init__(self):
+        self.calls = []
+        self.reject_once = False
+
+    def _hit(self, kind, token, first, last):
+        self.calls.append((kind, token, first, last))
+        if self.reject_once:
+            self.reject_once = False
+            raise ga.ApiError("token_rejected")
+
+    def gsc_daily(self, token, site_url, first, last):
+        self._hit("gsc", token, first, last)
+        return {first: {"impressions": 20, "clicks": 2, "ctr": 0.1, "avg_position": 3.0}}
+
+    def gsc_generative_daily(self, token, site_url, first, last):
+        self._hit("gen", token, first, last)
+        raise ga.ApiError("unavailable")  # разрез по дате генеративного поиска не принят: чисел нет, остальное идет
+
+    def ga4_daily(self, token, prop, first, last):
+        self._hit("ga4", token, first, last)
+        return {last: {"sessions": 9, "users": 8}}
+
+
+def test_google_days_backfill_with_one_token_refresh_and_failed_source_isolated(web, db, gw, genv, ggw):  # noqa: F811
+    sign_in(web)
+    connect(web, None, ggw)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url="sc-domain:example.ru",
+                ga4_property_id="111"))
+    db.commit()
+    api = FakeGoogleDays()
+    api.reject_once = True
+    counts = md.collect_client(session_factory(), cid, None, (ggw, api), Budget(60))
+    assert counts["ok"] == 2 and counts["error_unavailable"] == 1 and ggw.refreshed == 1
+    gsc = days_rows(db, cid, "google_search")
+    assert len(gsc) == md.DEPTH_DAYS and sum(1 for r in gsc.values() if r.data) == 1
+    assert {r.origin for r in gsc.values()} == {"backfilled"}
+    assert days_rows(db, cid, "google_genai") == {}
+    assert days_rows(db, cid, "google_traffic")[today() - timedelta(days=1)].data == {"sessions": 9, "users": 8}
+    assert all(c[1] != "ya29.G-ACCESS-SECRET" for c in api.calls[1:])  # после 401 новый токен
+
+
+def test_start_period_takes_start_from_open_service_package(web, db, client):
+    from echo_api.models import ServicePackage
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=29), end, lambda i: {"visits": 3})
+    db.add(ServicePackage(client_id=client, plan_title="Тест", articles_per_month=4, term_months=6,
+                          started_on=end - timedelta(days=29)))
+    db.commit()
+    body = periods(web, period="start")
+    assert body["status"] == "ok" and body["current"]["from"] == (end - timedelta(days=29)).isoformat()
+    assert body["current"]["values"]["visits"] == 90 and body["no_control"] is True
+
+
+def test_full_service_hold_stops_day_job(web, db, client, gw):
+    db.execute(text("UPDATE client SET status = 'closed' WHERE id = :c"), {"c": client})
+    db.commit()
+    api = FakeYandex()
+    assert run_client(db, client, gw, api) == Counter(service_hold=1) and api.calls == []
+
+
+# ---- замечания приемки на eaf4ae0 ---------------------------------------------------------------------------------
+
+def test_webmaster_answer_without_indicator_writes_nothing_and_is_read_again(web, db, client, gw):
+    class NoClicks(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            got = super().webmaster_search_history(token, host_id, first, last)
+            got["TOTAL_CLICKS"] = None  # показателя нет в ответе целиком
+            return got
+
+    counts = run_client(db, client, gw, NoClicks())
+    assert counts["error_bad_response"] == 1 and days_rows(db, client, "search") == {}
+    run_client(db, client, gw, FakeYandex())
+    assert len(days_rows(db, client, "search")) == md.DEPTH_DAYS  # на следующий запуск читается вся глубина
+
+
+def test_empty_answer_does_not_mark_whole_range_checked(web, db, client, gw):
+    counts = run_client(db, client, gw, FakeYandex(days={}))
+    assert counts["empty_response"] == 1 and days_rows(db, client) == {}
+
+
+def test_empty_day_does_not_overwrite_written_numbers(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5},
+        skip={end - timedelta(days=100)})  # дыра: читается диапазон от нее
+    api = FakeYandex(days={(end - timedelta(days=100)).isoformat(): 1})
+    run_client(db, client, gw, api, day=t)
+    rows = days_rows(db, client)
+    assert rows[end - timedelta(days=100)].data["visits"] == 1
+    assert rows[end - timedelta(days=50)].data["visits"] == 5  # дня нет в ответе: числа остались
+
+
+def test_webmaster_retry_after_is_respected_and_set_on_429(web, db, client, gw):
+    from echo_api.models import WmSync
+    db.add(WmSync(client_id=client, host_id="https:example.ru:443", retry_after_at=now() + timedelta(hours=1)))
+    db.commit()
+    api = FakeYandex()
+    counts = run_client(db, client, gw, api)
+    assert counts["wm_retry_after"] == 1 and not [c for c in api.calls if c[0] == "wm"]
+    db.execute(text("UPDATE wm_sync SET retry_after_at = NULL"))
+    db.commit()
+
+    class Limited(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            raise ya.ApiError("rate_limited", retry_after=300)
+
+    db.execute(text("DELETE FROM site_metric_history"))
+    db.commit()
+    counts = run_client(db, client, gw, Limited())
+    db.expire_all()
+    until = db.scalar(select(WmSync.retry_after_at))
+    assert counts["error_rate_limited"] == 1 and until is not None and until > now() + timedelta(seconds=250)
+
+
+def test_start_period_needs_28_days_since_start(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
+    assert md.periods(db, client, "goals", "start", start=end)["reason"] == "too_early"  # один день не месяц
+    assert md.periods(db, client, "goals", "start", start=end - timedelta(days=26))["reason"] == "too_early"
+    assert md.periods(db, client, "goals", "start", start=end - timedelta(days=27))["status"] == "ok"
+
+
+def test_start_date_survives_package_replacement_but_not_ended_package(web, db, client):
+    from echo_api.models import ServicePackage
+    t = today()
+    old = ServicePackage(client_id=client, plan_title="A", articles_per_month=4, term_months=6,
+                         started_on=t - timedelta(days=200), closed_at=now() - timedelta(days=10),
+                         closed_reason="replaced", created_at=now() - timedelta(days=200))
+    db.add(old)
+    db.commit()
+    db.add(ServicePackage(client_id=client, plan_title="B", articles_per_month=8, term_months=6,
+                          started_on=t - timedelta(days=10), created_at=now()))
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=200)  # смена тарифа не сбрасывает «с начала»
+    old.closed_reason = "ended"
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=10)  # пакет был снят: новый пакет это новое начало
+
+
+def test_webmaster_shows_without_any_click_points_is_bad_response(web, db, client, gw):
+    class EmptyClicks(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            got = super().webmaster_search_history(token, host_id, first, last)
+            got["TOTAL_CLICKS"] = {}  # показатель есть, но без единой точки
+            return got
+
+    counts = run_client(db, client, gw, EmptyClicks())
+    assert counts["error_bad_response"] == 1 and days_rows(db, client, "search") == {}
+
+
+def test_package_replaced_before_its_start_gives_no_start_date(web, db, client):
+    from echo_api.models import ServicePackage
+    t = today()
+    db.add(ServicePackage(client_id=client, plan_title="A", articles_per_month=4, term_months=6,
+                          started_on=t - timedelta(days=60), closed_at=now() - timedelta(days=88),
+                          closed_reason="replaced", created_at=now() - timedelta(days=90)))
+    db.commit()
+    db.add(ServicePackage(client_id=client, plan_title="B", articles_per_month=4, term_months=6,
+                          started_on=t - timedelta(days=30), created_at=now() - timedelta(days=88)))
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=30)  # перенос старта: A так и не начинался
+
+
+def test_start_before_read_history_has_own_reason(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=100))
+    assert (got["status"], got["reason"]) == ("no_data", "start_before_history")
+
+
+# ---- день без строки между днями с числами (решение 805) ----------------------------------------------------------
+
+def test_zero_gaps_only_between_days_with_numbers():
+    d = date(2026, 10, 1)
+    days = {d + timedelta(days=i): None for i in range(10)}
+    days[d + timedelta(days=3)] = {"visits": 2}
+    days[d + timedelta(days=7)] = {"visits": 1}
+    got = md.zero_gaps(days, {"visits": 0})
+    assert [got[d + timedelta(days=i)] for i in range(3)] == [None, None, None]  # до первой строки: чисел нет
+    assert [got[d + timedelta(days=i)] for i in (4, 5, 6)] == [{"visits": 0}] * 3  # между строками: ноль сервиса
+    assert [got[d + timedelta(days=i)] for i in (8, 9)] == [None, None]  # после последней: данные могут прийти
+    # самый ранний день с числами в базе раньше ответа: дни ответа до первой строки тоже ноль
+    got = md.zero_gaps(days, {"visits": 0}, known=frozenset({d - timedelta(days=1)}))
+    assert [got[d + timedelta(days=i)] for i in range(3)] == [{"visits": 0}] * 3
+    # день с числами в базе, за который ответ строки не прислал, нулем не становится (защита решения 148)
+    got = md.zero_gaps(days, {"visits": 0}, known=frozenset({d - timedelta(days=1), d + timedelta(days=5)}))
+    assert got[d + timedelta(days=5)] is None and got[d + timedelta(days=4)] == {"visits": 0}
+    assert md.zero_gaps({d: None}, {"visits": 0}) == {d: None}  # пустой ответ не превращается в нули
+
+
+def test_quiet_day_inside_answer_is_zero_and_period_has_numbers(web, db, client, gw):
+    """Малый сайт: Метрика не присылает строку за день без визитов. Такой день внутри ответа это ноль, итог периода
+    есть; дни до первой строки остаются «чисел нет» (решение 805)."""
+    t = today()
+    end = t - timedelta(days=3)
+    first = end - timedelta(days=60)
+    # первый день ответа и каждый пятый день без визитов; последний день с визитами
+    days = {(first + timedelta(days=i)).isoformat(): 3 for i in range(61) if i and i % 5 != 2}
+    run_client(db, client, gw, FakeYandex(days=days), day=t)
+    rows = days_rows(db, client)
+    assert rows[first].data == {}  # первый день ответа без строки и раньше чисел нет: не ноль
+    quiet = first + timedelta(days=7)
+    assert rows[quiet].data == {"visits": 0, "visits_no_robots": 0, "leads": None, "leads_set": None}
+    assert rows[first - timedelta(days=1)].data == {}
+    body = periods(web, period="28")
+    assert body["status"] == "ok" and body["current"]["values"]["visits"] == 3 * sum(
+        1 for i in range(28) if ((end - timedelta(days=i)) - first).days % 5 != 2)
+    assert body["current"]["days_empty"] == 0
+    body = periods(web, period="90")  # начало периода раньше первых чисел: «данные с», не «часть дней»
+    assert body["status"] == "no_data" and body["reason"] == "history_short"
+    assert body["data_from"] == (first + timedelta(days=1)).isoformat()
+
+
+def test_old_empty_day_between_numbers_is_read_again_once(web, db, client, gw):
+    """Дни, записанные пустыми до решения 805 между днями с числами, перечитываются один раз и ложатся нулем."""
+    t = today()
+    end = t - timedelta(days=3)
+    hole = end - timedelta(days=40)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5}, skip={hole})
+    md.remember_days(db, client, "goals", str(COUNTER), {hole: None}, "backfilled", now())
+    db.commit()
+    with session_factory()() as s:
+        rng = md.needed_range(s, client, "goals", str(COUNTER), t)
+    assert rng is not None and rng[0] == hole
+    days = {(hole + timedelta(days=i)).isoformat(): 5 for i in range((end - hole).days + 1) if i}
+    api = FakeYandex(days=days)
+    run_client(db, client, gw, api, day=t)
+    assert days_rows(db, client)[hole].data["visits"] == 0
+    with session_factory()() as s:
+        assert md.needed_range(s, client, "goals", str(COUNTER), t) is None  # больше не перечитывается
+
+
+def test_google_quiet_day_inside_answer_is_zero():
+    d = date(2026, 10, 1)
+
+    class Api:
+        def gsc_daily(self, token, site_url, first, last):
+            return {d.isoformat(): {"impressions": 4, "clicks": 1, "ctr": 0.25, "avg_position": 7.0},
+                    (d + timedelta(days=2)).isoformat(): {"impressions": 2, "clicks": 0, "ctr": 0.0,
+                                                          "avg_position": 9.0}}
+
+    got = md._google_days(Api(), "google_search", "t", "sc-domain:example.ru", d, d + timedelta(days=3))
+    assert got[d + timedelta(days=1)] == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
+    assert got[d + timedelta(days=3)] is None
+
+
+def test_robot_only_day_gives_zero_humans_not_unknown(web, db, client, gw):
+    """Приемка PR 805, Ж4: день есть в основном отчете Метрики, а в отчете без роботов строки нет (заходили только
+    роботы): людей 0, а не «нет данных», иначе визиты без роботов за период пропадали бы целиком."""
+
+    class RobotDay(FakeYandex):
+        def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+            got = super().metrika_daily(token, counter, metrics, first, last, filters)
+            if filters is not None:
+                got["days"].pop(last.isoformat(), None)  # последний день: только роботы
+            return got
+
+    t = today()
+    run_client(db, client, gw, RobotDay(), day=t)
+    rows = days_rows(db, client)
+    end = t - timedelta(days=3)
+    assert rows[end].data["visits"] == 10 and rows[end].data["visits_no_robots"] == 0
+    assert rows[end - timedelta(days=1)].data["visits_no_robots"] == 9
+
+
+def test_numbered_day_without_row_in_answer_is_not_overwritten_by_zero(web, db, client, gw):
+    """Приемка PR 805, С1: у дня в базе есть числа, а очередной ответ строки за него не прислал (по обе стороны дни с
+    числами). Ноль решения 805 такой день не затирает: защита решения 148 «пустой ответ за день не затирает числа»."""
+    t = today()
+    end = t - timedelta(days=3)
+    hole = end - timedelta(days=40)
+    kept = end - timedelta(days=20)
+    put(db, client, "goals", end - timedelta(days=md.DEPTH_DAYS - 1), end, lambda i: {"visits": 5}, skip={hole})
+    md.remember_days(db, client, "goals", str(COUNTER), {hole: None}, "backfilled", now())
+    db.commit()
+    days = {(hole + timedelta(days=i)).isoformat(): 5 for i in range((end - hole).days + 1) if i}
+    days.pop(kept.isoformat())  # сервис не прислал строку за день, у которого числа уже записаны
+    run_client(db, client, gw, FakeYandex(days=days), day=t)
+    rows = days_rows(db, client)
+    assert rows[hole].data["visits"] == 0  # старый пустой день между числами: ноль сервиса
+    assert rows[kept].data["visits"] == 5  # записанные числа остались
+
+
+def test_webmaster_quiet_day_inside_answer_is_zero():
+    """Приемка PR 805, Ж3 (M12): тихий день Вебмастера внутри ответа это ноль показов, края остаются None."""
+    d = date(2026, 10, 1)
+
+    class Api:
+        def webmaster_search_history(self, token, host_id, first, last):
+            days = [d, d + timedelta(days=2)]
+            return {name: {x.isoformat(): 3 for x in days} for name in ("TOTAL_SHOWS", "TOTAL_CLICKS",
+                                                                        "AVG_SHOW_POSITION")}
+
+    got = md._search_days(Api(), "t", "https:example.ru:443", d, d + timedelta(days=3), Budget(60))
+    assert got[d + timedelta(days=1)] == {"impressions": 0, "clicks": 0, "avg_position": None}
+    assert got[d + timedelta(days=3)] is None
+
+
+def test_hide_google_drops_data_from_at_any_status():
+    """Приемка PR 805, Ж3 (M6): дата начала данных Google в режиме поддержки не видна (решение 110)."""
+    body = {"source": "google_search", "status": "no_data", "reason": "history_short", "data_from": "2026-10-01",
+            "current": {"impressions": 1}, "previous": None, "changes": None}
+    out = md.hide_google(body)
+    assert "data_from" not in out and out["current"] is None and out["reason"] == "history_short"
+    assert md.hide_google(dict(body, source="goals"))["data_from"] == "2026-10-01"  # Яндекс не скрывается
+
+
+def test_empty_filtered_report_does_not_turn_humans_into_zero(web, db, client, gw):
+    """Приемка PR 805, «сломай» Ж2: отчет без роботов пришел пустым при визитах: людей «нет данных», не 0."""
+
+    class EmptyFiltered(FakeYandex):
+        def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+            got = super().metrika_daily(token, counter, metrics, first, last, filters)
+            if filters is not None:
+                got["days"] = {}
+            return got
+
+    t = today()
+    run_client(db, client, gw, EmptyFiltered(), day=t)
+    rows = days_rows(db, client)
+    assert rows and all(r.data.get("visits_no_robots") is None for r in rows.values() if r.data)

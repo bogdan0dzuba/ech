@@ -1,0 +1,633 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeAiAnswers, normalizeAiBots, normalizeAiResults, normalizeTrafficAi } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { createMockApi } from "../api/mock";
+import type { AiBots, AiResults, Api, TrafficAi } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import AiVisibility from "./AiVisibility";
+import { botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+
+function setup(scenario = "connected", wrap?: (api: Api) => Api) {
+  const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
+  const api = wrap ? wrap(base) : base;
+  render(
+    <ApiProvider api={api}>
+      <SessionProvider>
+        <Ready>
+          <MemoryRouter>
+            <AiVisibility />
+          </MemoryRouter>
+        </Ready>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return api;
+}
+
+const withResults = (data: AiResults) => (api: Api): Api => ({ ...api, getAiResults: () => Promise.resolve(data) });
+
+describe("Нейросети: экран", () => {
+  it("замеры по системам: доля, ссылка, дата и модель; малая выборка без доли", async () => {
+    setup();
+    const alice = await screen.findByRole("article", { name: "Алиса AI" });
+    expect(within(alice).getByText("43%")).toBeTruthy();
+    expect(within(alice).getByText("14%")).toBeTruthy();
+    expect(within(alice).getByText(/Замер 16\.12\.2026, модель demo-model, регион Москва/)).toBeTruthy();
+    expect(within(alice).getByText("Прошлые замеры")).toBeTruthy();
+    const pp = screen.getByRole("article", { name: "Perplexity" });
+    expect(within(pp).getAllByText("вывода нет")).toHaveLength(2);
+    expect(within(pp).getByText(/Ответов 9 из 15/)).toBeTruthy();
+    expect(screen.getByText(/Следующий замер: около 01\.01\.2027/)).toBeTruthy();
+  });
+
+  it("вопрос раскрывается и показывает ответ целиком и источники ссылками", async () => {
+    setup();
+    const q = await screen.findByText(/Какие компании в Москве делают монтаж/);
+    expect(within(q.closest("summary") as HTMLElement).getByText("Алиса AI: упоминает, ссылка на сайт")).toBeTruthy();
+    await userEvent.click(q);
+    const answer = await screen.findByText(/Демо-ответ системы alice/);
+    expect(answer).toBeTruthy();
+    const link = screen.getAllByRole("link", { name: "https://ventprom.example/uslugi" })[0];
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("target")).toBe("_blank");
+  });
+
+  it("генеративный поиск Google своей карточкой, Алиса в поиске Яндекса: нет данных", async () => {
+    setup();
+    await screen.findByRole("heading", { name: "Ответы ИИ в поиске" });
+    expect(await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" })).toBeTruthy();
+    expect(screen.getByText("Алиса AI в поиске Яндекса")).toBeTruthy();
+  });
+
+  it("вопросы не составлены: одна фраза, без нулей", async () => {
+    setup("fresh");
+    expect(await screen.findByText("Вопросы еще не составлены. Их готовит команда, от вас ничего не нужно.")).toBeTruthy();
+    expect(screen.queryByText("0%")).toBeNull();
+  });
+
+  it("замеров еще не было: даты не обещаем, список вопросов без значков", async () => {
+    setup("empty");
+    expect(await screen.findByText("Замеров еще не было. Результаты появятся здесь после первого замера.")).toBeTruthy();
+    expect(screen.getByText("Вопросы о вашей нише")).toBeTruthy();
+    expect(screen.queryByText(/упоминает/)).toBeNull();
+  });
+
+  it("смена списка вопросов отмечается в прошлых замерах", async () => {
+    const row = { status: "done" as const, conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 } };
+    setup("connected", withResults({
+      panel_version: 2,
+      next_planned: null,
+      questions: [],
+      systems: [{ system: "neuro_x", kind: "model", model: null, model_version: null, region_applied: null, history: [
+        { ...row, planned_for: "2026-12-16", measured_on: "2026-12-16", panel_version: 2, mention_share: 0.6, link_share: 0.1, series_break: true },
+        { ...row, planned_for: "2026-12-01", measured_on: "2026-12-01", panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+      ] }],
+    }));
+    const card = await screen.findByRole("article", { name: "neuro_x без поиска" });
+    expect(within(card).getByText("(другие вопросы)")).toBeTruthy();
+    expect(within(card).queryByText(/модель/)).toBeNull();
+    expect(within(card).queryByText("Замер по прежнему списку вопросов.")).toBeNull();
+    expect(screen.queryByText(/Следующий замер/)).toBeNull();
+  });
+
+  it("последний замер по прежней версии вопросов помечен", async () => {
+    setup("connected", withResults({
+      panel_version: 2,
+      next_planned: null,
+      questions: [],
+      systems: [{ system: "alice", kind: "search", model: "m-1", model_version: null, region_applied: "ru-RU", history: [
+        { planned_for: "2026-12-01", measured_on: "2026-12-01", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+      ] }],
+    }));
+    const card = await screen.findByRole("article", { name: "Алиса AI" });
+    expect(within(card).getByText("Замер по прежнему списку вопросов.")).toBeTruthy();
+    expect(within(card).queryByText(/ru-RU/)).toBeNull();
+  });
+
+  it("дата замера по фактическому окончанию, а не по плану", async () => {
+    setup("connected", withResults({
+      panel_version: 1,
+      next_planned: null,
+      questions: [],
+      systems: [{ system: "alice", kind: "search", model: null, model_version: null, region_applied: null, history: [
+        { planned_for: "2026-12-07", measured_on: "2026-12-28", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
+      ] }],
+    }));
+    const card = await screen.findByRole("article", { name: "Алиса AI" });
+    expect(within(card).getByText(/Замер 28\.12\.2026/)).toBeTruthy();
+    expect(within(card).queryByText(/07\.12\.2026/)).toBeNull();
+  });
+
+  it("режим поддержки: замеры не запрашиваются", async () => {
+    const getAiResults = vi.fn();
+    setup("connected", (api) => ({
+      ...api,
+      getAiResults,
+      me: async () => {
+        const me = await api.me();
+        return me ? { ...me, support: { expires_at: new Date(Date.now() + 600000).toISOString() } } : me;
+      },
+    }));
+    expect(await screen.findAllByText("В режиме поддержки не показываются.")).toHaveLength(3);
+    expect(getAiResults).not.toHaveBeenCalled();
+  });
+});
+
+describe("Нейросети: правила текста и разбора ответа", () => {
+  it("доля null это «вывода нет», а не 0%", () => {
+    expect(pct(null)).toBe("вывода нет");
+    expect(pct(0)).toBe("0%");
+    expect(pct(0.425)).toBe("43%");
+  });
+
+  it("нет ответа не равно «не упоминает»", () => {
+    expect(flagText({ status: "no_answer", mentioned: null, linked: null }).label).toBe("нет ответа");
+    expect(flagText({ status: "partial", mentioned: null, linked: null }).label).toBe("ответ оборван");
+    expect(flagText({ status: "limit", mentioned: null, linked: null }).label).toBe("нет ответа");
+    expect(flagText({ status: "ok", mentioned: false, linked: false }).label).toBe("не упоминает");
+    expect(flagText({ status: "ok", mentioned: true, linked: false })).toEqual({ label: "упоминает", tone: "ok" });
+    expect(flagText({ status: "ok", mentioned: false, linked: true })).toEqual({ label: "ссылка на сайт", tone: "ok" });
+  });
+
+  it("причина без вывода", () => {
+    const base = { conclusion: false, general_answered: 9, general_total: 15 };
+    expect(noteText({ ...base, note: "limit" })).toBe("Замер прерван, данных для вывода нет.");
+    expect(noteText({ ...base, note: "small_sample" })).toMatch(/9 из 15/);
+    expect(noteText({ ...base, note: "not_done" })).toBe("Замер не завершен.");
+    expect(noteText({ ...base, conclusion: true, note: null })).toBeNull();
+  });
+
+  it("подпись системы без технических слов, незнакомое имя как есть, знания модели отдельно", () => {
+    expect(systemTitle({ system: "alice", kind: "search" })).toBe("Алиса AI");
+    expect(systemTitle({ system: "deepseek", kind: "model" })).toBe("DeepSeek без поиска");
+    expect(systemTitle({ system: "x1", kind: "search" })).toBe("x1");
+    for (const name of ["alice", "chatgpt", "perplexity", "gemini", "deepseek"]) expect(systemTitle({ system: name, kind: "search" })).not.toMatch(/API/);
+  });
+
+  it("регион только словами, модель с версией", () => {
+    expect(regionText("ru-RU")).toBe("");
+    expect(regionText("213")).toBe("");
+    expect(regionText("Москва")).toBe("Москва");
+    expect(regionText(null)).toBe("");
+    expect(modelText("m-1", "2026-12")).toBe("модель m-1, версия 2026-12");
+    expect(modelText("m-1", null)).toBe("модель m-1");
+    expect(modelText(null, "x")).toBe("");
+  });
+
+  it("каждый прошлый замер по другой версии вопросов помечен, не только стык", () => {
+    expect(otherQuestions([{ panel_version: 2 }, { panel_version: 2 }, { panel_version: 1 }, { panel_version: 1 }])).toEqual([false, false, true, true]);
+    expect(otherQuestions([])).toEqual([]);
+  });
+
+  it("ссылкой только http и https", () => {
+    expect(safeHref("javascript:alert(1)")).toBeNull();
+    expect(safeHref("data:text/html,x")).toBeNull();
+    expect(safeHref("не адрес")).toBeNull();
+    expect(safeHref("https://shop.ru/a")).toBe("https://shop.ru/a");
+  });
+
+  it("разбор ответа сервера: неизвестное и выход за пределы = нет данных", () => {
+    const r = normalizeAiResults({
+      panel_version: 1,
+      next_planned: null,
+      systems: [
+        { system: "alice", kind: "search", history: [{ planned_for: "2026-12-01", status: "done", conclusion: true, mention_share: 1.7, link_share: 0.1, note: null }] },
+        { system: "", kind: "search", history: [{ planned_for: "2026-12-01" }] },
+        { system: "empty", kind: "search", history: [] },
+      ],
+      questions: [{ key: "g01", kind: "general", text: "Вопрос", answers: [{ system: "alice", kind: "search", status: "weird", mentioned: true, linked: true }] }],
+    });
+    expect(r.systems).toHaveLength(1);
+    expect(r.systems[0].history[0]).toMatchObject({ conclusion: false, mention_share: null, link_share: null, note: "not_done" });
+    expect(r.questions[0].answers[0]).toEqual({ system: "alice", kind: "search", status: "no_answer", mentioned: null, linked: null });
+    const a = normalizeAiAnswers({ key: "g01", text: "Вопрос", answers: [{ system: "alice", status: "no_answer", text: "x", sources: ["https://a.ru"] }] });
+    expect(a.answers[0]).toMatchObject({ text: null, sources: [], purged: false });
+    expect(() => normalizeAiResults(null)).toThrow();
+  });
+});
+
+const section = async (name: string) => {
+  const h = await screen.findByRole("heading", { name });
+  return h.closest("section") as HTMLElement;
+};
+const asSupport = (api: Api): Api => ({
+  ...api,
+  me: async () => {
+    const me = await api.me();
+    return me ? { ...me, support: { expires_at: new Date(Date.now() + 600000).toISOString() } } : me;
+  },
+});
+const withBots = (data: Partial<AiBots>) => (api: Api): Api => ({ ...api, getAiBots: async () => ({ ...(await api.getAiBots()), ...data }) });
+const withTraffic = (data: Partial<TrafficAi>) => (api: Api): Api => ({ ...api, getTrafficAi: async () => ({ ...(await api.getTrafficAi()), ...data }) });
+
+describe("Нейросети: люди из нейросетей", () => {
+  it("переходы, прежний период, заявки и системы; без вывода о причине", async () => {
+    setup();
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
+    expect(within(people).getByText("37")).toBeTruthy();
+    expect(within(people).getByText(/Прежний период \(22\.10\.2026 - 18\.11\.2026\)/)).toBeTruthy();
+    expect(within(people).getByText("Заявок после таких переходов")).toBeTruthy();
+    const chat = within(people).getByText("ChatGPT").closest("tr") as HTMLElement;
+    expect(within(chat).getByText("25")).toBeTruthy();
+    expect(within(people).getByText("Сравнение двух периодов не доказывает, что изменение вызвала наша работа.")).toBeTruthy();
+    expect(within(people).queryByText(/рост|вырос|выросл/i)).toBeNull();
+  });
+
+  it("Яндекс не подключен: нет чисел и нулей, есть ссылка на подключения", async () => {
+    setup("fresh");
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Яндекс не подключен")).toBeTruthy();
+    expect(within(people).getByRole("link", { name: "Открыть «Подключения»" })).toBeTruthy();
+    expect(within(people).queryByText("Переходов из нейросетей")).toBeNull();
+    expect(within(people).queryByText("0")).toBeNull();
+  });
+
+  it("счетчик не выбран и сбой: причина простыми словами, чисел нет", async () => {
+    setup("empty");
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/Не выбран счетчик Метрики/)).toBeTruthy();
+    expect(within(people).queryByText("Переходов из нейросетей")).toBeNull();
+  });
+
+  it("нужно действие: числа не показываются, причина и ссылка", async () => {
+    setup("expired");
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Нужно действие")).toBeTruthy();
+    expect(within(people).getByText(/Доступ к Яндексу отозван или истек/)).toBeTruthy();
+    expect(within(people).getByRole("link", { name: "Открыть «Подключения»" })).toBeTruthy();
+  });
+
+  it("переходов не было: измеренный результат без обещаний, без таблицы", async () => {
+    setup("connected", withTraffic({ total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: { visits: 0, leads: 0 } }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/переходов из нейросетей по ссылке не было/)).toBeTruthy();
+    expect(within(people).getByText(/ответ может называть вас без ссылки/)).toBeTruthy();
+    expect(within(people).queryByRole("table")).toBeNull();
+  });
+
+  it("падение до нуля: прежний период виден, не прячется", async () => {
+    setup("connected", withTraffic({ total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: { visits: 22, leads: 1 } }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/переходов из нейросетей по ссылке не было/)).toBeTruthy();
+    expect(within(people).getByText("В прежний период (22.10.2026 - 18.11.2026) переходов было 22.")).toBeTruthy();
+  });
+
+  it("ноль и в прежнем периоде: прежний период не выдумывается", async () => {
+    setup("connected", withTraffic({ total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: { visits: 0, leads: 0 } }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/по ссылке не было/)).toBeTruthy();
+    expect(within(people).queryByText(/В прежний период/)).toBeNull();
+  });
+
+  it("заявки: ok без числа заявок это нет данных, не 0", async () => {
+    setup("connected", withTraffic({ leads: "ok", total: { key: "ai", label: "Нейросети", visits: 5, leads: null, previous: null }, previous_period: null, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 5, leads: null, previous: null }] }));
+    const people = await section("Люди из нейросетей");
+    const dt = await within(people).findByText("Заявок после таких переходов");
+    expect(within(dt.parentElement as HTMLElement).getByText("нет данных")).toBeTruthy();
+    expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
+  });
+
+  it("система без прежнего окна: нет данных, не 0", async () => {
+    setup("connected", withTraffic({ systems: [{ key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: null }] }));
+    const people = await section("Люди из нейросетей");
+    const row = (await within(people).findByText("ChatGPT")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("нет данных")).toBeTruthy();
+  });
+
+  it("счетчик без визитов в окне: просят проверить счетчик, не «ноль»", async () => {
+    setup("connected", withTraffic({ reason: "no_visits_in_window", total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: null }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/не насчитала ни одного визита/)).toBeTruthy();
+    expect(within(people).queryByText(/по ссылке не было/)).toBeNull();
+  });
+
+  it("цели заявок не выбраны: заявок нет данных, столбца нет", async () => {
+    setup("connected", withTraffic({ leads: "not_chosen", leads_text: "Цели заявок не выбраны", total: { key: "ai", label: "Нейросети", visits: 37, leads: null, previous: null }, previous_period: null, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 37, leads: null, previous: null }] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Цели заявок не выбраны.")).toBeTruthy();
+    expect(within(people).getByText("нет данных")).toBeTruthy();
+    expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
+    expect(within(people).queryByRole("columnheader", { name: "Прежний период" })).toBeNull();
+  });
+
+  it("устаревшие данные помечены, числа остаются с датой", async () => {
+    setup("connected", withTraffic({ status: "stale" }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Данные устарели")).toBeTruthy();
+    expect(within(people).getByText("37")).toBeTruthy();
+    expect(within(people).getByText(/Данные получены 16\.12\.2026/)).toBeTruthy();
+  });
+
+  it("ошибка запроса: свое сообщение, остальные блоки на месте", async () => {
+    setup("connected", (api) => ({ ...api, getTrafficAi: () => Promise.reject(new Error("boom")) }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Не удалось загрузить")).toBeTruthy();
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
+  });
+
+  it("падение до нуля: строка системы с прежним периодом остается", async () => {
+    setup("connected", withTraffic({ total: { key: "ai", label: "Нейросети", visits: 0, leads: 0, previous: { visits: 22, leads: 1 } }, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 0, leads: 0, previous: { visits: 22, leads: 1 } }] }));
+    const people = await section("Люди из нейросетей");
+    const row = (await within(people).findByText("ChatGPT")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("22")).toBeTruthy();
+  });
+
+  it("нет прежнего периода: подписи про сравнение нет", async () => {
+    setup("connected", withTraffic({ previous_period: null, total: { key: "ai", label: "Нейросети", visits: 5, leads: 0, previous: null }, systems: [] }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
+    expect(within(people).queryByText(/Сравнение двух периодов/)).toBeNull();
+  });
+
+  it("ошибка запроса переходов: повтор загружает снова", async () => {
+    let n = 0;
+    setup("connected", (api) => ({ ...api, getTrafficAi: () => (++n === 1 ? Promise.reject(new Error("boom")) : api.getTrafficAi()) }));
+    const people = await section("Люди из нейросетей");
+    await userEvent.click(await within(people).findByRole("button", { name: "Повторить" }));
+    expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
+  });
+
+  it("данные первого визита позже начала периода подписаны", async () => {
+    setup("connected", withTraffic({ data_from: "2026-12-01", previous_period: null, total: { key: "ai", label: "Нейросети", visits: 5, leads: 0, previous: null } }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/Визиты в счетчике есть с 01\.12\.2026/)).toBeTruthy();
+  });
+});
+
+describe("Нейросети: роботы на статьях", () => {
+  it("заходы по группам, поисковые отдельно, подделки не входят, подпись про цитирование", async () => {
+    setup();
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
+    expect(within(robots).getByText(/Визит робота не цитирование и не рекомендация/)).toBeTruthy();
+    const training = within(robots).getByText("Обучение нейросетей").closest("tr") as HTMLElement;
+    expect(within(training).getByText("41")).toBeTruthy();
+    expect(within(training).getByText("30")).toBeTruthy();
+    expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
+    expect(within(robots).getByText(/Еще 2 захода выдавали себя за робота/)).toBeTruthy();
+    expect(within(robots).getByText(/Блог ventprom\.b\.echo-ai\.tech\. Период: 17\.11\.2026 - 16\.12\.2026/)).toBeTruthy();
+    await userEvent.click(within(robots).getByText("По роботам"));
+    expect(within(robots).getByText("GPTBot (OpenAI): 41 заход")).toBeTruthy();
+    await userEvent.click(within(robots).getByText("Какие страницы читали роботы нейросетей"));
+    expect(within(robots).getByText("/montazh-ventilyacii-ofisa/: 14 заходов")).toBeTruthy();
+  });
+
+  it("блога на нашем поддомене нет: нет данных, а не ноль", async () => {
+    setup("fresh");
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText(/Нет данных\. Заходы роботов мы считаем только у блога на нашем поддомене/)).toBeTruthy();
+    expect(within(robots).queryByRole("table")).toBeNull();
+    expect(within(robots).queryByText("0")).toBeNull();
+  });
+
+  it("блог не запущен и подсчет не запускался: отдельные тексты без чисел", async () => {
+    setup("expired");
+    expect(await within(await section("Роботы на ваших статьях")).findByText(/Блог на нашем поддомене еще не запущен/)).toBeTruthy();
+  });
+
+  it("подсчет не запускался", async () => {
+    setup("failing");
+    expect(await within(await section("Роботы на ваших статьях")).findByText(/Подсчет заходов еще не запускался/)).toBeTruthy();
+  });
+
+  it("заходов еще нет: одна фраза, без таблицы и нулей", async () => {
+    setup("connected", withBots({ classes: [
+      { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+    ], families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("За период заходов роботов пока нет.")).toBeTruthy();
+    expect(within(robots).queryByRole("table")).toBeNull();
+    expect(within(robots).queryByText("0")).toBeNull();
+  });
+
+  it("были только поисковые роботы: про нейросети отдельная фраза", async () => {
+    setup("connected", withBots({ classes: [
+      { class: "search", label: "Поисковые системы", hits: 7, confirmed: 5 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+    ], families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("За период заходов роботов нейросетей пока нет.")).toBeTruthy();
+    expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
+    expect(within(robots).queryByText("Обучение нейросетей")).toBeNull();
+  });
+
+  it("робот только с подделками: строки «0 заходов» нет, подделки отдельной фразой", async () => {
+    setup("connected", withBots({ classes: [
+      { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+    ], families: [{ family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 0 }], fake_hits: 4, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("За период заходов роботов пока нет.")).toBeTruthy();
+    expect(within(robots).getByText(/Еще 4 захода выдавали себя за робота/)).toBeTruthy();
+    expect(within(robots).queryByText("По роботам")).toBeNull();
+    expect(within(robots).queryByText(/GPTBot/)).toBeNull();
+  });
+
+  it("состояние службы не пришло (fresh неизвестно): предупреждения нет", async () => {
+    setup("connected", withBots({ fresh: null }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
+    expect(within(robots).queryByText(/Подсчет давно не обновлялся/)).toBeNull();
+  });
+
+  it("подпись «проверено» называет и список адресов, и запись DNS", async () => {
+    setup();
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText(/по опубликованному им списку адресов или по записи DNS/)).toBeTruthy();
+  });
+
+  it("подсчет стоит дольше окна, заходов 0: не утверждать «заходов нет», дата последней записи", async () => {
+    const zeros = [
+      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
+    ];
+    setup("connected", withBots({ fresh: false, flushed_at: "2026-11-06T10:00:00+00:00", classes: zeros, families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    await within(robots).findByText(/Подсчет давно не обновлялся \(последняя запись 06\.11\.2026\)/);
+    expect(within(robots).getByText(/Нет данных: пока подсчет стоял, заходы не записывались/)).toBeTruthy();
+    expect(within(robots).queryByText("За период заходов роботов пока нет.")).toBeNull();
+    expect(within(robots).queryByText("За период заходов роботов нейросетей пока нет.")).toBeNull();
+    expect(within(robots).queryByRole("table")).toBeNull();
+  });
+
+  it("подсчет стоит, но заходы были: числа с оговоркой и датой, без фразы «заходов нет»", async () => {
+    setup("connected", withBots({ fresh: false, flushed_at: "2026-12-01T10:00:00+00:00" }));
+    const robots = await section("Роботы на ваших статьях");
+    await within(robots).findByText(/Подсчет давно не обновлялся/);
+    expect(robots.textContent).toMatch(/01\.12\.2026/);
+    expect(within(robots).getByText(/Заходы после последней записи не учтены/)).toBeTruthy();
+    expect(within(robots).getByText("Обучение нейросетей")).toBeTruthy();
+  });
+
+  it("подсчет стоит, даты последней записи нет: без даты, без «заходов нет»", async () => {
+    setup("connected", withBots({ fresh: false, flushed_at: null, classes: [{ class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 }], families: [], fake_hits: 0, top_paths: [] }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText(/Подсчет давно не обновлялся\.$/)).toBeTruthy();
+    expect(within(robots).queryByText(/За период заходов/)).toBeNull();
+  });
+
+  it("подделок нет: фразы о подделках нет", async () => {
+    setup("connected", withBots({ fake_hits: 0 }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
+    expect(within(robots).queryByText(/выдавали себя за робота/)).toBeNull();
+  });
+
+  it("подсчет давно не обновлялся: предупреждение", async () => {
+    setup("connected", withBots({ fresh: false }));
+    expect(await within(await section("Роботы на ваших статьях")).findByText(/Подсчет давно не обновлялся/)).toBeTruthy();
+  });
+
+  it("ошибка запроса: свое сообщение, остальные блоки на месте", async () => {
+    setup("connected", (api) => ({ ...api, getAiBots: () => Promise.reject(new Error("boom")) }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(await within(robots).findByText("Не удалось загрузить")).toBeTruthy();
+    expect(await within(await section("Люди из нейросетей")).findByText("Переходов из нейросетей")).toBeTruthy();
+  });
+
+  it("режим поддержки: ни роботы, ни переходы не запрашиваются (маршрутов нет в списке разрешенных)", async () => {
+    const getAiBots = vi.fn();
+    const getTrafficAi = vi.fn();
+    setup("connected", (api) => asSupport({ ...api, getAiBots, getTrafficAi }));
+    const robots = await section("Роботы на ваших статьях");
+    expect(within(robots).getByText("В режиме поддержки не показываются.")).toBeTruthy();
+    expect(within(await section("Люди из нейросетей")).getByText("В режиме поддержки не показываются.")).toBeTruthy();
+    expect(getAiBots).not.toHaveBeenCalled();
+    expect(getTrafficAi).not.toHaveBeenCalled();
+  });
+});
+
+describe("Нейросети: разбор ответов роботов и переходов", () => {
+  const okBots = {
+    state: "ok",
+    days: 30,
+    since: "2026-11-17",
+    until: "2026-12-16",
+    host: "x.b.echo-ai.tech",
+    collector: { flushed_at: "2026-12-16T20:00:00+00:00", fresh: true },
+    classes: [{ class: "ai_training", label: "Обучение нейросетей", hits: 4, confirmed: 9 }],
+    families: [{ family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 4 }, { family: "Bad", hits: "x" }, { family: "", hits: 1 }],
+    fake_hits: 1,
+    top_paths: [{ path: "/a/", hits: 2 }, { path: "/b/", hits: -1 }],
+  };
+
+  it("числа без выдумок: неверное число = нет данных, подтвержденных не больше заходов", () => {
+    const b = normalizeAiBots(okBots);
+    expect(b.state).toBe("ok");
+    expect(b.classes[0]).toMatchObject({ hits: 4, confirmed: 4 });
+    expect(b.families.map((f) => f.family)).toEqual(["GPTBot"]);
+    expect(b.top_paths).toEqual([{ path: "/a/", hits: 2 }]);
+    expect(normalizeAiBots({ ...okBots, classes: [{ class: "ai_training", hits: 1.5 }] }).state).toBe("unknown");
+    expect(normalizeAiBots({ ...okBots, classes: [{ class: "ai_training", hits: -1 }] }).state).toBe("unknown");
+    expect(normalizeAiBots({ ...okBots, classes: [] }).state).toBe("unknown");
+    expect(normalizeAiBots({ ...okBots, state: "weird" }).state).toBe("unknown");
+    expect(normalizeAiBots({ state: "no_blog", classes: [{ class: "x", hits: 5 }] })).toMatchObject({ state: "no_blog", classes: [], fake_hits: 0 });
+    expect(() => normalizeAiBots(null)).toThrow();
+  });
+
+  const okTraffic = {
+    status: "ok",
+    reason: null,
+    days: 28,
+    period: { from: "2026-11-19", to: "2026-12-16" },
+    previous_period: { from: "2026-10-22", to: "2026-11-18" },
+    leads: "ok",
+    rows: [{ key: "direct", label: "Прямые", visits: 99, leads: 1 }, { key: "ai", label: "Нейросети", visits: 6, leads: 2, previous: { visits: 3, leads: 0 } }],
+    ai: [{ key: "chatgpt", label: "ChatGPT", visits: 6, leads: 2, previous: { visits: 3, leads: 0 } }, { key: "claude", label: "Claude", visits: 0, leads: 0, previous: { visits: 0, leads: 0 } }, { key: "grok", label: "Grok", visits: 1.5 }],
+    notes: ["Заметка"],
+  };
+
+  it("берется группа нейросетей, системы без переходов и с неверным числом отброшены", () => {
+    const t = normalizeTrafficAi(okTraffic);
+    expect(t.total).toMatchObject({ key: "ai", visits: 6, leads: 2, previous: { visits: 3, leads: 0 } });
+    expect(t.systems.map((r) => r.key)).toEqual(["chatgpt"]);
+    expect(t.notes).toEqual(["Заметка"]);
+  });
+
+  it("нет строки нейросетей или неверное число: чисел нет, не ноль; неизвестный статус = нет данных", () => {
+    expect(normalizeTrafficAi({ ...okTraffic, rows: [] }).total).toBeNull();
+    expect(normalizeTrafficAi({ ...okTraffic, rows: [{ key: "ai", visits: "6" }] }).total).toBeNull();
+    expect(normalizeTrafficAi({ ...okTraffic, rows: [{ key: "ai", visits: -2 }] }).total).toBeNull();
+    const weird = normalizeTrafficAi({ ...okTraffic, status: "fancy" });
+    expect(weird).toMatchObject({ status: "no_data", total: null, systems: [], period: null });
+    const none = normalizeTrafficAi({ ...okTraffic, status: "no_data", reason: "no_visits_yet" });
+    expect(none).toMatchObject({ total: null, systems: [], reason: "no_visits_yet" });
+    expect(normalizeTrafficAi({ ...okTraffic, status: "not_connected" }).total).toBeNull();
+    expect(() => normalizeTrafficAi("x")).toThrow();
+  });
+
+  it("прежнее окно только при числах прежнего периода", () => {
+    const t = normalizeTrafficAi({ ...okTraffic, rows: [{ key: "ai", label: "Нейросети", visits: 6, leads: 2, previous: null }] });
+    expect(t.total?.previous).toBeNull();
+    expect(t.previous_period).toBeNull();
+  });
+
+  it("тексты: заходы склоняются, причины перехода простыми словами", () => {
+    expect([1, 2, 5, 11, 21, 22].map(hitsText)).toEqual(["1 заход", "2 захода", "5 заходов", "11 заходов", "21 заход", "22 захода"]);
+    expect(botsTotals({ classes: [{ class: "search", label: "", hits: 3, confirmed: 0 }, { class: "ai_user", label: "", hits: 2, confirmed: 0 }, { class: "ai_training", label: "", hits: 1, confirmed: 0 }] })).toEqual({ ai: 3, search: 3 });
+    expect(trafficReasonText({ status: "no_data", reason: "no_visits_yet" })).toMatch(/Это не ноль/);
+    expect(trafficReasonText({ status: "no_data", reason: "incomplete_window" })).toMatch(/неполная сумма/);
+    expect(trafficReasonText({ status: "ok", reason: null })).toBeNull();
+  });
+  const serverLine = (key: string, label: string, v: number, l: number | null, pv: number | null, pl: number | null) => ({
+    key, label, visits: v, leads: l, previous: pv === null ? null : { visits: pv, leads: pl }, change: null,
+  });
+  // форма ответа как traffic_sources.report: rows по группам, ai[] без префикса, total
+  const serverTraffic = (status: string, reason: string | null, aiV: number, prevAi: number | null) => ({
+    status, reason, days: 28, period: { from: "2026-11-19", to: "2026-12-16" },
+    previous_period: prevAi === null ? null : { from: "2026-10-22", to: "2026-11-18" },
+    previous_reason: prevAi === null ? "no_previous_window" : null, data_from: null, fetched_at: "2026-12-10T06:00:00+00:00",
+    leads: "ok", leads_text: null,
+    rows: [serverLine("search_yandex", "Поиск Яндекса", 100, 5, 90, 4), serverLine("ai", "Нейросети", aiV, 0, prevAi, 0)],
+    ai: [serverLine("chatgpt", "ChatGPT", aiV, 0, prevAi, 0), serverLine("perplexity", "Perplexity", 0, 0, 0, 0)],
+    total: serverLine("total", "Все источники", 100 + aiV, 5, 90, 4), notes: ["a"], domains_version: "x",
+  });
+
+  for (const st of ["stale", "error", "action_required"]) {
+    it(`ответ сервера при статусе ${st}: числа сохраняются, экран показывает их с плашкой`, () => {
+      const t = normalizeTrafficAi(serverTraffic(st, st === "action_required" ? "refresh_rejected" : null, 7, 3));
+      expect(t.status).toBe(st);
+      expect(t.total?.visits).toBe(7);
+      expect(t.systems.map((s) => s.key)).toEqual(["chatgpt"]);
+    });
+  }
+
+  it("ответ сервера при падении до нуля: прежний период сохранен", () => {
+    const t = normalizeTrafficAi(serverTraffic("ok", null, 0, 22));
+    expect(t.total).toMatchObject({ visits: 0, previous: { visits: 22 } });
+    expect(t.previous_period).not.toBeNull();
+  });
+
+  it("заявки вне списка значений = неизвестно, а не ok", () => {
+    expect(normalizeTrafficAi({ ...serverTraffic("ok", null, 7, 3), leads: "maybe" }).leads).toBeNull();
+  });
+
+  it("робот только с подделками: у семейства 0 заходов, подделки отдельным числом", () => {
+    const b = normalizeAiBots({ ...okBots, classes: [{ class: "ai_training", label: "t", hits: 0, confirmed: 0 }], families: [{ family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 0 }], fake_hits: 4, top_paths: [] });
+    expect(b.families[0].hits).toBe(0);
+    expect(b.fake_hits).toBe(4);
+  });
+
+  it("служба без поля fresh и без fake_hits: неизвестно и 0, не «устарело»", () => {
+    const b = normalizeAiBots({ ...okBots, collector: {}, fake_hits: undefined });
+    expect(b.fresh).toBeNull();
+    expect(b.fake_hits).toBe(0);
+  });
+
+});

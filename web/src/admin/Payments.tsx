@@ -326,6 +326,9 @@ function Card() {
       <div className="card stack">
         <div>Статус аккаунта: <StatusBadge status={c.status} /> {c.status_changed_at && <span className="xs muted">изменен {fmtDate(c.status_changed_at)}</span>}</div>
         <div className="xs muted">Статус пока только отметка для учета: доступ клиента к кабинету он не меняет.</div>
+        {c.status === "deleted" ? (
+          <div className="xs muted">Данные клиента удалены по заявке. Статус не меняется, оплаты хранятся для учета.</div>
+        ) : (
         <span className="row">
           <select aria-label="Новый статус" className="input" style={{ maxWidth: 280 }} value={status} onChange={(e) => setStatus(e.target.value as ClientStatus | "")}>
             <option value="">Сменить статус…</option>
@@ -335,6 +338,7 @@ function Card() {
           </select>
           <button className="btn sm" disabled={busy || !status} onClick={() => void saveStatus()}>Сохранить статус</button>
         </span>
+        )}
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
         <div>Оплата: <StateBadge s={c.payment} /></div>
       </div>

@@ -310,24 +310,37 @@ ISOLATION = {
     "membership": "связь человека и проекта: единственный источник членства для current",
     "site": ROUTE, "site_metric": ROUTE + " (health)", "site_baseline": ADMIN, "site_baseline_item": ADMIN,
     "wp_credential": ROUTE, "client_blog": ROUTE, "brief": ROUTE, "brief_export": ADMIN, "article": ROUTE,
-    "article_variant": ROUTE + " (карточка статьи)", "publication": ROUTE + " (вышедшие, ручная публикация)",
+    "article_variant": ROUTE + " (карточка статьи)",
+    "article_media": ROUTE + " (файл картинки статьи по client_id из current, Issue #806); запись: " + WORKER,
+    "publication": ROUTE + " (вышедшие, ручная публикация)",
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
+    "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
+    "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "index_gate": ADMIN + "; расчет: " + WORKER,
-    "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
+    "notify_chat": ROUTE, "notify_message": WORKER, "notify_report_message": WORKER, "notify_link_code": ROUTE,
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
     "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
     # решения Echo AI по темам и индекс страниц сайта (Issue #624): кабинет читает через стратегию по current
     "strategy_topic_review": ROUTE + " (чтение через стратегию); решение: " + ADMIN,
+    "strategy_topic_ymyl": ROUTE + " (чтение через стратегию); ymyl: " + ADMIN,
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
+    # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
+    "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
+    # визиты и заявки по источнику визита (Issue #613): пишет сборщик Метрики, кабинет читает по client_id из current
+    "site_traffic_day": ROUTE + " (traffic-sources); запись: " + WORKER,
+    "site_traffic_state": ROUTE + " (traffic-sources); запись: " + WORKER,
+    # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета
+    "weekly_report_part": ROUTE + " (reports/weekly); запись: " + WORKER,
+    "weekly_signal": ROUTE + " (reports/weekly, сигналы); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
     # админка, замеры пишет служба замеров (#661)
     "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,
@@ -336,11 +349,15 @@ ISOLATION = {
     "ai_probe_run": WORKER + " (служба замеров), в кабинете через панель по client_id",
     "ai_probe_answer": WORKER + " (служба замеров), в кабинете через замер по client_id",
     "ai_probe_spend": WORKER + " (служба замеров), в кабинете не показывается",
+    # роботы нейросетей на блоге (Issue #611): пишет служба echo-ai-bots по имени блога, кабинет читает по client_id
+    "ai_bot_visit": WORKER + " (служба echo-ai-bots); чтение: " + ROUTE,
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
+    # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
+    "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 
 

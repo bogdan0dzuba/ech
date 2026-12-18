@@ -9,11 +9,15 @@
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
+#   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
+#   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
+#   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google и результатов статей (Issue #454: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
@@ -33,6 +37,7 @@ BKDIR=/var/backups/echo
 DRILL_LOCK=/run/echo/echo-drill-all.lock
 FLAG=/var/lib/echo/api-enabled
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
+GH_KEY_NAME=ECHO_GH_APP_PRIVATE_KEY_B64; GH_KEY_RE='^[A-Za-z0-9+/]{1000,8000}={0,2}$'   # закрытый ключ GitHub App, только командой gh-app-key
 LOGDIR=/var/log/echo
 LOG=$LOGDIR/ctl.log
 STATE=/var/lib/echo-ctl                 # состояние echo-ctl: только root (echo-deploy и служба API сюда не пишут)
@@ -478,6 +483,67 @@ numbers_summary() {  # numbers_summary: сводка чисел клиентов
   cat -- "$numbers_work/out"; rm -rf -- "$numbers_work"
 }
 
+publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
+  # Журнал Actions публичный (Issue #180): наружу только вывод из белого списка знаков (ASCII без «://» и «@»), ошибки python с redaction адреса
+  # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
+  # status обязателен (без него нет alerts_pending, проверка A7-02 не идет: отказ); attention необязателен (релиз до PR 688): строка
+  # attention_unavailable. Итог оповещений считается здесь: alerts_overdue yes, если недоставленные есть и самое старое старше часа.
+  local cur api vid heads rc=0 bad part al_n al_age
+  local ro='-c default_transaction_read_only=on'   # только чтение закреплено на уровне базы, как READ ONLY у numbers
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: функция стоит в контексте `|| rc=$?`
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  pq_work=$(mktemp -d /var/tmp/echo-pq.XXXXXX) || die "publisher-status: не удалось создать временный каталог"
+  [[ -n "$pq_work" && -d "$pq_work" && ! -L "$pq_work" ]] || die "publisher-status: временный каталог не создан"
+  for part in status attention; do
+    rc=0
+    PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m echo_api.publishing "$part" >"$pq_work/$part" 2>"$pq_work/err" || rc=$?
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$pq_work/err" | head -c 4096 | sed "s/^/publisher-status $part: /" >> "$LOG" || true
+    if [[ $rc -eq 0 ]]; then cat -- "$pq_work/$part" >> "$pq_work/out"
+    elif [[ $part == status ]]; then rm -rf -- "$pq_work"; die "publisher-status: python (status) завершился с кодом $rc (подробности в журнале сервера)"
+    else echo "attention_unavailable $rc" >> "$pq_work/out"   # частичный вывод attention не печатается
+    fi
+  done
+  sed -i 's/нет данных/-/g' "$pq_work/out"   # единственная кириллица вывода: «нет данных» у возраста
+  if [[ "$(stat -c %s "$pq_work/out")" -gt 1048576 ]]; then rm -rf -- "$pq_work"; die "publisher-status: вывод больше 1 МБ"; fi
+  bad=$(grep -cvE '^[A-Za-z0-9 _=:.,+-]{0,300}$' "$pq_work/out" || true)
+  [[ "$bad" == 0 ]] || { rm -rf -- "$pq_work"; die "publisher-status: в выводе недопустимые знаки (строк: $bad)"; }
+  if grep -qE '://|@' "$pq_work/out"; then rm -rf -- "$pq_work"; die "publisher-status: в выводе адрес или почта"; fi
+  read -r al_n al_age < <(sed -n 's/^alerts_pending \([0-9][0-9]*\) oldest_age_s \([0-9-][0-9]*\) max_tries [0-9][0-9]*$/\1 \2/p' "$pq_work/out" | head -1) || true
+  [[ "${al_n:-}" =~ ^[0-9]+$ ]] || { rm -rf -- "$pq_work"; die "publisher-status: нет строки alerts_pending"; }
+  if [[ $al_n -gt 0 && "${al_age:-}" =~ ^[0-9]+$ && $al_age -gt 3600 ]]; then echo "alerts_overdue yes" >> "$pq_work/out"
+  elif [[ $al_n -gt 0 && ! "${al_age:-}" =~ ^[0-9]+$ ]]; then echo "alerts_overdue yes" >> "$pq_work/out"   # возраст неизвестен: не считать свежим
+  else echo "alerts_overdue no" >> "$pq_work/out"; fi
+  cat -- "$pq_work/out"; rm -rf -- "$pq_work"
+}
+
+publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО: решение по строке очереди (Issue #621, решение 150) кодом текущего релиза
+  # Только то, что не требует подтверждения человека, проверившего площадку: failed («не выйдет», повтора нет) и retry строки failed без
+  # возможного поста (иначе python откажет confirm_required). «Вышла» с адресом и «не вышла» с подтверждением только в админке со свежим входом.
+  # КТО: логин GitHub и номер запуска (из launch-api) или имя в консоли, для журнала сервера. Вывод python наружу только из белого списка;
+  # полный текст только в файл журнала сервера, не через log(): log() пишет и в stderr, а stderr идет в канал SSH (публичный журнал).
+  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid heads rc=0 out
+  local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  [[ "$cid" =~ $uuid_re && "$pid" =~ $uuid_re ]] || die "publication-decide: КЛИЕНТ и ПУБЛИКАЦИЯ: UUID строчными"
+  [[ "$outcome" == failed || "$outcome" == retry ]] || die "publication-decide: ИСХОД failed или retry («вышла» и «не вышла» только в админке)"
+  [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "publication-decide: КТО: логин:номер_запуска"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  local args=(-m echo_api.publishing)
+  if [[ "$outcome" == retry ]]; then args+=(retry "$cid" "$pid"); else args+=(decide "$cid" "$pid" "$outcome"); fi
+  out=$(run_py_as_echo "$vid" "$api" "${args[@]}" </dev/null 2>&1) || rc=$?
+  out=$(sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' <<< "$out" | head -c 2000)
+  printf '%s publication-decide %s %s %s by %s: вывод: %s\n' "$(date -u +%FT%TZ)" "$cid" "$pid" "$outcome" "$who" "$out" >> "$LOG" || true
+  log "publication-decide $cid $pid $outcome by $who: код $rc"
+  if grep -qvE '^[A-Za-z0-9 _:.-]{0,200}$' <<< "$out"; then echo "publication-decide: код $rc (подробности в журнале сервера)"; else printf '%s\n' "$out"; fi
+  return "$rc"
+}
+
 blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
@@ -494,10 +560,43 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   run_py_as_echo "$vid" "$api" -m echo_api.blog export-all >"$work/out" 2>"$work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/blog-export: /' >> "$LOG" || true
   if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "blog-export: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МБ; больше ничего наружу не идет
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
   if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 8388608 ]]; then rm -rf -- "$work"; die "blog-export: вывод не одна строка"; fi
   line=$(<"$work/out"); rm -rf -- "$work"
   [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
+  printf '%s\n' "$line"
+}
+
+content_input() {  # content_input: вход для тредов в ech-content (PR 829, решение 829). stdin: манифест, stdout: одна строка JSON.
+  # Журнал Actions публичный (решение 83): в канал SSH идет только JSON (его раннер пишет в файл и не печатает) и фиксированные сообщения без
+  # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
+  # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
+  local cur api vid heads line rc=0 tab=$'\t'
+  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null </dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  ci_work=$(mktemp -d /var/tmp/echo-cinput.XXXXXX) || die "content-input: не удалось создать временный каталог"
+  [[ -n "$ci_work" && -d "$ci_work" && ! -L "$ci_work" ]] || die "content-input: временный каталог не создан"
+  # манифест: не больше 512 КиБ и 5000 строк, каждая строка строгого вида; плохая строка отвергает весь манифест (иначе файл показался бы
+  # отсутствующим и был бы перезаписан)
+  head -c 524289 > "$ci_work/manifest" || die "content-input: манифест не прочитан"
+  [[ "$(stat -c %s "$ci_work/manifest")" -le 524288 ]] || die "content-input: манифест больше 512 КиБ"
+  [[ "$(wc -l < "$ci_work/manifest")" -le 5000 ]] || die "content-input: в манифесте больше 5000 строк"
+  if [[ -s "$ci_work/manifest" ]]; then
+    [[ "$(tail -c 1 "$ci_work/manifest" | od -An -c | tr -d ' ')" == '\n' ]] || die "content-input: последняя строка манифеста без перевода строки"
+    if [[ "$(LC_ALL=C grep -cvE "$line_re" "$ci_work/manifest" || true)" != 0 ]]; then die "content-input: в манифесте строка неожиданного вида"; fi
+  fi
+  chgrp echo "$ci_work" "$ci_work/manifest" && chmod 0750 "$ci_work" && chmod 0640 "$ci_work/manifest" || die "content-input: права временного каталога"
+  run_py_as_echo "$vid" "$api" -m echo_api.content_input run "$ci_work/manifest" >"$ci_work/out" 2>"$ci_work/err" </dev/null || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$ci_work/err" | head -c 4096 | sed 's/^/content-input: /' >> "$LOG" || true
+  if [[ $rc -ne 0 ]]; then rm -rf -- "$ci_work"; die "content-input: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
+  if [[ "$(wc -l < "$ci_work/out")" != 1 || "$(stat -c %s "$ci_work/out")" -gt 8388608 ]]; then rm -rf -- "$ci_work"; die "content-input: вывод не одна строка"; fi
+  line=$(<"$ci_work/out"); rm -rf -- "$ci_work"
+  [[ "$line" == '{"counts":{'*'"schema":1}' ]] || die "content-input: вывод не того вида (ожидался JSON со счетчиками и схемой 1)"
   printf '%s\n' "$line"
 }
 
@@ -651,6 +750,13 @@ case "$cmd" in
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
+  content-input)
+    [[ $# -eq 1 ]] || die "content-input без аргументов: манифест читается из stdin"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    ci_work=""; trap 'rm -rf -- "${ci_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # временный каталог не остается при сигнале и выходе
+    rc=0; content_input || rc=$?
+    log "content-input: код выхода $rc"
+    exit "$rc" ;;
   numbers)
     [[ $# -eq 1 ]] || die "numbers без аргументов: сводка по всем клиентам"
     trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
@@ -664,6 +770,18 @@ case "$cmd" in
   content-import-ext)
     [[ $# -eq 3 ]] || die "нужны коммит ech-content (40 hex) и время коммита"
     content_import_ext "$2" "$3" ;;
+  publisher-status)
+    [[ $# -eq 1 ]] || die "publisher-status без аргументов: сводка по всем клиентам"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    pq_work=""; trap 'rm -rf -- "${pq_work:-}"' EXIT; trap 'exit 1' HUP INT TERM
+    rc=0; publisher_queue || rc=$?
+    log "publisher-status: код выхода $rc"
+    exit "$rc" ;;
+  publication-decide)
+    [[ $# -eq 5 ]] || die "нужны КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО"
+    trap '' PIPE
+    rc=0; publication_decide "$2" "$3" "$4" "$5" || rc=$?
+    exit "$rc" ;;
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
@@ -678,7 +796,7 @@ case "$cmd" in
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
-    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID "
+    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID ECHO_GH_APP_CLIENT_SECRET "
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
     declare -A seen=()
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -690,8 +808,32 @@ case "$cmd" in
       seen[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp"
     done < "$SECRETS_SRC"
     for n in YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY; do [[ -n "${seen[$n]:-}" ]] || die "в secrets.env нет обязательного $n (api.env не изменен)"; done
+    # Закрытый ключ GitHub App в secrets.env не бывает (его читает ключ CI): его пишет только gh-app-key прямо в api.env, здесь он переносится из прежнего api.env
+    if [[ -f $ETC/api.env && ! -L $ETC/api.env ]]; then
+      ghk=$(grep -E "^$GH_KEY_NAME=" "$ETC/api.env" || true)
+      if [[ -n "$ghk" ]]; then
+        [[ $(grep -c '' <<< "$ghk") -eq 1 && "${ghk#*=}" =~ $GH_KEY_RE ]] || die "в api.env испорчена строка $GH_KEY_NAME (api.env не изменен; запишите ключ заново: gh-app-key)"
+        printf '%s\n' "$ghk" >> "$tmp"; seen[$GH_KEY_NAME]=1
+      fi
+    fi
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api.env"
     log "sync-env: api.env записан, имена: ${!seen[*]}" ;;
+  gh-app-key)
+    # Закрытый ключ GitHub App (Issue #757, решение 819): base64 файла .pem одной строкой из stdin, сразу в api.env (root:echo 0640).
+    # Не через secrets.env: тот файл читает ключ CI echo-deploy, а этот ключ дает запись во все репозитории, где клиенты поставили приложение
+    # (как TOKEN_ENC_KEY: token.env вне досягаемости echo-deploy). Значение не печатается.
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    IFS= read -r value || true
+    [[ "$value" =~ $GH_KEY_RE ]] || die "$GH_KEY_NAME: нужна одна строка base64 файла .pem (api.env не изменен)"
+    pem=$(base64 -d <<< "$value" 2>/dev/null) || die "$GH_KEY_NAME: не base64 (api.env не изменен)"
+    [[ "$pem" == "-----BEGIN RSA PRIVATE KEY-----"*"-----END RSA PRIVATE KEY-----"* || "$pem" == "-----BEGIN PRIVATE KEY-----"*"-----END PRIVATE KEY-----"* ]] || die "$GH_KEY_NAME: внутри не закрытый ключ PEM (api.env не изменен)"
+    unset pem
+    [[ ! -L $ETC/api.env ]] || die "api.env является ссылкой"
+    tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+    if [[ -f $ETC/api.env ]]; then grep -vE "^$GH_KEY_NAME=" "$ETC/api.env" > "$tmp" || true; fi
+    printf '%s=%s\n' "$GH_KEY_NAME" "$value" >> "$tmp"; unset value
+    install -T -m 0640 -o root -g echo "$tmp" "$ETC/api.env"
+    log "gh-app-key: ключ GitHub App записан в api.env (перезапустите echo-api и публикатор)" ;;
   set-public)
     [[ $# -eq 2 ]] || die "нужно имя настройки"
     name=$2
@@ -761,5 +903,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | numbers | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

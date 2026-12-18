@@ -7,6 +7,7 @@ import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Connect from "./Connect";
 import Home from "./Home";
+import { homeStubs } from "./homeStubs";
 
 // Issue #568, повторный E2E 16.12 (#558): у Лиды на WordPress подключены Метрика, Вебмастер, Search Console и GA4, пароль приложения
 // не выдан, статья утверждена. «Подключения» говорили «5 из 6, доступ не подключен», статья «Ждет доступа к сайту», а «Обзор»
@@ -28,6 +29,7 @@ const approvedNoAccess: ArticleSummary = { id: "a1", slug: "a1", title: "Ста�
 
 function api(over: Record<string, unknown> = {}) {
   return {
+    ...homeStubs(),
     me: vi.fn().mockResolvedValue(lida),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([approvedNoAccess]),
@@ -78,17 +80,21 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   it("сводка подключений на «Обзоре» та же, что на экране «Подключения»", async () => {
     const a = api();
     const home = show(a, "home");
-    await waitFor(() => expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: подключено 5 из 6."));
+    await waitFor(() => expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: подключено 4 из 5."));
     home.unmount();
     show(a, "connect", "/connect");
-    expect(await screen.findByRole("heading", { name: "Подключено 5 из 6" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Подключено 4 из 5" })).toBeTruthy();
   });
 
   it("доступ выдан, статьи в порядке: «все пройдены», блока «Нужно от вас» нет", async () => {
     show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), listArticles: vi.fn().mockResolvedValue([{ ...approvedNoAccess, publish_target: { ready: true, kind: "wordpress", reason: null } }]) }), "home");
     await screen.findByText("Все обязательные шаги запуска пройдены.");
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
-    expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("Подключено")).toBeTruthy();
+    // Обязательные шаги пройдены: вместо карточки запуска одна строка «Подключения: ...» со ссылкой (B14.11), шагов нет.
+    expect(document.querySelector('[data-launch="line"]')).toBeTruthy();
+    expect(document.querySelector("[data-step]")).toBeNull();
+    expect(screen.getByTestId("conn-summary").textContent).toBe("Подключения: все подключено.");
+    expect(screen.getByRole("link", { name: "Все подключения" }).getAttribute("href")).toBe("/connect");
   });
 
   it("ответ о доступе не получен: «нет данных» по имени шага, не «все пройдены» и не «не выдан»", async () => {
@@ -122,7 +128,9 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
     expect(within(need).getByText("Доступ к сайту для публикации")).toBeTruthy();
     expect(within(need).getByText(/статьи на сайт не выйдут/)).toBeTruthy();
-    expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("Пропущено")).toBeTruthy();
+    // Пропущенный шаг публикации большую карточку не держит (B14.11): о нем говорят шапка и «Нужно от вас», карточка свернута в строку.
+    expect(document.querySelector('[data-launch="line"]')).toBeTruthy();
+    expect(screen.getByTestId("conn-summary").textContent).toMatch(/пропущено: 1/);
   });
 
   it("сбой ответа о доступе при пропуске: одно утверждение «Пропущено», без «нет данных»", async () => {
@@ -135,14 +143,14 @@ describe("«Обзор» и публикация (Issue #568)", () => {
 
   it("блог пропущен у сайта не на WordPress: то же, шаг блога", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByText("Статьи не будут выходить: пропущен шаг «Блог для публикации статей».");
     expect(screen.getByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
   });
 
   it("метка шага блога у сайта не на WordPress из строки «Блог» на «Подключениях»: «В процессе», пока домен ждет проверки", async () => {
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: "blog.lida.example" }), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await waitFor(() => expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("В процессе")).toBeTruthy());
   });
@@ -156,7 +164,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   });
 
   it("ответ о блоге еще идет: так же", async () => {
-    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn(() => new Promise(() => {})), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByRole("heading", { name: /Здравствуйте/ });
     await new Promise((r) => setTimeout(r, 50));

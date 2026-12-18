@@ -22,10 +22,16 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: diff
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           # Запуск вручную и любая неясность: считаем, что менялось (полная проверка).
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # База не main (стопка веток): разница считается с чужой веткой, а смена базы на main CI не перезапускает.
+          if [ "$BASE_REF" != "main" ]; then
+            echo "База PR «$BASE_REF», не main: полная проверка"; echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Коммит слияния PR: первый родитель это main, второй это ветка PR. --no-renames: перенос файла из ops/
           # должен показать и старый путь, иначе удаление из ops/ прошло бы без проверки.
@@ -34,7 +40,9 @@ jobs:
             echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "Изменены файлы:"; echo "$files"
-          if printf '%s\n' "$files" | grep -Eq '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy)\.yml$)'; then
+          # Без grep -q: при pipefail досрочный выход дал бы SIGPIPE и ложный пропуск проверки.
+          opsfiles=$(printf '%s\n' "$files" | grep -E '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy)\.yml$)' || true)
+          if [ -n "$opsfiles" ]; then
             echo "ops=true" >> "$GITHUB_OUTPUT"
           else
             echo "ops=false" >> "$GITHUB_OUTPUT"
@@ -84,7 +92,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
           sudo systemctl start postgresql
-          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-numbers.sh
+          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content-input.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-numbers.sh ops/test-echo-ctl-publisher-status.sh
           ops/test-redact-status.sh
           sudo ops/test-echo-backup.sh
           sudo ops/test-echo-backup-protect.sh
@@ -95,10 +103,12 @@ jobs:
           sudo ops/test-echo-ctl-content-ext.sh
           sudo ops/test-echo-ctl-publisher.sh
           ops/test-echo-ctl-blog.sh
+          ops/test-echo-ctl-content-input.sh
           ops/test-echo-ctl-set-public.sh
           ops/test-echo-ctl-sync-env.sh
           ops/test-echo-ctl-token-health.sh
           ops/test-echo-ctl-numbers.sh
+          ops/test-echo-ctl-publisher-status.sh
       - name: 'Системные обновления (решение 62): проверка подписи, песочница применения и отката, настоящий токен GitHub'
         run: |
           shellcheck -S warning ops/echo-sysupdate ops/pack-ops.sh ops/test-echo-sysupdate.sh ops/test-sysupdate-oidc.sh ops/test-pack-ops.sh
@@ -107,12 +117,12 @@ jobs:
           ops/test-sysupdate-oidc.sh
       - name: Проверить Caddyfile (caddy validate)
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+          docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" mirror.gcr.io/library/caddy:2 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Журнал ошибок Caddy не содержит ключ отчета аудита и строку запроса (Issue #202)
         run: |
           # настоящий Caddy из того же образа: фильтр журнала из ops/Caddyfile проверяется на живых запросах
-          cid=$(docker create caddy:2)
+          cid=$(docker create mirror.gcr.io/library/caddy:2)
           docker cp "$cid:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
           docker rm "$cid" >/dev/null
           shellcheck -S warning ops/test-caddy-log.sh
@@ -121,6 +131,10 @@ jobs:
         run: |
           shellcheck -S warning ops/test-caddy-body.sh
           CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-body.sh
+      - name: Журнал роботов нейросетей на блогах на настоящем Caddy (Issue #611)
+        run: |
+          shellcheck -S warning ops/test-caddy-ai-bots.sh
+          CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-ai-bots.sh
       - name: Проверить чистую Ubuntu 26.04 с systemd
         shell: bash
         run: |
@@ -139,7 +153,7 @@ jobs:
           }
           trap cleanup EXIT
           docker build -t echo-bootstrap-test - <<'DOCKER'
-          FROM ubuntu:26.04
+          FROM mirror.gcr.io/library/ubuntu:26.04
           ENV DEBIAN_FRONTEND=noninteractive
           ENV container=docker
           RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus sudo openssh-server ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -178,6 +192,8 @@ jobs:
             ufw status | grep -q "Status: active"
             ufw status
             systemctl is-active postgresql fail2ban caddy
+            systemctl is-active echo-ai-bots.socket
+            test "$(systemctl is-enabled echo-ai-bots.socket)" = enabled
             test "$(systemctl is-enabled caddy postgresql fail2ban | sort -u)" = enabled
             # sudo: только switch с 40 hex, rollback, status; чужие аргументы запрещены
             id=$(printf "a%.0s" {1..40})

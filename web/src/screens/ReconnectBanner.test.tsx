@@ -42,7 +42,7 @@ async function show(me: Me) {
   const api = {
     me: vi.fn().mockResolvedValue(me),
     startConnect: () => Promise.resolve("https://oauth.yandex.ru/authorize?c=1"),
-    startGoogleConnect: () => Promise.resolve("https://accounts.google.com/o/oauth2/v2/auth?c=1"),
+    startGoogleConnect: vi.fn(() => Promise.resolve("https://accounts.google.com/o/oauth2/v2/auth?c=1")),
   } as unknown as Api;
   render(
     <ApiProvider api={api}>
@@ -54,6 +54,7 @@ async function show(me: Me) {
     </ApiProvider>,
   );
   await screen.findByText("экран");
+  return api;
 }
 
 describe("плашка «Подключить заново» (Issue #111)", () => {
@@ -140,6 +141,12 @@ describe("плашка «нужно действие» для Google отдел�
     await show(both({}, {}));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?c=1"));
+  });
+
+  it("кнопка Google сама GA4 не просит, даже если право было выдано (решение 802: GA4 добавит сервер при выбранном ресурсе)", async () => {
+    const api = await show(both({}, {}));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
+    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
   });
 
   it("Google работает: плашки нет", async () => {

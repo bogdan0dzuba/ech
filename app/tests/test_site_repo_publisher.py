@@ -56,7 +56,7 @@ def setup_client(db, gh=None, *, limit=2, confirm=True):
     db.commit()
     gh = gh or FakeGitHub()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
-                        limit=False)
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
     if confirm:
         repo_access.set_format(db, cid, FORMAT, None)
     return cid, gh
@@ -277,7 +277,7 @@ def test_site_target_and_source_need_confirmed_format(db):
     cid, gh = setup_client(db, confirm=False)
     assert repo_access.state(db, cid) == "no_format"
     assert LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site") is None
-    assert site_target(db, cid)["reason"] == "needs_attention"
+    assert site_target(db, cid)["reason"] == "format_pending"
     repo_access.set_format(db, cid, FORMAT, None)
     assert site_target(db, cid) == {"ready": True, "kind": "repo", "reason": None}
     adapter = LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site")

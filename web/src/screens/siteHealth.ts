@@ -23,6 +23,8 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
  */
 const GOOGLE_REASON: Record<string, string> = {
   not_collected_yet: "Сбор данных Google идет раз в сутки: первые числа появятся после ближайшего сбора.",
+  // metric_days._baseline: у Google в исходном срезе своего источника нет
+  no_baseline: "Для Google исходного среза нет: в срез до начала работы входят только Яндекс и Метрика, поэтому сравнения нет.",
   unavailable: "Google не ответил при последнем сборе. Прежние числа, если они есть, показаны с датой.",
   scope_missing: "Google не дал доступ к этому сервису при последнем сборе. Если вы сняли доступ, подключите Google заново.",
   app_unavailable: "Сбой на нашей стороне при обращении к Google: мы это видим и исправляем. Ваше подключение не менялось.",
@@ -73,10 +75,10 @@ const REASON: Record<string, string> = {
   no_refresh_token: "Доступ к Яндексу перестал работать. Подключите Яндекс заново.",
   token_expiring: "Доступ к Яндексу скоро истечет, и продлить его не удалось. Подключите Яндекс заново, пока он еще работает.",
   api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите Яндекс заново.",
-  google_not_connected: "Google не подключен. Подключите Search Console и Google Analytics 4 на странице «Подключения»: это по желанию, Яндекс работает и без них.",
-  google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Подключите Google заново и отметьте его, если нужны эти числа.",
+  google_not_connected: "Google не подключен. Подключите Search Console на странице «Подключения»: это по желанию, Яндекс работает и без него. Google Analytics 4 необязателен и подключается только с согласия клиента.",
+  google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Как добавить этот доступ, написано на странице «Подключения»: там видно, что выдано сейчас и что изменится после повторного подключения.",
   gsc_not_selected: "Не выбран сайт в Google Search Console. Выберите его на странице «Подключения».",
-  ga4_not_selected: "Не выбран ресурс Google Analytics 4. Выберите его на странице «Подключения».",
+  ga4_not_selected: "Google Analytics 4 не подключен. Он необязателен и подключается только с согласия клиента (шаг Google, блок «Дополнительно»).",
   google_scopes_missing: "При подключении Google выданы не все права. Подключите Google заново.",
   google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
   google_no_refresh_token: "Доступ к Google перестал работать. Подключите Google заново.",
@@ -85,7 +87,29 @@ const REASON: Record<string, string> = {
   google_no_rows: "Google пока не вернул данных за период: у нового сайта или ресурса без визитов их может не быть. Это не ноль, а отсутствие данных. Проверка идет раз в сутки.",
   google_unknown: "Подключение Google требует действия. Подключите Google заново.",
   internal: "Не удалось собрать этот блок. Остальные блоки показаны.",
+  // причины экрана «Аналитика» (периоды, сравнение, визиты по источникам)
+  start_unknown: "Дата начала работы неизвестна, поэтому период «с начала работы» посчитать нельзя. Показываем 28 и 90 дней.",
+  too_early: "С начала работы прошло меньше 28 дней: средний месяц из нескольких дней не считаем, чтобы не вводить в заблуждение.",
+  start_before_history: "Начало работы раньше, чем у нас есть собранная история: период «с начала работы» целиком посчитать нельзя. Показываем 28 и 90 дней.",
+  incomplete_period: "За часть дней периода данных нет, поэтому итог не показываем: неполная сумма была бы занижена. Это не ноль.",
+  incomplete_window: "За часть дней периода данных нет, поэтому итог не показываем: неполная сумма была бы занижена. Это не ноль.",
+  history_short: "Сервис присылает числа не за весь период: в начале периода данных у него нет (счетчика или сайта в поиске тогда еще не было). Итог за весь период не показываем, чтобы не занизить его.",
+  days_not_collected_yet: "Сбор работает, но числа по дням еще не собраны: их собираем раз в сутки ночью, первые появятся после ближайшего сбора.",
+  no_previous_period: "Прошлого периода той же длины в нашей истории еще нет, сравнивать не с чем.",
+  no_previous_window: "Прошлого периода той же длины в нашей истории еще нет, сравнивать не с чем.",
+  before_first_visit: "Прошлый период начался раньше первого визита на сайте: сравнивать не с чем.",
+  no_baseline: "Исходного среза до начала работы нет, поэтому сравнения нет.",
+  no_visits_yet: "Визитов на сайте пока нет, поэтому разбить их по источникам нечего. Это не ноль, а отсутствие данных.",
+  no_visits_in_window: "За выбранный период визитов без роботов нет. Попробуйте период 90 дней.",
+  yandex_revoked: "Доступ к Яндексу отозван. Подключите Яндекс заново на странице «Подключения».",
 };
+
+/** Текст причины по коду, без статуса (причина сравнения, причина у числа). Незнакомый код: null, не выдумываем. */
+export function reasonByCode(reason: string | null | undefined, key?: string): string | null {
+  if (!reason) return null;
+  if (key && isGoogleSource(key) && GOOGLE_REASON[reason]) return GOOGLE_REASON[reason];
+  return REASON[reason] ?? null;
+}
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: string }): string | null {
@@ -124,7 +148,7 @@ export function setupText(sources: Pick<HealthSource, "status" | "reason" | "ite
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.reason?.startsWith("sitemap_")) return false; // карту сайта исправляют на сайте, а не в «Интеграциях»
   if (s.status === "not_connected" || s.status === "action_required") return true;
-  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected"].includes(s.reason ?? "");
+  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"].includes(s.reason ?? ""); // GA4 необязателен: «выберите ресурс GA4» не зовем (решение 802)
 }
 
 const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });

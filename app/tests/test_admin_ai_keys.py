@@ -137,15 +137,21 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # формат статьи канала «репозиторий сайта» (решение 131): раздел «clients»
               ("/api/admin/clients/{client_id}/repo-access", "GET"),
               ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
+              ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
+              # подключение Тильды у клиента (Issue #807): раздел «clients»
+              ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
+              ("/api/admin/clients/{client_id}/tilda", "DELETE"),
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),
               ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
               ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
               # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
+              ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
               ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
+              ("/api/admin/clients/{client_id}/strategy-ymyl", "PUT"),  # ymyl тем плана (PR #833)
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
               ("/api/admin/clients/{client_id}/generation-input", "GET"),
               # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { googleReturnText, pathWithReturn, rememberReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "./connectReturn";
+import { clearGithubChoose, githubChoosePending, githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, rememberReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "./connectReturn";
 
 const me = (site: Partial<NonNullable<Me["site"]>> = {}, connections: Connection[] = []): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -87,9 +87,10 @@ describe("плашка после подключения: выбор проси�
   });
 
   it("Google на «Обзоре»: просим только невыбранное", () => {
-    expect(googleReturnText(me({}, [g]), "home").text).toBe("Google подключен. Теперь выберите сайт Search Console и ресурс GA4 в мастере подключения.");
-    expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example" }, [g]), "home").text).toBe("Google подключен. Теперь выберите ресурс GA4 в мастере подключения.");
-    expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example", ga4_property_id: "5" }, [g]), "home").text).toContain("выбирать их заново не нужно");
+    // GA4 необязателен: выбрать ресурс GA4 не зовем даже при выданном праве (решение 802)
+    expect(googleReturnText(me({}, [g]), "home").text).toBe("Google подключен. Теперь выберите сайт Search Console в мастере подключения.");
+    expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example" }, [g]), "home").text).toBe("Google подключен. Выбранное раньше сохранено, выбирать его заново не нужно.");
+    expect(googleReturnText(me({ gsc_site_url: "sc-domain:a.example", ga4_property_id: "5" }, [g]), "home").text).toContain("выбирать его заново не нужно");
   });
 
   it("Google в мастере: короткая строка; отказ остается отказом", () => {
@@ -110,6 +111,42 @@ describe("экран «Подключения» как место возврат
   it("на самом экране «Подключения» плашка говорит «ниже», а не «на экране «Подключения»»", () => {
     expect(yandexReturnNotice(me(), "list").text).toBe("Яндекс подключен. Теперь выберите счетчик и сайт ниже.");
     expect(yandexReturnNotice(me({ metrika_counter_id: "1" }), "list").text).toBe("Яндекс подключен. Осталось выбрать сайт в Вебмастере ниже.");
-    expect(googleReturnText(me({}, [g]), "list").text).toBe("Google подключен. Теперь выберите сайт Search Console и ресурс GA4 ниже.");
+    expect(googleReturnText(me({}, [g]), "list").text).toBe("Google подключен. Теперь выберите сайт Search Console ниже.") // GA4 по желанию (решение 802);
+  });
+});
+
+describe("возврат с GitHub (подключение через приложение)", () => {
+  const q = (s: string) => new URLSearchParams(s);
+  it("returnProvider: ?connected=github и ошибка с provider=github", () => {
+    expect(returnProvider(q("connected=github"))).toBe("github");
+    expect(returnProvider(q("connected=github&choose=1"))).toBe("github");
+    expect(returnProvider(q("connect_error=no_repo&provider=github"))).toBe("github");
+    expect(returnProvider(q("connect_error=denied&provider=google"))).toBe("google");
+    expect(returnProvider(q("connect_error=denied"))).toBe("yandex");
+    expect(returnProvider(q("connected=1"))).toBe("yandex");
+    expect(returnProvider(q("connected=other"))).toBeNull();
+  });
+  it("шаг мастера помнится для github и не отдается другому поставщику", () => {
+    rememberReturn("github", "/connect?step=access&guided=1");
+    expect(takeReturn("google")).toBeNull();
+    rememberReturn("github", "/connect?step=access");
+    expect(takeReturn("github")).toBe("/connect?step=access");
+  });
+  it("pathWithReturn сохраняет choose, чтобы мастер открыл выбор репозитория", () => {
+    expect(pathWithReturn("/connect?step=access", q("connected=github&choose=1&x=1"))).toBe("/connect?step=access&connected=github&choose=1");
+  });
+  it("текст итога: подключено или нужно выбрать репозиторий", () => {
+    expect(githubReturnText(q("connected=github")).text).toBe("Репозиторий подключен через приложение GitHub.");
+    expect(githubReturnText(q("connected=github&choose=1")).text).toMatch(/Выберите репозиторий/);
+    expect(githubReturnText(q("connected=github")).ok).toBe(true);
+  });
+  it("отметка «нужно выбрать» живет 10 минут и снимается", () => {
+    expect(githubChoosePending()).toBe(false);
+    markGithubChoose(1000);
+    expect(githubChoosePending(1000 + 9 * 60_000)).toBe(true);
+    expect(githubChoosePending(1000 + 11 * 60_000)).toBe(false);
+    expect(githubChoosePending(500)).toBe(false);
+    clearGithubChoose();
+    expect(githubChoosePending(1000)).toBe(false);
   });
 });

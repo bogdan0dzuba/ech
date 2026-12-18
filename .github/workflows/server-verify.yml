@@ -169,10 +169,58 @@ jobs:
             res=$(systemctl show -p Result --value $t.service 2>&1); code=$(systemctl show -p ExecMainStatus --value $t.service 2>&1)
             echo "$t.timer enabled=$e active=$a last=${last:-нет} next=${next:-нет}; $t.service result=$res status=$code"
           done
+          # счет роботов нейросетей на блогах (Issue #611): постоянная служба, не таймер
+          echo "echo-ai-bots.socket enabled=$(systemctl is-enabled echo-ai-bots.socket 2>&1) active=$(systemctl is-active echo-ai-bots.socket 2>&1)"
+          # Журнал роботов в Caddyfile без держателя адреса: Caddy пишет записи (адрес посетителя) в journald. Это провал.
+          # Активный сокет еще не значит занятый адрес (после смены unit-файла и daemon-reload systemd 255 его отпускает):
+          # пробный bind на адрес журнала должен получить «адрес занят»
+          aw=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' /etc/caddy/Caddyfile 2>/dev/null | head -n1)
+          if [[ -n "$aw" ]]; then
+            if ! systemctl is-active --quiet echo-ai-bots.socket; then
+              bad "журнал роботов в Caddyfile включен, а echo-ai-bots.socket не активен: записи Caddy уйдут в journald (docs/AI-BOTS.md, раздел 2)"
+            elif ! python3 -I -c 'import errno, socket, sys
+          h, _, p = sys.argv[1].rpartition(":")
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          try:
+              s.bind((h, int(p)))
+          except OSError as e:
+              sys.exit(0 if e.errno == errno.EADDRINUSE else 2)
+          sys.exit(1)' "$aw"; then
+              bad "адрес журнала роботов $aw никто не держит (сокет активен, но адрес свободен): записи Caddy уйдут в journald"
+            else
+              echo "адрес журнала роботов $aw занят сокетом"
+            fi
+          fi
+          echo "echo-ai-bots.service enabled=$(systemctl is-enabled echo-ai-bots.service 2>&1) active=$(systemctl is-active echo-ai-bots.service 2>&1) restarts=$(systemctl show -p NRestarts --value echo-ai-bots.service 2>&1)"
           echo "== числа клиентов (echo-ctl numbers, Issue 553: статус источника, даты и итог последней попытки сбора; только сведения, не провал; значений, имен и адресов нет)"
           if [[ -x /opt/echo/bin/echo-ctl ]]; then
             nm=$(sudo -n /opt/echo/bin/echo-ctl numbers 2>&1); nrc=$?
             if [[ $nrc -eq 0 ]]; then echo "$nm"; else echo "сводка недоступна (код $nrc): команда доставляется вместе с ops/, миграции должны быть на head"; echo "$nm" | head -3; fi
+          else
+            echo "echo-ctl еще нет"
+          fi
+          echo "== публикатор и очередь «Ждет решения» (echo-ctl publisher-status, Issue 621, A7-02, решение 150): провал, если оповещение о сбое публикации не доставлено дольше часа или сводку не собрать; очередь только сведения"
+          if [[ -x /opt/echo/bin/echo-ctl ]]; then
+            pq=$(sudo -n /opt/echo/bin/echo-ctl publisher-status 2>&1); pqrc=$?
+            if [[ $pqrc -eq 0 ]]; then
+              # только счетчики: строки очереди с id клиентов и публикаций печатает ручной запуск launch-api publisher-status
+              grep -vE '^(publication|article) ' <<< "$pq" || true
+              if grep -qx 'alerts_overdue yes' <<< "$pq"; then
+                bad "оповещения о сбоях публикации не доставлены дольше часа (alerts_pending): нет TELEGRAM_ALERT_CHAT_ID в api.env (шаг владельца, решение 95) или Telegram не принимает; docs/TELEGRAM.md"
+              elif ! grep -qx 'alerts_overdue no' <<< "$pq"; then
+                bad "сводка публикатора без строки alerts_overdue: проверка оповещений не выполнена"
+              fi
+              if grep -q '^attention_unavailable ' <<< "$pq"; then echo "ВНИМАНИЕ: очередь «Ждет решения» не собрана (релиз сервера без PR 688 или сбой attention, подробности в журнале сервера); оповещения проверены"; fi
+              nh=$(sed -n 's/^attention_unknown_needs_human \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
+              fl=$(sed -n 's/^attention_failed \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
+              aw=$(sed -n 's/^attention_awaiting_needs_human \([0-9]*\)$/\1/p' <<< "$pq" | head -1)
+              if [[ "${nh:-0}" != 0 || "${fl:-0}" != 0 || "${aw:-0}" != 0 ]]; then echo "ВНИМАНИЕ: публикации ждут решения человека (неясно, вышла ли: ${nh:-0}, не вышла: ${fl:-0}, ждет слияния PR: ${aw:-0}): админка, «Ждет решения»"; fi
+            elif grep -q 'команды: status' <<< "$pq" && ! grep -q 'publisher-status' <<< "$pq"; then
+              echo "echo-ctl на сервере без publisher-status (ops/ еще не доставлен): проверка оповещений не выполнена"
+            else
+              bad "сводка публикатора не собрана (код $pqrc): проверка оповещений не выполнена (миграции не на head, блокировка echo-ctl или недопустимый вывод; подробности в журнале сервера)"
+              head -3 <<< "$pq"
+            fi
           else
             echo "echo-ctl еще нет"
           fi

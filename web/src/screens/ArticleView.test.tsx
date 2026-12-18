@@ -23,7 +23,7 @@ function Ready({ children }: { children: React.ReactNode }) {
 function setup(wrap?: (api: Api) => Api, scenario = "connected") {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
   const api = wrap ? wrap(base) : base;
-  render(
+  return render(
     <ApiProvider api={api}>
       <SessionProvider>
         <Ready>
@@ -212,5 +212,104 @@ describe("утвержденная статья без площадки (Issue #
     const planned = screen.getByText(/Когда менять фильтры/).closest("a")!;
     expect(planned.textContent).toContain("Выйдет:");
     expect(planned.textContent).toContain("В расписании");
+  });
+});
+
+function render2(status: string, wrap: (api: Api) => Api) {
+  const patched = (api: Api): Api => wrap({ ...api, getArticle: async (id: string) => ({ ...(await api.getArticle(id)), status, publish_target: null }) } as Api);
+  return setup(patched);
+}
+
+describe("статья в канале «репозиторий сайта» (решение 131)", () => {
+  const withState = (patch: Record<string, unknown>) => (api: Api): Api => ({
+    ...api,
+    getArticle: async (id: string) => ({ ...(await api.getArticle(id)), ...patch }),
+  });
+  it("ждет слияния: статус, ссылка на запрос на слияние и честная заметка", async () => {
+    setup(withState({ status: "awaiting_merge", site_state: { kind: "awaiting", merged: false, pr_url: "https://github.com/o/r/pull/7" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    const link = await screen.findByRole("link", { name: /запрос на слияние/i });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+  it("Тильда: запись в потоке есть, страница не подтверждена: заметка без ссылки на слияние", async () => {
+    setup(withState({ status: "awaiting_page", site_state: { kind: "awaiting_page", mismatch: false, stuck: true } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(await screen.findByText(/за 6 часов не подтвердилась/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /запрос на слияние/i })).toBeNull();
+    expect(screen.queryByText(/Ссылки на запрос нет/)).toBeNull();
+  });
+  it("чужая ссылка не становится ссылкой", async () => {
+    setup(withState({ status: "awaiting_merge", site_state: { kind: "awaiting", merged: false, pr_url: "javascript:alert(1)" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("link", { name: /запрос на слияние/i })).toBeNull();
+  });
+  it("формат ждет команду Echo AI: сказано, что ждем мы, а не «нет доступа»", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "repo", reason: "format_pending" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect((await screen.findAllByText(/Echo AI/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+  });
+  it("Тильда подключена: блок ручной публикации не грузится, чтобы статья не вышла дважды", async () => {
+    const calls = { tilda: 0, repo: 0 };
+    setup((api) => ({ ...withState({ status: "approved", publish_target: { ready: true, kind: "tilda", reason: null } })(api), getManualState: async (id: string) => { calls.tilda += 1; return api.getManualState(id); } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(calls.tilda).toBe(0);
+    setup((api) => ({ ...withState({ status: "approved", publish_target: { ready: true, kind: "repo", reason: null } })(api), getManualState: async (id: string) => { calls.repo += 1; return api.getManualState(id); } }));
+    await vi.waitFor(() => expect(calls.repo).toBeGreaterThan(0)); // контроль: у другой площадки блок грузится
+  });
+  it("Тильда настраивается нами: одна честная плашка, без «нет доступа» и кнопки доступа", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "server_pending" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect((await screen.findByText(/мы еще настраиваем/)).closest("[data-server-pending]")).not.toBeNull();
+    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+    expect(screen.queryByText(/Не выйдет, пока нет доступа/)).toBeNull();
+    expect(screen.getAllByText(/Ждет настройки Echo AI/).length).toBeGreaterThan(0);
+  });
+  it("Тильда подключена: ручной блок не грузится ни у утвержденной, ни у failed, ни у published (publish_target пуст)", async () => {
+    for (const status of ["approved", "failed", "published"]) {
+      let manual = 0;
+      const { unmount } = render2(status, (api) => ({
+        ...api,
+        me: async () => { const m = await api.me(); return m && m.site ? { ...m, site: { ...m.site, tilda_connected: true } } : m; },
+        getManualState: async (id: string) => { manual += 1; return api.getManualState(id); },
+      }));
+      await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+      expect(manual, status).toBe(0);
+      unmount();
+    }
+  });
+  it("Тильда и доступ к репозиторию одновременно: кнопки доступа нет, просим написать нам", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "needs_attention" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("link", { name: /Подключить доступ к сайту/ })).toBeNull();
+    expect(await screen.findByText(/напишите нам/)).toBeTruthy();
+  });
+
+  it("картинки статьи: обложка и картинка в тексте приходят через api и показываются с alt", async () => {
+    const make = vi.fn(() => "blob:mock");
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke });
+    const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+    const getArticleMedia = vi.fn(base.getArticleMedia.bind(base));
+    const api: Api = { ...base, getArticleMedia };
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter initialEntries={["/articles/a2"]}>
+              <Routes>
+                <Route path="/articles/:id" element={<ArticleView />} />
+              </Routes>
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByRole("heading", { name: /Как выбрать приточную/ });
+    expect(await screen.findByAltText(/Приточная вентиляция в цехе/)).toBeTruthy();
+    expect(await screen.findByAltText(/Схема подачи воздуха/)).toBeTruthy();
+    expect(getArticleMedia).toHaveBeenCalledWith("a2", "cover.webp");
+    expect(getArticleMedia).toHaveBeenCalledWith("a2", "scheme.webp");
   });
 });

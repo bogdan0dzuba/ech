@@ -6,7 +6,8 @@
 
 Боевые адаптеры отдает LiveSource (live.py): канал `site`, у клиента одна площадка: WordPress (доступ клиента из кабинета,
 решение 76), иначе блог на поддомене (решение 120; при обоих побеждает WordPress), иначе `no_adapter`.
-Тильда (условия этапа 3 не закрыты) и Telegram (нет мастера канала, #110) к нему не подключены: у них `no_adapter`.
+Репозиторий сайта, Тильда (подключение админом, решение 813) и Telegram (канал `tg`, #109) отдает тот же LiveSource по своим
+условиям; без них `no_adapter`.
 Таймер echo-publisher включает координатор (решения 74 и 98); пока он выключен, живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
 
@@ -173,7 +174,8 @@ def run() -> int:
     except MarkerSecretMissing as e:
         print(str(e), file=sys.stderr)
         return 2
-    report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
+    report = Publisher(session_factory(), LiveSource(secret, tilda_notify=telegram_notifier), telegram_notifier,
+                       secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);
@@ -223,7 +225,7 @@ def import_cmd(argv) -> int:
     print("итого: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())) + (" (проба, база не менялась)" if args.dry_run else ""))
     if counts["error"]:
         return 1
-    return 3 if counts["refused"] else 0
+    return 3 if counts["refused"] or counts["capped"] else 0
 
 
 def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
@@ -238,7 +240,7 @@ def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
           + (" (проба, база не менялась)" if dry_run else ""))
     if counts["error"]:
         return 1
-    return 3 if counts["refused"] else 0
+    return 3 if counts["refused"] or counts["capped"] else 0
 
 
 def import_release_cmd(argv) -> int:

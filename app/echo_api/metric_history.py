@@ -176,11 +176,14 @@ def series(db: Session, client_id, key: str, weeks: int = WEEKS_DEFAULT) -> dict
 
 
 def hide_google(body: dict) -> dict:
-    """Режим «поддержка»: у источников Google ряд и сравнение убираются (решение 110), остаются статус и причина."""
-    if body.get("source") not in sh.GOOGLE_KEYS or body.get("status") != "ok":
+    """Режим «поддержка»: у источников Google ряд и сравнение убираются (решение 110), остаются статус и причина.
+    Числа убираются при любом статусе, не только у ok."""
+    if body.get("source") not in sh.GOOGLE_KEYS:
         return body
-    return dict(body, status="no_data", reason="support_hidden", compare=None,
-                points=[_empty(date.fromisoformat(p["day"])) for p in body["points"]])
+    points = [_empty(date.fromisoformat(p["day"])) for p in body.get("points") or []]
+    if body.get("status") == "ok":
+        return dict(body, status="no_data", reason="support_hidden", compare=None, points=points)
+    return dict(body, compare=None, points=points)
 
 
 def safe_series(db: Session, client_id, key: str, weeks: int) -> dict:

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
-import { connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { badgeOf, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -48,7 +48,7 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it.each([
-    ["needs_confirm", "action_required", /Нужно подтвердить права на сайт в Вебмастере/],
+    ["needs_confirm", "action_required", /Нет доступа к данным сайта в Вебмастере/],
     ["host_missing", "action_required", /нет в Вебмастере/],
     ["checking", "in_progress", /проверяет права/],
     ["unavailable", "no_data", /не ответил/],
@@ -134,12 +134,79 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it("строка блога говорит, что доступ в сайт и пароли не нужны (Issue #567)", () => {
-    expect(by(me({ site: site({ engine: "tilda" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
+    expect(by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
+  });
+
+  it("без ответа «где выходят статьи» строка блога просит ответить, а не показывает состояние блога (решение 768)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: null }) });
+    const v = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
+    expect(v.state).toBe("not_connected");
+    expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
+  });
+
+  it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {
+    const v = by(me({ site: site() }));
+    expect(badgeOf(v.site).label).toBe("Адрес указан");
+    const m = me({ site: site({ engine: "other", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const b = by(m, none, { blog: blog("not_configured") }).blog;
+    expect(b.state).toBe("configured"); // шаг пройден: клиент ответил, где выходят статьи; мы не публикуем сами
+    expect(badgeOf(b).label).toBe("Настроено");
+    expect(b.note).toMatch(/Мы не публикуем сами/);
+    // блог на поддомене ведем мы: там «Подключено» честное
+    const sub = by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) }), none, { blog: blog("ready", "blog.ventprom.example") }).blog;
+    expect(badgeOf(sub).label).toBe("Подключено");
+    // проблемное своей меткой не закрывается
+    expect(badgeOf({ ...v.site, state: "action_required" }).label).toBe("Нужно действие");
+  });
+
+  it("сводка: раздел сайта, где статьи ставит клиент, не дает «Все подключено» (решения 804, 809)", () => {
+    const full = { metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };
+    const m = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", ...full }) });
+    const s = connectionsSummary(m, serviceViews(m, none, { blog: blog("not_configured") }));
+    expect(s.title).toBe("Шаги пройдены, настроено: 1");
+    expect(s.connected).toBe(s.total - 1);
+    // блог на поддомене ведем мы: там «Все подключено» честное
+    const sub = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "subdomain", ...full }) });
+    expect(connectionsSummary(sub, serviceViews(sub, none, { blog: blog("ready", "blog.ventprom.example") })).title).toBe("Все подключено");
+    // указанный адрес сайта в счет «подключено» не входит
+    const part = me({ connections: [ya()], site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    expect(connectionsSummary(part, serviceViews(part, none, { blog: blog("not_configured") })).title).toBe("Подключено 1 из 4, настроено: 1");
+    // адрес не указан: шаг сайта не пройден, «Все подключено» невозможно даже при пропущенных остальных
+    const noSite = me({ connections: [ya()] });
+    const skippedAll = new Set<ServiceId>(["metrika", "webmaster", "access", "blog"]);
+    const t = connectionsSummary(noSite, serviceViews(noSite, skippedAll)).title;
+    expect(t).not.toMatch(/Все подключено/);
+    expect(t).toMatch(/^Подключено 1 из \d+/);
+  });
+
+  it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
+    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще работает/);
+    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("configured");
+    // начатый, но не подтвержденный или сломанный блог публикатор не использует: статьи не ждут, «ставите вы»
+    for (const st of ["unverified", "blocked"] as const) {
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("configured");
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/вы или помощник ставите страницу и вносите адрес/);
+    }
+    // не «Подключено»: к сайту мы не подключены и сами не публикуем (решение 804)
+    const note = by(m, none, { blog: blog("not_configured") }).blog.note;
+    expect(note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/\. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес/);
+    expect(badgeOf({ state: "configured" }).label).toBe("Настроено");
+    expect(badgeOf({ state: "configured" }).tone).toBeUndefined();
+  });
+
+  it("Тильда подключена админом: раздел сайта ведем мы, «ставите вы» не пишем (решение 813)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/", tilda_connected: true }) });
+    const v = by(m, none, { blog: blog("not_configured") }).blog;
+    expect(v.about).toMatch(/ставим мы/);
+    expect(v.about).not.toMatch(/ставите их вы/);
+    expect(v.note).toMatch(/на Тильде ставим мы/);
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
     expect(by(me({ site: site() })).blog).toBeUndefined();
-    const m = me({ site: site({ engine: "tilda" }) });
+    const m = me({ site: site({ engine: "tilda", blog_place: "subdomain" }) });
     expect(by(m).blog.state).toBe("loading");
     expect(by(m, none, { blog: { status: "failed" } }).blog.state).toBe("no_data");
     expect(by(m, none, { blog: blog("not_configured") }).blog.state).toBe("not_connected");
@@ -165,7 +232,7 @@ describe("состояния сервисов на экране «Подключ
     expect(gv(me({ site: site(), google_available: true, connections: [g()] })).state).toBe("in_progress");
     const chosen = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "123" }), connections: [g()] }));
     expect(chosen.state).toBe("connected");
-    expect(chosen.note).toMatch(/Search Console: сайт a\.ru; GA4: ресурс №123/);
+    expect(chosen.note).toMatch(/Search Console: подключен, сайт a\.ru\. GA4: подключен, ресурс №123/);
     expect(gv(me({ site: site(), connections: [g({ status: "action_required", reason: "refresh_rejected" })] })).state).toBe("action_required");
     expect(gv(me({ site: site(), connections: [g({ status: "error" })] })).state).toBe("error");
     // подключенный раньше Google виден и без google_available: его надо уметь отключить
@@ -174,36 +241,60 @@ describe("состояния сервисов на экране «Подключ
     const about = serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about;
     expect(about).toContain("раз в сутки");
     expect(about).not.toMatch(/позици|трафик.*обещ|гарант/i);
-    expect(GOOGLE_NOW).toContain("выводятся в «Здоровье сайта»");
+    expect(GOOGLE_NOW).toContain("выводятся на «Главной» и в «Аналитике»");
     expect(GOOGLE_NOW).toContain("не обещаем");
-    // выбран только Search Console, GA4 выдан и предлагается: подключено, но видно, что ресурс не выбран
+    // выбран только Search Console, GA4 выдан и предлагается: это полное подключение, GA4 назван «по желанию» (решение 802)
     const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));
     expect(gscNoGa.state).toBe("connected");
-    expect(gscNoGa.note).toContain("Search Console: сайт a.ru");
-    expect(gscNoGa.note).toContain("GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google");
+    expect(gscNoGa.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(gscNoGa.partial).toBeFalsy();
+    expect(gscNoGa.longNote).toBe(true); // две части заметки: на широком списке второй строкой, строка про GA4 не уходит в многоточие
+    expect(badgeOf(gscNoGa).label).toBe("Подключено");
+    expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "123" }), connections: [g()] })).partial).toBeFalsy();
+    expect(badgeOf(chosen).label).toBe("Подключено");
+    // GA4 сервер не предлагает и он не выдан: Search Console одна и это полное подключение
+    const scOnly = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(scOnly.state).toBe("connected");
+    expect(scOnly.partial).toBeFalsy();
     // симметрично: выбран только ресурс GA4
     const gaNoGsc = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, connections: [g()] }));
     expect(gaNoGsc.state).toBe("connected");
-    expect(gaNoGsc.note).toContain("GA4: ресурс №123456");
-    expect(gaNoGsc.note).toContain("Search Console: сайт не выбран");
-    // право GA4 не выдано: прежний текст про частичный доступ, без «ресурс не выбран»
+    expect(gaNoGsc.note).toContain("GA4: подключен, ресурс №123456");
+    // выбран только GA4, Search Console нет: Search Console нужен для продвижения, это «частично»
+    expect(gaNoGsc.note).toContain("Search Console: не подключен, выберите сайт в шаге Google");
+    expect(gaNoGsc.partial).toBe(true);
+    expect(badgeOf(gaNoGsc).label).toBe("Подключено частично");
+    // право GA4 не выдано (выдан только Search Console, как у Лиды): «Подключено», без совета подключить заново
     const noGrant = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(noGrant.state).toBe("connected");
-    expect(noGrant.note).toContain("Выдан доступ только к Search Console");
-    expect(noGrant.note).not.toContain("ресурс не выбран");
-    // роль без права менять (участник): без призыва, имени кнопки нет нигде
+    expect(noGrant.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(noGrant.partial).toBeFalsy();
+    // выбранный ресурс GA4 без права: выбранное клиентом не работает, это «частично»
+    const stale = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(stale.partial).toBe(true);
+    expect(stale.note).toContain("GA4: ресурс №5 выбран, но доступ не выдан");
+    // роль без права менять (участник): тот же текст, имени кнопки нет нигде
     const asMember = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, membership_role: "member", connections: [g()] }));
-    expect(asMember.note).toBe("Search Console: сайт a.ru. GA4: ресурс не выбран");
+    expect(asMember.note).toBe("Search Console: подключен, сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
     expect(gscNoGa.note).not.toContain("Изменить");
     // выбор без права (переподключили с меньшим набором): не «Подключено» и не «выбран» без оговорки
     const staleGsc = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGsc.state).toBe("in_progress");
     expect(staleGsc.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
-    expect(staleGsc.note).toContain("Подключите Google заново и отметьте оба права");
+    // ресурс GA4 не выбран: новое согласие попросит только Search Console (решение 802), поэтому «это право», а не «оба»
+    expect(staleGsc.note).toContain("Подключите Google заново и отметьте это право");
+    const staleBoth = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(staleBoth.note).toContain("подключите Google заново и отметьте оба права");
     expect(staleGsc.note).not.toContain("осталось выбрать");
     // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
-    expect(staleGsc.note).toContain("GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google");
-    expect(staleGsc.note).toContain("отметьте оба права");
+    expect(staleGsc.note).toContain("GA4: не подключен (по желанию");
+    expect(staleGsc.note).toContain("отметьте это право");
+    // выдан только GA4, сервер предлагает только Search Console: «подключите заново» отнимет GA4 (Issue #561), так не советуем
+    const lossy = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(lossy.note).toContain("только вместо GA4");
+    expect(lossy.note).toContain("GA4 перестанет собираться");
+    expect(lossy.note).not.toContain("Подключите Google заново");
+    expect(lossy.note).not.toContain("отметьте");
     const staleGa = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(staleGa.state).toBe("in_progress");
     expect(staleGa.note).toContain("GA4: ресурс №123456 выбран, но доступ не выдан");
@@ -211,32 +302,40 @@ describe("состояния сервисов на экране «Подключ
     expect(staleGa.note).toContain("GA4 появится позже");
     expect(staleGa.note).not.toContain("Подключите Google заново");
     expect(staleGa.note).not.toContain("..");
-    expect(staleGa.note).toContain("Search Console: сайт не выбран");
+    expect(staleGa.note).toContain("Search Console: не подключен, выберите сайт в шаге Google");
     // зеркально: сервер предлагает только GA4, выдан только GA4, выбран сайт Search Console без права
     const staleGscMirror = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["ga4"], connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGscMirror.state).toBe("in_progress");
     expect(staleGscMirror.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
     expect(staleGscMirror.note).toContain("Search Console появится позже");
     expect(staleGscMirror.note).not.toContain("Подключите Google заново");
-    expect(staleGscMirror.note).toContain("GA4: ресурс не выбран");
+    expect(staleGscMirror.note).toContain("GA4: не подключен (по желанию");
     // оба права сняты и оба предлагаются: «эти права»
     expect(gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: ["openid"] })] })).note).toContain("отметьте оба права");
     // у выданной половины выбор остается подключенным, у снятой оговорка
     const mixed = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(mixed.state).toBe("connected");
-    expect(mixed.note).toContain("GA4: ресурс №9");
+    expect(mixed.note).toContain("GA4: подключен, ресурс №9");
+    expect(mixed.partial).toBe(true);
     // про Search Console сказано один раз (общий текст про недостающее право), без «выбран, но доступ не выдан»
     expect(mixed.note).toContain("Search Console не подключен");
     expect(mixed.note).not.toContain("выбран, но доступ не выдан");
     // общего текста нет (сервер предлагает только Search Console), выбор GA4 остался от прежнего права: про него сказано
     const kept = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
-    expect(kept.note).toContain("Search Console: сайт a.ru");
+    expect(kept.note).toContain("Search Console: подключен, сайт a.ru");
     expect(kept.note).toContain("GA4: ресурс №9 выбран, но доступ не выдан");
     expect(kept.note).toContain("Пока подключаем только Search Console");
+    // выбранный сервис не работает (право снято, сервер его не предлагает): «Подключено частично», а не «Подключено»
+    expect(kept.state).toBe("connected");
+    expect(kept.partial).toBe(true);
+    expect(badgeOf(kept).label).toBe("Подключено частично");
     // GA4 не предлагается и не выдан: молчим про него
     expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
-    // список прав не пришел: не гадаем
-    expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] })).note).not.toContain("не выбран");
+    // права неизвестны: «подключен» без источника не пишем, метки «частично» не ставим; GA4 не выбран, это факт выбора, а не прав
+    const unknown = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] }));
+    expect(unknown.note).toBe("Search Console: сайт a.ru. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(unknown.partial).toBe(false);
+    expect(badgeOf(unknown).label).toBe("Подключено");
     // выбраны оба: лишнего нет
     expect(chosen.note).not.toContain("не выбран");
     // сервер предлагает только Search Console: осталось выбрать только сайт, GA4 не упоминаем и «отметьте оба права» не говорим
@@ -244,10 +343,10 @@ describe("состояния сервисов на экране «Подключ
     expect(gscOnly.state).toBe("in_progress");
     expect(gscOnly.note).toContain("осталось выбрать сайт Search Console");
     expect(gscOnly.note).not.toMatch(/GA4|оба права|заново/);
-    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, выбирать можно и сайт, и ресурс, «только Search Console» не пишем
+    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, зовем выбрать сайт, GA4 назван «по желанию», «только Search Console» не пишем
     const gscKeptGa4 = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g()] }));
     expect(gscKeptGa4.state).toBe("in_progress");
-    expect(gscKeptGa4.note).toContain("осталось выбрать сайт и ресурс");
+    expect(gscKeptGa4.note).toContain("осталось выбрать сайт Search Console (GA4 по желанию)");
     expect(gscKeptGa4.note).not.toMatch(/только Search Console|оба права/);
     // Google выключен на сервере, у клиента «нужно действие»: честно, что подключить нельзя
     expect(gv(me({ site: site(), google_available: false, connections: [g({ status: "action_required" })] })).note).toContain("отключить Google можно в настройках");
@@ -318,21 +417,68 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
   });
   it("блог: нет ответа это «нет данных»", () => {
-    const m = me({ site: site({ engine: "bitrix" }) });
+    const m = me({ site: site({ engine: "bitrix", blog_place: "subdomain" }) });
     expect(publishingLine(m, { blog: { status: "loading" } }, none)).toBe("Статьи: состояние блога: нет данных");
     expect(publishingLine(m, { blog: { status: "failed" } }, none)).toBe("Статьи: состояние блога: нет данных");
   });
 });
 
 describe("сводка «Подключений» и «Обзора» (connectionsSummary, Issue #568)", () => {
+  it("раздел сайта (настроено, не подключено): не входит в «подключено» и не дает «Все подключено» (решение 804)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    const views = serviceViews(m, none, { blog: blog("not_configured") });
+    expect(views.find((v) => v.id === "blog")!.state).toBe("configured");
+    const sum = connectionsSummary(m, views);
+    expect(sum.title).toMatch(/настроено: 1/);
+    expect(sum.title).not.toMatch(/^Все подключено/);
+    expect(sum.connected).toBeLessThan(sum.total);
+  });
+
   const full = me({ connections: [ya()], site: site({ metrika_counter_id: "1", webmaster_host_id: "h" }) });
   it("все подключено, кроме ответа о доступе: «Шаги пройдены, нет данных: 1», а не «Подключено N из M»", () => {
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: { status: "failed" } })).title).toBe("Шаги пройдены, нет данных: 1");
     expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
-    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 4 из 5");
+    expect(connectionsSummary(full, serviceViews(full, none, { wordpress: wp("not_connected") })).title).toBe("Подключено 3 из 4");
+  });
+  it("Search Console есть, GA4 нет: «Все подключено», GA4 не делает Google частичным (решение 802, случай Лиды 17.12)", () => {
+    const g: Connection = { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null };
+    const sc = me({ google_available: true, connections: [ya(), g], site: site({ metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: "sc-domain:a.ru" }) });
+    expect(connectionsSummary(sc, serviceViews(sc, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
+    expect(connectionsSummary(sc, serviceViews(sc, none, { wordpress: wp("connected") })).partial).toBe(0);
+    const both = { ...sc, site: { ...sc.site!, ga4_property_id: "5" } };
+    expect(connectionsSummary(both, serviceViews(both, none, { wordpress: wp("connected") })).title).toBe("Все подключено");
+    // выбранный ресурс GA4 без права: выбранное не работает, честно «частично»
+    const stale = { ...both, connections: [ya(), { ...g, scopes: [GSC_SCOPE] }] };
+    expect(connectionsSummary(stale, serviceViews(stale, none, { wordpress: wp("connected") })).title).toBe("Подключено, частично: 1");
   });
   it("Метрика и Вебмастер сломаны из-за Яндекса: одно действие", () => {
     const bad = { ...full, connections: [ya("action_required")] };
     expect(connectionsSummary(bad, serviceViews(bad, none, { wordpress: wp("connected") })).title).toBe("Нужно действие: 1");
+  });
+});
+
+describe("сайт из репозитория GitHub на «Подключениях» (решение 131)", () => {
+  const repoAcc = (status: string) => ({ status: "ready" as const, data: { status, reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: "v" } as unknown as import("./api/types").RepoAccess });
+  const m = me({ site: site({ engine: "static" }) });
+  it("строка доступа про репозиторий, без блога и без пароля WordPress", () => {
+    const v = by(m, none, { repo: repoAcc("active") });
+    expect(v.access.title).toBe("Доступ к репозиторию сайта");
+    expect(v.access.state).toBe("connected");
+    expect(v.blog).toBeUndefined();
+  });
+  it("нет ответа: загрузка и «нет данных», не «не выдан»", () => {
+    expect(by(m, none, {}).access.state).toBe("loading");
+    expect(by(m, none, { repo: { status: "failed" } }).access.state).toBe("no_data");
+  });
+  it("токен не выдан, ждет формат, перестал работать", () => {
+    expect(by(m, none, { repo: repoAcc("none") }).access.state).toBe("not_connected");
+    expect(by(m, none, { repo: repoAcc("no_format") }).access.state).toBe("in_progress");
+    expect(by(m, none, { repo: repoAcc("needs_action") }).access.state).toBe("action_required");
+  });
+  it("строка итога «Статьи» говорит про запрос на слияние и честна при отсутствии данных", () => {
+    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/запросом на слияние/);
+    expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
+    expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
+    expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);
   });
 });

@@ -268,13 +268,22 @@ _TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
 # отступов у сборщиков разные (приемки «сломай» PR 933: код у markdown-it бывал абзацем у Python-Markdown и kramdown),
 # поэтому проверка не опирается на разбор. Любая непустая группа `{` ... `}` по всему тексту, через переводы строк и
 # вложенные скобки; пустые `{}`, `{:}` допускаются. Цена: статья с JSON или словарем в коде отклоняется (у клиентов редко).
-_ATTR_RE = re.compile(r"\{(?!\s*:?\s*\})[\s\S]*?\}")
+_EMPTY_GROUP = re.compile(r"\s*:?\s*\}")
 
 
 def _attr_list(text: str) -> bool:
     """Группа `{...}` где угодно в теле markdown (Issue 925): в исходнике и в исходнике со снятыми сущностями HTML
-    (`&#123;` дает `{` у сборщика)."""
-    return any(_ATTR_RE.search(form) for form in (text, html_lib.unescape(text)))
+    (`&#123;` дает `{` у сборщика). Линейный проход, а не регулярное выражение с поиском до конца текста от каждой `{`
+    (на теле в сотни килобайт без `}` оно шло минутами, приемка «сломай» PR 933, Б4): группа есть, если после
+    какой-то `{` дальше в тексте есть `}`, а сама `{` не открывает пустую группу `{}`, `{:}`."""
+    for form in (text, html_lib.unescape(text)):
+        last = form.rfind("}")
+        i = form.find("{")
+        while 0 <= i < last:
+            if not _EMPTY_GROUP.match(form, i + 1):
+                return True
+            i = form.find("{", i + 1)
+    return False
 
 
 def _template_syntax(text: str, *, markdown: bool = False) -> bool:

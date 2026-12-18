@@ -202,6 +202,19 @@ def test_markdown_body_allows_inert_braces(ok):
     fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=ok)
 
 
+def test_attr_list_check_is_linear():
+    # тело в 800 КБ с { без закрывающей: прежнее регулярное выражение шло минутами (приемка «сломай» PR 933, Б4)
+    import time
+
+    from echo_api.publishing import repo_format
+    body = "Текст { " * 100_000
+    started = time.monotonic()
+    assert repo_format._attr_list(body) is False
+    assert repo_format._attr_list(body + "}") is True
+    assert time.monotonic() - started < 1.0
+
+
+
 
 @pytest.mark.parametrize("field", ["title", "description"])
 def test_markdown_format_rejects_template_syntax_in_header(field):

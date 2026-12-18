@@ -20,7 +20,7 @@ eval "$(grep -E '^GH_KEY_NAME=' "$here/echo-ctl" | sed 's/   #.*$//')"
 
 BASE=$'YANDEX_CLIENT_ID=yid\nYANDEX_CLIENT_SECRET=ysecret\nOAUTH_STATE_KEY=0123456789abcdef0123456789abcdef\n'
 GOOGLE=$'GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com\nGOOGLE_CLIENT_SECRET=GOCSPX-a_b-c\n'
-EXTRA=$'WORDSTAT_API_KEY=w\nPSI_API_KEY=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
+EXTRA=$'WORDSTAT_API_KEY=w\nPSI_API_KEY_X=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
 names() { cut -d= -f1 "$ETC/api.env" | sort | tr '\n' ' '; }
 
 # 1. с ключами Google: оба попадают в api.env, чужие имена нет
@@ -28,6 +28,13 @@ printf '%s' "$BASE$GOOGLE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"
 out=$(sync) || fail "sync-env с Google завершился ошибкой: $out"
 [[ "$(names)" == "GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "набор имен: $(names)"
 grep -qx 'GOOGLE_CLIENT_SECRET=GOCSPX-a_b-c' "$ETC/api.env" || fail "значение Google не перенесено"
+
+# 1а. PageSpeed (Issue #38): PSI_API_KEY переносится (бесплатный ключ, нужен echo-token-health), Вордстат нет
+printf '%s' "$BASE"$'PSI_API_KEY=AIza-psi_key-1\nWORDSTAT_API_KEY=w\n' > "$SECRETS_SRC"; rm -f "$ETC/api.env"
+out=$(sync) || fail "sync-env с PSI_API_KEY завершился ошибкой: $out"
+[[ "$(names)" == "OAUTH_STATE_KEY PSI_API_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "PageSpeed: набор имен $(names)"
+grep -qx 'PSI_API_KEY=AIza-psi_key-1' "$ETC/api.env" || fail "значение PSI_API_KEY не перенесено"
+[[ "$out" != *"AIza-psi_key-1"* ]] || fail "sync-env напечатал ключ PageSpeed"
 
 # 2. без ключей Google (подключение Google выключено, google_available=false): sync-env проходит, имен Google в api.env нет
 printf '%s' "$BASE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"

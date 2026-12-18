@@ -553,3 +553,26 @@ def test_admin_suggest_releases_github_slot_before_live_check(admin, db, detecto
             repo_access._SLOTS.release()  # noqa: SLF001
     assert repo_access._SLOTS.acquire(blocking=False)  # noqa: SLF001 - слот не утек (отпущен ровно один раз)
     repo_access._SLOTS.release()  # noqa: SLF001
+
+
+def test_product_signs_by_paths_only():
+    """Часть 4 решения 895: код продукта рядом с сайтом виден по путям дерева, файлы не читаются."""
+    from echo_api.publishing.repo_detect import product_signs
+    assert product_signs(["src/content/blog/a.md", "package.json", "astro.config.mjs", "src/pages/index.astro"]) == []
+    ech_like = ["app/echo_api/main.py", "app/migrations/versions/0001_init.py", "ops/systemd/echo-api.service",
+                "site/build.mjs"] + [".github/workflows/w%d.yml" % i for i in range(5)]
+    assert product_signs(ech_like) == ["migrations", "server_code", "infra", "many_workflows"]
+    assert product_signs(["Dockerfile", "web/index.html"]) == ["docker"]
+    assert product_signs(["deploy/docker-compose.prod.yml"]) == ["docker"]
+    assert product_signs(["go.mod", "cmd/server/main.go"]) == ["server_code"]
+    # статический сайт с ts в src и тремя работами CI не продукт (признак: больше трех)
+    assert product_signs(["src/app.ts"] + [".github/workflows/w%d.yml" % i for i in range(3)]) == []
+
+
+def test_product_code_warning_in_suggestion():
+    gh = site({"Dockerfile": b"FROM python:3.13\n", "server/api/main.py": b"print(1)\n"})
+    s = run(gh)
+    assert "product_code" in s.warnings and s.evidence["product_signs"] == ["docker", "server_code"]
+    assert s.format is not None  # формат предлагается: решает клиент, мы только предупреждаем
+    plain = run(site())
+    assert "product_code" not in plain.warnings and plain.evidence["product_signs"] == []

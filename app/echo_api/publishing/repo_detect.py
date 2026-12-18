@@ -11,6 +11,10 @@
   хранится и не возвращается); постоянные поля только из одинаковых во всех образцах true/false;
 - адрес: `https://<хост сайта>/<последняя часть каталога>/{slug}/` (или без слеша), подтверждается живой проверкой
   одного существующего адреса (`live_page.check` без заголовка: 200 на тот же путь);
+- код продукта рядом с сайтом (решение 895, раздел 5 SITE-REPO-ISOLATION, часть 4): признаки по путям дерева без
+  чтения файлов (`product_signs`): Dockerfile и compose, каталоги миграций, серверный код в `app/`, `server/`, `api/`,
+  `backend/`, файлы инфраструктуры; больше 3 работ CI это слабый признак. Признак дает предупреждение `product_code`:
+  приложение получит запись во весь репозиторий, рекомендуем отдельный репозиторий статей или блог на поддомене;
 - сборка сайта: работы `.github/workflows` с запуском по `push` (сайт пересобирается сам после слияния) и признак
   «запуск по push в любую ветку» (статья может выйти до слияния, SITE-REPO.md, раздел 2, риски).
 Итог проходит `RepoFormat.parse`, те же правила, что ручной ввод. Предупреждения это коды, их текст в админке.
@@ -50,6 +54,32 @@ MISSING_SLUG = "echo-missing-page-7f3a9c"  # заведомо несуществ
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
 ARTICLE_RE = re.compile(r"^(?P<dir>.+)/(?P<name>[^/]+)\.(?P<ext>md|mdx)$")
+# признаки кода продукта по путям (product_signs): только имена, файлы не читаются
+_DOCKER = re.compile(r"(^|/)(Dockerfile(\.[A-Za-z0-9_-]+)?|[A-Za-z0-9_.-]+\.dockerfile|(docker-)?compose(\.[A-Za-z0-9_-]+)?\.ya?ml)$")
+_MIGRATIONS = re.compile(r"(^|/)(migrations|alembic|db/migrate|prisma/migrations)/")
+_SERVER = re.compile(r"^(app|server|api|backend|services|internal|cmd)/(.+/)?[^/]+\.(py|go|rb|java|kt|php|rs|cs|ex|exs)$")
+_SERVER_ROOT = frozenset({"go.mod", "Cargo.toml", "manage.py", "Gemfile", "pom.xml", "build.gradle", "mix.exs",
+                          "composer.json"})
+_INFRA = re.compile(r"(^|/)([^/]+\.tf|Chart\.yaml|Procfile|fly\.toml|app\.yaml|k8s/[^/]+\.ya?ml|systemd/[^/]+\.service)$")
+_WORKFLOW = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$")
+STRONG_SIGNS = ("docker", "migrations", "server_code", "infra")
+
+
+def product_signs(paths: list[str]) -> list[str]:
+    """Признаки кода программного продукта в репозитории сайта (по путям). Сильные: docker, migrations, server_code,
+    infra; слабый: many_workflows (больше 3 работ CI). Пусто: похоже на репозиторий только сайта."""
+    signs = []
+    if any(_DOCKER.search(p) for p in paths):
+        signs.append("docker")
+    if any(_MIGRATIONS.search(p) for p in paths):
+        signs.append("migrations")
+    if any(_SERVER.match(p) for p in paths) or any(p in _SERVER_ROOT for p in paths):
+        signs.append("server_code")
+    if any(_INFRA.search(p) for p in paths):
+        signs.append("infra")
+    if sum(1 for p in paths if _WORKFLOW.match(p)) > 3:
+        signs.append("many_workflows")
+    return signs
 
 
 class DetectError(Exception):
@@ -525,6 +555,10 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
         out.warnings.append("tree_truncated")
     paths = [e["path"] for e in t.data["tree"][:MAX_TREE]
              if isinstance(e, dict) and e.get("type") == "blob" and isinstance(e.get("path"), str)]
+    signs = product_signs(paths)
+    out.evidence["product_signs"] = signs
+    if any(s in STRONG_SIGNS for s in signs):
+        out.warnings.append("product_code")
 
     if not is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
         out.warnings.append("not_astro")

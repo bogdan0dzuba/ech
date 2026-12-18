@@ -27,6 +27,7 @@ from echo_api import (
     audit_crawl,
     audit_service,
     company_extract,
+    company_profile_service,
     service_hold,
     site_edit,
     site_health,
@@ -198,11 +199,16 @@ def published_articles(db: Session, client_id) -> list:
     return [{"id": str(i), "title": t, "url": u} for i, t, u in rows]
 
 
-def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
+def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_run=None) -> None:
     """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
-    Слот процесса освобождается здесь."""
+    Слот процесса освобождается здесь. profile_run: запуск извлечения «О компании» (решение 935, company_profile_service)
+    в том же обходе; его сбой план не роняет, а оборванный запуск закрывается статусом failed."""
+    profile_done = profile_run is None
     try:
+        if profile_run is not None:
+            company_profile_service.mark_running(profile_run)
         plan = None
+        probe = crawl = None
         try:
             probe = tools.probe(url)
             crawl = None
@@ -210,7 +216,7 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
                 lock = audit_service._domain_lock(host)
                 if lock.acquire(timeout=audit_service.CRAWL_LOCK_WAIT):
                     try:
-                        crawl = tools.crawl(probe)
+                        crawl = tools.crawl(probe, profile=True) if profile_run is not None else tools.crawl(probe)
                     finally:
                         lock.release()
                 else:
@@ -247,17 +253,24 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
             with session_factory()() as db:
                 store(db, client_id, slot, failed_keeping_baseline(
                     db, client_id, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже")))
+        if profile_run is not None:
+            profile_done = True
+            company_profile_service.after_crawl(client_id, profile_run, probe, crawl, tools)  # не бросает
         if stored and isinstance(plan, dict) and plan.get("status") == "ok":
             # индекс страниц для стратегии (Issue #624): список адресов и дочитывание отдельным проходом
             site_index_service.after_plan(client_id, url, probe, crawl, tools)
     except Exception:  # noqa: BLE001 - последняя страховка потока: слот освободит STALE_SECONDS
         log.warning("план оптимизации: результат не записан (%s)", type(sys.exc_info()[1]).__name__)
     finally:
+        if not profile_done:
+            company_profile_service.finish(profile_run, "failed", "internal")
         release()
 
 
-def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
-    """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел."""
+def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "site_saved", requested_by=None) -> Claim:
+    """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел.
+    Для клиента в выключателе «О компании» тот же запуск ведет извлечение сведений (trigger: site_saved, start, refresh;
+    company_profile_service.begin_run решает, нужен ли новый запуск извлечения)."""
     try:
         host = host_of(site.url)
         c = claim(db, client_id, host, site.url)
@@ -268,10 +281,13 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
         release()
         return c
     engine = site.engine
+    profile_run = company_profile_service.begin_run(db, client_id, site, trigger, requested_by)  # не бросает
     try:
-        runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools))
+        runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools, profile_run))
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запуск не остается «идущим»
         release()
+        if profile_run is not None:
+            company_profile_service.finish(profile_run, "failed", "internal")
         store(db, client_id, c.slot, failed_keeping_baseline(
             db, client_id, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже")))
     return c
@@ -334,10 +350,12 @@ def waiting(db: Session, client_id, site: Site | None) -> bool:
     if site is None:
         return False
     row = db.execute(select(SitePlan.site_url, _orphan()).where(SitePlan.client_id == client_id)).first()
-    return row is None or row[0] != site.url or bool(row[1])
+    # «О компании» (решение 935): у клиента в выключателе нет запуска извлечения для текущего хоста сайта
+    return row is None or row[0] != site.url or bool(row[1]) or company_profile_service.needs_run(db, client_id, site)
 
 
-def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Claim | None:
+def auto_start(db: Session, client_id, site: Site | None, tools, runner, *, trigger: str = "site_saved",
+               requested_by=None) -> Claim | None:
     """Автозапуск первой диагностики после сохранения сайта (Issue #439). Те же лимит, замок домена и потолок процесса, что у
     кнопки, их автозапуск не обходит. Возвращает None, если запускать нечего (сайта нет или этот адрес уже проверялся),
     иначе Claim: run (запущено), running (уже идет), limited (рано или домен занят: retry_after секунд). Занятость процесса
@@ -346,7 +364,7 @@ def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Clai
         return None
     if not try_acquire():
         return Claim("limited", retry_after=HOST_RETRY)
-    return start(db, client_id, site, tools, runner)
+    return start(db, client_id, site, tools, runner, trigger=trigger, requested_by=requested_by)
 
 
 def after_save(db: Session, client_id, tools, runner, settings) -> None:

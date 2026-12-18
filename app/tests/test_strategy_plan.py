@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import sign_in
-from notify_support import make_article
+from notify_support import make_article, make_client
 from sqlalchemy import select
 from test_strategy_api import H, admin_import, client_of, setup_site, sign_boss, t, topics_body
 
@@ -18,6 +18,7 @@ from echo_api.models import (
     Client,
     Publication,
     ServicePackage,
+    Site,
     StrategyTopicNote,
     StrategyTopicPin,
     StrategyTopicVeto,
@@ -365,6 +366,23 @@ def test_restoring_the_middle_topic_undoes_only_the_last_swap(web, db, gw, monke
     assert {p.topic_key for p in db.scalars(select(StrategyTopicPin)).all()} == {b}  # замена B на месте A действует
     new_plan = web.post("/api/strategy", headers=H).json()["strategy"]["result"]["month_plan"]["topics"]
     assert new_plan[0] == b and c not in new_plan and a not in new_plan
+
+
+def test_restore_unwinds_only_own_pins_not_another_clients(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
+    other, _owner = make_client(db, name="Чужой", owner="petr")
+    site = Site(client_id=other.id, url="https://other.example", engine="wordpress")
+    db.add(site)
+    db.flush()
+    # у другого клиента те же ключи тем: восстановление первого клиента их не трогает ни в начале, ни по цепочке
+    for key, replaces in ((b, a), (c, b)):
+        db.add(StrategyTopicPin(client_id=other.id, site_id=site.id, topic_key=key, query=key, replaces_key=replaces,
+                                replaces_query=replaces, slot=0, pinned_at=datetime.now(UTC)))
+    db.commit()
+    assert web.post("/api/strategy/topics/restore", json={"key": a}, headers=H).status_code == 200
+    assert db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == other.id)).all() != []
+    assert len(db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == other.id)).all()) == 2
+    assert db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id != other.id)).all() == []
 
 
 def test_lone_surrogate_in_note_and_reject_reason_is_cleaned_not_500(web, db, gw, monkeypatch):

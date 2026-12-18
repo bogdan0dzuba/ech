@@ -1,4 +1,4 @@
-"""Вход и регистрация по коду из письма, привязка почты и Яндекс ID к аккаунту (решение 50).
+"""Вход и регистрация по коду из письма, вход по паролю, привязка почты и Яндекс ID к аккаунту (решение 50, Issue #889).
 
 Включается настроенным Postbox (POSTBOX_*) и OAUTH_STATE_KEY; ECHO_EMAIL_LOGIN=off выключает. Иначе маршруты
 почты отвечают 404 email_login_disabled, а GET /auth/methods говорит кабинету не показывать форму. Регистрацию новых
@@ -9,16 +9,18 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool, StrictStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
-from echo_api import mail, mfa
+from echo_api import mail, mfa, passwords
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.models import AppUser
 
 router = APIRouter()
 LOGIN_FLOW_COOKIE = "echo_email_flow"
@@ -89,9 +91,14 @@ def _ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+def password_enabled(settings: Settings) -> bool:
+    """Пароль работает поверх входа по почте (адрес подтвержден кодом) и с ключом шифрования хеша (Issue #889)."""
+    return email_enabled(settings) and passwords.available()
+
+
 @router.get("/auth/methods")
 def methods(settings: Settings = Depends(get_settings)):
-    return {"yandex": True, "email": email_enabled(settings)}
+    return {"yandex": True, "email": email_enabled(settings), "password": password_enabled(settings)}
 
 
 class EmailStartBody(BaseModel):
@@ -152,16 +159,96 @@ def login_verify(
         return _limited(e)
     if row.consent_version != settings.consent_version:
         return _code_error(ea.CodeError("code_expired"))  # тексты согласия сменились после запроса кода
+    existed = db.scalar(select(AppUser.id).where(AppUser.email == row.email)) is not None
     try:
         user = svc.sign_in_email(db, row.email, settings)
     except svc.AuthError as e:
         code = 403 if e.code in ("signup_closed", "disabled", "use_yandex") else 503
         return JSONResponse({"error": e.code}, status_code=code)
-    raw = svc.create_session(db, user, settings)
-    response = JSONResponse({"ok": True})
+    raw = svc.create_session(db, user, settings, method="email", device=svc.device_label(request.headers.get(
+        "user-agent")))
+    # created: аккаунт создан этим входом; password_offer: кабинет может сразу предложить задать пароль (по желанию)
+    offer = password_enabled(settings) and user.platform_role != "super_admin" and not passwords.has_password(
+        db, user.id)
+    db.rollback()
+    response = JSONResponse({"ok": True, "created": not existed, "password_offer": offer})
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(row.email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     response.delete_cookie(LOGIN_FLOW_COOKIE, path=LOGIN_PATH)
+    return response
+
+
+class PasswordLoginBody(BaseModel):
+    email: StrictStr
+    password: StrictStr
+    consent: StrictBool = False
+
+
+def _bad_credentials():
+    return JSONResponse({"error": "bad_credentials"}, status_code=400)
+
+
+@router.post("/auth/email/password")
+def login_password(
+    body: PasswordLoginBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Вход по почте и паролю без письма (Issue #889). Путь внутри /auth/email: браузер присылает cookie доверия адреса.
+
+    Ответ и время одинаковы для адреса без аккаунта, без пароля и с неверным паролем (bad_credentials); пределы
+    неверных попыток считаются по адресу (есть аккаунт или нет) и IP (passwords). Отключенный аккаунт и super_admin
+    отвечают своей ошибкой только после верного пароля. Аккаунт не создается."""
+    if not password_enabled(settings):
+        return JSONResponse({"error": "password_login_disabled"}, status_code=404)
+    if body.consent is not True:
+        return JSONResponse({"error": "consent_required"}, status_code=400)
+    email = ea.normalize_email(body.email)
+    if email is None:
+        return JSONResponse({"error": "bad_email"}, status_code=422)
+    user = db.scalar(select(AppUser).where(AppUser.email == email))
+    issued = ea.trust_issued(email, request.cookies.get(TRUST_COOKIE))
+    trusted = issued is not None
+    if trusted and user is not None:  # cookie, выданная до смены пароля, предел адреса не снимает
+        changed = passwords.set_at(db, user.id)
+        trusted = changed is None or issued >= int(changed.timestamp())
+    version = None
+    try:
+        mac, iph = passwords.check_limits(db, email, _ip(request), trusted)
+        if user is None:
+            passwords.burn(body.password)  # то же время, что у неверного пароля
+            ok = False
+        else:
+            # версия читается ДО проверки: смена между чтением и проверкой даст расхождение в still_current
+            # (отказ), а не пропуск; строка в карте сессии держится слабой ссылкой и может прочитаться заново
+            version = passwords.set_at(db, user.id)
+            ok = passwords.matches(db, user, body.password)
+    except passwords.RateLimited as e:
+        return _limited(e)
+    except passwords.Busy:
+        return JSONResponse({"error": "busy", "retry_after": 5}, status_code=503, headers={"Retry-After": "5"})
+    if not ok:
+        passwords.failed(db, mac, iph)
+        db.commit()
+        return _bad_credentials()
+    passwords.clear(db, email)
+    db.commit()  # пересчет хеша (passwords.matches) и сброс попыток; блокировки адреса и IP отпущены
+    try:
+        user = svc.sign_in_password(db, user, settings)
+    except svc.AuthError as e:
+        return JSONResponse({"error": e.code}, status_code=403)
+    raw = svc.create_session(db, user, settings, method="password",
+                             device=svc.device_label(request.headers.get("user-agent")))
+    # Смена или удаление пароля либо отвязка почты, прошедшие между проверкой и сеансом, закрыли прочие сеансы раньше,
+    # чем появился этот: такой сеанс закрываем здесь (решение 900, приемка PR 900 С1).
+    if not passwords.still_current(db, user.id, email, version):
+        svc.end_session(db, raw)
+        return _bad_credentials()
+    db.commit()
+    response = JSONResponse({"ok": True})
+    put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    put_cookie(response, TRUST_COOKIE, ea.trust_token(email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     return response
 
 
@@ -197,10 +284,10 @@ def link_email_start(
     return _sent(started.flow, LINK_FLOW_COOKIE, LINK_PATH, settings)
 
 
-def _switch_session(response, db, keep, cur: Current, settings: Settings):
+def _switch_session(response, db, keep, cur: Current, settings: Settings, device=None):
     """После слияния сессия должна вести в оставшийся аккаунт: если удален текущий, выдаем новую сессию."""
     if keep.id != cur.user.id:
-        raw = svc.create_session(db, keep, settings)
+        raw = svc.create_session(db, keep, settings, method="merge", device=device)
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
 
 
@@ -232,7 +319,7 @@ def link_email_verify(
         # прежний адрес узнает о смене: если сессию украли, человек увидит это в своей почте
         tasks.add_task(ea.send_notice, sender, "email_changed", previous, settings.app_origin)
     response = JSONResponse({"ok": True, "merged": merged})
-    _switch_session(response, db, keep, cur, settings)
+    _switch_session(response, db, keep, cur, settings, svc.device_label(request.headers.get("user-agent")))
     response.delete_cookie(LINK_FLOW_COOKIE, path=LINK_PATH)
     return response
 

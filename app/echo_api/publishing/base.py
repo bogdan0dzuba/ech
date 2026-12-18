@@ -158,6 +158,9 @@ class Outgoing:
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
     images: tuple = ()   # Image: картинки версии (только канал site); адаптер без `supports_media` их не получает, публикатор не вызывает
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
+    # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
+    # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)
+    markdown_mismatch: bool = False
 
     def __post_init__(self):
         if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):

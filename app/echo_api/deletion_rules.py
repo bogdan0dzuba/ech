@@ -42,6 +42,7 @@ DELETION_RULES: dict[str, Rule] = {
     "user_session": Rule(PERSON, "А", "сеансы входа"),
     "user_totp": Rule(PERSON, "А", "второй фактор входа"),
     "email_challenge": Rule(PERSON, "А", "коды входа по почте"),
+    "user_password": Rule(PERSON, "А", "постоянный пароль входа: зашифрованный хеш (решение 900)"),
     "access_grant": Rule(PERSON, "А", "допуск к регистрации и приглашения по почте или логину: адрес, компания, сайт"),
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
@@ -104,6 +105,8 @@ DELETION_RULES: dict[str, Rule] = {
     "article_result": Rule(DELETE, "Д", "результаты статей"),
     "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
     "article_window_page": Rule(DELETE, "Д", "числа статей в снимках вклада (#604)"),
+    "article_reading_week": Rule(DELETE, "Д", "недели чтения статей: снимки контентной аналитики Метрики (#858)"),
+    "article_reading_page": Rule(DELETE, "Д", "чтение каждой статьи по неделям: просмотры, прокрутка, дочтения (#858)"),
     "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
     # Е. Статьи и публикации
     "article": Rule(DELETE, "Е", "статьи"),
@@ -122,6 +125,7 @@ DELETION_RULES: dict[str, Rule] = {
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
+    "password_attempt": Rule(NOT_CLIENT_DATA, "К", "неверные попытки пароля: HMAC адреса и IP, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
     "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
@@ -138,7 +142,7 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 DELETE_ORDER: tuple[str, ...] = (
     "ai_bot_visit",
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
-    "article_window_page", "article_window", "audit_log",
+    "article_window_page", "article_window", "article_reading_page", "article_reading_week", "audit_log",
     "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
@@ -153,8 +157,8 @@ DELETE_ORDER: tuple[str, ...] = (
 )
 
 # Данные человека удаляются в этом порядке; app_user последним (остальные ссылки на него обнуляет SET NULL).
-PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_challenge", "access_grant",
-                                 "app_user")
+PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_challenge", "user_password",
+                                 "access_grant", "app_user")
 
 
 def rule(table: str) -> Rule:

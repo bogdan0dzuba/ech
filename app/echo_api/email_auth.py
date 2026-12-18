@@ -129,15 +129,23 @@ def trust_token(email: str, issued: int | None = None) -> str:
 
 
 def trusted(email: str, token: str | None) -> bool:
+    return trust_issued(email, token) is not None
+
+
+def trust_issued(email: str, token: str | None) -> int | None:
+    """Время выдачи действующей cookie доверия этого адреса (секунды эпохи) или None. Вход паролем сравнивает его со
+    временем смены пароля: cookie, выданная до смены, предел адреса не снимает (решение 900)."""
     if not isinstance(token, str) or token.count(".") != 1:
-        return False
+        return None
     issued, mac = token.split(".")
     if not issued.isascii() or not issued.isdigit() or len(issued) > 12:
-        return False
+        return None
     age = now().timestamp() - int(issued)
     if not (-300 < age < TRUST_TTL.total_seconds()):
-        return False
-    return hmac.compare_digest(mac.encode(), _trust_mac(email, int(issued)).encode())
+        return None
+    if not hmac.compare_digest(mac.encode(), _trust_mac(email, int(issued)).encode()):
+        return None
+    return int(issued)
 
 
 def _fails_wait(db: Session, email: str, current) -> int | None:

@@ -134,7 +134,10 @@ class UserSession(Base):
     """Серверная сессия. В базе только sha256 токена из cookie."""
 
     __tablename__ = "user_session"
-    __table_args__ = (Index("ix_user_session_user", "user_id"),)
+    __table_args__ = (
+        Index("ix_user_session_user", "user_id"),
+        CheckConstraint("method IN ('yandex', 'email', 'password', 'merge')", name="ck_user_session_method"),
+    )
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
@@ -144,6 +147,10 @@ class UserSession(Base):
     # когда в этой сессии последний раз введен код TOTP (Issue #64, миграция 0030). У админа без него админка
     # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
     mfa_at: Mapped[datetime | None] = _ts(nullable=True)
+    # способ, которым открыт сеанс, и грубое название устройства из User-Agent («Chrome, Windows»): только для списка
+    # сеансов в настройках (Issue #889, миграция 0085). Сам User-Agent и IP не храним. null: сеанс открыт до 0084
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class UserTotp(Base):
@@ -174,6 +181,33 @@ class UserTotp(Base):
     blocked_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now, onupdate=now)
+
+
+class UserPassword(Base):
+    """Постоянный пароль для входа по почте (Issue #889, миграция 0085). Одна строка на человека, только при
+    подтвержденной почте. hash_enc: строка argon2id (PHC) зашифрована TOKEN_ENC_KEY (AAD: id человека): утекшая база
+    без ключа не дает перебирать пароли. Строка уходит вместе с человеком (слияние, удаление): пароль не переносится."""
+
+    __tablename__ = "user_password"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    hash_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    set_at: Mapped[datetime] = _ts(default=now)
+
+
+class PasswordAttempt(Base):
+    """Неверная попытка пароля (Issue #889): для пределов на адрес и IP. Адреса и IP нет, только HMAC (16 байт,
+    ключ OAUTH_STATE_KEY). Строки считаются одинаково для адреса с аккаунтом и без него: предел не выдает аккаунт.
+    Старше суток удаляются при попытках."""
+
+    __tablename__ = "password_attempt"
+    __table_args__ = (
+        Index("ix_password_attempt_email_at", "email_mac", "created_at"),
+        Index("ix_password_attempt_ip_at", "ip_hash", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    email_mac: Mapped[bytes] = mapped_column(LargeBinary(16))
+    ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class SupportSession(Base):
@@ -2373,6 +2407,76 @@ class ArticleWindowPage(Base):
     clicks: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     visits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ArticleReadingWeek(Base):
+    """Чтение статей по неделям (Issue #858, миграция 0084): строка на клиента и закрытую неделю (пн-вс
+    по календарю счетчика Метрики). Снимок отчета недели: сколько строк вернула контентная аналитика по всем материалам
+    сайтов клиента (rows_total, 0 = нет данных чтения, не нулевое чтение), сколько статей клиента в охвате, часовой пояс
+    и признак «контентная аналитика включена» счетчика (NULL = не известно). time_state и recirc_state: состояние групп
+    показателей (ok или код ошибки): отказ группы не ломает остальное. Числа и fetched_at это последний удачный сбор;
+    status и error это последняя попытка: при сбое прежний снимок остается. Пишет только echo_api.article_reading;
+    стирается при отключении Яндекса и по правилам удаления клиента."""
+
+    __tablename__ = "article_reading_week"
+    __table_args__ = (
+        CheckConstraint("EXTRACT(ISODOW FROM week_start) = 1", name="ck_article_reading_week_monday"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_article_reading_week_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_reading_week_error"),
+        CheckConstraint("(fetched_at IS NULL) = (rows_total IS NULL) AND (rows_total IS NULL) = (articles IS NULL)"
+                        " AND (rows_total IS NULL) = (pages_fp IS NULL)", name="ck_article_reading_week_snapshot"),
+        CheckConstraint("rows_total IS NULL OR (rows_total >= 0 AND articles >= 0)",
+                        name="ck_article_reading_week_counts"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # номер счетчика снимка
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    tz: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    publisher: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    rows_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    articles: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pages_fp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    time_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    recirc_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class ArticleReadingPage(Base):
+    """Чтение одной статьи за неделю (Issue #858): строка только у статьи, которую Метрика показала в отчете недели
+    (хранятся строки, показанные Метрикой; отсутствующих не выдумываем:
+    «нет строки» это «не показала», не ноль; пустое значение Метрики
+    отклоняется, не становится нулем). views, full_scroll, full_read:
+    просмотры, просмотры с прокруткой до конца и с дочтением (хранятся как пришли, порядок 0 <= R <= S <= V проверяет
+    ответ API); seconds: сумма секунд активности; users, recirculated: посетители статьи и перешедшие к другому
+    материалу (за неделю, по неделям не складываются). NULL = группа не прочитана. markup: серия разметки границы
+    статьи (echo_v1, echo_v2, mixed, external), числа разных серий не смешиваются. Без данных посетителей."""
+
+    __tablename__ = "article_reading_page"
+    __table_args__ = (
+        CheckConstraint("views >= 0 AND full_scroll >= 0 AND full_read >= 0 AND (seconds IS NULL OR seconds >= 0)"
+                        " AND (users IS NULL OR users >= 0) AND (recirculated IS NULL OR recirculated >= 0)"
+                        " AND (users IS NULL) = (recirculated IS NULL) AND (users IS NULL OR recirculated <= users)",
+                        name="ck_article_reading_page_counts"),
+        CheckConstraint("markup IN ('echo_v1', 'echo_v2', 'mixed', 'external')", name="ck_article_reading_page_markup"),
+        ForeignKeyConstraint(["client_id", "week_start"],
+                             ["article_reading_week.client_id", "article_reading_week.week_start"],
+                             ondelete="CASCADE", name="fk_article_reading_page_week"),
+        Index("ix_article_reading_page_publication", "publication_id"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    markup: Mapped[str] = mapped_column(String(12))
+    views: Mapped[int] = mapped_column(BigInteger)
+    full_scroll: Mapped[int] = mapped_column(BigInteger)
+    full_read: Mapped[int] = mapped_column(BigInteger)
+    seconds: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    users: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    recirculated: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class IndexGate(Base):

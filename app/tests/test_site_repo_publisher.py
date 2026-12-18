@@ -10,12 +10,12 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import ORIGIN
 from sqlalchemy import select, text
 from test_admin_ai_keys import admin  # noqa: F401 - фикстура
-from test_publisher import SECRET, Alerts, FakeClock, make_client, new_article, pub, publisher
+from test_publisher import MERGE, SECRET, T0, Alerts, FakeClock, approve, make_client, new_article, pub, publisher, sha
 
 from echo_api import repo_access, wp_credentials
 from echo_api.models import Publication, RepoAccess, Site
 from echo_api.publishing import content as c
-from echo_api.publishing import live_page
+from echo_api.publishing import live_page, mdrender
 from echo_api.publishing.github_repo import blob_sha
 from echo_api.publishing.live import LiveSource, site_target
 
@@ -106,6 +106,90 @@ def test_pr_then_merge_then_live_is_published_with_our_version(db):
     url, title, fragment = env.page.calls[-1]
     assert title == "Как выбрать кухню: таблица размеров"
     assert gh.branches["main"]["files"][PATH]  # статья в ветке сайта только через слияние владельцем
+
+
+def test_markdown_format_writes_article_markdown_and_follows_it(db):
+    """Решение 895, часть 2: свой сборщик (generator custom) получает текст статьи как в файле контента, не HTML."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog",
+                                     "static": {"status": "published"}}, None)
+    md = "Первый абзац статьи про кухни и размеры, длиннее сорока знаков.\n\n## Таблица"
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-md"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    aid = r.article_id
+    empty = new_article(db, cid, slug="bez-teksta")  # импорт до 0073: markdown пуст, статья не уходит пустой
+    env = Env(db, gh)
+    env.run()
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.target == "repo:github:acme-web/site/blog"
+    data = gh.branches["echo/kak-vybrat"]["files"]["blog/kak-vybrat.md"].decode()
+    assert "\n## Таблица\n" in data and "<p>" not in data and 'status: "published"' in data
+    assert row(db, empty).status == "failed" and "no_markdown" in row(db, empty).last_reason
+    assert "echo/bez-teksta" not in gh.branches
+    gh.merge(1)
+    env.go_live()
+    env.run(minutes=31)
+    assert row(db, aid).status == "published"
+    assert "сорока знаков" in env.page.calls[-1][2]  # свой файл: сверка по HTML статьи из того же markdown
+
+
+def test_markdown_changed_in_database_after_approval_never_reaches_repo(db):
+    """Приемка «сломай» 919, С1: body_md изменен мимо импорта после согласования. html сверен, markdown нет:
+    в репозиторий со своим сборщиком ничего не уходит (markdown_hash_mismatch)."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog"}, None)
+    md = "Первый абзац статьи про кухни и размеры, длиннее сорока знаков."
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-md2"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    db.execute(text("UPDATE article SET body_md = :m WHERE id = :a"),
+               {"m": "НЕСОГЛАСОВАННЫЙ ТЕКСТ [скидка](https://evil.example)", "a": r.article_id})
+    db.commit()
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "markdown_hash_mismatch" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
+def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(db):
+    """Приемка «сломай» 919, С3: ссылка javascript: в mdrender становится текстом, HTML совпадает с согласованным,
+    но Astro сделал бы из нее живую ссылку. Формат astro + markdown отказывает (unsafe_link) до записи."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "body": "markdown"}, None)
+    md = "Первый абзац статьи про кухни, скидка и размеры, длиннее сорока знаков."
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-md3"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    swapped = md.replace("скидка", "[скидка](javascript:alert(document.cookie))")
+    assert mdrender.render_markdown(swapped) == mdrender.render_markdown(md)  # сверка по HTML разницы не видит
+    db.execute(text("UPDATE article SET body_md = :m WHERE id = :a"), {"m": swapped, "a": r.article_id})
+    db.commit()
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "unsafe_link" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
 
 
 def test_owner_edited_title_is_checked_against_merged_file(db):

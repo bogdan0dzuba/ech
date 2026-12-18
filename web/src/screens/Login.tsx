@@ -4,6 +4,8 @@ import { IS_MOCK } from "../api";
 import { useApi } from "../api/context";
 import type { AuthMethods } from "../api/types";
 import { EmailCodeForm } from "../auth/EmailCodeForm";
+import { PasswordLoginForm } from "../auth/PasswordLoginForm";
+import { PasswordOffer } from "../auth/PasswordOffer";
 import { useSession } from "../auth/session";
 import { BRAND, SITE_URL } from "../brand";
 import { LEGAL } from "../config";
@@ -11,6 +13,25 @@ import { beginLogin } from "../auth/login";
 import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
 import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
+import { Segmented } from "../ui/Segmented";
+
+type Mode = "code" | "password";
+const MODE_KEY = "echo.loginMode";
+// Способ входа по почте, которым человек входил в этом браузере в прошлый раз (только выбор вкладки, без адреса).
+const savedMode = (): Mode => {
+  try {
+    return localStorage.getItem(MODE_KEY) === "password" ? "password" : "code";
+  } catch {
+    return "code";
+  }
+};
+const saveMode = (m: Mode) => {
+  try {
+    localStorage.setItem(MODE_KEY, m);
+  } catch {
+    // хранилище закрыто: в следующий раз откроется вход по коду
+  }
+};
 
 export default function Login() {
   const api = useApi();
@@ -30,14 +51,26 @@ export default function Login() {
     api
       .authMethods()
       .then((m) => alive && setMethods(m))
-      .catch(() => alive && setMethods({ yandex: true, email: false }));
+      .catch(() => alive && setMethods({ yandex: true, email: false, password: false }));
     return () => {
       alive = false;
     };
   }, [api]);
   const emailOn = methods?.email === true;
+  const passwordOn = emailOn && methods?.password === true;
+  const [mode, setModeState] = useState<Mode>(savedMode);
+  const setMode = (m: Mode) => {
+    setModeState(m);
+    saveMode(m);
+  };
+  // «Забыли пароль?»: вход по коду с тем же адресом, затем шаг нового пароля
+  const [resetEmail, setResetEmail] = useState<string | null>(null);
+  // Шаг пароля после входа по коду (Issue #889): new = аккаунт только что создан, reset = пришли по «Забыли пароль?».
+  // Пока шаг открыт, сессию не перечитываем: иначе экран сразу уйдет на главную.
+  const [offer, setOffer] = useState<"new" | "reset" | null>(null);
+  const shownMode: Mode = passwordOn && resetEmail === null ? mode : "code";
 
-  if (state.status === "ready") return <Navigate to="/" replace />;
+  if (state.status === "ready" && offer === null) return <Navigate to="/" replace />;
   if (state.status === "loading") {
     return (
       <main className="login">
@@ -85,9 +118,22 @@ export default function Login() {
               <DemoTag label="Демо-режим" />
             </div>
           )}
+          {offer !== null ? (
+            <PasswordOffer
+              reason={offer}
+              onDone={() => {
+                setOffer(null);
+                setResetEmail(null);
+                void refresh();
+              }}
+            />
+          ) : (
+          <>
           <div className="stack" style={{ gap: 8 }}>
             <h1>Вход в кабинет</h1>
-            {emailOn ? (
+            {passwordOn ? (
+              <p className="muted">Войдите через Яндекс ID или по почте: кодом из письма или паролем, если вы его задали.</p>
+            ) : emailOn ? (
               <p className="muted">Войдите через Яндекс ID или по коду из письма. Пароль не нужен.</p>
             ) : (
               <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
@@ -143,27 +189,64 @@ export default function Login() {
                 <span className="small muted">или по почте</span>
                 <hr />
               </div>
-              <EmailCodeForm
-                idp="login"
-                startLabel="Получить код"
-                submitLabel="Войти"
-                beforeStart={needConsent}
-                maybeSent
-                onStart={(email) => api.startEmailLogin(email)}
-                onVerify={async (code) => {
-                  await api.verifyEmailLogin(code);
-                  // Сервер поставил cookie сессии: перечитываем сессию, дальше экран сам уводит на главную.
-                  await refresh();
-                }}
-              >
-                <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
-              </EmailCodeForm>
+              {passwordOn && resetEmail === null && (
+                <Segmented<Mode>
+                  label="Как войти по почте"
+                  value={shownMode}
+                  options={[
+                    { id: "code", label: "Код из письма" },
+                    { id: "password", label: "Пароль" },
+                  ]}
+                  onChange={setMode}
+                />
+              )}
+              {resetEmail !== null && (
+                <Banner kind="info">
+                  Войдите по коду из письма, и сразу зададите новый пароль.{" "}
+                  <button className="btn ghost sm" type="button" onClick={() => setResetEmail(null)}>
+                    Вернуться к паролю
+                  </button>
+                </Banner>
+              )}
+              {shownMode === "password" ? (
+                <PasswordLoginForm
+                  beforeStart={needConsent}
+                  onLogin={async (email, password) => {
+                    await api.loginPassword(email, password);
+                    await refresh();
+                  }}
+                  onForgot={(email) => setResetEmail(email)}
+                />
+              ) : (
+                <EmailCodeForm
+                  key={resetEmail ?? "login"}
+                  idp="login"
+                  startLabel="Получить код"
+                  submitLabel="Войти"
+                  beforeStart={needConsent}
+                  maybeSent
+                  initialEmail={resetEmail ?? undefined}
+                  onStart={(email) => api.startEmailLogin(email)}
+                  onVerify={async (code) => {
+                    const r = await api.verifyEmailLogin(code);
+                    // Сервер поставил cookie сессии. Новому аккаунту и пришедшему за новым паролем предлагаем пароль,
+                    // остальных сразу ведем в кабинет (перечитываем сессию, экран сам уходит на главную).
+                    if (resetEmail !== null && passwordOn) setOffer("reset");
+                    else if (r?.created && r.password_offer) setOffer("new");
+                    else await refresh();
+                  }}
+                >
+                  <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+                </EmailCodeForm>
+              )}
               <p className="xs muted">Входите тем же способом, что и в первый раз: иначе получится второй аккаунт.</p>
             </>
           )}
           <p className="xs faint">
             Через Яндекс мы просим логин, имя и права на чтение Метрики и Вебмастера.{emailOn ? " По почте просим только адрес." : ""}
           </p>
+          </>
+          )}
         </div>
       </section>
     </main>

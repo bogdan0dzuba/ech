@@ -12,6 +12,7 @@ PLATFORM_TABLES = {
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
     "access_grant", "platform_setting", "admin_access",  # допуск регистрации и приглашения админов (решение 52)
     "email_challenge",  # коды входа по почте до появления аккаунта (решение 50)
+    "user_password", "password_attempt",  # пароль человека и неверные попытки по HMAC адреса и IP (решение 900)
     "audit_report", "audit_hit",  # аудит с лендинга: посетитель без аккаунта, client_id пуст (решение 59)
     "deletion_request",  # заявки на удаление: client_id обнуляется вместе с клиентом, запись остается (решение 79)
     "brief_export",  # журнал копий брифа вне России: переживает удаление клиента по client_ref, как заявка (решение 87)

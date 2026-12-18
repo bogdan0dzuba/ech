@@ -109,12 +109,13 @@ def callback(
                                  lambda client_id: first_collect.safely(client_id, first_collect.YANDEX, collector,
                                                                         collect_deps))
     else:
-        result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway)
+        result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
+                               svc.device_label(request.headers.get("user-agent")))
     _clear_flow(result)
     return result
 
 
-def _finish_login(query, flow_id, nonce, db, settings, gateway) -> Response:
+def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     try:
@@ -131,7 +132,7 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway) -> Response:
         return _back(settings, e.code)
     except y.OAuthError:
         return _back(settings, "oauth_failed")
-    raw = svc.create_session(db, user, settings)
+    raw = svc.create_session(db, user, settings, method="yandex", device=device)
     stored = _store_login_tokens(db, user, info, tokens)
     response = _back(settings) if stored else _back_connect(settings, "storage")
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
@@ -247,7 +248,8 @@ def _finish_link(request, query, nonce, db, settings, gateway) -> Response:
         return _back_link(settings, e.code)
     response = _back_link(settings, merged=merged)
     if keep.id != user.id:  # текущий пустой аккаунт удален при слиянии: сессия ведет в оставшийся
-        raw = svc.create_session(db, keep, settings)
+        raw = svc.create_session(db, keep, settings, method="merge",
+                                 device=svc.device_label(request.headers.get("user-agent")))
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     return response
 

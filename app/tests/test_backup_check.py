@@ -126,3 +126,20 @@ def test_unknown_provider_counts_unreadable(db, conn):
         res = backup_check.check(s)
         s.rollback()
     assert res["yandex"] == (3, 1)  # неизвестный релизу сервис не выдается за прочитанный
+
+
+def test_login_password_is_checked(db, monkeypatch, capsys):
+    """Пароль входа (решение 900): строка argon2id зашифрована тем же ключом, копия без ключа его теряет."""
+    from echo_api import passwords
+    from echo_api.models import AppUser, UserPassword
+
+    user = AppUser(email="person@example.test", display_name="person")
+    db.add(user)
+    db.flush()
+    db.add(UserPassword(user_id=user.id, hash_enc=passwords._seal(user.id, "$argon2id$v=19$m=19456,t=2,p=1$x$y")))
+    db.commit()
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0 and "password: проверено 1, нечитаемых 0" in out and "argon2id" not in out
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 1 and "password: проверено 1, нечитаемых 1" in out

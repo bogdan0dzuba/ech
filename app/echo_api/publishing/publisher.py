@@ -31,6 +31,7 @@
    восстановления (только чтение GitHub и сайта), и без доступа (тогда проверяется только адрес).
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
 """
+import re
 import sys
 import threading
 import time
@@ -68,8 +69,10 @@ from .channels import blog_target
 from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_bytes
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
+from .mdrender import render_markdown
 
 STALE_AFTER = timedelta(minutes=10)
+_MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
 RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
@@ -955,10 +958,11 @@ class Publisher:
             images = self._images(db, art)
             if isinstance(images, str):
                 return images
+            markdown, md_bad = self._markdown(art, images)
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
-                            images=images, markdown=art.body_md or ""), art.html_sha256
+                            images=images, markdown=markdown, markdown_mismatch=md_bad), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -976,6 +980,26 @@ class Publisher:
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
+
+    @staticmethod
+    def _markdown(art, images) -> tuple[str, bool]:
+        """markdown статьи только сверенный с согласованной версией: импорт строит html из него (importer.py,
+        render_markdown), поэтому тот же разбор должен дать ровно art.html (а он сверен с html_sha256). Не совпало:
+        текст изменен мимо импорта (или сменились правила mdrender, тогда нужен повторный импорт), markdown не отдается,
+        а канал, которому он нужен, отказывает (markdown_hash_mismatch). Имя каталога картинок `<stem>.media/` в базе не
+        хранится: берем его из ссылок самого текста; совпасть с согласованным html должен хотя бы один вариант."""
+        md = art.body_md or ""
+        if not md:
+            return "", False
+        dims = {i.name: (i.width, i.height) for i in images}
+        stems = sorted(set(_MEDIA_STEM.findall(md)))[:5] if dims else []
+        for stem in stems or [None]:
+            try:
+                if render_markdown(md, stem=stem, media=dims or None) == art.html:
+                    return md, False
+            except Exception:  # noqa: BLE001 - разбор не должен ронять публикацию: считаем не сверенным
+                break
+        return "", True
 
     @staticmethod
     def _images(db, art) -> tuple | str:

@@ -1690,7 +1690,7 @@ export interface TrafficSources {
   notes: string[];
 }
 
-/** Числа страницы или группы за окно (GET /api/site/pages, решение 857): null = нет данных, не ноль. */
+/** Числа страницы или группы за окно (GET /api/site/pages, решение 872): null = нет данных, не ноль. */
 export interface PageNumbers {
   visits: number | null;
   /** Визиты из поиска (любая поисковая система, по последнему переходу). */
@@ -1715,7 +1715,7 @@ export interface SitePageGroupSum extends PageNumbers {
   label: string;
   pages: number;
 }
-/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start, решение 857). */
+/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start, решение 872). */
 export interface SitePages {
   status: HealthStatus;
   reason: string | null;

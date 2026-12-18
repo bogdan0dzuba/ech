@@ -48,7 +48,7 @@ def every_day(days, rows_of_day):
 
 
 def table_calls(world):
-    """Отчеты разреза по источнику; отчеты страниц сайта (решение 857) идут своим видом и сюда не входят."""
+    """Отчеты разреза по источнику; отчеты страниц сайта (решение 872) идут своим видом и сюда не входят."""
     return [c for c in world.calls if "dimensions" in c[2] and not c[2]["dimensions"].startswith("ym:s:startURL")]
 
 

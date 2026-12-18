@@ -286,7 +286,7 @@ export function demoTrafficSources(st: MockAnalyticsState, days: 28 | 90): Traff
   };
 }
 
-/** Страницы сайта в демо (решение 857): главная, услуги, статьи блога клиента и одна статья Echo AI. Визиты за 28 дней. */
+/** Страницы сайта в демо (решение 872): главная, услуги, статьи блога клиента и одна статья Echo AI. Визиты за 28 дней. */
 const PAGE_ROWS: [string, string | null, PageGroup, number, number, number][] = [
   ["/", "Главная", "pages", 412, 236, 9],
   ["/blog/kak-vybrat-crm", "Как выбрать CRM для отдела продаж", "blog", 188, 171, 3],

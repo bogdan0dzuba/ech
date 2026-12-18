@@ -61,7 +61,7 @@ DELETION_RULES: dict[str, Rule] = {
     "article_search_day": Rule(DELETE, "Д", "показы и клики Яндекса по адресу статьи по дням (#608)"),
     "site_traffic_day": Rule(DELETE, "Д", "визиты и заявки по источнику визита по дням (#613)"),
     "site_traffic_state": Rule(DELETE, "Д", "состояние сбора визитов по источнику (#613)"),
-    "site_page_window": Rule(DELETE, "Д", "страницы сайта по данным Метрики за период: визиты, заявки (решение 857)"),
+    "site_page_window": Rule(DELETE, "Д", "страницы сайта по данным Метрики за период: визиты, заявки (решение 872)"),
     "weekly_report_part": Rule(DELETE, "Д", "части недельного отчета клиенту: числа недели, сводки по системам (#719)"),
     "weekly_signal": Rule(DELETE, "Д", "сигналы недельного отчета: находки правил, без текста запросов (#720)"),
     "indexnow_submission": Rule(DELETE, "Б", "уведомления IndexNow"),

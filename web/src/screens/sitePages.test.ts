@@ -7,7 +7,7 @@ import { pageChange, pagesBlocked, pagesNotes } from "./sitePages";
 const st: MockAnalyticsState = { scenario: "connected", site: { url: "https://lida.example" } as Site, connection: "connected", google: null };
 const fmt = (s: string) => s;
 
-describe("страницы и статьи (решение 857)", () => {
+describe("страницы и статьи (решение 872)", () => {
   it("нет прошлого = нет изменения, не ноль; процент только при базе", () => {
     expect(pageChange(10, null)).toBeNull();
     expect(pageChange(null, 4)).toBeNull();

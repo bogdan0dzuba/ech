@@ -45,7 +45,7 @@ class World:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
         table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: True как у Метрики без
         параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
-        их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 857):
+        их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 872):
         (день, источник, адрес страницы входа или None, визиты, {цель: достижения}); pages_page, pages_totals,
         pages_sampled как у table. Отказ отчета страниц задается видом «pages» в fail."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
@@ -141,7 +141,7 @@ class World:
                 "totals": (c["table_totals"] if not by_referer else None) or totals, "sampled": c["table_sampled"]}
 
     def pages(self, c, params):
-        """Отчет по странице входа и источнику визита (решение 857): строки pages за период сложены по (адрес,
+        """Отчет по странице входа и источнику визита (решение 872): строки pages за период сложены по (адрес,
         источник), без роботов, сортировка по группировкам; адрес None это строка без значения первой группировки."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
         assert params["dimensions"] == "ym:s:startURL,ym:s:lastTrafficSource"

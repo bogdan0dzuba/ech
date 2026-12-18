@@ -251,7 +251,7 @@ describe("Аналитика в режиме поддержки", () => {
     expect(api.getTrafficSources).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
     expect(api.listPublished).not.toHaveBeenCalled();
-    expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 857)
+    expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 872)
   });
 
   it("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден", async () => {

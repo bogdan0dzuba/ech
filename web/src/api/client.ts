@@ -1337,7 +1337,7 @@ function sitePageRow(v: unknown): SitePageRow | null {
   return { ...n, key: v.key, path: v.path, url, title: strOrNull(v.title), group: v.group as PageGroup, previous: pageNumbers(v.previous), published_on: strOrNull(v.published_on) };
 }
 
-/** Страницы и статьи сайта (решение 857). Битая строка пропускается; неизвестный статус = no_data без строк. */
+/** Страницы и статьи сайта (решение 872). Битая строка пропускается; неизвестный статус = no_data без строк. */
 export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePages {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);

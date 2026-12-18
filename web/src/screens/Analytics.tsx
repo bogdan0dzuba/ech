@@ -284,7 +284,7 @@ function Indexing() {
   );
 }
 
-/** «Страницы и статьи» (решение 857): страницы сайта по Метрике, затем результаты статей Echo AI после выхода. Режим
+/** «Страницы и статьи» (решение 872): страницы сайта по Метрике, затем результаты статей Echo AI после выхода. Режим
  * поддержки видит страницы (числа Метрики, /api/site/pages в ALLOWED_GET), а результаты статей нет: /api/published/results
  * вне ALLOWED_GET. */
 function Pages({ period, support }: { period: MetricPeriod; support: boolean }) {

@@ -1,4 +1,4 @@
-/** Тексты и расчеты вкладки «Страницы и статьи» (решение 857): без JSX, чтобы проверять тестами отдельно. */
+/** Тексты и расчеты вкладки «Страницы и статьи» (решение 872): без JSX, чтобы проверять тестами отдельно. */
 import type { MetricChange, PageGroup, SitePages } from "../api/types";
 import { blockedText, fmtValue } from "./analytics";
 

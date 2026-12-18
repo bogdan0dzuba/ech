@@ -12,7 +12,7 @@
    (echo_api.traffic_sources, Issue #613); их сбой пишется отдельно и итоги не меняет, наша ошибка в них дает исход
    sources_error;
 5. тем же токеном собираются страницы сайта за периоды 28, 90 дней и «с начала работы» (echo_api.site_pages,
-   решение 857): сбой пишется в site_page_window, итоги и разрезы не меняет, наша ошибка дает исход pages_error, иной
+   решение 872): сбой пишется в site_page_window, итоги и разрезы не меняет, наша ошибка дает исход pages_error, иной
    сбой виден счетчиком pages_<код>.
 
 Правила (решения 6, 78 и 115; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
@@ -227,7 +227,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             leads_ids = picked if numbers["leads"] is not None else ()
             sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(), leads_ids, started,
                                                 budget)
-            # страницы сайта (решение 857): тот же токен, блокировка и предел времени; сбой итоги и разрезы не меняет,
+            # страницы сайта (решение 872): тот же токен, блокировка и предел времени; сбой итоги и разрезы не меняет,
             # и разрезы его не отменяют (у них отдельная запись сбоя)
             paged = sp.refresh(db, api, token, client_id, counter, last.date(), leads_ids, started, budget)
             if notes is not None and paged != "ok" and (paged != "error" or sliced != "ok"):
@@ -277,7 +277,7 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
     sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
     код сбоя, например sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`), или pages_error (итоги и
-    разрезы записаны, а страницы сайта упали нашей ошибкой, решение 857; иной сбой страниц это пометка pages_<код>).
+    разрезы записаны, а страницы сайта упали нашей ошибкой, решение 872; иной сбой страниц это пометка pages_<код>).
     notes: счетчик, в который сбор добавляет служебные пометки (rest_<источник>: у клиента визиты без ссылающейся
     страницы взяты остатком основы этого источника), не исходы клиента.
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""

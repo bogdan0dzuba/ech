@@ -32,7 +32,7 @@ function PageCell({ r }: { r: SitePageRow }) {
   );
 }
 
-/** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 857). */
+/** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 872). */
 export function SitePagesPanel({ period }: { period: MetricPeriod }) {
   const api = useApi();
   const q = useAsync(() => api.getSitePages(period), [api, period]);

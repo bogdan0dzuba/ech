@@ -94,9 +94,9 @@ def test_second_login_keeps_first_account_without_linking(web, gw, box, db):
 def test_listing_masks_addresses_and_logins(web, gw, box):
     two_accounts(web, gw, box)
     text = web.get("/auth/accounts").text
-    assert "client@mail.ru" not in text and "ivan" not in text
+    assert "client@mail.ru" not in text and "mail.ru" not in text and "ivan" not in text
     items = listing(web)
-    assert items[0]["hint"] == "c•••@mail.ru" and items[0]["name"] is None  # имя по умолчанию это часть адреса
+    assert items[0]["hint"] == "c•••@m•••.ru" and items[0]["name"] is None  # имя по умолчанию это часть адреса
     assert items[1]["hint"] == "iv•••" and items[1]["name"] == "Иван"
     assert {a["method"] for a in items} == {"email", "yandex"}
     assert all("token" not in a and len(a["key"]) == 20 for a in items)
@@ -177,7 +177,7 @@ def test_same_account_login_again_replaces_old_session(web, gw, box, db):
     two_accounts(web, gw, box)
     yandex_login(web, gw, "1001", "ivan", "Иван", "code-2")  # «Войти заново» тем же аккаунтом
     items = listing(web)
-    assert [a["hint"] for a in items] == ["iv•••", "c•••@mail.ru"]
+    assert [a["hint"] for a in items] == ["iv•••", "c•••@m•••.ru"]
     assert count(db, UserSession) == 2  # старая сессия Яндекс-аккаунта закрыта, а не висит в cookie
 
 

@@ -12,10 +12,9 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch
+from echo_api import account_switch, mail, mfa, passwords
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
-from echo_api import mail, mfa, passwords
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie

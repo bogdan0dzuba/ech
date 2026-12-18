@@ -109,7 +109,9 @@ def _forget_context(response: Response):
 
 
 def _end_support(db: Session, user: AppUser):
-    from echo_api import support as support_mod  # support импортирует auth_service: импорт здесь, как в end_user_sessions
+    from echo_api import (
+        support as support_mod,  # support импортирует auth_service: импорт здесь, как в end_user_sessions
+    )
 
     support_mod.end_open(db, user.id, reason="account_switch")
 
@@ -154,13 +156,19 @@ def after_login(request: Request, response: Response, db: Session, user: AppUser
     _write_wallet(response, keep, settings)
 
 
+def _mask_domain(domain: str) -> str:
+    """mail.ru -> m•••.ru: зона остается (отличить аккаунты), имя домена (часто название компании) скрыто."""
+    name, dot, zone = domain.rpartition(".")
+    return (name[:1] + "•••" + dot + zone) if name else "•••"
+
+
 def _view(user: AppUser, sess: UserSession, raw: str, is_current: bool) -> dict:
     """Запись списка без адресов и логинов целиком: имя (если это не часть адреса), подсказка с маской, роль, способ."""
     hint = None
     name = (user.display_name or "").strip() or None
     if user.email:
         local, _, domain = user.email.partition("@")
-        hint = (local[:1] + "•••@" + domain) if local else None
+        hint = (local[:1] + "•••@" + _mask_domain(domain)) if local else None
         if name and name.lower() == local.lower():
             name = None  # имя по умолчанию это часть адреса до @: целиком не показываем
     elif user.yandex_login:

@@ -9,9 +9,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch
+from echo_api import account_switch, connections, crypto, first_collect
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect
 from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings

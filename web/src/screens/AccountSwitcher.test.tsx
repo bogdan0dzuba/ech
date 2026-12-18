@@ -22,7 +22,7 @@ const me: Me = {
   connections: [],
   site: null,
 };
-const current: BrowserAccount = { key: "a".repeat(20), name: null, hint: "c•••@mail.ru", role: "client", method: "email", current: true };
+const current: BrowserAccount = { key: "a".repeat(20), name: null, hint: "c•••@m•••.ru", role: "client", method: "email", current: true };
 const admin: BrowserAccount = { key: "b".repeat(20), name: "Богдан", hint: "bo•••", role: "super_admin", method: "yandex", current: false };
 
 let home: ReturnType<typeof vi.fn>;
@@ -85,7 +85,7 @@ describe("смена аккаунта в меню аккаунта", () => {
     const item = await screen.findByRole("menuitem", { name: /Перейти: Богдан/ });
     expect(item.textContent).toContain("bo•••");
     expect(item.textContent).toContain("Суперадмин");
-    expect(screen.queryByRole("menuitem", { name: /c•••@mail\.ru/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /c•••@m•••\.ru/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: "Добавить аккаунт" }).getAttribute("href")).toBe("/login?add=1");
     expect(screen.getByRole("menuitem", { name: "Выйти из всех аккаунтов" })).toBeTruthy();
   });

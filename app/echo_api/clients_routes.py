@@ -34,7 +34,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
     extra = {
         r[0]: r for r in db.execute(
             select(Client.id, Client.publishing_paused_at, Client.publishing_paused_reason,
-                   Client.publishing_paused_role,
+                   Client.publishing_paused_role, Client.site_off_at,
                    select(func.max(AppUser.last_login_at))
                    .join(Membership, Membership.user_id == AppUser.id)
                    .where(Membership.client_id == Client.id)
@@ -49,7 +49,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
     gate_closed = index_gate.closed_ids(db, ids)  # калитка индексации закрыта (Issue #609)
     items = []
     for r in page:
-        _id, paused_at, paused_reason, paused_role, login, status = extra[r["id"]]
+        _id, paused_at, paused_reason, paused_role, site_off_at, login, status = extra[r["id"]]
         owner = r["owner"]
         items.append({
             "id": str(r["id"]),
@@ -63,6 +63,8 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "yandex": YANDEX.get(status) if status else None,  # null: подключения нет
             "publishing_paused": None if paused_at is None else {
                 "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
+            # сайт отключен владельцем проекта (решение 917): вся работа стоит, источники станут устаревшими
+            "site_off": None if site_off_at is None else {"at": site_off_at.isoformat()},
             "baseline": baselines[r["id"]],
             # отметка калитки индексации: true только у включенной и закрытой; выпуск она не останавливает
             "index_gate_closed": r["id"] in gate_closed,

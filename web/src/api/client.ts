@@ -842,6 +842,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
     publish: strOrNull(o.publish),
     problem: o.problem === true,
+    site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
       ? {
           at: str(asObj(o.publishing_paused).at),

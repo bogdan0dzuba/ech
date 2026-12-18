@@ -1140,6 +1140,8 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Сайт отключен владельцем проекта (решение 917): вся работа стоит. null или нет поля: сайт работает. */
+  site_off?: SiteOff;
   /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
   baseline: AdminClientBaseline;
   /** Владелец клиента для связи (18.12): почта подтвержденная кодом или null, способы входа. null: у клиента нет участников. */

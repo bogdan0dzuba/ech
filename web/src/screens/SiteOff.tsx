@@ -14,6 +14,9 @@ export const SITE_OFF_STOPS =
   "Новые статьи не готовятся и не публикуются, числа из Метрики, Вебмастера и Google не собираются, сводки не приходят.";
 export const SITE_OFF_KEEPS =
   "Данные, статьи, история чисел и подключения сервисов сохраняются. Уже вышедшие статьи остаются на сайте. Оплата от отключения не меняется.";
+/** Токены на паузе не обновляются (решение 917, п. 2): после долгой паузы сервис может попросить войти заново. */
+export const SITE_OFF_LONG =
+  "Если пауза будет долгой (несколько месяцев), после включения Яндекс или Google могут попросить подключиться заново: кабинет подскажет.";
 
 const SITE_OFF_ERRORS: Record<string, string> = {
   no_site: "В проекте нет сайта: отключать нечего.",
@@ -67,7 +70,7 @@ export function SiteOffCard() {
       </div>
       {off ? (
         <p className="small muted">
-          Работа по сайту на паузе. {SITE_OFF_KEEPS} После включения статьи и сбор чисел продолжатся сами, подключать сервисы заново не нужно.
+          Работа по сайту на паузе. {SITE_OFF_KEEPS} После включения статьи и сбор чисел продолжатся сами. {SITE_OFF_LONG}
         </p>
       ) : (
         <p className="small muted">
@@ -96,6 +99,7 @@ export function SiteOffCard() {
             Отключить {me.site?.url ?? "сайт"}? {SITE_OFF_STOPS}
           </p>
           <p>{SITE_OFF_KEEPS}</p>
+          <p className="small">{SITE_OFF_LONG}</p>
           <span className="row">
             <button className="btn sm danger" disabled={busy} onClick={() => void run(true).then((ok) => ok && setAsking(false))}>
               Да, отключить сайт

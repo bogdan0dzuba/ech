@@ -1,6 +1,7 @@
 """Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): короткие выводы по уже собранным числам.
 
-GET /api/site/health/insights?period=28|90|start. Только чтение: внешние сервисы и модели не вызываются, новых
+GET /api/site/health/insights?period=28|90|start|custom (custom с from и to по Москве, проверка как у
+analytics_scope.parse_range, решение 879). Только чтение: внешние сервисы и модели не вызываются, новых
 расходов нет, данные клиента никуда не уходят. Числа те же, что в плитках «Аналитики»: metric_days.periods по тому же
 периоду, поэтому блок и плитки не расходятся при смене периода.
 
@@ -102,7 +103,8 @@ DROP_HINT = {
                        *SOURCES_TAB),
 }
 PERIOD_CAPTION = {"28": "за 28 дней к прошлым 28 дням", "90": "за 90 дней к прошлым 90 дням",
-                  "start": "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения"}
+                  "start": "в среднем за месяц с начала работы к исходному срезу, без контрольного сравнения",
+                  "custom": "за выбранные даты к прошлому периоду той же длины сразу перед ними"}
 
 
 def _n(v) -> str:
@@ -362,16 +364,20 @@ def _actions(changes: list, health: dict, site: Site | None, hide_google: bool) 
 
 # ---------- сборка ----------
 
-def build(db: Session, client_id, period: str, hide_google: bool = False, today: date | None = None) -> dict:
-    if period not in (*md.PERIODS, "start"):
+def build(db: Session, client_id, period: str, hide_google: bool = False, today: date | None = None,
+          custom: tuple | None = None) -> dict:
+    """custom: (первый день, последний день) для period = custom, уже проверенные analytics_scope.parse_range."""
+    if period not in (*md.PERIODS, "start", "custom"):
         raise md.DaysError("bad_period")
+    if (period == "custom") != (custom is not None):
+        raise md.DaysError("bad_range")
     today = today or md._today()
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     changes, not_compared, first, last = [], [], None, None
     for source, system, origin, main, spare in VOLUME:
         if hide_google and source in GOOGLE_SOURCES:
             continue  # режим «поддержка»: чисел Google нет и в выводах (решение 110)
-        body = md.safe_periods(db, client_id, source, period)
+        body = md.safe_periods(db, client_id, source, period, custom=custom)
         if body.get("status") == "ok" and body.get("changes") is not None:
             got = _volume(source, system, origin, main, spare, body)
             changes.extend(got)
@@ -387,7 +393,9 @@ def build(db: Session, client_id, period: str, hide_google: bool = False, today:
             miss = _not_compared(source, system, body)
             if miss:
                 not_compared.append(miss)
-    if first is None:  # дат Яндекса нет: период по последнему дню окна сборщиков
+    if first is None and custom is not None:  # чисел нет: период ровно выбранные даты
+        first, last = custom
+    elif first is None:  # дат Яндекса нет: период по последнему дню окна сборщиков
         last = today - timedelta(days=3)
         first = last - timedelta(days=md.PERIODS.get(period, 28) - 1)
     if period != "start":
@@ -412,7 +420,10 @@ def build(db: Session, client_id, period: str, hide_google: bool = False, today:
     status = "ok" if changes else "no_data"
     failed = any(m["status"] == "error" for m in not_compared)
     # все пункты каталога (их мало): экран показывает до трех по выбранной системе и считает остаток сам
-    return {"period": period, "caption": PERIOD_CAPTION[period], "rules_version": RULES_VERSION,
+    out = {"period": period, "caption": PERIOD_CAPTION[period], "rules_version": RULES_VERSION,
             "generated_at": now().isoformat(), "status": status, "changes": changes,
             "not_compared": not_compared, "context": ctx, "actions": actions,
             "google_hidden": hide_google, "nothing_to_do": status == "ok" and not actions and not failed}
+    if custom is not None:
+        out["range"] = {"from": custom[0].isoformat(), "to": custom[1].isoformat()}
+    return out

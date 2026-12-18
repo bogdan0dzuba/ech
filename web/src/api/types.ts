@@ -2000,7 +2000,9 @@ export interface InsightAction {
 
 /** GET /api/site/health/insights: блок «Что изменилось и что делать» по тем же числам, что плитки периода. */
 export interface Insights {
-  period: MetricPeriod;
+  /** custom: свои даты (решение 879), они в range. */
+  period: AnalyticsPeriod;
+  range?: DateRange;
   caption: string;
   status: "ok" | "no_data";
   changes: InsightChange[];
@@ -2882,7 +2884,7 @@ export interface Api {
   /** Отметки графика «Аналитики» за период (решение 879). */
   getChartMarkers(period: AnalyticsPeriod, range?: DateRange): Promise<ChartMarkers>;
   /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */
-  getInsights(period: MetricPeriod): Promise<Insights>;
+  getInsights(period: AnalyticsPeriod, range?: DateRange): Promise<Insights>;
   /** Сводка результатов Echo AI для Главной (решение 880). */
   getHomeResults(period: MetricPeriod): Promise<HomeResults>;
   /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */

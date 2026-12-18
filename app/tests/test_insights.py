@@ -442,3 +442,43 @@ def test_site_health_failure_keeps_changes(web, db, client, monkeypatch):
     body = insights(web)
     assert [c for c in body["changes"] if c["source"] == "search" and c["trend"] == "down"]
     assert not [a for a in body["actions"] if a["code"] in ("reconnect", "lead_goals", "articles_not_in_search")]
+
+
+# ---- свои даты (решение 879, остаток Issue 865) -------------------------------------------------------------------
+
+def test_custom_range_compares_with_previous_period_of_same_length(web, db, client):
+    """Свои даты: те же числа, что у плиток за этот диапазон (periods custom), и прежний период той же длины."""
+    search_days(db, client, prev=40, cur=20)
+    end = today() - timedelta(days=3)
+    first = end - timedelta(days=20)
+    rng = {"period": "custom", "from": first.isoformat(), "to": end.isoformat()}
+    r = web.get("/api/site/health/insights", params=rng)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["period"] == "custom" and body["range"] == {"from": first.isoformat(), "to": end.isoformat()}
+    assert "выбранные даты" in body["caption"]
+    tiles = web.get("/api/site/health/periods", params={"source": "search", **rng}).json()
+    ch = [c for c in body["changes"] if c["source"] == "search" and c["metric"] == "clicks"][0]
+    # 21 день по 20 против прежних 21 дня: 14 дней по 40 и 7 дней по 20
+    assert (ch["before"], ch["now"]) == (tiles["previous"]["values"]["clicks"], tiles["current"]["values"]["clicks"])
+    assert (ch["before"], ch["now"], ch["trend"]) == (700, 420, "down")
+
+
+def test_custom_range_without_numbers_keeps_the_chosen_dates(web, db, client):
+    first, last = today() - timedelta(days=200), today() - timedelta(days=190)
+    body = web.get("/api/site/health/insights", params={"period": "custom", "from": first.isoformat(),
+                                                         "to": last.isoformat()}).json()
+    assert all(c["code"] != "volume" for c in body["changes"])
+    assert body["range"] == {"from": first.isoformat(), "to": last.isoformat()}
+    assert any(m["source"] == "search" for m in body["not_compared"])  # нет данных названо, не ноль
+
+
+@pytest.mark.parametrize("params", [
+    {"period": "custom"},
+    {"period": "custom", "from": "2026-12-10", "to": "2026-12-01"},
+    {"period": "28", "from": "2026-12-01", "to": "2026-12-10"},
+    {"period": "custom", "from": "2020-01-01", "to": "2026-12-01"},
+    {"period": "custom", "from": "2026-12-01", "to": "2999-01-01"},
+])
+def test_custom_range_validation_is_422(web, db, client, params):
+    assert web.get("/api/site/health/insights", params=params).status_code == 422

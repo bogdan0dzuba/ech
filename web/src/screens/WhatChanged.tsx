@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { InsightChange, Insights, MetricPeriod } from "../api/types";
+import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
 import { ErrorState, LoadingBlock, useAsync } from "../ui/kit";
 
@@ -104,15 +104,26 @@ export function WhatChangedBody({ data }: { data: Insights }) {
           </p>
         )}
         {data.actions.length > MAX_ACTIONS && <p className="small muted">И еще {data.actions.length - MAX_ACTIONS}.</p>}
+        {/* Д2 «документы»: DO-3 (drop_check) считается за выбранные даты, остальные шаги по сегодняшнему состоянию */}
+        {data.period === "custom" && data.actions.some((a) => a.code !== "drop_check") && (
+          <p className="small muted" data-role="actions-today">
+            {data.actions.some((a) => a.code === "drop_check")
+              ? "Шаги, кроме проверки падения, по состоянию на сегодня, а не на выбранные даты."
+              : "Шаги по состоянию на сегодня, а не на выбранные даты."}
+          </p>
+        )}
       </div>
     </div>
   );
 }
 
 /** Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): те же числа и тот же период, что плитки «Обзора». */
-export function WhatChanged({ period, system }: { period: MetricPeriod; system: System }) {
+export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod; range?: DateRange | null; system: System }) {
   const api = useApi();
-  const q = useAsync(() => api.getInsights(period), [api, period]);
+  // свои даты (решение 879): диапазон уходит в запрос, ключ дат в зависимостях, чтобы смена дат перезапрашивала
+  const r = period === "custom" && range ? range : undefined;
+  const rk = r ? `${r.from}/${r.to}` : "";
+  const q = useAsync(() => api.getInsights(period, r), [api, period, rk]);
   return (
     <section className="card stack wc" aria-label="Что изменилось и что делать">
       {q.status === "loading" && <LoadingBlock rows={3} label="Загружаем выводы" />}

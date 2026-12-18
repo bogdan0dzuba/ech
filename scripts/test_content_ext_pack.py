@@ -237,16 +237,17 @@ class Pack(unittest.TestCase):
         self.assertNotIn("kuhni", r.stdout + r.stderr)
         self.assertNotIn("09-big", r.stdout + r.stderr)
 
-    def test_no_files_no_archive(self):
+    def test_no_files_gives_archive_with_empty_content(self):
+        # пустой снимок тоже доставляется: импорт снимает статьи клиентов, у которых файлов не осталось (Issue #619)
         empty = Path(self.tmp.name) / "empty"
         write(empty, "content/echo-ai/2026-12/01-x.md")
-        r = run(empty, self.out)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(r.stdout.startswith("файлов: 0, "))
-        self.assertFalse(self.out.exists())
-        r = run(Path(self.tmp.name) / "nothing", self.out)
-        self.assertEqual(r.returncode, 0)
-        self.assertTrue(r.stdout.startswith("файлов: 0, "))
+        for root in (empty, Path(self.tmp.name) / "nothing"):
+            self.out.unlink(missing_ok=True)
+            r = run(root, self.out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(r.stdout.startswith("файлов: 0, "))
+            with tarfile.open(fileobj=io.BytesIO(self.out.read_bytes())) as t:
+                self.assertEqual([(m.name, m.isdir()) for m in t.getmembers()], [("content", True)])
 
     def test_unexpected_error_hides_path(self):
         import contextlib
@@ -388,10 +389,19 @@ class Workflow(unittest.TestCase):
         self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
 
     def test_old_dirs_removed_also_without_files(self):
-        self.assertIn("if: ${{ !cancelled() && ((steps.pack.outcome == 'success' && steps.pack.outputs.files == '0') || steps.upload.outcome == 'success') }}", self.code)
+        self.assertIn("if: ${{ !cancelled() && steps.upload.outcome == 'success' }}", self.code)
         # files == '0' без outcome пропущенного или упавшего pack истинно (пустое == '0'): очистка шла без ssh-алиаса и стирала каталог вершины
         self.assertNotIn("(steps.pack.outputs.files == '0' ||", self.code)
         self.assertNotIn("success() &&", self.code)  # при коде 3 запуск красный, а очистка нужна (иначе каталоги копятся)
+
+    def test_empty_snapshot_is_uploaded_and_imported(self):
+        # Issue #619: без внешних статей импорт все равно идет, иначе статьи клиента, у которого удалили все файлы, выходят
+        self.assertNotIn("steps.pack.outputs.files == '1'", self.code)
+        self.assertIn("id: upload\n        if: ${{ steps.pack.outcome == 'success' }}", self.code)
+        self.assertIn("id: import\n        if: ${{ steps.upload.outcome == 'success' }}", self.code)
+        # file_removed в итоге: предупреждение даже при коде 0 (коммит «удалить все» снимает согласование всех клиентов)
+        self.assertIn('if [[ "$summary" =~ file_removed\\ ([0-9]+) ]] && (( BASH_REMATCH[1] > 0 )); then', self.code)
+        self.assertIn('echo "::warning::Импорт снял или отказал статьям', self.code)
 
     def test_purge_input(self):
         self.assertIn("PURGE: ${{ inputs.purge || false }}", self.code)
@@ -464,7 +474,7 @@ class CleanupStep(unittest.TestCase):
             ("без изменений: коммит уже импортирован", {"tip": tip, "pack": {"outcome": "skipped"}, "upload": {"outcome": "skipped"}}, False, None),
             ("pack упал, output пуст", {"tip": tip, "pack": {"outcome": "failure"}, "upload": {"outcome": "skipped"}}, False, None),
             ("pack упал, output files пустая строка", {"tip": tip, "pack": {"outcome": "failure", "outputs": {"files": ""}}, "upload": {"outcome": "skipped"}}, False, None),
-            ("в коммите нет внешних статей", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "0"}}, "upload": {"outcome": "skipped"}}, True, "none"),
+            ("в коммите нет внешних статей: пустой снимок загружен", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "0"}}, "upload": {"outcome": "success"}}, True, self.TIP),
             ("статьи загружены", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "1"}}, "upload": {"outcome": "success"}}, True, self.TIP),
             ("загрузка упала", {"tip": tip, "pack": {"outcome": "success", "outputs": {"files": "1"}}, "upload": {"outcome": "failure"}}, False, None),
         ]

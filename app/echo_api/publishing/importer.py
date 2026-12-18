@@ -13,7 +13,23 @@
   Статья при этом получает признак `withdrawn_at`: согласовать и опубликовать ее нельзя, даже если хеш прежний; признак
   снимает только следующий импорт ее файла без `status: draft` (в том числе с теми же байтами, итог `readmitted`),
   согласование после него нужно новое (решение 84).
-  Удаление файла из main импорт не видит: снять статью можно статусом draft, отказом в кабинете или паузой клиента.
+- Удаленный или переименованный файл (Issue #619, аудит A12-01). Импорт всего каталога клиента (`import_tree` с путем
+  `content/<клиент>`, его же зовет `import_release`) сверяет статьи клиента в базе (`source = import`) с файлами
+  снимка: статья, slug которой нет ни в одном файле статьи клиента, снимается так же, как `status: draft`
+  (`withdraw_article`, итог `withdrawn file_removed`, событие `article_withdrawn` с причиной
+  `file_removed_from_main`); с начатой и не завершенной публикацией отказ `refused file_removed_article_<статус>` (код
+  выхода 3, решает человек); вышедшая остается вышедшей, но первый раз дает отказ `refused
+  file_removed_article_published` (код 3, событие в журнале, согласование не начатых вариантов снято), дальше молча
+  (`content._file_removed_published`). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
+  байтами новой статьей не становится (`refused same_text_started`). Переименование (новый slug) поэтому дает новую
+  статью на согласование, а прежняя, если еще не вышла, снимается: второй публикации нет. Уже снятая статья без
+  согласования отчет не засоряет. Сверка только при импорте всего каталога клиента: месяц или один файл не полный
+  снимок. Если slug хотя бы одного файла клиента не прочитан (файл и так ошибка), сверка пропускается целиком
+  (`skipped file_removed_check`): статью нечитаемого файла снимать нельзя. Клиент без каталога в снимке (удалили
+  последний файл: пустых каталогов в снимке нет) сверяется с пустым набором, если `import_release` знает источник
+  снимка (`source`, у CLI переменная ECHO_IMPORT_SOURCE от echo-ctl): `release` проверяет только публичных клиентов,
+  `ext` только остальных (решение 83). Тему снимать статусом draft, а не удалением файла (docs/CONTENT-QUALITY.md,
+  раздел 6).
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
@@ -299,14 +315,77 @@ def _slug_of(path: Path, client_root: Path) -> str | None:
     return meta.get("slug") or re.sub(r"^\d+-", "", path.stem)
 
 
-def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
-    """slug -> относительные пути файлов клиента (все месяцы), которых больше одного."""
+def _client_slugs(client_root: Path) -> tuple[dict[str, list[str]], bool]:
+    """(slug -> относительные пути файлов клиента во всех месяцах, все ли slug прочитаны)."""
     seen: dict[str, list[str]] = {}
+    complete = True
     for path in article_files(client_root):
         slug = _slug_of(path, client_root)
         if slug:
             seen.setdefault(slug, []).append(path.relative_to(client_root).as_posix())
+        else:
+            complete = False
+    return seen, complete
+
+
+def _duplicate_slugs(seen: dict[str, list[str]]) -> dict[str, list[str]]:
+    """slug, которые есть больше чем в одном файле клиента."""
     return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+REMOVED = "file_removed"  # причина снятия статьи без файла (Issue #619); счетчик в «итого:» CLI
+NO_FILE = "-"             # путь строки отчета о статье, файла которой в снимке нет
+
+
+def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], *, dry_run: bool,
+                      now: datetime) -> list[FileReport]:
+    """Статьи клиента из импорта (`source = import`), slug которых нет ни в одном файле полного снимка каталога клиента:
+    снятие как у `status: draft` (Issue #619, аудит A12-01). Каждая статья в своей транзакции, как файлы импорта."""
+    with sessions() as db:
+        gone = sorted(set(db.scalars(select(Article.slug).where(Article.client_id == client_id,
+                                                                Article.source == "import"))) - present)
+    reports = []
+    for slug in gone:
+        try:
+            with sessions() as db:
+                _lock_client_slug(db, client_id, client_slug)
+                if service_hold.service_hold(db, client_id) is not None:  # остановка наступила во время импорта
+                    db.rollback()
+                    reports.append(FileReport(NO_FILE, "skipped", HOLD_REASON, slug))
+                    continue
+                result = withdraw_article(db, client_id, slug, now=now, reason=REMOVED)
+                if dry_run:
+                    db.rollback()
+                else:
+                    db.commit()
+            if result.status == "skipped":  # уже снята или о вышедшей уже сказано: каждый импорт строку не повторяет
+                continue
+            reports.append(FileReport(NO_FILE, result.status, result.reason, slug))
+        except Exception as e:  # как у файлов: один сбой не останавливает остальные, в отчет только тип
+            reports.append(FileReport(NO_FILE, "error", type(e).__name__, slug))
+    return reports
+
+
+def _without_dir(sessions, present_dirs: set[str], source: str, *, dry_run: bool,
+                 now: datetime) -> dict[str, list[FileReport]]:
+    """Клиенты источника `source` со статьями из импорта, каталога которых нет в полном снимке: все их статьи без
+    файла (Issue #619). Остановленный клиент (`service_hold`) не сверяется, как и в `import_tree`."""
+    with sessions() as db:
+        rows = db.execute(select(Client.id, Client.slug).where(
+            select(Article.id).where(Article.client_id == Client.id, Article.source == "import").exists())).all()
+    out: dict[str, list[FileReport]] = {}
+    for client_id, slug in sorted(rows, key=lambda r: r[1]):
+        if slug in present_dirs or source_of(slug) != source:
+            continue
+        with sessions() as db:
+            held = service_hold.service_hold(db, client_id) is not None
+        if held:
+            out[slug] = [FileReport(NO_FILE, "skipped", HOLD_REASON)]
+            continue
+        reports = _withdraw_removed(sessions, client_id, slug, set(), dry_run=dry_run, now=now)
+        if reports:
+            out[slug] = reports
+    return out
 
 
 BRIEF_SHA_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -399,7 +478,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     if held:  # остановка по заявке на удаление и статусу клиента (#627): файлы не разбираются, текста в отчете нет
         return [FileReport(path.relative_to(client_root).as_posix() if client_root in path.parents else path.name,
                            "skipped", HOLD_REASON) for path in article_files(root)]
-    dups = _duplicate_slugs(client_root)
+    seen, complete = _client_slugs(client_root)
+    dups = _duplicate_slugs(seen)
     probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) поправка к числу статей месяца: принятые и ушедшие
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
@@ -462,22 +542,47 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
             reports.append(FileReport(rel, result.status, reason.strip(), parsed.slug))
         except Exception as e:  # один сбой не останавливает остальные файлы; текст ошибки может нести данные: только тип
             reports.append(FileReport(rel, "error", type(e).__name__, parsed.slug))
+    if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
+        if complete:
+            reports += _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now)
+        else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
+            reports.append(FileReport(NO_FILE, "skipped", REMOVED + "_check"))
     return reports
 
 
-def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False,
+SOURCES = ("release", "ext")  # откуда снимок: релиз кода (публичные клиенты) или ech-content (остальные), решение 83
+
+
+def source_of(client_slug: str) -> str:
+    """Источник статей клиента: публичный клиент приходит релизом кода, остальные из ech-content (решение 83)."""
+    from echo_api.brief import PUBLIC_REPO_CLIENTS
+
+    return "release" if client_slug in PUBLIC_REPO_CLIENTS else "ext"
+
+
+def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False, source: str | None = None,
                    now: datetime | None = None, topic_sets: bool = False) -> dict[str, list[FileReport]]:
     """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный
     из коммита main, и вызов только для текущего релиза сервера, см. echo-ctl content-import). Каталог клиента, которого
     нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо.
-    topic_sets: после статей клиента загрузить его набор тем из `topics/` (только ech-content, topic_sets.py)."""
+    topic_sets: после статей клиента загрузить его набор тем из `topics/` (только ech-content, topic_sets.py).
+
+    `source` (`release` или `ext`, его знает echo-ctl): снимок полный для всех клиентов этого источника, поэтому клиент
+    источника со статьями из импорта, каталога которого в снимке нет (удалили последний файл: пустых каталогов в снимке
+    не бывает), сверяется с пустым набором файлов: его статьи снимаются, как при удалении файла (Issue #619). Без
+    `source` (прежний вызов) такие клиенты не сверяются."""
+    if source is not None and source not in SOURCES:
+        raise ContentError("источник снимка: release или ext")
     content_dir = Path(os.path.abspath(content_dir))
     if content_dir.name != "content" or content_dir.is_symlink() or not content_dir.is_dir():
         raise ContentError("нужен каталог content/ релиза")
     with sessions() as db:
         known = set(db.scalars(select(Client.slug)))
     result: dict[str, list[FileReport]] = {}
-    for d in sorted(p for p in content_dir.iterdir() if p.is_dir() and not p.is_symlink()):
+    dirs = sorted(p for p in content_dir.iterdir() if p.is_dir() and not p.is_symlink())
+    if source is not None:
+        result.update(_without_dir(sessions, {d.name for d in dirs}, source, dry_run=dry_run, now=now or datetime.now(UTC)))
+    for d in dirs:
         if d.name not in known:
             result[d.name] = [FileReport(d.name, "skipped", "client_missing")]
             continue

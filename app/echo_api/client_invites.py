@@ -29,6 +29,7 @@ KIND = "client_invite"
 TTL = timedelta(days=14)
 COMPANY_MAX = 200
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_LINKISH = re.compile(r"://|www\.|@", re.IGNORECASE)
 
 
 class InviteError(Exception):
@@ -57,8 +58,8 @@ def clean_company(raw) -> str | None:
     if raw is None:
         return None
     value = " ".join(str(raw).split())
-    if _CONTROL.search(value) or len(value) > COMPANY_MAX:
-        raise InviteError("invalid_company")
+    if _CONTROL.search(value) or len(value) > COMPANY_MAX or _LINKISH.search(value):
+        raise InviteError("invalid_company")  # название уходит в письмо на чужой адрес: без ссылок и адресов
     return value or None
 
 
@@ -130,8 +131,9 @@ def get(db: Session, invite_id, lock: bool = False) -> AccessGrant:
 
 
 def prepare_resend(db: Session, actor: AppUser, invite_id) -> AccessGrant:
-    """Повторная отправка: только неиспользованное приглашение; срок продлевается на TTL с этого момента.
-    Пауза и предел на одно приглашение проверяются здесь, общий предел в час в client_invite_mail.reserve."""
+    """Повторная отправка: только неиспользованное приглашение. Пауза и предел на одно приглашение проверяются
+    здесь, общий предел в час в client_invite_mail.reserve. Срок продлевается там же и только при попытке письма:
+    при выключенной почте или пределе в час повтор срок не меняет (иначе продление без предела и паузы)."""
     from echo_api import client_invite_mail as cim
 
     grant = get(db, invite_id, lock=True)
@@ -143,7 +145,6 @@ def prepare_resend(db: Session, actor: AppUser, invite_id) -> AccessGrant:
         raise InviteError("resend_limit", 409)
     if cim.resend_after(grant) is not None:
         raise InviteError("resend_too_soon", 429)
-    grant.expires_at = now() + TTL
     access.audit(db, actor, "client.invite_resend", grant.id)
     return grant
 

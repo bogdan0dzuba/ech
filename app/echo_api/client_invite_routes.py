@@ -86,7 +86,7 @@ def _views(db: Session, grants) -> list[dict]:
 
 @router.get("/client-invites")
 def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(require_clients),
-                 db: Session = Depends(get_db)):
+                 db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     can_plan = _can_plan(db, admin)
     plans = []
     if can_plan:
@@ -96,13 +96,16 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
                                      .order_by(ServicePlan.title))]
     return {"items": _views(db, ci.listing(db, limit)), "can_set_plan": can_plan, "plans": plans,
             "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session, TEAM_FRESH_LOGIN)),
-            "strict_fresh_until": _iso(fresh_until(admin.session, FRESH_LOGIN))}
+            "strict_fresh_until": _iso(fresh_until(admin.session, FRESH_LOGIN)),
+            # режим «закрыта»: приглашение этого админа регистрацию не откроет, пока режим не сменят (решение 894)
+            "signup_closed": access.signup_mode(db, settings)[0] == "closed"
+            and admin.user.platform_role != "super_admin"}
 
 
-def _send(db: Session, grant, settings: Settings, sender) -> dict:
+def _send(db: Session, grant, settings: Settings, sender, renew=None) -> dict:
     """Резерв попытки, commit, затем одно письмо. Вид строки собирается до commit: отмена между commit и письмом
     удалит строку, а ответ все равно опишет, что произошло (письмо не ушло, статус inactive)."""
-    status, attempt = client_invite_mail.reserve(db, grant, settings.admin_invite_mail)
+    status, attempt = client_invite_mail.reserve(db, grant, settings.admin_invite_mail, renew)
     db.flush()
     view = _views(db, [grant])[0]
     gid, email, company = grant.id, grant.label, grant.company
@@ -147,7 +150,7 @@ def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(req
     _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         grant = ci.prepare_resend(db, admin.user, invite_id)
-        view = _send(db, grant, settings, sender)
+        view = _send(db, grant, settings, sender, renew=ci.TTL)
     except ci.InviteError as e:
         db.rollback()
         return _fail(response, e)

@@ -42,8 +42,9 @@ def resend_after(grant: AccessGrant):
     return at if at > now() else None
 
 
-def reserve(db: Session, grant: AccessGrant, enabled: bool) -> tuple[str, bool]:
-    """До commit. Вернуть (статус, отправлять ли). Пишет след в строку приглашения и запись журнала без адреса."""
+def reserve(db: Session, grant: AccessGrant, enabled: bool, renew=None) -> tuple[str, bool]:
+    """До commit. Вернуть (статус, отправлять ли). Пишет след в строку приглашения и запись журнала без адреса.
+    renew (timedelta): повторная отправка продлевает срок от сейчас, только если письмо пытаемся отправить."""
     if not enabled:
         status, attempt = "disabled", False  # ни записи попытки, ни сети
     else:
@@ -61,6 +62,8 @@ def reserve(db: Session, grant: AccessGrant, enabled: bool) -> tuple[str, bool]:
     if attempt:
         grant.mail_sent_at = now()
         grant.mail_count = (grant.mail_count or 0) + 1
+        if renew is not None:
+            grant.expires_at = now() + renew
     access.audit(db, None, ACTION, grant.id, mail_status=status, mail_attempted=attempt)
     return status, attempt
 
@@ -77,7 +80,8 @@ def complete(db: Session, grant_id, email: str, sender, app_origin: str, company
         status = "inactive"
         if grant is not None:
             try:
-                about = "сайт компании «%s»" % company if company else "ваш сайт"
+                # 180: закрывающая кавычка не срезается пределом подстановки 200 (mail_templates._clean)
+                about = "сайт компании «%s»" % company[:180] if company else "ваш сайт"
                 until = local_day(grant.expires_at).strftime("%d.%m.%Y")  # дата по Москве
                 subject, body = mail_templates.render("client_invite", app_origin, about=about, until=until)
                 sender(email, subject, body)

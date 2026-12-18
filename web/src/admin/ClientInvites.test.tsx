@@ -5,7 +5,7 @@ import { normalizeClientInvite, normalizeClientInviteList } from "../api/client"
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type ClientInvite } from "../api/types";
 import ClientInvites from "./ClientInvites";
-import { inviteCopyText, inviteErrorText, mailText, resendWait, splitInvites } from "./clientInvites";
+import { cabinetLoginUrl, inviteCopyText, inviteErrorText, mailText, resendWait, SIGNUP_CLOSED_NOTE, splitInvites } from "./clientInvites";
 
 const base = {
   id: "i1", email: "shop@mail.ru", company: "ООО Ромашка", site_url: "https://romashka.ru", plan_title: null, status: "invited",
@@ -52,6 +52,12 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "a@b.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/уже есть аккаунт/);
+  });
+
+  it("регистрация закрыта для приглашений этого админа: форма предупреждает", async () => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { signup_closed: true })) });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    expect(screen.getByText(SIGNUP_CLOSED_NOTE)).toBeTruthy();
   });
 
   it("без права на тарифы поля тарифа нет", async () => {
@@ -101,11 +107,16 @@ describe("Пригласить клиента (админка)", () => {
 
 describe("тексты приглашения", () => {
   it("копия для клиента без ссылок, кроме адреса кабинета", () => {
-    const text = inviteCopyText(inv());
+    const text = inviteCopyText(inv(), "https://app.echo-ai.tech/login");
     expect(text).toContain("сайт компании «ООО Ромашка»");
     expect(text).toContain("https://app.echo-ai.tech/login");
     expect(text).toContain("shop@mail.ru");
     expect(text).toMatch(/до 01\.01\.2027/);
+  });
+
+  it("адрес входа в копии берется из того же кабинета, где открыта админка", () => {
+    expect(cabinetLoginUrl()).toBe(`${window.location.origin}/login`);
+    expect(inviteCopyText(inv())).toContain(`${window.location.origin}/login`);
   });
 
   it("пауза повторной отправки и разделение списка", () => {

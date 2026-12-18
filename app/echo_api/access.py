@@ -146,12 +146,20 @@ def active_invites(db: Session, keys, lock=False) -> list[AccessGrant]:
     return list(db.scalars(query.with_for_update() if lock else query))
 
 
-def client_invited(db: Session, keys) -> bool:
-    """Действующее приглашение клиента на один из ключей: регистрация разрешена при любом режиме."""
+def client_invited(db: Session, keys, closed: bool = False) -> bool:
+    """Действующее приглашение клиента на один из ключей (решение 894). В режиме «закрыта» регистрацию открывает
+    только приглашение, чей автор сейчас super_admin и не отключен: «закрыта» остается выключателем на случай
+    инцидента, приглашения обычных админов при нем не действуют, пока режим не сменят.
+
+    Строка берется FOR SHARE до commit входа: отмена (DELETE) ждет конца регистрации и видит приглашение
+    использованным, а регистрация после отмены не находит строку (без окна между проверкой и погашением)."""
     if not keys:
         return False
     query = _active(select(AccessGrant.id).where(AccessGrant.kind == "client_invite", AccessGrant.identity.in_(keys)))
-    return db.scalar(query.limit(1)) is not None
+    if closed:
+        query = query.join(AppUser, AppUser.id == AccessGrant.created_by).where(
+            AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
+    return db.scalar(query.limit(1).with_for_update(read=True, of=AccessGrant)) is not None
 
 
 def is_owner_login(settings: Settings, login: str) -> bool:
@@ -176,7 +184,7 @@ def signup_allowed(db: Session, settings: Settings, keys) -> bool:
         return True
     if not keys:
         return False
-    if is_owner(settings, keys) or active_invites(db, keys) or client_invited(db, keys):
+    if is_owner(settings, keys) or active_invites(db, keys) or client_invited(db, keys, closed=mode == "closed"):
         return True
     if mode != "allowlist":
         return False

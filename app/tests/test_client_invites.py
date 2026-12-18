@@ -148,6 +148,9 @@ def test_invalid_site_and_company(boss):
     assert invite(boss, site_url="127.0.0.1").json() == {"error": "invalid_site"}
     assert invite(boss, company="a\x00b").json() == {"error": "invalid_company"}
     assert invite(boss, company="я" * 201).json() == {"error": "invalid_company"}
+    # название уходит в письмо на чужой адрес: ссылок и адресов в нем нет (приемка С2)
+    for bad in ("Ромашка». Оплатите счет: https://evil.example/pay", "www.evil.example", "Пишите на x@evil.example"):
+        assert invite(boss, company=bad).json() == {"error": "invalid_company"}, bad
 
 
 def test_existing_account_is_not_invited_and_invite_is_not_duplicated(boss, box, db):
@@ -290,6 +293,11 @@ def test_mail_switch_off_and_rejected(boss, box, db, monkeypatch):
     monkeypatch.setenv("ECHO_ADMIN_INVITE_MAIL", "off")
     item = invite(boss).json()["item"]
     assert (item["mail_status"], item["mail_count"], box.sent) == ("disabled", 0, [])
+    # без письма повтор срок не продлевает: иначе продление без паузы и предела (приемка С4)
+    for _ in range(3):
+        again = boss.post(f"{URL}/{item['id']}/resend", headers=H).json()["item"]
+        assert (again["mail_status"], again["mail_count"], again["expires_at"]) == (
+            "disabled", 0, item["expires_at"])
     monkeypatch.setenv("ECHO_ADMIN_INVITE_MAIL", "on")
     box.fail = mail.MailRejected("x")
     assert invite(boss, "b@mail.ru").json()["item"]["mail_status"] == "rejected"
@@ -338,6 +346,35 @@ def test_access_by_section_and_plan_needs_finance(boss, box, db, gw, monkeypatch
     assert invite(fin, "d@mail.ru", plan_id=str(p.id)).status_code == 201
 
 
+def test_closed_signup_admits_only_super_admin_invites(boss, box, db, gw, monkeypatch):
+    """Режим «закрыта» остается выключателем: приглашение обычного админа при нем регистрацию не открывает, пока
+    режим не сменят; приглашение суперадмина открывает (приемка С1, решение 894)."""
+    staff = other_admin(gw, db)
+    assert (staff.get(URL).json()["signup_closed"], boss.get(URL).json()["signup_closed"]) == (True, False)
+    assert invite(staff, "a@mail.ru").status_code == 201
+    assert invite(boss, "b@mail.ru").status_code == 201
+    box.sent.clear()
+    _, r = email_login(box, "a@mail.ru")
+    assert r is None  # кода нет: регистрация закрыта
+    _, r = email_login(box, "b@mail.ru")
+    assert r.status_code == 200, r.text
+    # суперадмин открыл регистрацию по списку: приглашение админа снова действует
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    assert staff.get(URL).json()["signup_closed"] is False
+    db.execute(text("UPDATE email_challenge SET created_at = created_at - interval '2 minutes'"))
+    db.commit()
+    _, r = email_login(box, "a@mail.ru")
+    assert r.status_code == 200, r.text
+    # автор приглашения потерял роль суперадмина: при «закрыта» его приглашение тоже не действует
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    assert invite(boss, "c@mail.ru").status_code == 201
+    box.sent.clear()
+    db.execute(text("UPDATE app_user SET disabled_at = now() WHERE yandex_login = 'ivan'"))
+    db.commit()
+    _, r = email_login(box, "c@mail.ru")
+    assert r is None
+
+
 def test_fresh_windows(boss, box, db):
     p = plan(db)
     age_sessions(db, 11)  # старше 10 минут: без тарифа можно, с тарифом нет
@@ -370,3 +407,27 @@ def test_other_grant_kinds_cannot_carry_client_fields(db):
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+
+
+def test_signup_check_holds_invite_until_commit(boss, box, db):
+    """Проверка допуска держит строку приглашения FOR SHARE до commit входа: отмена ждет конца регистрации и не
+    теряет компанию и тариф между проверкой и погашением (приемка С3)."""
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session as OrmSession
+
+    from echo_api import access
+    from echo_api.config import get_settings
+
+    assert invite(boss).status_code == 201
+    signup = OrmSession(bind=db.get_bind())
+    other = OrmSession(bind=db.get_bind())
+    try:
+        assert access.signup_allowed(signup, get_settings(), {"email:shop@mail.ru"}) is True
+        other.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError):
+            other.execute(text("DELETE FROM access_grant WHERE kind = 'client_invite'"))
+    finally:
+        other.rollback()
+        signup.rollback()
+        other.close()
+        signup.close()

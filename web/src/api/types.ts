@@ -953,6 +953,8 @@ export interface ClientInviteList {
   ttl_days: number;
   fresh_until: string | null;
   strict_fresh_until: string | null;
+  /** Регистрация «закрыта», а смотрящий не суперадмин: его приглашение не откроет регистрацию до смены режима. */
+  signup_closed: boolean;
 }
 export interface ClientInviteInput {
   email: string;

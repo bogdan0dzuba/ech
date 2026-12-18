@@ -7,6 +7,7 @@ import {
   COMPANY_HINT,
   dayText,
   INVITE_HINT,
+  SIGNUP_CLOSED_NOTE,
   inviteCopyText,
   inviteErrorText,
   mailShort,
@@ -60,6 +61,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
       <h2>Пригласить клиента</h2>
       <p className="muted">{INVITE_HINT}</p>
+      {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
         <label htmlFor="ci-email">Электронная почта клиента</label>
         <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => { setEmail(e.target.value); setLocal(null); }} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />

@@ -5,6 +5,15 @@ import { aiKeyErrorText } from "./aiKeys";
 
 export const CABINET_LOGIN_URL = "https://app.echo-ai.tech/login";
 
+/** Адрес входа того же кабинета, где открыта админка (на стенде стенд, на сервере рабочий), как у письма (app_origin). */
+export function cabinetLoginUrl(): string {
+  const origin = typeof window !== "undefined" ? window.location?.origin : "";
+  return origin && origin !== "null" ? `${origin}/login` : CABINET_LOGIN_URL;
+}
+
+export const SIGNUP_CLOSED_NOTE =
+  "Регистрация сейчас закрыта. Приглашение сохранится, но клиент сможет зарегистрироваться только после того, как суперадмин откроет регистрацию (по списку или для всех) или пригласит клиента сам.";
+
 export const INVITE_HINT =
   "Клиент получит письмо со ссылкой на кабинет и войдет по коду, который придет на этот адрес. Регистрация для него откроется сама, список «Команда → Регистрация» трогать не нужно.";
 export const SITE_HINT = "Для вас и для поиска. Адрес сайта клиент введет в кабинете сам: там проверка и первая диагностика.";
@@ -60,7 +69,7 @@ export function mailShort(status: ClientInviteMailStatus | null): { label: strin
 
 export const ERROR_TEXT: Record<string, string> = {
   invalid_email: "Нужен адрес электронной почты, например name@company.ru.",
-  invalid_company: "Название компании: до 200 символов, без служебных символов.",
+  invalid_company: "Название компании: до 200 символов, без ссылок, адресов почты и служебных символов.",
   invalid_site: "Похоже, это не адрес сайта. Пример: company.ru",
   already_registered: "С этим адресом уже есть аккаунт. Найдите клиента в списке ниже: второй аккаунт мы не создаем.",
   already_invited: "Этому адресу уже отправлено действующее приглашение. Его можно отправить повторно в списке приглашений.",
@@ -86,7 +95,7 @@ export function dayText(iso: string | null): string {
 }
 
 /** Текст, который админ может переслать клиенту сам (мессенджер, своя почта), если письмо не ушло. */
-export function inviteCopyText(inv: Pick<ClientInvite, "email" | "expires_at" | "company">, loginUrl = CABINET_LOGIN_URL): string {
+export function inviteCopyText(inv: Pick<ClientInvite, "email" | "expires_at" | "company">, loginUrl = cabinetLoginUrl()): string {
   const what = inv.company ? `сайт компании «${inv.company}»` : "ваш сайт";
   return [
     `Здравствуйте! Приглашаем подключить ${what} к Echo AI.`,

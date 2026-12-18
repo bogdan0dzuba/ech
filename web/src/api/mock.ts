@@ -2970,6 +2970,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ttl_days: 14,
         fresh_until: teamFreshUntil(),
         strict_fresh_until: freshUntil(),
+        signup_closed: false,
       };
     },
     async createClientInvite(input: ClientInviteInput): Promise<ClientInvite> {

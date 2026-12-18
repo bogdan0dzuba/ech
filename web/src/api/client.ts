@@ -580,6 +580,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     ttl_days: typeof r.ttl_days === "number" && r.ttl_days > 0 ? Math.floor(r.ttl_days) : 14,
     fresh_until: strOrNull(r.fresh_until),
     strict_fresh_until: strOrNull(r.strict_fresh_until),
+    signup_closed: r.signup_closed === true,
   };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {

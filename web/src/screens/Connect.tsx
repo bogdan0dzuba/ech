@@ -688,7 +688,20 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
             </h2>
-            {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back).catch((e) => setSaveError(errorText(e))) : undefined} />}
+            {!rightsRead && me.membership_role === "owner" && me.site.webmaster_host_id && !ya?.scopes.includes("webmaster:verify") && (
+              <div className="stack">
+                <p className="small" style={{ margin: 0 }}>
+                  Для статистики поиска и индексации нужно дополнительное разрешение Яндекса.
+                  Оно также позволяет добавлять сайты. При подключении Echo AI только читает данные
+                  и не отправляет карту сайта. Выберите тот же аккаунт Яндекса, что и для Метрики.
+                </p>
+                <button className="btn sm" disabled={busy}
+                  onClick={() => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e)))}>
+                  Разрешить доступ к статистике Вебмастера
+                </button>
+              </div>
+            )}
+            {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e))) : undefined} />}
             {rightsProblem && !rightsRead && !rightsSaid && <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
@@ -898,6 +911,10 @@ function RightsReadRefused({ onReconnect }: { onReconnect?: () => void }) {
       </ol>
       {onReconnect ? (
         <span style={{ display: "block", marginTop: 8 }}>
+          <span className="small" style={{ display: "block", marginBottom: 8 }}>
+            Эта кнопка запросит дополнительное право для статистики Вебмастера.
+            Яндекс также разрешит добавлять сайты. При подключении Echo AI только читает данные и не отправляет карту сайта.
+          </span>
           <button className="btn sm" onClick={onReconnect}>
             Подключить Яндекс заново
           </button>

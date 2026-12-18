@@ -27,6 +27,8 @@ USERINFO_URL = 'https://login.yandex.ru/info?format=json'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
 LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (решение 29)
 SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
+STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
+STATISTICS_SCOPES = (*SCOPES, "webmaster:verify")
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
 _SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')  # сравнение без учета регистра
 

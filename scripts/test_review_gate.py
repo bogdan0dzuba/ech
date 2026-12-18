@@ -766,7 +766,7 @@ class ReviewRoundTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
-    """Итог пишется статусом коммита «Приемка» (решение 852), не check run."""
+    """Итог пишется статусом коммита «Приемка» (решение 853), не check run."""
 
     def setup_api(self, comments, head=HEAD, pr=None, files_=("docs/X.md",), later_head=None):
         pr = pr or pr_data(head=head)
@@ -979,7 +979,7 @@ class WorkflowTest(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("check-runs", text, path.name)
-            self.assertNotIn("/statuses", text, path.name)  # статус коммита «Приемка» (решение 852)
+            self.assertNotIn("/statuses", text, path.name)  # статус коммита «Приемка» (решение 853)
             self.assertNotIn("review_gate", text.replace("test_review_gate", ""), path.name)
             for job_id, job in yaml.safe_load(text).get("jobs", {}).items():
                 for name in (job_id, str(job.get("name", ""))):

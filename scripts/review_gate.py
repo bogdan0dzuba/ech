@@ -2,7 +2,7 @@
 """Ворота приемки (Issue #729, решение 165, docs/REVIEW-TIERS.md раздел 8).
 
 Читает комментарии PR в строгом формате вердикта (docs/COORDINATION.md §3) и ставит на head SHA PR статус коммита
-«Приемка» (commit status, решение 852; до него был check run): зеленый, когда на этом SHA набраны вердикты по уровню
+«Приемка» (commit status, решение 853; до него был check run): зеленый, когда на этом SHA набраны вердикты по уровню
 приемки. Ничего не сливает и не читает код PR: только API GitHub (комментарии, список файлов, коммиты). Запускается из .github/workflows/review-gate.yml
 по событиям workflow_run (CI PR завершен) и issue_comment, определение workflow берется из main, не из PR.
 
@@ -496,7 +496,7 @@ class Gate:
 # ---------------------------------------------------------------- отчет: статус коммита «Приемка»
 
 class Reporter:
-    """Пишет результат статусом коммита (commit status) с контекстом «Приемка», а не check run (решение 852).
+    """Пишет результат статусом коммита (commit status) с контекстом «Приемка», а не check run (решение 853).
 
     Почему не check run. Check run, созданный через API с GITHUB_TOKEN, GitHub кладет в любой существующий набор
     проверок (check suite) GitHub Actions на этом коммите, выбрать набор нельзя. Обязательные проверки ruleset
@@ -557,7 +557,7 @@ class Reporter:
                 self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, int(run["id"])), {
                     "status": "completed", "conclusion": "neutral", "output": {
                         "title": "заменена статусом «Приемка»",
-                        "summary": "Итог ворот приемки теперь статус коммита «Приемка» (решение 852)."}})
+                        "summary": "Итог ворот приемки теперь статус коммита «Приемка» (решение 853)."}})
                 notes.append("прежняя проверка %s закрыта как neutral" % run["id"])
             except ApiError as e:
                 notes.append("прежняя проверка %s не закрыта: %s" % (run["id"], e))
@@ -596,7 +596,7 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
             res.lines.append("PR в черновике: слияние невозможно, пока он не помечен готовым")
         if res.state == "success" and not pr.get("auto_merge") and not pr.get("draft"):
             # Ворота сами автослияние не включают: слияние от GITHUB_TOKEN не запускает push-задания main (CI, «Выкат»).
-            # Включает автор при открытии PR или приемщик после вердикта (решение 852); здесь только видно, что не включено.
+            # Включает автор при открытии PR или приемщик после вердикта (решение 853); здесь только видно, что не включено.
             res.title += "; автослияние не было включено"
             res.lines.append("автослияние не включено: включите `gh api -X PUT repos/<repo>/pulls/<N>/ccr/auto_merge -f "
                              "merge_method=squash` (PR без app/migrations/; с миграцией включает координатор, решение 799 (4))")

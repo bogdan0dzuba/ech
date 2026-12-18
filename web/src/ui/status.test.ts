@@ -131,6 +131,6 @@ describe("ответ «где выходят статьи» и площадка 
     const manual = { ready: false, kind: "blog", reason: "manual_section" } as const;
     expect(publishBlocked("scheduled", manual)).toBe(false);
     expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
-    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Откройте «Подключение блога» и нажмите «Подключить автоматически»/);
+    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Откройте «Подключение блога» и нажмите главную кнопку подключения/);
   });
 });

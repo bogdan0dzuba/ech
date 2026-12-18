@@ -442,6 +442,7 @@ def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_fai
                       (metric_days, "d")):
         monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter(ok=2, failed_rate_limited=1))
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)

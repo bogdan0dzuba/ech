@@ -41,9 +41,12 @@ describe("задание ИИ-агенту на подключение", () => {
     expect(t).toContain("- сайт: https://lida-ai.ru");
     expect(t).toContain("- раздел статей: https://lida-ai.ru/blog/");
     expect(t).toContain("- движок: статический сайт, собирается из файлов");
-    expect(t).toContain("- рекомендованный способ: репозиторий сайта на GitHub через приложение Echo AI");
+    expect(t).toContain("- способ: репозиторий сайта на GitHub через приложение Echo AI");
     expect(t).toContain(`- кабинет Echo AI, экран подключения: ${CAB}`);
-    expect(t).toContain("Часть 1. Изучи сайт и выбери способ");
+    // способ известен: только его инструкции, без выбора из всех способов (поручение владельца 18.12, пункт 6)
+    expect(t).toContain("Часть 1. Убедись, что способ подходит");
+    expect(t).not.toContain("Выбери способ, первый подходящий");
+    expect(t).not.toMatch(/WordPress|Тильд/);
     expect(t).toContain("Чего у тебя нет и быть не должно:");
     expect(t).toContain("Нельзя:");
     expect(t).toContain("Критерии успеха (все сразу):");
@@ -70,7 +73,7 @@ describe("задание ИИ-агенту на подключение", () => {
       expect(t).not.toMatch(ASKS_SECRET);
       expect(t).not.toMatch(/Personal access token|Fine-grained|classic token|Generate new token/i);
     }
-    expect(agentConnectPrompt(LIDA)).toContain("«Подключить автоматически»");
+    expect(agentConnectPrompt(LIDA)).toContain("«Подключить через GitHub»");
   });
 
   it("известный способ: подробно только он; неизвестный: агент выбирает из всех", () => {
@@ -134,8 +137,10 @@ describe("ТЗ разработчику", () => {
   it("разделы ТЗ, договор канала, приемка, без секретов", () => {
     const t = developerSpec(LIDA);
     expect(t.split("\n")[0]).toBe("Техническое задание: подключить сайт https://lida-ai.ru к автоматической публикации статей Echo AI");
-    for (const h of ["1. Цель", "2. Исходные данные", "3. Выбор способа", "4. Канал «репозиторий сайта»", "5. Ограничения и безопасность", "6. Приемка", "7. Что передать владельцу"]) expect(t).toContain(h);
+    for (const h of ["1. Цель", "2. Исходные данные", "3. Способ подключения", "4. Канал «репозиторий сайта»", "5. Ограничения и безопасность", "6. Приемка", "7. Что передать владельцу"]) expect(t).toContain(h);
     expect(t).not.toContain("WordPress\n");
+    expect(t).not.toContain("3. Выбор способа");
+    expect(developerSpec({ ...LIDA, method: null, engine: null })).toContain("3. Выбор способа");
     expect(t).toContain("4.2. Проверить совместимость");
     expect(t).toContain("Checks и Commit statuses на чтение, без Workflows");
     expect(t).not.toMatch(ASKS_SECRET);
@@ -152,8 +157,9 @@ describe("ТЗ разработчику", () => {
         .map(Number);
       expect(nums).toEqual(nums.map((_, i) => i + 1));
     }
+    // Тильда: только ее инструкции, без поддомена
     expect(developerSpec({ ...LIDA, method: "tilda" })).toContain("4. Тильда");
-    expect(developerSpec({ ...LIDA, method: "tilda" })).toContain("5. Блог на поддомене от Echo AI");
+    expect(developerSpec({ ...LIDA, method: "tilda" })).not.toContain("Блог на поддомене от Echo AI");
   });
 });
 
@@ -163,7 +169,7 @@ describe("шаги для человека и выбор способа", () => 
       const s = selfSteps({ ...LIDA, method: m });
       expect(s.length).toBeGreaterThan(0);
       expect(s.length).toBeLessThanOrEqual(5);
-      expect(s.at(-1)).toMatch(/Проверить подключение|разработчика»/);
+      expect(s.at(-1)).toMatch(/Проверить подключение|разработчика»|назовет в отчете|сменится сам/);
     }
     expect(selfSteps({ ...UNKNOWN, method: null }).join(" ")).not.toMatch(/Astro|YAML|CNAME|репозитори/);
   });
@@ -241,5 +247,37 @@ describe("ссылка на задание", () => {
     expect(bad("m", "ftp")).toBeNull();
     expect(bad("gen", "<script>")).toBeNull();
     expect(parseHandoffHash("", CAB)).toBeNull();
+  });
+});
+
+describe("задание по выбору владельца (поручение 18.12.2026, пункты 1 и 6)", () => {
+  it("движок подтвердил владелец: так и сказано, способ не выбирается заново, ссылка его сохраняет", () => {
+    const c = { ...LIDA, engineBy: "client" as const };
+    const t = agentConnectPrompt(c);
+    expect(t).toContain("движок подтвердил владелец сайта");
+    expect(t).toContain("Способ уже выбран по ответу владельца");
+    // вступление не противоречит части 1: при известном способе выбирать его заново не просим
+    expect(t).toContain("Твоя задача: убедиться, что выбранный способ подходит сайту");
+    expect(t).not.toContain("выбрать способ подключения");
+    expect(developerSpec(c)).toContain("(движок подтвердил владелец сайта)");
+    const back = parseHandoffHash(handoffHash(c, "agent"), CAB)!;
+    expect(back.ctx.engineBy).toBe("client");
+    expect(agentConnectPrompt(back.ctx)).toBe(t);
+  });
+
+  it("неизвестный сайт: универсальное задание со всеми способами", () => {
+    const t = agentConnectPrompt({ ...UNKNOWN, method: null });
+    expect(t).toContain("Часть 1. Изучи сайт и выбери способ");
+    expect(t).toContain("- рекомендованный способ: не выбран, выбери сам по части 1");
+  });
+
+  it("чужое значение by в ссылке отвергается", () => {
+    expect(parseHandoffHash(handoffHash(LIDA, "agent") + "&by=probe", CAB)).toBeNull();
+  });
+
+  it("Тильда без нашей учетки: задание про блог на поддомене и объясняет, почему не блог Тильды", () => {
+    const t = agentConnectPrompt({ ...LIDA, engine: "tilda", generator: null, method: "subdomain", engineBy: "client" });
+    expect(t).toContain("блог в самой Тильде не подключаем: учетная запись Echo AI для Тильды пока не включена");
+    expect(agentConnectPrompt({ ...LIDA, engine: "static", method: "subdomain" })).not.toContain("блог в самой Тильде");
   });
 });

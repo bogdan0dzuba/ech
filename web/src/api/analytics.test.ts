@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
+import { createHttpApi, normalizeArticlesContribution, normalizeMetricPeriods, normalizeMetricSeries, normalizeTrafficSources } from "./client";
 import { demoPeriods, demoSeries, demoTrafficSources } from "./mockAnalytics";
 import { GSC_SCOPE } from "../google";
 import type { Connection, Site } from "./types";
@@ -91,5 +91,64 @@ describe("демо-данные", () => {
     expect(s.points.some((p) => p.values === null)).toBe(true);
     const t = demoTrafficSources({ scenario: "connected", site, connection: "connected", google: null }, 28);
     expect(t.rows.length).toBeGreaterThan(0);
+  });
+});
+
+describe("normalizeArticlesContribution (решение 864)", () => {
+  const block = (over: Record<string, unknown> = {}) => ({
+    source: "Яндекс Метрика", status: "ok", reason: null, from: "2026-11-21", to: "2026-12-18", fetched_at: "2026-12-18T03:00:00Z", stale: false, articles: 4,
+    values: { visits: 257, leads: 7 }, site: { visits: 1000, leads: 1000 }, share: { visits: 25.7, leads: 0.7 }, ...over,
+  });
+  it("доля как у сервера в процентах 0..100; за пределами и не число = нет данных", () => {
+    const c = normalizeArticlesContribution({ period: "28", status: "ok", metrika: block({ share: { visits: 25.7, leads: 0.7, a: 100, b: 100.1, c: -1, d: "5" } }), google_search: null, top: [] }, "28");
+    expect(c.metrika!.share).toEqual({ visits: 25.7, leads: 0.7, a: 100, b: null, c: null, d: null });
+  });
+  it("числа только у ok: у закрытого блока ни значений, ни основы, ни доли; причина сохраняется", () => {
+    const c = normalizeArticlesContribution({ period: "28", status: "ok", google_search: block({ source: "Google Search Console", status: "no_data", reason: "no_permission" }), metrika: block({ status: "error", reason: "error" }), top: [] }, "28");
+    // toEqual по полям: пустой объект в toMatchObject совпал бы с любыми числами
+    for (const b of [c.google_search!, c.metrika!]) {
+      expect(b.values).toEqual({});
+      expect(b.site).toEqual({});
+      expect(b.share).toEqual({});
+    }
+    expect(c.google_search).toMatchObject({ status: "no_data", reason: "no_permission" });
+    expect(c.metrika).toMatchObject({ status: "error", reason: "error" });
+    expect(normalizeArticlesContribution({ metrika: block({ status: "weird" }) }, "28").metrika!.status).toBe("no_data");
+  });
+  it("отрицательное число = нет данных; leads_reason и stale только знакомые значения", () => {
+    const c = normalizeArticlesContribution({ metrika: block({ values: { visits: -3, leads: 2 }, leads_reason: "not_chosen", stale: "yes" }), google_search: block({ leads_reason: "zzz", stale: true }) }, "90");
+    expect(c.metrika!.values).toEqual({ visits: null, leads: 2 });
+    expect(c.metrika!.leads_reason).toBe("not_chosen");
+    expect(c.metrika!.stale).toBeNull();
+    expect(c.google_search!.leads_reason).toBeUndefined();
+    expect(c.google_search!.stale).toBe(true);
+    expect(c.period).toBe("90");
+  });
+  it("строка лучших статей без адреса отбрасывается", () => {
+    const c = normalizeArticlesContribution({ status: "ok", top: [{ publication_id: "p1", url: "https://e.ru/a", title: "A", visits: 3 }, { publication_id: "p2", url: "", visits: 9 }, { url: "https://e.ru/b" }] }, "28");
+    expect(c.top.map((t) => t.publication_id)).toEqual(["p1"]);
+  });
+});
+
+
+describe("запросы аналитики (решение 879)", () => {
+  const capture = () => {
+    const urls: string[] = [];
+    const api = createHttpApi("https://api.test", (async (u: string) => {
+      urls.push(String(u));
+      return new Response(JSON.stringify({ status: "no_data", rows: [], ai: [], notes: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch);
+    return { api, urls };
+  };
+
+  it("источники визитов: свой диапазон без days (вместе сервер отвечает 422 bad_range), система в source", async () => {
+    const { api, urls } = capture();
+    await api.getTrafficSources(28, { range: { from: "2026-11-01", to: "2026-11-14" }, source: "google" });
+    await api.getTrafficSources(90, { source: "all" });
+    const a = new URL(urls[0]).searchParams;
+    expect(a.has("days")).toBe(false);
+    expect([a.get("from"), a.get("to"), a.get("source")]).toEqual(["2026-11-01", "2026-11-14", "google"]);
+    const b = new URL(urls[1]).searchParams;
+    expect([b.get("days"), b.has("from"), b.has("source")]).toEqual(["90", false, false]);
   });
 });

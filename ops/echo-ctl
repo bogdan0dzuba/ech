@@ -65,6 +65,7 @@ PUBLIC_CLIENTS="echo-ai"
 # удаляет, поэтому возить надо все: правка старой статьи тоже доставляется). Такие же пределы в scripts/content_ext_pack.py.
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
+CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 
 install -d -m 0750 -o root -g root "$LOGDIR"
@@ -129,9 +130,12 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
       # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7)
       d) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]]; then :
          elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :
+         # CT_MEDIA=1 (только снимок ech-content): каталог картинок статьи <основа>.media рядом со статьей (Issue 806, решение 888)
+         elif [[ ${CT_MEDIA:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}/[A-Za-z0-9._-]{1,150}\.media$ ]]; then :
          else die "content: недопустимый каталог $rel"; fi ;;
       f) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]]; then :
          elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$ ]]; then :
+         elif [[ ${CT_MEDIA:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}/[A-Za-z0-9._-]{1,150}\.media/[a-z0-9][a-z0-9-]{0,59}\.(webp|jpg|jpeg|png)$ ]]; then :
          else die "content: недопустимый файл $rel"; fi ;;
       *) die "content: ссылка или не обычный файл: $rel" ;;
     esac
@@ -296,7 +300,7 @@ content_import_ext() {  # content_import_ext SHA CT
   log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
   # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
   set +e
-  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1
+  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1 CT_MEDIA=1
     snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
   rc=$?
   set -e

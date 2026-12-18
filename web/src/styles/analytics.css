@@ -1,0 +1,46 @@
+/* «Аналитика» после редизайна (Issue 865, docs/DESIGN-SYSTEM.md). Общие компоненты в styles.css, здесь только экран. */
+.an-page { gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.an-toolbar > * { min-width: 0; }
+.an-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.an-notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.an-notes strong { color: var(--fg); font-weight: 500; }
+.an-foot { margin-top: 8px; }
+.an-bottom { display: grid; gap: 14px; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; }
+.an-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.an-bars li { display: grid; grid-template-columns: 150px minmax(60px, 1fr) 52px 76px; gap: 10px; align-items: center; font-size: 13.5px; }
+.an-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-bar-track { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.an-bar { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.an-bar-val { text-align: right; min-width: 3ch; }
+.an-range { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.an-range label { display: grid; gap: 2px; }
+.an-range input[type="date"] { min-height: 36px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; }
+.an-range-err { flex: 1 1 100%; color: var(--crit); margin: 0; }
+@media (max-width: 1100px) { .an-bottom { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) {
+  .an-toolbar { gap: 6px; }
+  .an-toolbar .seg { width: 100%; }
+  .an-toolbar .seg { flex-wrap: nowrap; }
+  .an-toolbar .seg button { flex: 1 1 auto; padding: 6px 8px; }
+  .an-toolbar .seg-wrap { width: 100%; }
+  .an-bars li { grid-template-columns: 120px minmax(40px, 1fr) 48px; }
+  .an-bars li .delta { display: none; }
+}
+/* телефон: «Лучшие статьи» карточками, числа под заголовком с подписью столбца, без прокрутки вбок; строка заголовков
+   остается строкой кнопок сортировки (касанием тоже) */
+@media (max-width: 560px) {
+  .an-top .stable-wrap { overflow-x: visible; }
+  .an-top .stable, .an-top .stable thead, .an-top .stable tbody { display: block; }
+  .an-top .stable thead tr { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line-strong); }
+  .an-top .stable thead th { border: 0; padding: 4px 0; min-height: 32px; display: inline-flex; align-items: center; }
+  .an-top .stable tbody tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .an-top .stable tbody th, .an-top .stable td { border: 0; padding: 0; }
+  .an-top .stable tbody th { flex: 1 1 100%; max-width: none; }
+  .an-top .stable td { display: inline-flex; gap: 4px; text-align: left; }
+  .an-top .stable td::before { content: attr(data-label); color: var(--muted); }
+}
+/* сравнение с исходным срезом: показатель, было и стало на средний месяц, плашка */
+.an-base { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.an-base li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; font-size: 14px; }
+.an-base .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 520px) { .an-base li { grid-template-columns: minmax(0, 1fr) auto; } .an-base li .delta { grid-column: 2; } }

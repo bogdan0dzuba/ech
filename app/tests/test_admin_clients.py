@@ -48,11 +48,14 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     assert set(by_site) == {"https://petr.example", None}
     assert by_site["https://petr.example"]["yandex"] == "connected"
     assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
-    for item in data["items"]:  # только перечисленные поля: ни токенов, ни почт, ни логинов людей
+    for item in data["items"]:  # только перечисленные поля: ни токенов, ни паролей, ни логина Яндекса
         assert set(item) == {"id", "name", "slug", "slug_locked", "site_url", "created_at", "last_login_at", "yandex",
-                            "publishing_paused", "index_gate_closed", "baseline"}
+                            "publishing_paused", "index_gate_closed", "baseline", "owner", "last_activity_at", "plan",
+                            "stage", "sources", "publish", "problem"}
         assert set(item["baseline"]) == {"state", "waiting"}  # исходный срез без чисел (Issue #625)
-    assert "@" not in r.text and "token" not in r.text
+        # вход через Яндекс ID без почты: почты нет, это null, а не пустая строка и не выдуманный адрес
+        assert item["owner"]["email"] is None and item["owner"]["login_methods"] == ["yandex"]
+    assert "yandex_login" not in r.text and "refresh" not in r.text.lower()  # ни логина Яндекса, ни токенов
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):

@@ -121,6 +121,7 @@ REASONS = {
     "google_scope_not_granted": "Google не дал нужного права",
     "queries_erased": "запросы Яндекса стерты при отключении Яндекса",
     "google_no_rows": "Google не вернул строк за период",
+    "metrika_no_visits": "Метрика не зафиксировала визитов за период",
     **{"google_" + r: "Google: доступ нужно обновить"
        for r in ("scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected")},
     "gsc_not_selected": "сайт в Search Console не выбран",

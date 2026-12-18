@@ -34,9 +34,11 @@ from echo_api import (
     audit_routes,
     auth_routes,
     blog_routes,
+    client_invite_routes,
     clients_routes,
     crypto,
     deletion_routes,
+    echo_results_routes,
     email_routes,
     finance_routes,
     github_app_routes,
@@ -172,6 +174,7 @@ app.include_router(blog_routes.router)  # /api/blog: блог клиента н�
 app.include_router(site_health_routes.router)
 app.include_router(article_contribution_routes.router)  # /api/site/articles-contribution: вклад статей (Issue #604)
 app.include_router(article_reading_routes.router)  # /api/site/articles-reading: чтение статей читателями (Issue #858)
+app.include_router(echo_results_routes.router)  # /api/home/results: результаты Echo AI для Главной (Issue #865)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
@@ -188,6 +191,7 @@ app.include_router(admin_routes.router)
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
+app.include_router(client_invite_routes.router)  # приглашения клиентов из раздела «Клиенты» (миграция 0083)
 app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)

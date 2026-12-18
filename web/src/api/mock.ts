@@ -18,7 +18,8 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
-import { demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoHomeResults } from "./mockHome";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -42,6 +43,9 @@ import {
   type Reconciliation,
   type AdminGrantResult,
   type AdminInvite,
+  type ClientInvite,
+  type ClientInviteInput,
+  type ClientInviteList,
   type AdminTeam,
   type AdminSection,
   type AdminUser,
@@ -139,6 +143,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type AdminClientCard,
   type AdminClientList,
   type PublishingState,
   type TotpSetup,
@@ -1380,8 +1385,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
   const demoClients: AdminClient[] = [
-    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 } },
-    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 } },
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
+      owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
+      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", problem: false },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
+      owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, problem: false },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -1518,6 +1527,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
   const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 12 * 3600_000).toISOString());
+  // Приглашения клиентов (раздел «Клиенты»): только в памяти вкладки, как настоящий сервер их не хранит в демо.
+  let clientInvites: ClientInvite[] = [];
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -2211,20 +2222,40 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
-    async getMetricPeriods(source, period) {
+    async getMetricPeriods(source, period, opts) {
       need();
       await delay(120);
-      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period);
+      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period, opts);
+    },
+    async getChartMarkers(period, range) {
+      need();
+      await delay(100);
+      return demoMarkers({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
+    },
+    async getInsights(period) {
+      need();
+      await delay(120);
+      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+    },
+    async getHomeResults(period) {
+      need();
+      await delay(140);
+      return demoHomeResults({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
     },
     async getMetricHistory(source, weeks = 13) {
       need();
       await delay(150);
       return demoSeries({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, weeks);
     },
-    async getTrafficSources(days) {
+    async getTrafficSources(days, opts) {
       need();
       await delay(120);
-      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
+      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days, opts);
+    },
+    async getArticlesContribution(period) {
+      need();
+      await delay(120);
+      return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
     },
     async getSitePages(period) {
       need();
@@ -2954,6 +2985,54 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
     },
+    async listClientInvites(): Promise<ClientInviteList> {
+      need();
+      if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
+      await delay(120);
+      return {
+        items: clientInvites.map((i) => ({ ...i })),
+        can_set_plan: true,
+        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3 }],
+        ttl_days: 14,
+        fresh_until: teamFreshUntil(),
+        strict_fresh_until: freshUntil(),
+        signup_closed: false,
+      };
+    },
+    async createClientInvite(input: ClientInviteInput): Promise<ClientInvite> {
+      needFresh();
+      await delay();
+      const email = input.email.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(email)) throw new ApiRequestError("invalid_email", 400);
+      if (clientInvites.some((i) => i.email === email && i.status === "invited")) throw new ApiRequestError("already_invited", 409);
+      const at = Date.now();
+      const item: ClientInvite = {
+        id: `ci${at}`, email, company: input.company?.trim() || null,
+        site_url: input.site_url?.trim() ? `https://${input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}` : null,
+        plan_title: input.plan_id ? "Старт" : null, status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
+        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
+        mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
+        resend_after: new Date(at + 10 * 60_000).toISOString(),
+      };
+      clientInvites = [item, ...clientInvites];
+      return { ...item };
+    },
+    async resendClientInvite(inviteId: string): Promise<ClientInvite> {
+      needFresh();
+      await delay();
+      const i = clientInvites.find((x) => x.id === inviteId);
+      if (!i) throw new ApiRequestError("not_found", 404);
+      if (i.resend_after && Date.parse(i.resend_after) > Date.now()) throw new ApiRequestError("resend_too_soon", 429);
+      const at = Date.now();
+      Object.assign(i, { status: "invited", mail_count: i.mail_count + 1, mail_sent_at: new Date(at).toISOString(), resend_after: new Date(at + 10 * 60_000).toISOString(), expires_at: new Date(at + 14 * 86_400_000).toISOString(), mail_status: "accepted", can_resend: i.mail_count + 1 < 5 });
+      return { ...i };
+    },
+    async cancelClientInvite(inviteId: string) {
+      needFresh();
+      await delay();
+      if (!clientInvites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
+      clientInvites = clientInvites.filter((i) => i.id !== inviteId);
+    },
     async cancelAdminInvite(inviteId: string) {
       needFresh();
       await delay();
@@ -3280,9 +3359,47 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
       return demoExportsView();
     },
-    async listClients(): Promise<AdminClientList> {
+    async listClients(query = {}): Promise<AdminClientList> {
       await delay(150);
-      return { total: demoClients.length, with_site: 2, yandex_connected: 1, can_rename_slug: state.scenario === "admin", items: demoClients.map((c) => ({ ...c })) };
+      needAdmin();
+      const q = (query.q ?? "").trim().toLowerCase();
+      const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
+      for (const c of hit) counts[c.stage] += 1;
+      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email));
+      const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
+      const sign = query.dir === "asc" ? 1 : -1;
+      const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
+      const sorted = [...have, ...rows.filter((c) => key(c) === null)];
+      return { total: demoClients.length, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
+    },
+    async getClientOverview(clientId: string): Promise<AdminClientCard> {
+      await delay(120);
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      const part = (key: string, title: string, status: string, observed: string | null, have: number, total: number) => ({ key, title, status, reason: null, observed_at: observed, have, total });
+      return {
+        id: c.id,
+        name: c.name,
+        slug: c.slug,
+        created_at: c.created_at,
+        site: c.site_url ? { url: c.site_url, engine: "wordpress", blog_place: null } : null,
+        owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
+        plan: c.plan && { title: c.plan.title, articles_per_month: 8, term_months: 3, started_on: "2026-12-10" },
+        stage: c.stage,
+        sources: [
+          { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
+          { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
+          { key: "gsc", state: c.sources.gsc, reason: null, parts: [] },
+          { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
+        ],
+        publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
+        problems: c.publish === "action_required" ? [{ where: "publish", reason: "no_access" }] : [],
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "publish_action_required", who: "client", reason: "no_access" },
+        row: { ...c },
+        can_rename_slug: state.scenario === "admin",
+      };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {

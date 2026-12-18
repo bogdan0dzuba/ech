@@ -4,11 +4,11 @@
 Откат (downgrade) удаляет обе таблицы: недели пересоберутся следующим сбором из контентной аналитики Метрики
 (в пределах последних 12 закрытых недель).
 
-Номер 0082: родитель 0081 (site_page_window, PR #872, влит в main 18.12.2026);
+Номер 0084: родитель 0083 (client_invite, PR 894, влит в main 18.12.2026);
 голова одна (docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0082
-Revises: 0081
+Revision ID: 0084
+Revises: 0083
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0082'
-down_revision: Union[str, Sequence[str], None] = '0081'
+revision: str = '0084'
+down_revision: Union[str, Sequence[str], None] = '0083'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

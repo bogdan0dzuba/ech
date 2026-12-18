@@ -7,6 +7,9 @@
   1. каждый файл в content/ добавлен или изменен обычным файлом (режим 100644): ссылка, исполняемый файл и подмодуль нет;
   2. файл `.md` в каталоге месяца content/<клиент>/<ГГГГ-ММ>[/channels]/ имеет имя, которое примет сервер (как
      scripts/content_ext_pack.py), иначе он молча не доставляется;
+  2а. файл внутри каталога картинок статьи `<основа>.media/` называется так, как примет сервер (MEDIA_RE в
+     scripts/content_ext_pack.py: `<имя>.(webp|jpg|jpeg|png)`, строчные латиница, цифры, дефис), иначе он молча не
+     доставляется и статья на сервере выходит без картинки (Issue 806, решение 888);
   3. имя каталога клиента: латиница в нижнем регистре, цифры, дефис; файл в `content/<клиент>/topics/` (наборы тем, З5,
      решение 828) называется `ГГГГ-ММ-ДД.json` (как scripts/content_ext_pack.py), иначе он молча не доставляется;
   4. один коммит main (первый родитель, то есть слитый PR или прямой пуш целиком) добавляет или меняет статьи и наборы
@@ -32,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from content_ext_pack import FILE_RE, TOPICS_RE  # noqa: E402  то же правило имени, что у упаковки статей и наборов тем для сервера
+from content_ext_pack import FILE_RE, MEDIA_RE, TOPICS_RE  # noqa: E402  то же правило имени, что у упаковки статей и наборов тем для сервера
 
 CLIENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MONTH_PART = re.compile(r"^[0-9]{4}-[0-9]{2}$")
@@ -76,6 +79,11 @@ def is_article_path(path: str) -> bool:
     return len(parts) >= 4 and parts[0] == "content" and bool(MONTH_PART.match(parts[2]))
 
 
+def is_media_path(path: str) -> bool:
+    """Путь внутри каталога картинок статьи: любой компонент между месяцем и именем файла оканчивается на `.media`."""
+    return any(part.endswith(".media") for part in path.split("/")[3:-1])
+
+
 def is_topics_path(path: str) -> bool:
     """Каталог наборов тем клиента (З5, решение 828): content/<клиент>/topics/..., любой файл внутри."""
     parts = path.split("/")
@@ -94,6 +102,8 @@ def check_entry(status: str, mode: str, path: str) -> list[str]:
         bad.append("%s: имя каталога клиента не по формату" % path)
     elif is_article_path(path) and ".md" in parts[-1] and not FILE_RE.fullmatch(path):
         bad.append("%s: имя файла статьи, которое сервер не примет" % path)
+    elif is_article_path(path) and is_media_path(path) and not MEDIA_RE.fullmatch(path):
+        bad.append("%s: имя файла картинки статьи, которое сервер не примет (нужно <основа>.media/<имя>.webp|jpg|jpeg|png)" % path)
     elif is_topics_path(path) and not TOPICS_RE.fullmatch(path):
         bad.append("%s: имя файла набора тем, которое сервер не примет (нужно topics/ГГГГ-ММ-ДД.json)" % path)
     return bad

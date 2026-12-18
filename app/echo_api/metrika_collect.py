@@ -26,8 +26,9 @@
   visits_no_robots = None, остальные числа пишутся (фильтр названия измерения по справочнику, на живом счетчике не
   проверен); выборка (sampled) в основном отчете или непонятный ответ: запись числами не делается, статус error с
   прежними числами и датой;
-- окно без единого визита (итог визитов 0) не пишется нулем: отметка проверки no_rows, на экране «Метрика пока не
-  зафиксировала визитов» с датой проверки, в «Аналитике» та же причина (решение 876);
+- окно без единого визита у счетчика, у которого чисел еще не было (итог визитов 0), не пишется нулем: отметка
+  проверки no_rows, на экране «Метрика пока не зафиксировала визитов» с датой проверки, в «Аналитике» та же причина;
+  у счетчика с прежними числами такое окно это измеренный ноль (снятый счетчик) и пишется нулем (решение 876);
 - число заявок несет отпечаток набора целей (leads_set): после смены выбора кабинет не показывает число прежнего набора;
 - сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
   Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
@@ -49,7 +50,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from datetime import time as dtime
 
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -58,7 +59,7 @@ from echo_api import site_health as sh
 from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.models import Connection, Site, SiteMetric, now
+from echo_api.models import Connection, Site, SiteMetric, SiteMetricHistory, now
 from echo_api.yandex_api import METRIKA_NO_ROBOTS, ApiError
 
 log = logging.getLogger("echo_api.metrika_collect")
@@ -167,6 +168,24 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
             "leads_set": lead_goals.fingerprint(ids) if leads is not None else None}
 
 
+def _ever_counted(db: Session, client_id, subject: str) -> bool:
+    """Насчитывал ли этот счетчик хоть один визит: в нынешней строке goals того же счетчика или в любой точке его
+    истории (окно или день) визитов больше 0 (решение 876). Нет: окно без визитов это «визитов не зафиксировано», а не
+    ноль (прежний код писал такой 0 числом, он визитом не считается). Сессию не фиксирует, транзакцию закрывает."""
+    try:
+        row = db.get(SiteMetric, (client_id, SOURCE))
+        if row is not None and row.subject == subject and isinstance(row.data, dict) \
+                and isinstance(row.data.get("visits"), int | float) and row.data["visits"] > 0:
+            return True
+        visits = SiteMetricHistory.data["visits"]
+        return db.scalar(select(SiteMetricHistory.day).where(
+            SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == SOURCE,
+            SiteMetricHistory.subject == subject, func.jsonb_typeof(visits) == "number",
+            visits.as_float() > 0).limit(1)) is not None
+    finally:
+        db.rollback()
+
+
 def _fail(db: Session, client_id, subject: str, code: str, started: datetime) -> None:
     """Записать сбой сбора (прежние числа остаются). Сама запись не должна ронять прогон."""
     try:
@@ -209,24 +228,31 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 log.info("метрика клиента %s: сбой %s%s", client_id, e.code,
                          "" if e.retry_after is None else ", повтор через %d с" % e.retry_after)
                 return "rate_limited" if e.code == "rate_limited" else e.code
-            if numbers["visits"] == 0:
-                # за окно Метрика не насчитала ни одного визита (строк отчета нет, итог 0): это «визитов не
-                # зафиксировано», а не ноль трафика сайта (счетчик создан недавно или его кода нет на сайте; решение
-                # 876). Как у Google без строк: отметка проверки no_rows без чисел, прежние числа того же счетчика
-                # остаются со своей датой; разрезы по источникам не читаются (делить нечего)
-                _fail(db, client_id, subject, "no_rows", started)
-                return "no_visits"
-            try:
-                wrote = sh.record(db, client_id, SOURCE, subject, numbers, period_from=first, period_to=last,
-                                  fetched_at=now(), attempted_at=started)
-            except sh.MetricError as e:  # числа не прошли проверку (вне границ, нет ни одного)
-                db.rollback()
-                _fail(db, client_id, subject, "bad_response", started)
-                log.info("метрика клиента %s: числа не приняты (%s)", client_id, e)
+            done = "ok"
+            if numbers["visits"] == 0 and (numbers["leads"] or numbers["visits_no_robots"]):
+                _fail(db, client_id, subject, "bad_response", started)  # заявки или люди без визитов: противоречие
                 return "bad_numbers"
-            db.rollback()
-            if not wrote:
-                return "superseded"
+            if numbers["visits"] == 0 and not _ever_counted(db, client_id, subject):
+                # у этого счетчика еще не было ни одного визита (итог 0, строк отчета нет): это «визитов не
+                # зафиксировано», а не ноль трафика сайта (счетчик создан недавно или его кода нет на сайте; решение
+                # 876). Как у Google без строк: отметка проверки no_rows без чисел. Если числа у счетчика уже были,
+                # окно без визитов это измеренный ноль (снятый счетчик, решение 149 no_visits_in_window): он пишется
+                # нулем ниже, прежние визиты за нынешние не выдаются. Разрез по источникам читается в обоих случаях
+                # (решение 149): он сам различает «визитов еще не было» и «за окно визитов нет»
+                _fail(db, client_id, subject, "no_rows", started)
+                done = "no_visits"
+            else:
+                try:
+                    wrote = sh.record(db, client_id, SOURCE, subject, numbers, period_from=first, period_to=last,
+                                      fetched_at=now(), attempted_at=started)
+                except sh.MetricError as e:  # числа не прошли проверку (вне границ, нет ни одного)
+                    db.rollback()
+                    _fail(db, client_id, subject, "bad_response", started)
+                    log.info("метрика клиента %s: числа не приняты (%s)", client_id, e)
+                    return "bad_numbers"
+                db.rollback()
+                if not wrote:
+                    return "superseded"
             # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
             # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
             sliced, why, rest, big = ts.refresh(db, api, token, client_id, counter, last.date(),
@@ -237,7 +263,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                         notes["rest_" + source] += 1
                     for source in big:  # остаток не меньше половины визитов источника за окно
                         notes["rest_big_" + source] += 1
-                return "ok"
+                return done
             # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
             # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)
             return "sources_error" if sliced == "error" else "sources_" + (why or sliced)

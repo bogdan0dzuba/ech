@@ -780,3 +780,8 @@ def test_reconnected_yandex_does_not_make_every_query_new(db, full):
     put_queries(db, full)
     build(full)
     assert [r.is_new for r in rows_of(db, full, rule="near_top")] == [False]  # вида «query» в прошлом отчете нет
+
+
+def test_metrika_without_visits_has_own_reason_text():
+    text = wsig.reason_text("metrika_no_visits")
+    assert text and text != wsig.UNKNOWN_REASON and "Метрика" in text

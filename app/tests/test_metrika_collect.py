@@ -866,3 +866,39 @@ def test_run_with_service_deadline_passed_starts_no_requests(db, gw, world):
     counts = metrika_collect.run(session_factory(), gw, world.api(), hard_stop=time.monotonic() - 1)
     assert counts["client_timeout"] == 1 and world.calls == [] and metrika_collect.failed(counts)
     assert row(db, cid).error == "timeout"  # у клиента виден сбой «не уложились», а не молчание
+
+
+def test_window_without_visits_after_counted_visits_is_measured_zero_not_old_numbers(db, gw, world):
+    """Приемка «сломай» PR 876, С1: у счетчика уже были визиты, а за окно их нет (код сняли с сайта). Это измеренный
+    ноль (решение 149, no_visits_in_window), а не прежние 50 визитов под видом свежих."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], visits=50, reaches={1: 2})
+    assert collect(gw, world, cid) == "ok" and row(db, cid).data["visits"] == 50
+    world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0})
+    assert collect(gw, world, cid) == "ok"
+    r = row(db, cid)
+    assert r.status == "ok" and r.data["visits"] == 0 and r.data["leads"] == 0
+    v = view(db, cid)
+    assert v["status"] == "ok" and items(v)["visits"] == 0
+
+
+def test_window_without_visits_after_old_zero_row_is_still_not_counted(db, gw, world):
+    """echo-ai.tech: прежний код записал 0 визитов числом. Ноль визитом не считается: следующий сбор дает no_rows."""
+    cid = make_client(db, picked=[1])
+    with session_factory()() as s:
+        sh.record(s, cid, "goals", "111", {"visits": 0, "visits_no_robots": 0, "leads": None},
+                  period_from=now() - timedelta(days=31), period_to=now() - timedelta(days=4), fetched_at=now())
+    world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0})
+    assert collect(gw, world, cid) == "no_visits"
+    v = view(db, cid)
+    assert (v["status"], v["reason"], v["items"]) == ("no_data", "metrika_no_visits", [])  # прежний 0 не показан
+
+
+def test_leads_without_visits_are_a_contradiction_not_no_rows(db, gw, world):
+    """Ж6 приемки «сломай»: 0 визитов и 3 заявки это противоречивый ответ, а не «визитов нет» (людей больше всех
+    визитов fetch уже отбрасывает в None)."""
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 3}, human=0)
+    assert collect(gw, world, cid) == "bad_numbers"
+    r = row(db, cid)
+    assert (r.status, r.error, r.data) == ("error", "bad_response", None)

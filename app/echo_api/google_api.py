@@ -200,19 +200,39 @@ def page_pattern(page_url):
     return "^" + re.escape(base.rstrip("/") if len(path) > 1 else base) + ("/?$" if len(path) > 1 else "$")
 
 
-def gsc_position(raw) -> float | None:
-    """Средняя позиция строки Search Console или None («позиции нет»): Google не прислал ее, прислал null или число
-    меньше 1 (у ресурса без показов Search Console отдает строку из нулей, позиция 0 там значит «позиции нет», а не
-    первое место). Нечисло, NaN, бесконечность и отрицательное значение это непонятный ответ (ApiError unavailable).
-    Позицию без показов отбрасывает вызывающий (у него есть показы строки)."""
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int | float):
+def gsc_position(raw, shows: int) -> float | None:
+    """Средняя позиция строки Search Console. При показах больше 0 Google присылает позицию не меньше 1: позиции нет,
+    она меньше 1, нечисло, NaN, бесконечность или отрицательная это непонятный ответ (ApiError unavailable), а не
+    «позиции нет». При нуле показов (ресурс без показов: Search Console отдает строку из нулей, позиция 0) позиции нет:
+    None; позиция не меньше 1 при нуле показов это противоречие (ApiError bad_response), а не нули (решение 876)."""
+    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int | float)
+                            or not math.isfinite(float(raw)) or raw < 0):
         raise ApiError("unavailable")
-    value = float(raw)
-    if not math.isfinite(value) or value < 0:
-        raise ApiError("unavailable")
-    return value if value >= 1 else None
+    if shows > 0:
+        if raw is None or raw < 1:
+            raise ApiError("unavailable")
+        return float(raw)
+    if raw is not None and raw >= 1:
+        raise ApiError("bad_response")  # позиция без показов: ответ противоречив
+    return None
+
+
+def gsc_row(r: dict, generative: bool) -> dict:
+    """Числа одной строки Search Console (итог или день): показы, клики, CTR (доля) и, кроме генеративного замера,
+    позиция (gsc_position). Отрицательные и нечисловые значения это unavailable; при нуле показов CTR больше 0 это
+    противоречие (bad_response), строка нулей это нули Google (решение 876). Клики больше показов отклоняет проверка
+    каталога при записи (bad_response)."""
+    out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
+    if out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0:
+        raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+    if out["impressions"] == 0 and out["ctr"] > 0:
+        raise ApiError("bad_response")  # доля кликов без показов: ответ противоречив
+    if generative:
+        if r.get("position") is not None:
+            raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный
+    else:
+        out["avg_position"] = gsc_position(r.get("position"), out["impressions"])
+    return out
 
 
 def valid_site_url(value):
@@ -363,14 +383,9 @@ class GoogleApi:
         if not rows:
             return None
         try:
-            r = rows[0]
-            out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"]),
-                   "avg_position": gsc_position(r.get("position"))}
+            return gsc_row(rows[0], generative=False)
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise ApiError("unavailable") from None
-        if out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0:
-            raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
-        return out
 
     def gsc_generative_totals(self, token, site_url, start, end):
         """Показы, клики и CTR генеративного поиска Google (AI Overviews, AI Mode) за даты start..end: тот же метод
@@ -389,15 +404,9 @@ class GoogleApi:
         if not rows:
             return None
         try:
-            r = rows[0]
-            if r.get("position") is not None:
-                raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный
-            out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
+            return gsc_row(rows[0], generative=True)  # позиция в строке значит общий, а не генеративный ответ
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise ApiError("unavailable") from None
-        if (out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0):
-            raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
-        return out
 
     def gsc_page_totals(self, token, site_url, page_url, start, end):
         """Показы, клики, CTR и средняя позиция одной страницы за даты start..end (YYYY-MM-DD): тот же метод чтения
@@ -446,14 +455,7 @@ class GoogleApi:
                 day = r["keys"][0]
                 if not (isinstance(day, str) and DAY_KEY_RE.fullmatch(day)) or not start <= day <= end or day in out:
                     raise ApiError("unavailable")
-                if generative and r.get("position") is not None:
-                    raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный (как totals)
-                item = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
-                if not generative:
-                    item["avg_position"] = gsc_position(r.get("position"))
-                if item["impressions"] < 0 or item["clicks"] < 0 or not math.isfinite(item["ctr"]) or item["ctr"] < 0:
-                    raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
-                out[day] = item
+                out[day] = gsc_row(r, generative)  # те же правила строки, что у итогов (решение 876)
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise ApiError("unavailable") from None
         return out

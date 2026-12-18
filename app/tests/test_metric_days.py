@@ -909,14 +909,6 @@ def test_gsc_zero_days_with_position_zero_are_zero_days_not_rejected_batch(web, 
     assert p["reason"] == "history_short" and p["data_from"] == first_row.isoformat()
 
 
-def test_gsc_day_without_position_but_with_impressions_keeps_numbers():
-    d = date(2026, 12, 1)
-    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [
-        {"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833}]})
-    got = md._google_days(api, "google_search", "t", "sc-domain:example.ru", d, d)
-    assert got[d] == {"impressions": 12, "clicks": 1, "ctr": 8.33, "avg_position": None}
-
-
 def test_metrika_window_without_visits_says_the_same_on_health_and_analytics(web, db, client, gw):
     """Метрика за окно не насчитала визитов: «Здоровье сайта» и «Аналитика» говорят одно и то же
     (metrika_no_visits), а не «0 визитов, данные свежие» против «числа по дням еще не собраны»."""
@@ -942,3 +934,28 @@ def test_google_no_rows_without_days_is_own_reason_and_hidden_from_support(web, 
     assert (p["status"], p["reason"]) == ("no_data", "google_no_rows")
     hidden = md.hide_google(p)
     assert (hidden["status"], hidden["reason"], hidden["current"]) == ("no_data", "support_hidden", None)
+
+
+def test_gsc_day_with_impressions_but_without_position_rejects_the_answer_not_the_period_position():
+    """Приемка «сломай» PR 876, С3: день с показами и позицией 0 или без позиции не дает молча «позиции нет» у
+    всего периода: ответ непонятен (unavailable), диапазон читается снова."""
+    d = date(2026, 12, 1)
+    for row in ({"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833},
+                {"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833, "position": 0}):
+        api = ga.GoogleApi(request=lambda *a, row=row, **k: {"rows": [row]})
+        with pytest.raises(ga.ApiError) as e:
+            md._google_days(api, "google_search", "t", "sc-domain:example.ru", d, d)
+        assert e.value.code == "unavailable"
+
+
+def test_generative_days_have_no_position_and_bad_ctr_is_refused():
+    d = date(2026, 12, 1)
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": [d.isoformat()], "impressions": 0, "clicks": 0,
+                                                          "ctr": 0}]})
+    got = md._google_days(api, "google_genai", "t", "sc-domain:example.ru", d, d)
+    assert got[d] == {"impressions": 0, "clicks": 0, "ctr": None}  # ключа позиции у генеративного замера нет
+    neg = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": [d.isoformat()], "impressions": 5, "clicks": 0,
+                                                          "ctr": -0.1, "position": 3}]})
+    with pytest.raises(ga.ApiError) as e:
+        neg.gsc_daily("t", "sc-domain:example.ru", d.isoformat(), d.isoformat())
+    assert e.value.code == "unavailable"

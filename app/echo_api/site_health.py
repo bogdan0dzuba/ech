@@ -715,6 +715,8 @@ def _no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict
     в note сказано, что последняя проверка вернула пустой ответ."""
     title, origin = spec["title"], spec["origin"]
     checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
+    if key == "goals" and not (isinstance(row.data, dict) and (row.data.get("visits") or 0) > 0):
+        has_data = False  # прежний 0 визитов (код до решения 876 писал его числом) это тоже «визитов не зафиксировано»
     if not has_data:
         return _source(key, title, origin, "no_data", reason=NO_ROWS_REASON[key], note="Проверено: " + checked)
     old = data_old(spec, row)

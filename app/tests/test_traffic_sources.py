@@ -956,3 +956,21 @@ def test_our_request_errors_in_slices_fail_the_run(db, gw, world, code):
     world.fail[(111, "table")] = ApiError(code)
     assert collect(gw, world, cid) == "sources_error"
     assert db.get(SiteTrafficState, cid).error == "error:" + code  # наш запрос: error, подробность это код ApiError
+
+
+@pytest.mark.parametrize("old_visits,reason,status", [(False, "no_visits_yet", "no_data"),
+                                                      (True, "no_visits_in_window", "ok")])
+def test_zero_visit_window_still_refreshes_sources_with_their_own_reason(old_visits, reason, status, db, gw, world):
+    """Решение 876: окно Метрики без визитов пишется в «Здоровье сайта» отметкой no_rows, но разрез по источникам
+    читается и так (решение 149): «Источники и заявки» говорят «визитов еще нет» или «за окно визитов нет», а не
+    «еще не собирались» (приемка «документы» PR 876, Д1)."""
+    cid = make_client(db, picked=[1])
+    table = every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS if d < last_day() - timedelta(days=100) else []) \
+        if old_visits else []
+    world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0}, table=table)
+    assert collect(gw, world, cid) == "no_visits"
+    assert db.get(SiteTrafficState, cid).status == "ok"
+    for days in ts.WINDOWS:
+        body = report(db, cid, days)
+        assert (body["status"], body["reason"]) == (status, reason)
+        assert body["fetched_at"] is not None

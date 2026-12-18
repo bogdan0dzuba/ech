@@ -1008,7 +1008,7 @@ class _RealSearchApi(FakeApi):
     {"clicks": 0, "impressions": 0, "ctr": 0, "position": 0},  # так отвечает ресурс без показов (позиция 0)
     {"clicks": 0, "impressions": 0, "ctr": 0},  # позиции в строке нет
     {"clicks": 0, "impressions": 0, "ctr": 0, "position": None},
-    {"clicks": 0, "impressions": 0, "ctr": 0, "position": 7.5},  # позиция без показов не принимается
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": 0.4},
 ])
 def test_zero_impressions_row_is_google_zero_without_ctr_and_position_not_check_error(row_reply, genv, web, db, gw,
                                                                                         ggw, api):
@@ -1024,31 +1024,35 @@ def test_zero_impressions_row_is_google_zero_without_ctr_and_position_not_check_
     assert values(gs) == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}  # не 0 и не 1-е место
 
 
-@pytest.mark.parametrize("pos,expected", [(None, None), ("missing", None), (0.4, None), (3.456, 3.46)])
-def test_position_absent_or_below_one_with_impressions_is_no_position_not_error(pos, expected, genv, web, db, gw,
-                                                                                  ggw, api):
+def test_position_with_impressions_is_kept_rounded(genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
-    reply_row = {"clicks": 2, "impressions": 40, "ctr": 0.05}
-    if pos != "missing":
-        reply_row["position"] = pos
-    collect(cid, ggw, _RealSearchApi({"rows": [reply_row]}))
-    assert values(health(web)["google_search"]) == {"impressions": 40, "clicks": 2, "ctr": 5.0,
-                                                    "avg_position": expected}
+    collect(cid, ggw, _RealSearchApi({"rows": [{"clicks": 2, "impressions": 40, "ctr": 0.05, "position": 3.456}]}))
+    assert values(health(web)["google_search"]) == {"impressions": 40, "clicks": 2, "ctr": 5.0, "avg_position": 3.46}
 
 
-@pytest.mark.parametrize("bad", [
-    {"clicks": 0, "impressions": 0, "ctr": 0, "position": -1},
-    {"clicks": 0, "impressions": 0, "ctr": 0, "position": "x"},
-    {"clicks": 0, "impressions": 0, "ctr": 0, "position": float("nan")},
-    {"clicks": 0, "impressions": 0, "ctr": -0.1, "position": 0},
-    {"clicks": 0, "impressions": -1, "ctr": 0, "position": 0},
+@pytest.mark.parametrize("bad,code", [
+    # при показах больше 0 Google позицию присылает всегда и не меньше 1 (приемка «сломай» PR 876, С3)
+    ({"clicks": 2, "impressions": 40, "ctr": 0.05, "position": 0}, "unavailable"),
+    ({"clicks": 2, "impressions": 40, "ctr": 0.05}, "unavailable"),
+    ({"clicks": 2, "impressions": 40, "ctr": 0.05, "position": None}, "unavailable"),
+    ({"clicks": 2, "impressions": 40, "ctr": 0.05, "position": 0.4}, "unavailable"),
+    # при нуле показов позиция или CTR это противоречие, а не нули
+    ({"clicks": 0, "impressions": 0, "ctr": 0, "position": 7.5}, "bad_response"),
+    ({"clicks": 0, "impressions": 0, "ctr": 0.7, "position": 0}, "bad_response"),
+    # непонятные значения
+    ({"clicks": 0, "impressions": 0, "ctr": 0, "position": -1}, "unavailable"),
+    ({"clicks": 0, "impressions": 0, "ctr": 0, "position": "x"}, "unavailable"),
+    ({"clicks": 0, "impressions": 0, "ctr": 0, "position": True}, "unavailable"),
+    ({"clicks": 0, "impressions": 0, "ctr": 0, "position": float("nan")}, "unavailable"),
+    ({"clicks": 0, "impressions": 0, "ctr": -0.1, "position": 0}, "unavailable"),
+    ({"clicks": 0, "impressions": -1, "ctr": 0, "position": 0}, "unavailable"),
 ])
-def test_impossible_search_row_is_still_an_error_not_a_zero(bad, genv, web, db, gw, ggw, api):
+def test_impossible_search_row_is_still_an_error_not_a_zero(bad, code, genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
     counts = collect(cid, ggw, _RealSearchApi({"rows": [bad]}))
     assert counts["error"] == 1
     r = row(db, cid, "google_search")
-    assert (r.status, r.error, r.data) == ("error", "unavailable", None)
+    assert (r.status, r.error, r.data) == ("error", code, None)
 
 
 def test_clicks_above_zero_impressions_stay_a_check_error(genv, web, db, gw, ggw, api):

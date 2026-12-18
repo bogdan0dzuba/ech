@@ -595,7 +595,15 @@ site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНД
   local chat=""
   TENV=()
   if [[ "$1" == decide ]]; then
-    [[ ! -f "$ETC/token.env" ]] || load_token_env "$ETC/token.env"   # без подоболочки: испорченный файл останавливает
+    # испорченный token.env не останавливает решение по файлам: ключ нужен только оповещению (хвост приемки PR 1006,
+    # Issue #993). Проверка тем же разбором в подоболочке без записи «ОШИБКА», затем загрузка без подоболочки (массив TENV)
+    if [[ -f "$ETC/token.env" ]]; then
+      if ( log() { :; }; die() { exit 1; }; load_token_env "$ETC/token.env" ); then
+        load_token_env "$ETC/token.env"
+      else
+        log "site-blog-decide: token.env не того вида, оповещение команде пропущено (решение по файлам идет)"
+      fi
+    fi
     if [[ -f "$ETC/api.env" && ! -L "$ETC/api.env" ]]; then
       chat=$(sed -n 's/^TELEGRAM_ALERT_CHAT_ID=//p' "$ETC/api.env" | head -n 1)
       [[ "$chat" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$ ]] || chat=""

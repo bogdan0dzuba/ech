@@ -50,7 +50,7 @@ class Address:
         return self.result
 
 
-def setup_client(db, gh=None, *, limit=2, confirm=True):
+def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT):
     cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
@@ -58,7 +58,7 @@ def setup_client(db, gh=None, *, limit=2, confirm=True):
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
     if confirm:
-        repo_access.set_format(db, cid, FORMAT, None)
+        repo_access.set_format(db, cid, fmt, None)
     return cid, gh
 
 
@@ -801,21 +801,89 @@ def test_merged_owner_edit_held_only_by_own_path(db):
     assert row(db, aid).last_reason == "merged_waiting_live"
 
 
-def _held_article(db):
+def _held_article(db, *, fmt=FORMAT, path=PATH):
     from echo_api.models import RepoBlobApproval, now
 
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, fmt=fmt)
     aid = new_article(db, cid)
     env = Env(db, gh)
     env.run()
-    data = gh.branches["echo/kak-vybrat"]["files"][PATH]
+    data = gh.branches["echo/kak-vybrat"]["files"][path]
     edited = data.replace("Как выбрать кухню".encode(), "Кухня: выбор".encode(), 1)
-    gh.owner_edit(1, PATH, edited)
+    gh.owner_edit(1, path, edited)
     gh.merge(1, at=env.clock().strftime("%Y-%m-%dT%H:%M:%SZ"))
-    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=PATH, base_sha="", blob_sha=blob_sha(edited),
+    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=path, base_sha="", blob_sha=blob_sha(edited),
                             state="pending", first_seen_at=now(), last_seen_at=now()))
     db.commit()
     return aid, env
+
+
+def test_merged_held_with_deploy_queue_path(db):
+    """Хвост приемки PR 1006 (Issue #993): очередь выкладки знает только пути `blog/<slug>.md` (site_blog.blog_path,
+    echo-ai-blog с каталогом `blog` в .echo-ai.json); строка очереди по такому пути держит публикацию."""
+    from echo_api import site_blog
+
+    path = "blog/kak-vybrat.md"
+    assert site_blog.blog_path(path) and not site_blog.blog_path(PATH)
+    aid, env = _held_article(db, fmt=dict(FORMAT, dir="blog"), path=path)
+    env.run(hours=1)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "merged_held" and not p.needs_human
+
+
+def test_release_after_48h_clears_needs_human(db):
+    """Хвост приемки PR 1006 (Issue #993): «Выпустить» после merged_held_48h снимает «нужен человек»; сроки от
+    решения."""
+    aid, env = _held_article(db)
+    env.run(hours=49)
+    assert row(db, aid).last_reason == "merged_held_48h" and row(db, aid).needs_human
+    db.execute(text("UPDATE repo_blob_approval SET state = 'approved', decided_at = :t"), {"t": env.clock()})
+    db.commit()
+    env.run(hours=1, minutes=1)   # следующая проверка строки (раз в час)
+    p = row(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "merged_waiting_live" and not p.needs_human
+    env.run(hours=46)
+    assert row(db, aid).last_reason == "merged_waiting_live" and not row(db, aid).needs_human
+    env.run(hours=2)
+    p = row(db, aid)
+    assert p.last_reason == "merged_not_live_48h" and p.needs_human
+
+
+def test_release_does_not_clear_other_needs_human(db):
+    """Одобрение файла снимает только «нужен человек» ожидания этого файла, не другую причину строки."""
+    aid, env = _held_article(db)
+    env.run(hours=1)
+    db.execute(text("UPDATE publication SET needs_human = true, last_reason = 'pr_files_foreign' "
+                    "WHERE article_id = :a"), {"a": aid})
+    db.execute(text("UPDATE repo_blob_approval SET state = 'approved', decided_at = :t"), {"t": env.clock()})
+    db.commit()
+    env.run(hours=1, minutes=1)
+    p = row(db, aid)
+    assert p.needs_human and p.last_reason == "pr_files_foreign"
+
+
+@pytest.mark.parametrize("later", ["approved", "rejected"])
+def test_later_of_two_decisions_on_one_version_wins(db, later):
+    """Хвост приемки PR 1006 (Issue #993): две строки очереди с одной версией файла (разный выложенный blob) — действует
+    позднее решение человека, а не раннее."""
+    from echo_api.models import RepoBlobApproval
+
+    aid, env = _held_article(db)
+    env.run(hours=1)
+    first = "rejected" if later == "approved" else "approved"
+    t1 = env.clock()
+    db.execute(text("UPDATE repo_blob_approval SET state = :s, decided_at = :t"), {"s": first, "t": t1})
+    blob = db.scalar(select(RepoBlobApproval.blob_sha))
+    cid = db.scalar(select(RepoBlobApproval.client_id))
+    db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=PATH, base_sha="a" * 40, blob_sha=blob, state=later,
+                            first_seen_at=t1, last_seen_at=t1, decided_at=t1 + timedelta(minutes=10)))
+    db.commit()
+    env.run(hours=1, minutes=1)
+    p = row(db, aid)
+    if later == "rejected":
+        assert p.status == "failed" and p.last_reason == "merged_held_rejected"
+    else:
+        assert p.status == "awaiting" and p.last_reason == "merged_waiting_live"
 
 
 def test_merged_held_48h_needs_human_and_alert(db):

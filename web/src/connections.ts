@@ -471,14 +471,14 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
       connected: "доступ выдан, сливаете запросы вы",
       configured: "доступ настроен",
       action_required: "доступ перестал работать, проверьте или выдайте заново",
-      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "токен пока не выдан, без него статьи на сайт не выйдут",
+      not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "блог пока не подключен, без этого статьи на сайт не выйдут",
       loading: "состояние доступа: нет данных",
       no_data: "состояние доступа: нет данных",
       in_progress: "доступ сохранен, ждем настройки формата статьи командой Echo AI",
       skipped: "доступ пропущен",
       error: "ошибка доступа",
     };
-    return `Статьи: выходят запросом на слияние в репозиторий вашего сайта, ${tail[r.state]}`;
+    return `Статьи: приходят в файлы вашего сайта на GitHub, ${tail[r.state]}`;
   }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);

@@ -149,14 +149,14 @@ const SKIPPED_PUBLISHING_REPO: Pick<SetupStep, "state" | "note"> = { state: "ski
 
 /**
  * Шаг «Доступ» у сайта из репозитория GitHub (решение 131): состояние по ответу сервера о токене, те же правила, что у строки
- * «Доступ к репозиторию сайта» на «Подключениях». Нет ответа (не запрашивали, грузится, сбой) = unknown.
+ * «Подключение блога» на «Подключениях» (решение 874). Нет ответа (не запрашивали, грузится, сбой) = unknown.
  */
 function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
   if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
   if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
   const s = repo.data.status;
-  if (s === "active") return { state: "done", note: "Доступ к репозиторию сохранен: статьи выходят запросом на слияние, сливаете их вы" };
-  if (s === "needs_action") return { state: "attention", note: "Доступ к репозиторию перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
+  if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub и выходят после вашего согласия" };
+  if (s === "needs_action") return { state: "attention", note: "Подключение блога перестало работать: откройте «Подключение блога» и нажмите «Проверить подключение». Пока оно не работает, статьи на сайт не выйдут" };
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
   if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
   if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;

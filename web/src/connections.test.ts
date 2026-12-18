@@ -482,8 +482,8 @@ describe("сайт из репозитория GitHub на «Подключен�
     expect(by(m, none, { repo: repoAcc("no_format") }).access.state).toBe("in_progress");
     expect(by(m, none, { repo: repoAcc("needs_action") }).access.state).toBe("action_required");
   });
-  it("строка итога «Статьи» говорит про запрос на слияние и честна при отсутствии данных", () => {
-    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/запросом на слияние/);
+  it("строка итога «Статьи» говорит про файлы сайта на GitHub, без слов «токен» и «запрос на слияние» и честна при отсутствии данных", () => {
+    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/файлы вашего сайта на GitHub/);
     expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
     expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
     expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);

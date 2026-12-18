@@ -240,6 +240,17 @@ class EngineTests(ProbeCase):
         self.home(html(WP_HOME.replace('</head>', nxt + '</head>')))
         self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')  # сильный WordPress над слабым static
 
+    def test_generator_name_comes_from_deciding_signs(self):
+        """Решение 874: имя генератора от сильного признака или от пары слабых одного генератора, а не первое по порядку."""
+        nxt = '<meta name="generator" content="Next.js"><script src="/_next/static/a.js"></script>'
+        self.home(html(nxt + '<p>как устроен /_astro/</p>'))
+        engine = self.run_probe()['engine']
+        self.assertEqual((engine['value'], engine['generator']), ('static', 'next'))
+        self.home(html('<div id="___gatsby"></div><p>/_astro/</p>'))
+        self.assertEqual(self.run_probe()['engine']['generator'], 'gatsby')
+        self.home(html('<meta name="generator" content="Next.js"><p>/_astro/</p>'))
+        self.assertEqual(self.run_probe()['engine'], {'value': 'unknown', 'evidence': []})
+
 class MetrikaTests(ProbeCase):
     def test_several_counters_found(self):
         self.home(html(YM_HOME))

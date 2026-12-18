@@ -513,8 +513,9 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
     generator = ' '.join(generators)
     strong = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
     weak = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
+    strong_static_gens = []  # генератор каждого сильного признака static
     weak_static_gens = []  # генератор каждого слабого признака static (слабые разных генераторов не складываются)
-    static_gens = []  # какие генераторы статических сайтов узнали (первый из сильных, затем слабые)
+    static_gens = []  # все узнанные генераторы; имя в ответе выбирается ниже по решающим признакам (решение 874)
 
     # каждый meta generator отдельно: два тега (Hugo и WordPress) дают два сильных признака и спор, а не первый по порядку
     wp_gen = next((g for g in generators if g.lower().strip().startswith('wordpress')), None)
@@ -563,10 +564,12 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
         if hit:
             strong['static'].append('generator: ' + _short(g))
             static_gens.append(hit)
+            strong_static_gens.append(hit)
             break
     if any(_own_asset(a, '/_astro/', origin) for a in meta.assets):
         strong['static'].append('свои скрипты или стили /_astro/')
         static_gens.append('astro')
+        strong_static_gens.append('astro')
     elif '/_astro/' in low:
         weak['static'].append('/_astro/ в коде')
         static_gens.append('astro')
@@ -574,6 +577,7 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
     if meta.gatsby_root or any(_own_asset(a, '/_gatsby/', origin) for a in meta.assets):
         strong['static'].append('корневой блок или ресурсы Gatsby')
         static_gens.append('gatsby')
+        strong_static_gens.append('gatsby')
     elif '/_gatsby/' in low or '___gatsby' in low:
         weak['static'].append('следы Gatsby в коде')
         static_gens.append('gatsby')
@@ -597,6 +601,9 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
 
     # слабые признаки static считаются по одному генератору: /_astro/ и ___gatsby в тексте (два разных) не складываются
     static_weak_ok = any(weak_static_gens.count(g) >= 2 for g in set(weak_static_gens))
+    # имя генератора у static: от сильного признака, иначе от генератора с двумя слабыми (не первое по порядку проверок)
+    weak_pair = [g for g in weak_static_gens if weak_static_gens.count(g) >= 2]
+    static_gens = (strong_static_gens or weak_pair)[:1]
 
     def enough(name):
         if strong[name]:

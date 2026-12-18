@@ -142,7 +142,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
       return { state: "action_required", note: isApp(a) ? APP_ACTION_NOTE[a.reason ?? ""] ?? "Доступ через приложение GitHub перестал работать: проверьте его или подключите заново" : "Доступ к репозиторию перестал работать: проверьте его или сохраните токен заново" };
     default:
       return a.reason === "site_changed"
-        ? { state: "not_connected", note: "Адрес сайта изменился, прежний доступ удален: выдайте доступ к репозиторию заново" }
+        ? { state: "not_connected", note: "Адрес сайта изменился, прежнее подключение блога удалено: подключите блог заново" }
         : { state: "not_connected", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
   }
 }

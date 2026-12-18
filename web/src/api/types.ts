@@ -2600,6 +2600,14 @@ export interface PublishConnection {
   handoff_at: string | null;
   blog_place: BlogPlace | null;
   blog_url: string | null;
+  /** Публикатор Echo AI: on, запускался за последние 30 минут; off, не запускался; hold, запрет после восстановления базы. Нет поля: старый сервер. */
+  publisher?: "on" | "off" | "hold";
+  /** Только при доступе к репозиторию: auto, PR статей сливаем мы по согласию; manual, сливает владелец сайта. */
+  merge?: "auto" | "manual" | null;
+  /** Есть сохраненный доступ, который проверяет «Проверить подключение»; нет: кнопки нет. */
+  checkable?: boolean;
+  /** Учетка Echo AI для Тильды включена на сервере. */
+  tilda_ready?: boolean;
 }
 /** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
 export type PublishConnectionCheck = PublishConnection & {

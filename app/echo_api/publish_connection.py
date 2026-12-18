@@ -3,7 +3,8 @@
 Основа одна: `publishing.live.site_target` (то же правило, что у публикатора, без обращения к сайту и без ключей).
 Здесь оно сводится к пяти клиентским состояниям плюс одному служебному:
 
-- connected: автоматическая публикация доступна (канал рабочий);
+- connected: канал рабочий; статьи выходят сами, только если не мешают `publisher` и `merge` ниже (иначе клиент видит
+  «Подключение проверено», а не «Автопубликация доступна», решение 911);
 - action_required: нужно действие клиента (`fix` говорит какое);
 - developer_pending: клиент передал подключение агенту или разработчику, ждем их;
 - team_pending: доступ есть, остальное делает Echo AI, клиенту делать нечего;
@@ -12,23 +13,36 @@
 
 Служебное: action_required с fix `no_site`, когда у клиента нет сайта.
 
+Что мешает статьям выходить самим даже при connected (поручение владельца 18.12, пункт 8): `publisher` (on, off: таймер
+публикатора не запускался дольше 30 минут, hold: запрет после восстановления базы) и `merge` у репозитория (auto: PR
+статьи сливаем мы по согласию клиента, manual: сливает владелец сайта). `checkable`: есть ли сохраненный доступ, который
+проверяет кнопка «Проверить подключение»; нет, кнопки нет. `tilda_ready`: учетка Echo AI для Тильды объявлена на сервере
+(ECHO_TILDA_SERVER=on); нет, кабинет говорит, что в Тильду сами мы пока не публикуем, и главным действием предлагает
+блог на поддомене.
+
 Правило честности: сохраненный адрес блога подключением не считается (раздел сайта без доступа = manual), подключено
 только то, что `site_target` признал рабочим. Кнопка «Проверить подключение» (`check`) перечитывает сохраненный доступ
 живой проверкой и отдает свежий статус, не дожидаясь первой статьи.
 
 Пароли, токены и ответы чужих сервисов сюда не попадают: в ответе только коды причин.
 """
+from datetime import timedelta
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import blog as blog_mod
 from echo_api import repo_access, service_hold, wp_credentials
-from echo_api.models import AuditLog, Site, now
+from echo_api.config import get_settings
+from echo_api.models import AuditLog, PublisherGuard, Site, now
 from echo_api.publishing.live import site_target
 
 HANDOFFS = ("agent", "developer", "later")
 STATES = ("connected", "action_required", "developer_pending", "team_pending", "manual", "error")
+# публикатор запускается таймером раз в 5 минут (ops/systemd/echo-publisher.timer): без запуска дольше этого срока
+# кабинет не обещает, что статьи выйдут сами (решение 911, пункт 8 поручения владельца 18.12)
+PUBLISHER_STALE = timedelta(minutes=30)
 
 
 class PublishConnectionError(Exception):
@@ -68,12 +82,55 @@ def _dns_pending(db: Session, client_id, kind: str) -> bool:
     return blog is not None and blog.enabled and blog.verified_at is None
 
 
+def publisher_state(db: Session) -> str:
+    """Работает ли публикатор (без ключей и без обращения к серверу): hold, действует запрет после восстановления базы
+    (решение 86); off, публикатор не запускался ни разу или дольше PUBLISHER_STALE (таймер выключен или сервис стоит);
+    on, запускался недавно."""
+    g = db.scalar(select(PublisherGuard).where(PublisherGuard.id == 1))
+    if g is None:
+        return "off"  # публикатор еще ни разу не запускался
+    if g.hold_since is not None:
+        return "hold"
+    last = g.last_run_at
+    if last is None:
+        return "off"
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=now().tzinfo)
+    return "on" if now() - last <= PUBLISHER_STALE else "off"
+
+
+def _checkable(db: Session, client_id, site: Site | None, kind: str | None) -> bool:
+    """Есть ли что проверять кнопкой «Проверить подключение»: тот же выбор, что у check(); без сохраненного доступа
+    кнопку не показываем (поручение владельца 18.12, пункт 5: не «Проверять нечего»)."""
+    if site is None or kind == "tilda":
+        return False
+    wp_row = wp_credentials.get(db, client_id)
+    if wp_row is not None and wp_row.status != "revoked":
+        return True
+    repo_row = repo_access.get(db, client_id)
+    if repo_row is not None and repo_row.status != "revoked":
+        return True
+    blog = blog_mod.get(db, client_id)
+    return blog is not None and blog.enabled and site.blog_place != "path"
+
+
+def _merge(db: Session, client_id, kind: str | None) -> str | None:
+    """Только у сохраненного доступа к репозиторию: auto, клиент разрешил нам сливать PR статей; manual, PR сливает
+    владелец сайта сам."""
+    row = repo_access.get(db, client_id) if kind == "repo" else None
+    if row is None or row.status == "revoked":
+        return None  # доступа к репозиторию нет: и сливать нечего
+    return "auto" if repo_access.auto_merge_on(row) else "manual"
+
+
 def status(db: Session, client_id) -> dict:
     """Единый статус подключения (формат: docs в модуле). Без обращения к сайту клиента."""
     site = _site(db, client_id)
+    publisher = publisher_state(db)
     if site is None:
         return {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site", "handoff": None,
-                "handoff_at": None, "blog_place": None, "blog_url": None}
+                "handoff_at": None, "blog_place": None, "blog_url": None, "publisher": publisher, "merge": None,
+                "checkable": False, "tilda_ready": get_settings().tilda_server}
     target = site_target(db, client_id)
     kind, reason = target["kind"], target["reason"]
     fix = None
@@ -95,7 +152,9 @@ def status(db: Session, client_id) -> dict:
     else:  # причина, которой этот модуль не знает: клиенту показываем действие, код отдаем как есть
         state, fix = "action_required", reason
     return {"state": state, "kind": kind, "reason": reason, "fix": fix, "handoff": site.publish_handoff,
-            "handoff_at": _iso(site.publish_handoff_at), "blog_place": site.blog_place, "blog_url": site.blog_url}
+            "handoff_at": _iso(site.publish_handoff_at), "blog_place": site.blog_place, "blog_url": site.blog_url,
+            "publisher": publisher, "merge": _merge(db, client_id, kind),
+            "checkable": _checkable(db, client_id, site, kind), "tilda_ready": get_settings().tilda_server}
 
 
 def set_handoff(db: Session, client_id, user_id, mode: str | None) -> dict:

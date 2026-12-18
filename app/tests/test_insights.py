@@ -273,25 +273,28 @@ def test_source_with_read_error_is_named_not_silent(web, db, client):
 
 
 def test_source_without_rows_is_named_not_silent(web, db, client):
-    """С4 приемки PR 876: сервис ответил без строк (Метрика без единого визита, Search Console без строк), дней нет.
-    periods отдает причину metrika_no_visits / google_no_rows; блок называет источник в «Не сравнивали», а не
+    """С4 приемки PR 876: сервис ответил без строк (Метрика без единого визита, Search Console и GA4 без строк),
+    дней нет. periods отдает причину metrika_no_visits / google_no_rows; блок называет источник в «Не сравнивали», а не
     выкидывает его молча и не пишет ноль."""
     search_days(db, client, prev=40, cur=41)
     site = db.scalar(select(Site))
-    site.gsc_site_url = "sc-domain:example.ru"
+    site.gsc_site_url, site.ga4_property_id = "sc-domain:example.ru", "properties/123"
     db.add(Connection(client_id=client, provider="google", provider_uid="", status="active",
-                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly "
+                             "https://www.googleapis.com/auth/analytics.readonly"))
     db.commit()
     sh.record_error(db, client, "goals", str(COUNTER), "no_rows")
     sh.record_error(db, client, "google_search", "sc-domain:example.ru", "no_rows")
+    sh.record_error(db, client, "google_traffic", "properties/123", "no_rows")
     db.commit()
     body = insights(web)
     miss = {m["source"]: m for m in body["not_compared"]}
     assert (miss["goals"]["reason"], miss["goals"]["status"]) == ("metrika_no_visits", "no_data")
     assert "не зафиксировала визитов" in miss["goals"]["text"]
-    assert (miss["google_search"]["reason"], miss["google_search"]["status"]) == ("google_no_rows", "no_data")
-    assert "не вернула строк" in miss["google_search"]["text"]
-    assert not [c for c in body["changes"] if c["source"] in ("goals", "google_search")]
+    for key in ("google_search", "google_traffic"):  # одна причина у Search Console и GA4: текст без имени сервиса
+        assert (miss[key]["reason"], miss[key]["status"]) == ("google_no_rows", "no_data")
+        assert miss[key]["text"] == "Google не вернул строк за период"
+    assert not [c for c in body["changes"] if c["source"] in ("goals", "google_search", "google_traffic")]
 
 
 def test_internal_read_failure_is_named(web, db, client, monkeypatch):

@@ -160,6 +160,9 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
+        # адрес из Яндекс ID только для связи (решение 949): не способ входа, по нему ничего не ищется и не связывается
+        if getattr(info, "email", None):
+            user.yandex_email, user.yandex_email_at = info.email, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
         invited = access.apply_on_login(db, user, created)
@@ -182,7 +185,8 @@ def _name_from_email(email: str) -> str:
 
 def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     """Вход по подтвержденному кодом адресу (решение 50). Человек ищется только по почте: совпадение с Яндекс-аккаунтом
-    не угадывается (Яндекс почту нам не отдает), объединить аккаунты можно привязкой в настройках.
+    не угадывается (адрес из Яндекс ID, если он есть, только для связи, решение 949), объединить аккаунты можно
+    привязкой в настройках.
 
     Роль super_admin по почте не выдается: владелец определяется Яндекс-логином (решение 29).
     В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: свежая сессия открывает окно
@@ -277,6 +281,7 @@ MERGE_RULES = {
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
     "repo_access": BLOCK,  # зашифрованный токен репозитория сайта и формат статьи (решение 131)
+    "repo_blob_approval": BLOCK,  # решения по файлам репозитория статей (решение 895, часть 5а): как repo_access
     "tg_channel": BLOCK,  # зашифрованный токен бота клиента и его канал Telegram (Issue #109)
     # безопасная правка сайта (решение 109): разрешение, правки и журнал; каскад стер бы доказательство
     "site_edit_setting": BLOCK,
@@ -310,8 +315,8 @@ MERGE_RULES = {
     "service_package": BLOCK,  # оплаченный объем и учет услуги (Issue #601): каскад стер бы его молча
     "service_package_event": BLOCK,  # история изменений тарифа (решение 945): каскад стер бы ее молча
     "strategy_topic_review": BLOCK,  # решения Echo AI по темам (Issue #624): каскад стер бы их молча
-    "strategy_topic_note": BLOCK,  # комментарии клиента к темам плана (миграция 0094): каскад стер бы их молча
-    "strategy_topic_pin": BLOCK,  # замена темы из резерва, решение клиента (миграция 0094): каскад стер бы ее молча
+    "strategy_topic_note": BLOCK,  # комментарии клиента к темам плана (миграция 0097): каскад стер бы их молча
+    "strategy_topic_pin": BLOCK,  # замена темы из резерва, решение клиента (миграция 0097): каскад стер бы ее молча
     "strategy_topic_ymyl": BLOCK,  # ymyl тем, названный человеком (PR #833, миграция 0078): каскад стер бы его молча
     # восстанавливает одна кнопка или человек сам: подключение Яндекса, проба сайта; одноразовый код привязки чата тоже
     # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается
@@ -400,9 +405,18 @@ def _move_consents(db: Session, src: AppUser, dst: AppUser):
 
 
 def _set_identity(user: AppUser, email=None, yandex=None):
+    # имя, которое вход по почте взял из адреса (часть до @), следует за адресом: иначе после смены почты или привязки
+    # Яндекс ID именем владельца в админке осталась бы часть прежнего адреса (решение 949, client_contacts.name_known)
+    from_address = bool(user.email) and user.display_name == _name_from_email(user.email)
     if email is not None:
         user.email, user.email_verified_at = email, now()
+        if from_address:
+            user.display_name = _name_from_email(email)
     if yandex is not None:
+        if from_address and getattr(yandex, "display_name", None):
+            user.display_name = yandex.display_name
+        if user.yandex_uid != yandex.uid:  # адрес из прежнего Яндекс ID (решение 949) к новому не относится
+            user.yandex_email, user.yandex_email_at = None, None
         user.yandex_uid, user.yandex_login = yandex.uid, yandex.login
 
 

@@ -13,17 +13,20 @@
 - запуск, который идет дольше STALE_SECONDS, считается оборванным (служба перезапускалась) и слот освобождается.
 """
 import logging
+import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import (
     audit_crawl,
     audit_service,
+    service_hold,
     site_edit,
     site_health,
     site_index,
@@ -40,6 +43,7 @@ log = logging.getLogger("echo_api.site_plan")
 LOCK_KEY = 364_001  # первый ключ advisory-блокировки (55_001, 110_001, 55_202 заняты другими модулями)
 PLAN_INTERVAL = 600  # секунд между запусками одного клиента, от конца прошлого запуска
 STALE_SECONDS = 720  # дольше запуск считается оборванным: проба ~25 с, обход до ~110 с, ожидание замка домена до 60 с, очередь
+INTERRUPT_RETRIES = 2  # сколько раз сам повторяем первую диагностику, оборванную без результата (служба упала во время обхода)
 WORKERS = 2
 MAX_PENDING = 6  # ждущих и идущих запусков в процессе
 HOST_RETRY = 30  # что отвечаем, если сайт этого домена уже проверяется другим клиентом
@@ -136,10 +140,19 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     if busy is not None:
         db.rollback()
         return Claim("limited", retry_after=HOST_RETRY)
+    values = {"host": host, "site_url": url, "started_at": func.now(), "running": True}
+    if own is not None and own.running and own.site_url == url and _first_result(own_result(own.result, url)):
+        # снова берем оборванную первую диагностику: считаем обрывы подряд, чтобы обход, роняющий службу, не повторялся
+        # без конца (решение 958, хвост приемки). Метка лежит в result до конца запуска, store ее заменит.
+        tries = interrupted(own.result) + 1
+        values["result"] = interrupted_plan(url, tries)
+        if tries >= INTERRUPT_RETRIES:
+            log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
+    elif own is not None and own.site_url != url and interrupted(own.result) > 0:
+        values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
     slot = db.scalar(
-        insert(SitePlan).values(client_id=client_id, host=host, site_url=url, started_at=func.now(), running=True)
-        .on_conflict_do_update(index_elements=[SitePlan.client_id],
-                               set_={"host": host, "site_url": url, "started_at": func.now(), "running": True})
+        insert(SitePlan).values(client_id=client_id, **values)
+        .on_conflict_do_update(index_elements=[SitePlan.client_id], set_=values)
         .returning(SitePlan.started_at))
     db.commit()  # блокировка домена снята
     return Claim("run", slot=slot)
@@ -217,14 +230,64 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
     return c
 
 
+def own_result(result, url: str | None):
+    """Итог запуска именно этого адреса или None (Issue #983). После смены адреса в строке до конца нового запуска лежит
+    итог прежнего адреса (его видно как устаревший); своим для нового адреса он не считается, иначе обрыв нового запуска
+    выдал бы прежний итог за новый. План без site_url (старый формат) считается своим."""
+    if not isinstance(result, dict):
+        return None
+    return result if result.get("site_url") in (None, url) else None
+
+
+def interrupted(result) -> int:
+    """Сколько раз подряд обрывалась первая диагностика (метка в result, решение 958); 0, если метки нет."""
+    if isinstance(result, dict) and isinstance(result.get("interrupted"), int) and not isinstance(result.get("interrupted"), bool):
+        return result["interrupted"]
+    return 0
+
+
+def _first_result(result) -> bool:
+    """В строке нет настоящего результата: первая диагностика еще ни разу не закончилась (пусто или только метка обрывов)."""
+    return result is None or interrupted(result) > 0
+
+
+def retry_left(result) -> bool:
+    """Оборванную первую диагностику с таким result сервер еще повторит сам: результата нет или обрывов меньше предела."""
+    return result is None or 0 < interrupted(result) < INTERRUPT_RETRIES
+
+
+def interrupted_plan(url: str, tries: int) -> dict:
+    """Метка обрывов: «нет данных» с причиной простыми словами. Пока идет повтор, экран показывает «идет проверка»; если
+    повтор тоже оборвется, клиент видит эту причину, а после предела автоповтор не ставится, остается кнопка."""
+    if tries < INTERRUPT_RETRIES:
+        reason = "Прошлая проверка сайта прервалась, повторим ее автоматически"
+    else:
+        reason = "Проверка сайта несколько раз подряд прервалась. Запустите ее заново кнопкой или напишите нам"
+    plan = site_plan.failed(url, reason)
+    plan["interrupted"] = tries
+    return plan
+
+
+def _orphan():
+    """SQL-условие «запуск оборван без результата»: служба перезапускалась во время проверки (решение 958), строка
+    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный, но не больше
+    INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца.
+    Итог прежнего адреса (после смены адреса) результатом этого запуска не считается (Issue #983)."""
+    marks = SitePlan.result["interrupted"].as_integer()
+    foreign = func.coalesce(SitePlan.result["site_url"].as_string(), SitePlan.site_url) != SitePlan.site_url  # #983
+    return ((SitePlan.running.is_(True)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null") | foreign
+               | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
+
+
 def waiting(db: Session, client_id, site: Site | None) -> bool:
-    """Первая диагностика этого адреса еще не запускалась: строки плана нет или она относится к другому адресу.
-    Запущенная раньше (в том числе кнопкой) и закончившаяся «нет данных» диагностика этого адреса ожидающей не считается:
-    повтор только по кнопке (Issue #439)."""
+    """Первая диагностика этого адреса еще не запускалась: строки плана нет, она относится к другому адресу или запуск
+    оборван без результата (решение 958). Запущенная раньше (в том числе кнопкой) и закончившаяся «нет данных»
+    диагностика этого адреса ожидающей не считается: повтор только по кнопке (Issue #439)."""
     if site is None:
         return False
-    url = db.scalar(select(SitePlan.site_url).where(SitePlan.client_id == client_id))
-    return url is None or url != site.url
+    row = db.execute(select(SitePlan.site_url, _orphan()).where(SitePlan.client_id == client_id)).first()
+    return row is None or row[0] != site.url or bool(row[1])
 
 
 def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Claim | None:
@@ -252,6 +315,86 @@ def after_save(db: Session, client_id, tools, runner, settings) -> None:
         log.warning("автозапуск диагностики не поставлен (%s)", type(sys.exc_info()[1]).__name__)
 
 
+SWEEP_INTERVAL = 300  # секунд между проходами досылки (решение 958)
+SWEEP_FIRST = 60  # первый проход после запуска службы: выкат не должен совпасть с пачкой обходов
+SWEEP_BATCH = 20  # клиентов за проход; остальных возьмет следующий проход
+SWEEP_RUNS = WORKERS  # запусков за проход: остальные слоты процесса (MAX_PENDING) остаются кнопке владельца
+_sweeper_lock = threading.Lock()
+_sweeper: threading.Thread | None = None
+
+
+def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
+    """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет, она
+    относится к другому адресу или запуск оборван без результата. Полностью остановленные (service_hold FULL: удаление,
+    отключенный сайт) не берутся. Сначала те, у кого строки нет, затем по давности прошлого запуска: клиент, которого
+    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно."""
+    q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
+         .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url) | _orphan(),
+                service_hold.not_held(Site.client_id, service_hold.FULL))
+         .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id).limit(limit))
+    return list(db.scalars(q))
+
+
+def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) -> dict:
+    """Один проход досылки (решение 958): ставит первую диагностику клиентам, у которых автозапуск при сохранении сайта
+    не прошел (процесс был занят, сбой, служба перезапускалась), чтобы анализ начинался без возврата клиента в кабинет.
+    Те же лимиты, что у кнопки и автозапуска: PLAN_INTERVAL, замок домена, потолок процесса. Процесс занят: проход
+    кончается, остальные ждут следующего; больше SWEEP_RUNS запусков за проход не ставится. Возвращает счетчики исходов (в журнал без адресов и имен)."""
+    tools = tools or get_tools()
+    runner = runner or get_runner()
+    factory = factory or session_factory()
+    seen = {"run": 0, "running": 0, "limited": 0, "busy": 0, "error": 0}
+    with factory() as db:
+        ids = waiting_ids(db, limit)
+    for cid in ids:
+        if seen["run"] >= SWEEP_RUNS:
+            break
+        try:
+            with factory() as db:
+                site = db.scalar(select(Site).where(Site.client_id == cid))
+                if not waiting(db, cid, site):  # пока шел проход, клиент запустил сам
+                    continue
+                if not try_acquire():
+                    seen["busy"] += 1
+                    break
+                c = start(db, cid, site, tools, runner)
+                seen[c.kind if c.kind in seen else "error"] += 1
+        except Exception:  # noqa: BLE001 - один клиент не останавливает проход; в журнал только тип ошибки
+            seen["error"] += 1
+            log.warning("досылка диагностики: клиент пропущен (%s)", type(sys.exc_info()[1]).__name__)
+    return seen
+
+
+def _sweep_loop(interval: int, first: int) -> None:
+    time.sleep(first)
+    while True:
+        try:
+            seen = sweep_once()
+            if any(seen.values()):
+                log.info("досылка диагностики: %s", " ".join("%s=%d" % kv for kv in sorted(seen.items())))
+        except Exception:  # noqa: BLE001 - база недоступна и т. п.: следующий проход
+            log.warning("досылка диагностики: проход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        time.sleep(interval)
+
+
+def sweep_enabled(settings) -> bool:
+    """Досылка включена вместе с автозапуском (ECHO_SITE_AUTO_PLAN), отдельно выключается ECHO_SITE_PLAN_SWEEP=off."""
+    return bool(settings.site_auto_plan) and os.getenv("ECHO_SITE_PLAN_SWEEP", "on").strip().lower() != "off"
+
+
+def start_sweeper(settings, interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
+    """Поток досылки в процессе API (служба одна, uvicorn без workers). Повторный вызов поток не множит."""
+    global _sweeper
+    if not sweep_enabled(settings):
+        return False
+    with _sweeper_lock:
+        if _sweeper is not None and _sweeper.is_alive():
+            return False
+        _sweeper = threading.Thread(target=_sweep_loop, args=(interval, first), name="site-plan-sweep", daemon=True)
+        _sweeper.start()
+    return True
+
+
 def view(db: Session, client_id, auto: bool = True) -> dict:
     """Ответ GET /api/site/plan. outdated: адрес сайта сменился после запуска. running: запуск идет и не оборван.
     waiting: диагностика этого адреса еще не запускалась и ее поставит автозапуск (Issue #439); auto=False (выключатель
@@ -265,10 +408,14 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
+    own = own_result(row.result, row.site_url)
+    if auto and site is not None and row.running and not fresh and retry_left(own):
+        out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
     out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
-    out["outdated"] = bool(row.result is not None and site is not None and row.site_url != site.url)
+    # итог прежнего адреса устарел и тогда, когда строка уже относится к новому адресу, а его запуск оборвался (#983)
+    out["outdated"] = bool(row.result is not None and site is not None and (row.site_url != site.url or own is None))
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)
                                              - func.now())).where(SitePlan.client_id == client_id))

@@ -12,9 +12,15 @@ import {
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
+  ANALYSIS_KEYS,
+  ANALYSIS_STATES,
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
+  type AnalysisKey,
+  type AnalysisStage,
+  type AnalysisStageState,
+  type AnalysisState,
   type ApiErrorData,
   type CompanyConfirmBody,
   type CompanyDraftOp,
@@ -41,6 +47,8 @@ import {
   type ClientInviteMailStatus,
   type ClientInviteStatus,
   type AdminTeam,
+  type BrowserAccount,
+  type PlatformRole,
   type AdminSection,
   type HealthSource,
   type HealthStatus,
@@ -69,6 +77,8 @@ import {
   type AdminRepoFormat,
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
+  type WebmasterCandidate,
+  type WebmasterCandidates,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -130,8 +140,12 @@ import {
   type ClientProgressState,
   type ClientProgressWho,
   type AdminClientOwner,
+  type AdminClientDup,
+  type ClientContacts,
+  type OwnerState,
   type ClientLoginMethod,
   type ClientSourceKey,
+  type ClientSourceDetail,
   type ClientSourceState,
   type ClientCommerce,
   type ClientStage,
@@ -153,6 +167,9 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
+  type FinCommerceSummary,
+  type FinanceStatus,
   type FinTx,
   type PaymentInput,
   type PaymentState,
@@ -250,6 +267,7 @@ import {
   type SitePages,
 } from "./types";
 import { emitProjectLost, emitUnauthorized } from "./events";
+import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
@@ -327,6 +345,7 @@ export function normalizeMe(raw: unknown): Me {
     yandex_login: yandexLogin,
     email: typeof rawUser.email === "string" && rawUser.email !== "" ? rawUser.email : null,
     yandex_linked: typeof rawUser.yandex_linked === "boolean" ? rawUser.yandex_linked : yandexLogin !== null,
+    yandex_email: typeof rawUser.yandex_email === "string" && rawUser.yandex_email.includes("@") ? rawUser.yandex_email : null,
   };
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {
@@ -910,19 +929,40 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+/** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
+function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
+  const o = raw && typeof raw === "object" ? asObj(raw) : {};
+  const out: ClientSourceDetail = { reason: strOrNull(o.reason), checked_at: strOrNull(o.checked_at), checked: o.checked === "data" || o.checked === "access" ? o.checked : null };
+  if (o.grace === true) out.grace = true;
+  if (metrika) out.fresh_visits = typeof o.fresh_visits === "boolean" ? o.fresh_visits : null;
+  return out;
+}
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
 
 /** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
 const sourceState = (v: unknown): ClientSourceState => (CLIENT_SOURCE_STATES.includes(v as ClientSourceState) ? (v as ClientSourceState) : "off");
 const clientStage = (v: unknown): ClientStage => (CLIENT_STAGES.includes(v as ClientStage) ? (v as ClientStage) : "registered");
 
+const OWNER_STATES: OwnerState[] = ["absent", "no_email", "pending", "yandex_only", "verified"];
+const addr = (v: unknown): string | null => (typeof v === "string" && v.includes("@") ? v : null);
+
+/** Состояние почты владельца. Старый ответ без поля: по самой почте (есть или нет), «ожидает» не выдумываем. */
+function emailState(v: unknown, email: string | null): Exclude<OwnerState, "absent"> {
+  if (OWNER_STATES.includes(v as OwnerState) && v !== "absent") return v as Exclude<OwnerState, "absent">;
+  return email ? "verified" : "no_email";
+}
+
 function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
   if (!raw || typeof raw !== "object") return null;
   const o = asObj(raw);
+  // пустая строка не адрес: «нет почты» одно значение null
+  const email = typeof o.email === "string" && o.email.trim() ? o.email : null;
   return {
-    // пустая строка не адрес: «нет почты» одно значение null
-    email: typeof o.email === "string" && o.email.trim() ? o.email : null,
+    name: typeof o.name === "string" && o.name.trim() ? o.name : null,
+    email,
+    email_state: emailState(o.email_state, email),
+    yandex_email: addr(o.yandex_email),
     login_methods: Array.isArray(o.login_methods) ? o.login_methods.filter((m): m is ClientLoginMethod => LOGIN_METHODS.includes(m as ClientLoginMethod)) : [],
     is_staff: o.is_staff === true,
     members: countOr0(o.members) || 1,
@@ -935,6 +975,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
   const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const det = o.source_details && typeof o.source_details === "object" ? asObj(o.source_details) : {};
   const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
   return {
     id: reqId(o.id),
@@ -961,9 +1002,12 @@ function normalizeAdminClient(x: unknown): AdminClient {
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    source_details: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceDetail(det[k], k === "metrika")])) as Record<ClientSourceKey, ClientSourceDetail>,
     publish: strOrNull(o.publish),
     ready: o.ready === true,
     problem: o.problem === true,
+    owner_state: OWNER_STATES.includes(o.owner_state as OwnerState) ? (o.owner_state as OwnerState) : o.owner ? emailState(asObj(o.owner).email_state, addr(asObj(o.owner).email)) : "absent",
+    duplicates: Array.isArray(o.duplicates) ? o.duplicates.filter((d): d is string => typeof d === "string" && d !== "") : [],
     site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
       ? {
@@ -988,6 +1032,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
       ...(Object.fromEntries(CLIENT_STAGES.map((k) => [k, countOr0(counts[k])])) as Record<ClientStage, number>),
       problem: countOr0(counts.problem),
       no_email: countOr0(counts.no_email),
+      dup: countOr0(counts.dup),
     },
     can_rename_slug: r.can_rename_slug === true,
     items: r.items.map(normalizeAdminClient),
@@ -998,7 +1043,8 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
   const r = asObj(raw);
   if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
   const owner = normalizeClientOwner(r.owner);
-  const ro = asObj(r.owner);
+  // клиент без людей: owner null, карточка все равно открывается («владельца нет»), а не «сбой ответа»
+  const ro = r.owner && typeof r.owner === "object" ? asObj(r.owner) : {};
   const plan = r.plan && typeof r.plan === "object" ? asObj(r.plan) : null;
   const site = r.site && typeof r.site === "object" ? asObj(r.site) : null;
   const pub = r.publish && typeof r.publish === "object" ? asObj(r.publish) : null;
@@ -1020,7 +1066,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       .map((o) => ({
         key: o.key as ClientSourceKey,
         state: sourceState(o.state),
-        reason: strOrNull(o.reason),
+        ...sourceDetail(o, o.key === "metrika"),
         parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
           const q = asObj(p);
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
@@ -1028,12 +1074,15 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       })),
     ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
-    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason), state: CLIENT_SOURCE_STATES.includes(asObj(p).state as ClientSourceState) ? (asObj(p).state as ClientSourceState) : undefined })),
     next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
     // старый ответ без next_publish: «нет данных», а не «все в порядке»
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
+    owner_state: OWNER_STATES.includes(r.owner_state as OwnerState) ? (r.owner_state as OwnerState) : owner ? owner.email_state : "absent",
+    contacts: normalizeContacts(r.contacts),
+    duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
     progress: normalizeClientProgress(r.progress),
   };
 }
@@ -1072,6 +1121,43 @@ export function normalizeClientProgress(raw: unknown): ClientProgress | null {
     total: steps.length,
     articles: counts(r.articles),
     pubs: counts(r.pubs),
+  };
+}
+
+export function normalizeContacts(raw: unknown): ClientContacts | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = asObj(raw);
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const c = { name: text(o.name), email: addr(o.email), phone: text(o.phone), updated_at: strOrNull(o.updated_at) };
+  return c.name || c.email || c.phone ? c : null;
+}
+
+function normalizeClientDup(raw: unknown): AdminClientDup {
+  const o = asObj(raw);
+  const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const ow = o.owner && typeof o.owner === "object" ? asObj(o.owner) : null;
+  const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
+  return {
+    id: reqId(o.id),
+    name: str(o.name),
+    slug: str(o.slug),
+    created_at: str(o.created_at),
+    owner: ow && {
+      login_methods: Array.isArray(ow.login_methods) ? ow.login_methods.filter((m): m is ClientLoginMethod => LOGIN_METHODS.includes(m as ClientLoginMethod)) : [],
+      is_staff: ow.is_staff === true,
+      email_state: emailState(ow.email_state, null),
+      members: countOr0(ow.members) || 1,
+      last_activity_at: strOrNull(ow.last_activity_at),
+    },
+    stage: clientStage(o.stage),
+    sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    publish: strOrNull(o.publish),
+    plan: plan && typeof plan.title === "string" && plan.title ? { title: plan.title } : null,
+    history_days: countOr0(o.history_days),
+    articles: countOr0(o.articles),
+    published: countOr0(o.published),
+    brief: o.brief === true,
+    site_off: o.site_off === true,
   };
 }
 
@@ -1139,6 +1225,38 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     created_at: str(o.created_at),
     last_login_at: strOrNull(o.last_login_at),
     payment: normalizePaymentState(o.payment),
+    commerce: normalizeFinCommerce(o.commerce),
+  };
+}
+
+const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+
+export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const st = FINANCE_STATUSES.find((s) => s === o.finance_status);
+  if (!st) return null; // незнакомый статус: «нет данных», а не догадка
+  return {
+    finance_status: st,
+    price_minor: intOrNull(o.price_minor),
+    paid_until: strOrNull(o.paid_until),
+    days_paid_left: intOrNull(o.days_paid_left),
+    next_payment_on: strOrNull(o.next_payment_on),
+    last_paid_on: strOrNull(o.last_paid_on),
+    paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
+  };
+}
+
+export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    paying: countOr0(o.paying),
+    mrr_minor: countOr0(o.mrr_minor),
+    avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: countOr0(o.expected_30d_minor),
+    price_missing: countOr0(o.price_missing),
+    internal: countOr0(o.internal),
   };
 }
 
@@ -1155,6 +1273,7 @@ export function normalizeFinClients(raw: unknown): FinClientList {
     upcoming: countOr0(r.upcoming),
     no_data: countOr0(r.no_data),
     today: str(r.today),
+    commerce: normalizeFinCommerceSummary(r.commerce),
     items: r.items.map((x) => normalizeFinClientBase(asObj(x))),
   };
 }
@@ -2531,6 +2650,43 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     dropped_pii: num(r.dropped_pii) ?? 0,
     enabled: r.enabled === true,
     rows,
+    candidates: normalizeWebmasterCandidates(r.candidates),
+  };
+}
+
+function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 980 кандидатов не присылал
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const band = (v: unknown): "top3" | "page1" | null => (v === "top3" || v === "page1" ? v : null);
+  const items: WebmasterCandidate[] = [];
+  for (const x of Array.isArray(r.items) ? r.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const o = asObj(x);
+    const b = band(o.band);
+    const shows = num(o.shows);
+    const position = num(o.position);
+    if (typeof o.query !== "string" || b === null || shows === null || position === null) continue; // строка без числа не рисуется
+    items.push({ query: o.query, band: b, shows, clicks: num(o.clicks), queries: num(o.queries) ?? 1, position });
+  }
+  const bands = (Array.isArray(r.bands) ? r.bands : []).flatMap((x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return [];
+    const o = asObj(x);
+    const b = band(o.band);
+    const from = num(o.from);
+    const to = num(o.to);
+    return b !== null && from !== null && to !== null && typeof o.text === "string" ? [{ band: b, from, to, text: o.text }] : [];
+  });
+  return {
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    fetched_at: strOrNull(r.fetched_at),
+    min_shows: num(r.min_shows) ?? 20,
+    max_words: num(r.max_words) ?? 3,
+    per_band: num(r.per_band) ?? 3,
+    total: num(r.total) ?? 10,
+    bands,
+    items,
   };
 }
 
@@ -2644,6 +2800,30 @@ export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
   };
 }
 
+/** GET /api/analysis (решение 958): этапы по порядку ANALYSIS_KEYS; незнакомый ключ отбрасывается, незнакомое состояние
+ * становится «failed» (честнее, чем «готово»), отсутствующий этап «нет данных» не выдумывается: его просто нет. */
+export function normalizeAnalysis(raw: unknown): AnalysisState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  const stages: AnalysisStage[] = [];
+  for (const o of (Array.isArray(r.stages) ? r.stages : []).filter(isObj)) {
+    if (!ANALYSIS_KEYS.includes(o.key as AnalysisKey) || stages.some((s) => s.key === o.key)) continue;
+    stages.push({
+      key: o.key as AnalysisKey,
+      state: ANALYSIS_STATES.includes(o.state as AnalysisStageState) ? (o.state as AnalysisStageState) : "failed",
+      reason: strOrNull(o.reason),
+      at: strOrNull(o.at),
+      detail: isObj(o.detail) ? o.detail : {},
+    });
+  }
+  stages.sort((a, b) => ANALYSIS_KEYS.indexOf(a.key) - ANALYSIS_KEYS.indexOf(b.key));
+  const candidates = (Array.isArray(r.candidates) ? r.candidates : [])
+    .filter(isObj)
+    .filter((c) => typeof c.host === "string" && c.host !== "")
+    .map((c) => ({ host: str(c.host), answers: typeof c.answers === "number" ? c.answers : 0 }));
+  return { stages, candidates };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -2735,6 +2915,36 @@ export function normalizeNotifyCode(raw: unknown): NotifyCode {
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
+/** Заголовок аккаунта вкладки (docs/ACCOUNT-SWITCH.md): для /api и для выхода из текущего аккаунта (вкладка под прежним
+ * аккаунтом не закроет чужой текущий вход); остальные маршруты входа /auth его не получают. */
+const ACCOUNT_AUTH_PATHS = new Set(["/auth/logout", "/auth/logout-all"]);
+function accountHeader(path: string): Record<string, string> {
+  const id = expectedAccount();
+  return id && (!path.startsWith("/auth/") || ACCOUNT_AUTH_PATHS.has(path)) ? { [ACCOUNT_HEADER]: id } : {};
+}
+
+const ACCOUNT_ROLES: ReadonlySet<string> = new Set(["client", "admin", "super_admin"]);
+
+/** Ответ GET /auth/accounts: записи без ключа нужного вида и с неизвестной ролью отбрасываются. */
+export function normalizeBrowserAccounts(raw: unknown): BrowserAccount[] {
+  const list = raw && typeof raw === "object" && Array.isArray((raw as { accounts?: unknown }).accounts) ? (raw as { accounts: unknown[] }).accounts : [];
+  const out: BrowserAccount[] = [];
+  for (const item of list.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.key !== "string" || !/^[0-9a-f]{20}$/.test(r.key) || typeof r.role !== "string" || !ACCOUNT_ROLES.has(r.role)) continue;
+    out.push({
+      key: r.key,
+      name: typeof r.name === "string" && r.name.trim() ? r.name.slice(0, 200) : null,
+      hint: typeof r.hint === "string" && r.hint ? r.hint.slice(0, 200) : null,
+      role: r.role as PlatformRole,
+      method: typeof r.method === "string" ? r.method : null,
+      current: r.current === true,
+    });
+  }
+  return out;
+}
+
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
@@ -2748,6 +2958,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
           Accept: "application/json",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(project && !path.startsWith("/auth/") ? { [PROJECT_HEADER]: project } : {}),
+          ...accountHeader(path),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
@@ -2772,6 +2983,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (res.status === 409 && code === "account_changed") emitAccountChanged(); // аккаунт сменили в другой вкладке
       if (res.status === 404 && code === "project_not_found" && project) {
         // проект вкладки больше не доступен человеку: забываем его, кабинет перечитает /api/me и покажет доступный
         if (activeProject() === project) setActiveProject(null);
@@ -2799,6 +3011,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
               ? { Accept: "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
+          ...accountHeader(path),
         },
         body: json !== undefined ? JSON.stringify(json) : file,
       });
@@ -2817,6 +3030,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (res.status === 409 && code === "account_changed") emitAccountChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     return res;
@@ -2880,6 +3094,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
+    },
+    browserAccounts: async () => normalizeBrowserAccounts(await must<unknown>("GET", "/auth/accounts")),
+    switchAccount: async (key: string) => {
+      await must("POST", "/auth/switch", { key });
+    },
+    logoutBrowser: async () => {
+      await must("POST", "/auth/logout-browser");
     },
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
@@ -2971,6 +3192,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
     getTrafficAi: async () => normalizeTrafficAi(await must<unknown>("GET", "/api/site/traffic-sources?days=28")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
+    getAnalysis: async () => normalizeAnalysis(await must<unknown>("GET", "/api/analysis")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
     // «О компании» (решение 935): за выключателем по клиентам, вне его сервер отвечает 404 feature_off
@@ -3109,7 +3331,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         const project = activeProject();
         res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
           credentials: "include",
-          headers: project ? { [PROJECT_HEADER]: project } : {},
+          headers: { ...(project ? { [PROJECT_HEADER]: project } : {}), ...accountHeader("/api/") },
         });
       } catch {
         throw new ApiRequestError("network", 0);
@@ -3258,12 +3480,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (query.stage) p.set("stage", query.stage);
       if (query.problem) p.set("problem", "true");
       if (query.noEmail) p.set("no_email", "true");
+      if (query.dup) p.set("dup", "true");
       if (query.sort) p.set("sort", query.sort);
       if (query.dir) p.set("dir", query.dir);
       const qs = p.toString();
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    setClientContacts: async (clientId, patch) => {
+      const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));
+      return { contacts: normalizeContacts(r.contacts), changed: r.changed === true };
+    },
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),
     setClientStatus: async (clientId: string, status: ClientStatus) => {

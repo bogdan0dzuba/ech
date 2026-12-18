@@ -8,14 +8,13 @@
 Обе таблицы с client_id и сайтом составным ключом (решение 88, миграция 0035: чужой сайт не сослать), ON DELETE
 CASCADE от клиента и сайта, ссылка на человека ON DELETE SET NULL.
 
-Номер 0094 назначил координатор 18.12.2026 (0089 влит PR #944, 0090 PR #942, 0092 PR #945, 0093 PR #949); родитель 0092
-(голова main при подготовке; 0092 влит). Перед слиянием родитель = голова main на момент слияния, голова одна
-(docs/COORDINATION.md, раздел 6).
+Номер 0097 назначил координатор 18.12.2026 (0094 вернули, 0095 влит PR #981); родитель 0095 (голова main при
+подготовке). Перед слиянием родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблицы удаляются; комментарии клиентов и закрепления тем теряются, план собирается как до миграции
 (замененные темы остаются отклоненными).
 
-Revision ID: 0094
-Revises: 0092
+Revision ID: 0097
+Revises: 0095
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -23,8 +22,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0094'
-down_revision: Union[str, Sequence[str], None] = '0092'
+revision: str = '0097'
+down_revision: Union[str, Sequence[str], None] = '0095'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

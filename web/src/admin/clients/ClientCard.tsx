@@ -9,9 +9,10 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } 
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import ClientActions from "./ClientActions";
-import { PlanCell, PublishBadge, StageBadge } from "./parts";
+import { ContactsEditor, Duplicates } from "./ClientOwner";
+import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, STAGE, STATE, whenText } from "./view";
+import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
 
@@ -80,8 +81,14 @@ export default function ClientCard({ id }: { id: string }) {
         </div>
       </Section>
 
+      {(c.duplicates?.length ?? 0) > 0 && (
+        <Section title="Возможный дубль">
+          <Duplicates c={c} />
+        </Section>
+      )}
+
       <Section title="Кто клиент и как связаться">
-        <Who c={c} payments={payments} />
+        <Who c={c} payments={payments} onChanged={q.retry} />
       </Section>
 
       <Section title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
@@ -180,9 +187,10 @@ function NextRow({ id, title, text, who }: { id: string; title: string; text: { 
   );
 }
 
-function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments> }) {
+function Who({ c, payments, onChanged }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments>; onChanged: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const o = c.owner;
+  const ownerState = ownerStateOf(c);
   async function copy(what: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -193,29 +201,46 @@ function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof 
   }
   return (
     <div className="stack">
-      {o && !o.email && (
+      {o && (ownerState === "no_email" || ownerState === "pending") && (
         <Banner kind="warn">
-          Почты клиента у нас нет{o.login_methods.includes("yandex") ? ": он вошел через Яндекс ID и не привязал почту" : ""}. Написать ему по почте нельзя.
-          Пусть привяжет почту в «Настройках» кабинета: она подтверждается кодом из письма и после этого появится здесь.
+          {ownerState === "pending"
+            ? "Владелец ввел почту в «Настройках», но еще не ввел код из письма. Адрес появится здесь после подтверждения."
+            : `Почты владельца у нас нет${o.login_methods.includes("yandex") ? ": он вошел через Яндекс ID и не привязал почту" : ""}. Пусть привяжет ее в «Настройках» кабинета: она подтверждается кодом из письма и после этого появится здесь.`}
+          {c.contacts?.email ? " Пока можно написать на контактную почту ниже." : ""}
         </Banner>
       )}
       {!o && <Banner kind="warn">В кабинете этого клиента нет ни одного человека: связаться не с кем.</Banner>}
       <dl className="kv">
         <dt>Компания</dt>
         <dd>{c.name}</dd>
+        <dt>Владелец</dt>
+        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}</dd>
         <dt>Сайт</dt>
         <dd>{c.site ? <a href={c.site.url} target="_blank" rel="noreferrer noopener">{domainOf(c.site.url) ?? c.site.url}</a> : "не указан"}</dd>
         <dt>Почта владельца</dt>
         <dd>
           {o?.email ? (
             <span className="row">
-              <span className="cl-email">{o.email}</span>
+              <span className="cl-email" title={o.email}>{o.email}</span>
               <button className="btn ghost sm" onClick={() => void copy("email", o.email as string)}>{copied === "email" ? "Скопировано" : "Копировать"}</button>
             </span>
           ) : (
-            <span className="muted">нет данных: не указана</span>
+            <span className="muted">{OWNER_STATE[ownerState].label}</span>
           )}
+          {o?.email && <span className="xs muted"> подтверждена кодом</span>}
         </dd>
+        {o?.yandex_email && o.yandex_email !== o.email && (
+          <>
+            <dt>Почта из Яндекс ID</dt>
+            <dd>
+              <span className="row">
+                <span className="cl-email" title={o.yandex_email}>{o.yandex_email}</span>
+                <button className="btn ghost sm" onClick={() => void copy("ya", o.yandex_email as string)}>{copied === "ya" ? "Скопировано" : "Копировать"}</button>
+              </span>
+              <span className="xs muted">отдал Яндекс ID; кодом не подтверждена, для входа не используется</span>
+            </dd>
+          </>
+        )}
         <dt>Яндекс ID</dt>
         <dd>{o?.yandex_login ?? <span className="muted">не привязан</span>}</dd>
         <dt>Способ входа</dt>
@@ -231,6 +256,7 @@ function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof 
         <dt>Тариф и оплата</dt>
         <dd><PlanCell c={{ id: c.id, plan: c.plan }} payments={payments} /></dd>
       </dl>
+      <ContactsEditor c={c} onChanged={onChanged} />
       {o && !o.email && (
         <div className="stack cl-tight">
           <p className="small muted">Текст для клиента, если вы связываетесь с ним другим способом:</p>
@@ -254,15 +280,18 @@ function UpdatedAt({ sources }: { sources: AdminClientSource[] }) {
 }
 
 function SourceRow({ s }: { s: AdminClientSource }) {
-  const st = STATE[s.state];
+  const st = sourceLook(s.key, s.state, s);
+  const l = sourceLines(s.key, s.state, s);
   const google = s.key === "gsc" || s.key === "ga4";
   return (
-    <li className="cl-source">
+    <li className="cl-source" data-source={s.key} data-state={s.state}>
       <div className="cl-source-head">
         <b>{SOURCE[s.key].label}{SOURCE[s.key].optional ? <span className="muted"> (необязательно)</span> : null}</b>
         <Badge tone={st.tone} plain={!st.tone}>{st.label}</Badge>
       </div>
-      {reasonText(s.reason) && s.state !== "ok" && <p className="small muted">{reasonText(s.reason)}</p>}
+      {l.reason && <p className="small muted">{l.reason}</p>}
+      <p className="xs muted">{l.checked}</p>
+      {s.state !== "ok" && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
       {s.parts.length > 0 && (
         <ul className="cl-parts">
           {s.parts.map((p) => (

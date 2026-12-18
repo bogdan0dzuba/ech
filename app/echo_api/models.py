@@ -59,6 +59,7 @@ class Client(Base):
                         "AND strategy_month_override_reason IS NOT NULL "
                         "AND length(btrim(strategy_month_override_reason)) > 0 "
                         "AND strategy_month_override_at IS NOT NULL)", name="ck_client_month_override"),
+        CheckConstraint("contact_email = lower(contact_email)", name="ck_client_contact_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -101,6 +102,15 @@ class Client(Base):
     site_off_at: Mapped[datetime | None] = _ts(nullable=True)
     site_off_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_site_off_by"), nullable=True)
+    # контакт для связи по клиенту (миграция 0093, echo_api.client_contacts): имя, почта, телефон. Задает админ с
+    # разделом «Клиенты» (перенос из приглашения отложен, решение 949). Контактная почта не способ входа
+    # и не подтверждается.
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    contact_updated_at: Mapped[datetime | None] = _ts(nullable=True)
+    contact_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_contact_updated_by"), nullable=True)
 
 
 class AppUser(Base):
@@ -116,6 +126,7 @@ class AppUser(Base):
         CheckConstraint("yandex_uid IS NOT NULL OR email IS NOT NULL", name="ck_app_user_identity"),
         CheckConstraint("email = lower(email)", name="ck_app_user_email_lower"),
         CheckConstraint("(yandex_uid IS NULL) = (yandex_login IS NULL)", name="ck_app_user_yandex_pair"),
+        CheckConstraint("yandex_email = lower(yandex_email)", name="ck_app_user_yandex_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
     yandex_uid: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
@@ -123,6 +134,10 @@ class AppUser(Base):
     # подтвержденный кодом из письма адрес; без подтверждения в эту колонку ничего не пишется
     email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
     email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    # адрес из Яндекс ID (право login:email, выключатель ECHO_YANDEX_EMAIL, миграция 0093): для связи, не способ входа,
+    # без UNIQUE; аккаунты по нему не связываются. Войти по почте можно только после кода (колонка email выше).
+    yandex_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    yandex_email_at: Mapped[datetime | None] = _ts(nullable=True)
     display_name: Mapped[str] = mapped_column(String(200))
     platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
     created_at: Mapped[datetime] = _ts(default=now)
@@ -506,7 +521,41 @@ class RepoAccess(Base):
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
-TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+class RepoBlobApproval(Base):
+    """Решение человека по файлу репозитория статей, который выкладываем сами (блог echo-ai.tech из `echo-ai-blog`,
+    решение 895, docs/SITE-REPO-ISOLATION.md, раздел 3, часть 5; миграция 0095). Выкладка берет файл вершины, только
+    если его blob SHA совпал с нашей публикацией или одобрен человеком; удаление, только если наша статья снята или
+    удаление одобрено. Остальное держится, а сюда пишется строка `pending` (очередь «Ждет решения»).
+
+    Строка = переход файла path от выложенной версии base_sha (пусто: файла на сайте нет) к версии вершины blob_sha
+    (пусто: удаление). Одобрение действует только на этот переход: удаление одобрено для удаляемой версии, а не для
+    пути навсегда; старая одобренная правка не возвращается поверх более новой выложенной версии (приемка «сломай»
+    PR 981, Ж1, Ж2). state: pending (ждет), approved (выходит), rejected (держится, в pending не возвращается). Номер
+    репозитория, а не имя: переименование не переносит решения на чужой репозиторий."""
+
+    __tablename__ = "repo_blob_approval"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "path", "base_sha", "blob_sha", name="uq_repo_blob_approval"),
+        CheckConstraint("state IN ('pending', 'approved', 'rejected')", name="ck_repo_blob_approval_state"),
+        CheckConstraint("length(blob_sha) IN (0, 40) AND length(base_sha) IN (0, 40) AND base_sha <> blob_sha",
+                        name="ck_repo_blob_approval_blob"),
+        CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name="ck_repo_blob_approval_decided"),
+        Index("ix_repo_blob_approval_client", "client_id", "state"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    repository_id: Mapped[int] = mapped_column(BigInteger)
+    path: Mapped[str] = mapped_column(String(200))
+    base_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    blob_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    first_seen_at: Mapped[datetime] = _ts(default=now)
+    last_seen_at: Mapped[datetime] = _ts(default=now)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+TG_REASONS =("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
               "unexpected", "client", "bot_removed", "channel_released")
 
 
@@ -977,7 +1026,7 @@ class StrategyTopicYmyl(Base):
 
 
 class StrategyTopicNote(Base):
-    """Комментарий клиента к теме плана месяца без отклонения (приоритет 3 владельца 18.12.2026, миграция 0094).
+    """Комментарий клиента к теме плана месяца без отклонения (приоритет 3 владельца 18.12.2026, миграция 0097).
     По ключу темы, как отклонение: переживает пересборку. Одна строка на тему, повтор заменяет текст; пустой текст
     удаляет строку. План, его хеш и согласование комментарий не меняет; видит его команда Echo AI. История в журнале
     действий клиента (без текста)."""
@@ -998,7 +1047,7 @@ class StrategyTopicNote(Base):
 
 
 class StrategyTopicPin(Base):
-    """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026, миграция 0094): тема
+    """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026, миграция 0097): тема
     `topic_key` закреплена в плане на место темы `replaces_key` (та отклонена клиентом одновременно, с причиной
     «заменена»).
     `slot`: номер места (с нуля) в плане версии, где стояла замененная тема: сборка вставляет закрепленную тему на это

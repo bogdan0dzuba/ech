@@ -7,7 +7,7 @@
 # `--enable-token-health`: вручную включить таймер проверки токенов (echo-token-health) и записать отметку «включен» (решение 57).
 # В автоматическом режиме (--from-sysupdate) таймер echo-token-health включается один раз сам (Issue #511, решение 123): пока нет отметки
 # /var/lib/echo-sysupdate/token-health-enabled, а после включения автоматика его больше не трогает (выключенный владельцем остается выключенным).
-# `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher (решение владельца; сначала `echo-ctl publisher-init`).
+# `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher вручную под root (решения 74, 98; сначала `echo-ctl publisher-init`); без SSH его включает координатор командой `echo-ctl publisher-enable` из launch-api.yml (решение 963).
 # Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
 # sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
 # из проверенного архива с `--from-sysupdate`; в этом режиме политика доверия не меняется никогда.
@@ -88,6 +88,19 @@ if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   blogs_state=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
   [[ "$blogs_state" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $blogs_state, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
 fi
+# Страницы echo-ai.tech со статьями блога (решение 895, часть 5а): сборки пишет echo-deploy в /opt/echo/site-builds, Caddy
+# отдает их через симлинк /opt/echo/site-live (переключает echo-ctl site-live-set). Новый Caddyfile читает site-live, поэтому
+# симлинк ставится до замены Caddyfile, сначала на сайт релиза (/opt/echo/current/site): страницы те же, что до обновления.
+if [[ -e /opt/echo/site-builds || -L /opt/echo/site-builds ]]; then
+  [[ -d /opt/echo/site-builds && ! -L /opt/echo/site-builds ]] || fail "/opt/echo/site-builds не каталог или симлинк"
+  builds_state=$(stat -c '%U:%G %a' /opt/echo/site-builds)
+  [[ "$builds_state" == "echo-deploy:echo 2755" ]] || fail "/opt/echo/site-builds: владелец и права $builds_state, нужны echo-deploy:echo 2755 (скрипт права молча не меняет)"
+fi
+if [[ -e /opt/echo/site-live || -L /opt/echo/site-live ]]; then
+  [[ -L /opt/echo/site-live ]] || fail "/opt/echo/site-live не симлинк: нужен агент"
+  live_t=$(readlink /opt/echo/site-live)
+  [[ "$live_t" == /opt/echo/current/site || "$live_t" =~ ^/opt/echo/site-builds/[0-9a-f]{40}-[0-9a-f]{40}$ ]] || fail "/opt/echo/site-live указывает на $live_t: нужен агент"
+fi
 
 # Решение владельца выключить таймер сводок (откат из runbook PR 168) автоматика не отменяет (приемка PR 223, Б3):
 # в режиме --from-sysupdate уже установленный и выключенный echo-notify.timer остается выключенным.
@@ -156,12 +169,15 @@ if (( dry )); then
 - Включение и запуск echo-ai-bots.socket (держит адрес журнала роботов 127.0.0.1:9124) до замены Caddyfile; не поднялся: Caddyfile не меняется.
 - Включение и перезапуск echo-ai-bots.service (счет роботов нейросетей на блогах клиентов по журналу Caddy, Issue #611; в базу только агрегаты); выключение владельцем: файл /etc/echo/ai-bots.off.
 - echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 123).
-- echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
+- echo-publisher.{service,timer} кладутся; таймер включается параметром --enable-publisher (вручную под root) или командой `echo-ctl publisher-enable` из launch-api.yml (решение 963) после `echo-ctl publisher-init` (секрет ключа повтора); автоматика (--from-sysupdate) его не включает и не выключает.
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
+- Страницы echo-ai.tech (решение 895, часть 5а): если нет, создаются каталог сборок /opt/echo/site-builds (echo-deploy:echo, 2755) и симлинк /opt/echo/site-live на сайт релиза (до замены Caddyfile).
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
   политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
 PLAN
   if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
+  if [[ -d /opt/echo/site-builds ]]; then log "без изменений: /opt/echo/site-builds"; else log "будет создан: /opt/echo/site-builds (echo-deploy:echo 2755)"; fi
+  if [[ -L /opt/echo/site-live ]]; then log "без изменений: /opt/echo/site-live -> $(readlink /opt/echo/site-live)"; else log "будет создан: /opt/echo/site-live -> /opt/echo/current/site"; fi
   if cmp -s "$src/deploy-switch" /opt/echo/bin/deploy-switch; then log "без изменений: deploy-switch"; else log "изменится: deploy-switch"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
@@ -348,6 +364,21 @@ else
   install -d -m 2755 -o echo-deploy -g echo /var/lib/echo-blogs
   log "создан: /var/lib/echo-blogs (echo-deploy:echo, 2755)"
 fi
+if [[ -d /opt/echo/site-builds ]]; then
+  log "без изменений: /opt/echo/site-builds ($builds_state)"
+else
+  install -d -m 2755 -o echo-deploy -g echo /opt/echo/site-builds
+  log "создан: /opt/echo/site-builds (echo-deploy:echo, 2755)"
+fi
+if [[ -L /opt/echo/site-live ]]; then
+  log "без изменений: /opt/echo/site-live -> $(readlink /opt/echo/site-live)"
+else
+  rm -f /opt/echo/.site-live.new
+  { ln -s /opt/echo/current/site /opt/echo/.site-live.new && mv -T /opt/echo/.site-live.new /opt/echo/site-live; } \
+    || fail "/opt/echo/site-live не создан: новый Caddyfile не ставится (echo-ai.tech отдавал бы 404)"
+  [[ "$(readlink /opt/echo/site-live)" == /opt/echo/current/site ]] || fail "/opt/echo/site-live после создания указывает не на сайт релиза"
+  log "создан: /opt/echo/site-live -> /opt/echo/current/site (сайт релиза; сборки со статьями выкладывает echo-ctl site-live-set)"
+fi
 # Окно «новый файл на диске, проверка не закончена»: сигналы игнорируются, иначе прерывание оставило бы непроверенный
 # Caddyfile без отката. Повтор и без изменений файла перезагружает Caddy и проверяет сайты (файл на диске мог не быть загружен).
 trap '' INT HUP TERM
@@ -448,5 +479,7 @@ fi
 if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отметка прерванного автообновления снята (--clear-interrupted)"; fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
-if (( pb )); then pbmsg="echo-publisher.timer включен"; else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher)"; fi
+if (( pb )); then pbmsg="echo-publisher.timer включен"
+elif systemctl is-enabled --quiet echo-publisher.timer 2>/dev/null; then pbmsg="echo-publisher.timer включен (ранее: --enable-publisher или echo-ctl publisher-enable, решение 963), этот запуск его не менял"
+else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher или echo-ctl publisher-enable, решения 98 и 963)"; fi
 log "Готово. Службы: caddy active, $apimsg, $notifymsg, $auditmsg, $aibotsmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

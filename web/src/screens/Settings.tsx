@@ -12,10 +12,12 @@ import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogConnect } from "./BlogConnect";
 import { DeletionCard } from "./DeletionCard";
+import { EmailNudge } from "./EmailNudge";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
 import { LoginMethodsCard } from "./LoginMethodsCard";
 import { PackageCard } from "./PackageCard";
+import { ProjectName } from "./ProjectName";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
@@ -103,10 +105,11 @@ export default function Settings() {
           <div><dt className="muted">Имя</dt><dd style={{ margin: 0 }}>{me.user.display_name}</dd></div>
           <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
           <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
-          <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
+          <ProjectName />
           <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
+      <EmailNudge />
       <LoginMethodsCard />
       <PublishingCard />
       {me.site && <BlogConnect />}

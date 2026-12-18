@@ -5,11 +5,13 @@ on:
     branches: [main]
 permissions:
   contents: read
-# Новый push в тот же PR отменяет устаревший запуск. Запуски main не отменяются: у каждого слияния своя проверка.
-# Группа запуска main уникальная (run_id): в общей группе GitHub отменяет ожидающий запуск, когда приходит следующий,
-# даже при cancel-in-progress: false, и промежуточные слияния остались бы без проверки.
+# Новый push в тот же PR отменяет устаревший запуск. Push в main идет одной группой ci-main без прерывания идущего
+# (решение 932 (6), шаг 3 #931): один запуск идет, один ждет, новый ожидающий заменяет прежний ожидающий. Промежуточные
+# слияния пачки отдельного запуска не получают, проверяется вершина; «Выкат» (workflow_run) берет последний коммит main
+# с прошедшим CI от push и отмененный запуск проверкой не считает (scripts/deploy_auto_gate.py --stage pick).
+# Ручной выкат: полный SHA коммита с прошедшим CI main (его называет итог автозапуска), у промежуточного проверок нет.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'ci-main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { useApi } from "../api/context";
 import type { AuthMethods } from "../api/types";
@@ -10,6 +10,9 @@ import { useSession } from "../auth/session";
 import { BRAND, SITE_URL } from "../brand";
 import { LEGAL } from "../config";
 import { beginLogin } from "../auth/login";
+import { leaveAccount, pageNav } from "../auth/accountSwitch";
+import type { BrowserAccount } from "../api/types";
+import { accountDetail, accountLabel } from "./AccountSwitcher";
 import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
 import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
@@ -35,7 +38,7 @@ const saveMode = (m: Mode) => {
 
 export default function Login() {
   const api = useApi();
-  const { state, refresh } = useSession();
+  const { state, refresh, switchAccount } = useSession();
   const [params] = useSearchParams();
   const [consent, setConsent] = useState(false);
   // Правки анкеты, введенные до истекшего сеанса, помнятся во вкладке (Issue #694): об этом и говорим, а не «пропало».
@@ -69,8 +72,43 @@ export default function Login() {
   // Пока шаг открыт, сессию не перечитываем: иначе экран сразу уйдет на главную.
   const [offer, setOffer] = useState<"new" | "reset" | null>(null);
   const shownMode: Mode = passwordOn && resetEmail === null ? mode : "code";
+  // «Добавить аккаунт» из меню аккаунта (docs/ACCOUNT-SWITCH.md): экран входа открыт поверх действующего входа, текущий
+  // аккаунт остается в браузере. После входа страница загружается заново: ничего из прежнего аккаунта не переносится.
+  const adding = params.get("add") === "1" && state.status === "ready";
+  // Аккаунты этого браузера с живым сеансом: после «Выйти» и на экране входа в них можно вернуться без кода.
+  const [known, setKnown] = useState<BrowserAccount[]>([]);
+  const [switching, setSwitching] = useState(false);
+  const anon = state.status === "anon";
+  useEffect(() => {
+    if (!anon) return;
+    let alive = true;
+    Promise.resolve()
+      .then(() => api.browserAccounts()) // сбой и старый сервер без маршрута: просто нет списка
+      .then((list) => alive && setKnown(list.filter((a) => !a.current)))
+      .catch(() => alive && setKnown([]));
+    return () => {
+      alive = false;
+    };
+  }, [api, anon]);
+  const signedIn = async () => {
+    if (adding) {
+      leaveAccount();
+      pageNav.home();
+    } else await refresh();
+  };
+  const resume = async (a: BrowserAccount) => {
+    setSwitching(true);
+    setStartError(null);
+    try {
+      await switchAccount(a.key);
+    } catch (e) {
+      setStartError(errorText(e));
+      setKnown((list) => list.filter((x) => x.key !== a.key));
+      setSwitching(false);
+    }
+  };
 
-  if (state.status === "ready" && offer === null) return <Navigate to="/" replace />;
+  if (state.status === "ready" && offer === null && !adding) return <Navigate to="/" replace />;
   if (state.status === "loading") {
     return (
       <main className="login">
@@ -84,7 +122,9 @@ export default function Login() {
     setBusy(true);
     setStartError(null);
     try {
-      // Сервер проверяет согласие, ставит cookie состояния и отдает адрес Яндекса.
+      // Сервер проверяет согласие, ставит cookie состояния и отдает адрес Яндекса. Добавление аккаунта: вкладка
+      // заранее забывает прежний аккаунт (возврат с Яндекса и так загружает страницу заново).
+      if (adding) leaveAccount();
       await beginLogin(api);
     } catch (e) {
       setStartError(errorText(e));
@@ -124,13 +164,33 @@ export default function Login() {
               onDone={() => {
                 setOffer(null);
                 setResetEmail(null);
-                void refresh();
+                void signedIn();
               }}
             />
           ) : (
           <>
+          {known.length > 0 && (
+            <div className="stack" style={{ gap: 8 }} data-continue-as>
+              <h2>Продолжить как</h2>
+              {known.map((a) => (
+                <button key={a.key} type="button" className="btn lg" disabled={switching} onClick={() => void resume(a)}>
+                  <span style={{ display: "grid", textAlign: "left" }}>
+                    <span>{accountLabel(a)}</span>
+                    {accountDetail(a) && <span className="small muted">{accountDetail(a)}</span>}
+                  </span>
+                </button>
+              ))}
+              <p className="xs muted">В эти аккаунты уже входили в этом браузере. Чтобы войти в другой, войдите ниже.</p>
+            </div>
+          )}
           <div className="stack" style={{ gap: 8 }}>
-            <h1>Вход в кабинет</h1>
+            <h1>{adding ? "Добавить аккаунт" : "Вход в кабинет"}</h1>
+            {adding && (
+              <p className="muted">
+                Войдите в другой аккаунт. Тот, в котором вы сейчас, останется в меню аккаунта: вернуться в него можно без кода.
+                Для другого Яндекс ID выберите его на странице Яндекса. <Link to="/">Отмена</Link>
+              </p>
+            )}
             {passwordOn ? (
               <p className="muted">Войдите через Яндекс ID или по почте: кодом из письма или паролем, если вы его задали.</p>
             ) : emailOn ? (
@@ -213,7 +273,7 @@ export default function Login() {
                   beforeStart={needConsent}
                   onLogin={async (email, password) => {
                     await api.loginPassword(email, password);
-                    await refresh();
+                    await signedIn();
                   }}
                   onForgot={(email) => setResetEmail(email)}
                 />
@@ -233,7 +293,7 @@ export default function Login() {
                     // остальных сразу ведем в кабинет (перечитываем сессию, экран сам уходит на главную).
                     if (resetEmail !== null && passwordOn) setOffer("reset");
                     else if (r?.created && r.password_offer) setOffer("new");
-                    else await refresh();
+                    else await signedIn();
                   }}
                 >
                   <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>

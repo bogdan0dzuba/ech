@@ -86,3 +86,14 @@ def test_other_client_not_affected(owner, gw):
     other = web_user(gw, "2002", "petr")
     web.post(f"{URL}/pause", json={"reason": "тест"}, headers=HEADERS)
     assert other.get(URL).json()["paused"] is None
+
+
+def test_limit_shows_tariff_pace(owner, db):
+    """Решение 959: у клиента с тарифом до 31 статьи в месяц кабинет видит предел 1 в сутки, а не site_daily_limit."""
+    from echo_api import service_package as sp
+    from echo_api.models import ServicePackage
+    web, client = owner
+    db.add(ServicePackage(client_id=client.id, plan_title="Т", articles_per_month=30, term_months=1,
+                          started_on=sp.today(), opening_balance=0))
+    db.commit()
+    assert web.get(URL).json()["limits"] == {"site_per_day": 1, "channel_per_day": 1}

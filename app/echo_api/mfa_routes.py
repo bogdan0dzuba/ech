@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, crypto, mfa
+from echo_api import account_switch, alerts, crypto, mfa
 from echo_api import auth_service as svc
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
@@ -35,6 +35,7 @@ def signed_in(request: Request, response: Response, db: Session = Depends(get_db
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    account_switch.check_header(request, user)  # вкладка под прежним аккаунтом после смены аккаунта: 409
     if touched:
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Me(user, sess)

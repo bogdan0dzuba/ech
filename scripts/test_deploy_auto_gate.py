@@ -1,9 +1,10 @@
 """Автовыкат (Issue 728, решение 739): scripts/deploy_auto_gate.py и устройство .github/workflows/deploy.yml.
 
 1. Решение гейта на поддельном API GitHub: стоп-кран, ручной откат, миграции и прочие ручные пути, сравнение с
-   релизом, более новый коммит main.
+   релизом, «нечего выкатывать» без путей релиза; выбор последнего проверенного коммита main (решение 932).
 2. Командная строка целиком с поддельным gh в PATH и настоящим чтением version.txt с локального сервера.
-3. Устройство deploy.yml: пути push совпадают с RELEASE_PATHS, гейт только на push, сборка только при go == 'true',
+3. Устройство deploy.yml: запуск по workflow_run после CI main (решение 932), без push, гейт только у автовыката, группа
+   уровня workflow без прерывания идущего, сборка только при go == 'true',
    повторная проверка в задании выката до любого изменения на сервере, очередь queue: max, живые проверки только после
    переключения. Мутации этих мест deploy.yml ловятся здесь.
 """
@@ -159,7 +160,7 @@ class GateTests(unittest.TestCase):
 
     def test_lookalike_paths_go(self):
         for f in ("app/requirements.lock.bak", "docs/app/migrations/x.md", "web/ops/x.ts", "app/alembic.ini.example"):
-            self.api.set_cmp(A, B, "ahead", f)
+            self.api.set_cmp(A, B, "ahead", f, "site/index.html")  # с путем релиза, иначе «нечего выкатывать»
             self.assertGo(self.decide())
 
     def test_same_or_older_release_skips(self):
@@ -198,22 +199,274 @@ class GateTests(unittest.TestCase):
         self.assertManual(self.decide(prev="none"), "не sha")
         self.assertManual(self.decide(prev="<html>ошибка</html>"), "не sha")
 
-    def test_newer_release_commit_in_main_skips(self):
+    def test_newer_commit_in_main_does_not_skip(self):
+        # решение 932 (3): более новый коммит мог быть еще не проверен, выкатываем выбранный, main не сравниваем
         self.api.set_cmp(B, "main", "ahead", "docs/STATUS.md", "web/src/Page.tsx")
-        self.assertSkip(self.decide(), "web/src/Page.tsx")
-
-    def test_newer_commit_without_release_paths_goes(self):
-        self.api.set_cmp(B, "main", "ahead", "docs/STATUS.md", "web/e2e/a.spec.ts", "web/src/a.test.tsx", "ops/x")
         self.assertGo(self.decide())
+        self.assertFalse([c for c in self.api.calls if c.endswith("...main")], self.api.calls)
 
-    def test_newer_main_compare_failure_stops(self):
-        self.api.fail.add("compare/%s...main" % B)
-        self.assertManual(self.decide(), "вершиной main")
+    def test_no_release_paths_skips(self):
+        self.api.set_cmp(A, B, "ahead", "docs/STATUS.md", "web/e2e/a.spec.ts", "web/src/a.test.tsx", "app/tests/t.py")
+        self.assertSkip(self.decide(), "нечего")
+
+    def test_ops_only_skips_not_manual(self):
+        # ops/ без путей релиза доставляет sysupdate.yml; раньше такой push выкат не запускал вовсе
+        self.api.set_cmp(A, B, "ahead", "ops/echo-ctl", "docs/OPS.md")
+        self.assertSkip(self.decide(), "нечего")
+
+    def test_ops_with_release_path_is_manual(self):
+        self.api.set_cmp(A, B, "ahead", "ops/echo-ctl", "web/src/App.tsx")
+        self.assertManual(self.decide(), "ops/echo-ctl")
+
+    def test_migration_is_release_path_and_manual(self):
+        self.api.set_cmp(A, B, "ahead", "app/migrations/versions/0090_x.py")
+        self.assertManual(self.decide(), "app/migrations/versions/0090_x.py")
+
+    def test_rollback_still_stops_release_change(self):
+        self.api.runs = [(11, rolled_back()), (10, deployed())]
+        self.assertManual(self.decide(), "ручной откат")
 
     def test_checks_run_before_compare(self):
         # стоп-кран и откат проверяются даже для уже выкаченного коммита
         self.api.freeze = [{"number": 5}]
         self.assertManual(self.decide(prev=B), "стоп-кран")
+
+
+class PickApi:
+    """История main (sha -> первый родитель, второй родитель) и запуски CI main по коммитам."""
+
+    def __init__(self, chain, green=(), extra_parent=None):
+        self.chain = chain  # список от вершины по первым родителям
+        self.green = set(green)
+        self.extra_parent = extra_parent or {}  # sha -> второй родитель (merge-коммит)
+        self.runs = {}  # sha -> список запусков (переопределение)
+        self.jobs = {}  # run id -> задания
+        self.fail = set()
+        self.calls = []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        for key in self.fail:
+            if key in path:
+                raise RuntimeError("HTTP 502")
+        pre = "repos/%s/" % REPO
+        assert path.startswith(pre), path
+        rest = path[len(pre):]
+        if rest == "commits/main":
+            return {"sha": self.chain[0]}
+        if rest.startswith("commits/"):
+            sha = rest.split("/")[1]
+            i = self.chain.index(sha)
+            parents = [{"sha": self.chain[i + 1]}] if i + 1 < len(self.chain) else []
+            if sha in self.extra_parent:
+                parents.append({"sha": self.extra_parent[sha]})
+            return {"sha": sha, "parents": parents}
+        if rest.startswith("actions/workflows/ci.yml/runs?head_sha="):
+            sha = rest.split("head_sha=")[1].split("&")[0]
+            self.assertQuery(rest)
+            if sha in self.runs:
+                return {"workflow_runs": self.runs[sha]}
+            if sha in self.green:
+                return {"workflow_runs": [ci_run(sha, 1)]}
+            return {"workflow_runs": []}
+        if rest.startswith("actions/runs/"):
+            rid = int(rest.split("/")[2])
+            if rid in self.jobs:
+                return {"jobs": self.jobs[rid]}
+            return {"jobs": [{"name": n, "conclusion": "success"} for n in g.REQUIRED]
+                    + [{"name": "Тильда в браузере (макет)", "conclusion": "failure"}]}
+        if rest.startswith("compare/"):
+            return {"status": "ahead", "files": [{"filename": "web/src/App.tsx"}]}
+        raise AssertionError("неожиданный запрос " + path)
+
+    @staticmethod
+    def assertQuery(rest):
+        assert "event=push" in rest and "branch=main" in rest, rest
+
+
+def ci_run(sha, rid, **kw):
+    r = {"id": rid, "run_number": rid, "head_sha": sha, "event": "push", "head_branch": "main", "status": "completed",
+         "conclusion": "success", "created_at": "2026-12-18T10:00:00Z", "head_repository": {"full_name": REPO}}
+    r.update(kw)
+    return r
+
+
+class PickTests(unittest.TestCase):
+    """Выбор последнего проверенного коммита main (решение 932 (3))."""
+    D, E, F = "d" * 40, "e" * 40, "f" * 40
+
+    def pick(self, api, prev=A, tip=None):
+        try:
+            return ("ok",) + g.pick(tip or api.chain[0], prev, api, REPO)
+        except g.Stop as s:
+            return (s.go, s.code, s.msg)
+
+    def test_tip_green_is_picked(self):
+        self.assertEqual(self.pick(PickApi([C, B, A], {C, B, A}))[:2], ("ok", C))
+
+    def test_not_yet_checked_tip_falls_back_to_newest_green(self):
+        # CI старого коммита закончился раньше нового: выкатываем последний проверенный, вершина придет своим событием
+        r = self.pick(PickApi([self.E, self.D, C, B, A], {C, B}))
+        self.assertEqual(r[:3], ("ok", C, [self.E, self.D]))
+
+    def test_reaching_current_release_means_nothing_new(self):
+        r = self.pick(PickApi([C, B, A], {A}))
+        self.assertEqual(r[:2], ("false", 0))
+        self.assertIn(C[:12], r[2])
+        self.assertEqual(self.pick(PickApi([A, B], {A, B}))[:2], ("false", 0))
+
+    def test_never_goes_below_current_release(self):
+        self.assertEqual(self.pick(PickApi([C, A, B], {B}))[:2], ("false", 0))
+
+    def test_no_release_and_no_green_is_red(self):
+        self.assertEqual(self.pick(PickApi([C, B], set()), prev=self.D)[:2], ("false", 1))
+
+    def test_unknown_prev_picks_newest_green(self):
+        self.assertEqual(self.pick(PickApi([C, B], {B}), prev="")[:2], ("ok", B))
+
+    def test_only_first_parents_are_candidates(self):
+        # merge-коммит C со вторым родителем E (коммит ветки PR, зеленый по своим проверкам): E не кандидат
+        api = PickApi([C, B, A], {self.E}, extra_parent={C: self.E})
+        self.assertEqual(self.pick(api)[:2], ("false", 0))
+        self.assertFalse([x for x in api.calls if self.E in x and "commits/" in x])
+
+    def test_pull_request_or_fork_runs_do_not_count(self):
+        for bad in ({"event": "pull_request"}, {"head_branch": "feature"}, {"head_repository": {"full_name": "x/r"}},
+                    {"head_sha": B}):
+            api = PickApi([C, A])
+            api.runs[C] = [ci_run(C, 5, **bad)]
+            self.assertEqual(self.pick(api)[:2], ("false", 0), bad)
+
+    def test_latest_run_decides(self):
+        api = PickApi([C, A])
+        api.runs[C] = [ci_run(C, 5), ci_run(C, 7)]
+        api.jobs[7] = [{"name": n, "conclusion": "success" if n != "frontend" else "failure"} for n in g.REQUIRED]
+        self.assertEqual(self.pick(api)[:2], ("false", 0))
+        api.jobs[7] = [{"name": n, "conclusion": "success"} for n in g.REQUIRED]
+        self.assertEqual(self.pick(api)[:2], ("ok", C))
+
+    def test_not_completed_cancelled_or_missing_job_is_not_green(self):
+        for mod, jobs in (({"status": "in_progress"}, None),
+                          ({}, [{"name": n, "conclusion": "success"} for n in g.REQUIRED[1:]]),
+                          ({}, [{"name": n, "conclusion": "cancelled"} for n in g.REQUIRED]),
+                          ({}, [{"name": n, "conclusion": "skipped"} for n in g.REQUIRED])):
+            api = PickApi([C, A])
+            api.runs[C] = [ci_run(C, 5, **mod)]
+            if jobs is not None:
+                api.jobs[5] = jobs
+            self.assertEqual(self.pick(api)[:2], ("false", 0), (mod, jobs))
+
+    def test_cancelled_run_with_green_required_is_not_green(self):
+        # отменен после обязательных заданий (шли необязательные): не проверен, как и в условии пробуждения verify
+        api = PickApi([C, B, A], {B})
+        api.runs[C] = [ci_run(C, 5, conclusion="cancelled")]
+        self.assertEqual(self.pick(api)[:2], ("ok", B))
+        self.assertEqual(g.ci_main_state(api, REPO, C), "not")
+
+    def test_non_required_failure_does_not_block(self):
+        self.assertEqual(self.pick(PickApi([C, A], {C}))[:2], ("ok", C))
+
+    def test_unknown_is_red_not_older_commit(self):
+        # сбой API у вершины: не переходим к более старому зеленому B, запуск красный
+        for key in ("ci.yml/runs?head_sha=" + C, "actions/runs/1/jobs"):
+            api = PickApi([C, B, A], {C, B})
+            api.fail.add(key)
+            r = self.pick(api)
+            self.assertEqual(r[:2], ("false", 1), key)
+        # сбой чтения родителя не проверенной вершины: тоже красный, а не «нечего выкатывать»
+        api = PickApi([C, B, A], {B})
+        api.fail.add("commits/" + C)
+        self.assertEqual(self.pick(api)[:2], ("false", 1))
+
+    def test_garbage_is_red(self):
+        api = PickApi([C, A], {C})
+        api.runs[C] = "x"
+        self.assertEqual(self.pick(api)[:2], ("false", 1))
+        self.assertEqual(self.pick(PickApi([C], {C}), tip="main")[:2], ("false", 1))
+
+    def test_required_matches_wait_checks(self):
+        text = (ROOT / "scripts" / "wait-checks.sh").read_text(encoding="utf-8")
+        line = [l for l in text.splitlines() if l.startswith("REQUIRED=(")][0]
+        import re
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', line)), g.REQUIRED)
+
+
+class DeployStageNewerTests(unittest.TestCase):
+    """Перед переключением: более новый проверенный коммит с путями релиза = пропуск (решение 932 (4))."""
+
+    def setUp(self):
+        self.api = PickApi([C, B, A])
+        self.api.runs_deploy = [(10, deployed())]
+
+    def call(self, path):
+        if "deploy-freeze" in path:
+            return []
+        if "deploy.yml/runs" in path:
+            return {"workflow_runs": [{"id": 10}]}
+        if path.endswith("/actions/runs/10/jobs?per_page=50"):
+            return {"jobs": deployed()}
+        if "/compare/%s...%s" % (A, B) in path:
+            return {"status": "ahead", "files": [{"filename": "web/src/App.tsx"}]}
+        if "/compare/%s...%s" % (B, C) in path:
+            return {"status": "ahead", "files": self.newer_files}
+        return self.api(path)
+
+    def decide(self, stage="deploy"):
+        try:
+            return ("true", 0, g.decide(B, A, self.call, REPO, "999", stage))
+        except g.Stop as s:
+            return (s.go, s.code, s.msg)
+
+    def test_newer_green_with_release_paths_skips(self):
+        self.api.green = {C}
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        r = self.decide()
+        self.assertEqual(r[:2], ("false", 0), r)
+        self.assertIn(C[:12], r[2])
+
+    def test_newer_green_without_release_paths_goes(self):
+        self.api.green = {C}
+        self.newer_files = [{"filename": "docs/STATUS.md"}]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+
+    def test_newer_not_green_goes(self):
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+
+    def test_newer_cancelled_ci_does_not_skip(self):
+        # CI вершины C отменен после обязательных заданий: события для C нет, поэтому B не пропускается
+        self.api.runs[C] = [ci_run(C, 5, conclusion="cancelled")]
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+
+    def test_verify_stage_ignores_newer(self):
+        self.api.green = {C}
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        self.assertEqual(self.decide(stage="verify")[:2], ("true", 0))
+
+    def test_unknown_newer_is_red(self):
+        self.api.fail.add("ci.yml/runs?head_sha=" + C)
+        self.newer_files = []
+        self.assertEqual(self.decide()[:2], ("false", 1))
+
+
+class LookbackTests(unittest.TestCase):
+    def test_pages_and_skipped_runs(self):
+        calls = []
+
+        def api(path):
+            calls.append(path)
+            if "deploy.yml/runs" in path:
+                page = int(path.split("page=")[-1])
+                if page == 1:
+                    return {"workflow_runs": [{"id": i, "conclusion": "skipped"} for i in range(100)]}
+                if page == 2:
+                    return {"workflow_runs": [{"id": 500, "conclusion": "success"}]}
+            if path.endswith("/actions/runs/500/jobs?per_page=50"):
+                return {"jobs": deployed()}
+            raise AssertionError(path)
+        self.assertEqual(g.last_server_action(api, REPO, "1"), ("deploy", 500))
+        self.assertFalse([c for c in calls if "/runs/5/jobs" in c])  # пропущенные запуски не читаются
 
 
 class ReleasePathTests(unittest.TestCase):
@@ -266,6 +519,7 @@ class CliTests(unittest.TestCase):
         self.put("runs_10_jobs", {"jobs": deployed()})
         self.put("compare_%s...%s" % (A, B), {"status": "ahead", "files": [{"filename": "web/src/App.tsx"}]})
         self.put("compare_%s...main" % B, {"status": "identical", "files": []})
+        self.put("commits_main", {"sha": B})  # вершина main = выкатываемый коммит: более новых нет
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.env["BASE_URL"] = "http://127.0.0.1:%d" % self.srv.server_port
@@ -297,6 +551,20 @@ class CliTests(unittest.TestCase):
         rc, go, out = self.run_gate("--stage", "verify", B)
         self.assertEqual((rc, go), (1, "false"), out)
         self.assertIn("::error title=Нужен ручной выкат::", out)
+        # шаг 3 #931: у промежуточных коммитов нет своего CI main, поэтому называем полный SHA проверенного коммита
+        self.assertIn("ref = %s)" % B, out)
+        self.assertNotIn("ref = main", out)
+
+    def test_rollback_annotation_names_no_sha(self):
+        # после ручного отката выбранный коммит содержит откаченный код: его SHA в аннотации быть не должно
+        Handler.body = (A + "\n").encode()
+        self.put("runs_10_jobs", {"jobs": rolled_back()})
+        for stage in ("verify", "deploy"):
+            rc, go, out = self.run_gate("--stage", stage, "--prev", A, B)
+            self.assertEqual((rc, go), (1, "false"), out)
+            self.assertIn("ручной откат", out)
+            self.assertNotIn(B, out)
+            self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
 
     def test_skip_is_green_notice(self):
         rc, go, out = self.run_gate("--stage", "deploy", "--prev", B, B)
@@ -307,6 +575,27 @@ class CliTests(unittest.TestCase):
         Handler.body = b"<html>error</html>"
         rc, go, out = self.run_gate("--stage", "verify", B)
         self.assertEqual((rc, go), (1, "false"), out)
+
+    def test_pick_writes_sha_or_nothing(self):
+        Handler.body = (A + "\n").encode()
+        self.put("commits_" + C, {"sha": C, "parents": [{"sha": B}]})
+        self.put("commits_" + B, {"sha": B, "parents": [{"sha": A}]})
+        self.put("ci.yml_runs?head_sha=" + C, {"workflow_runs": []})
+        self.put("ci.yml_runs?head_sha=" + B, {"workflow_runs": []})
+        self.out.write_text("")
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "deploy_auto_gate.py"), "--stage", "pick", C],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        # CI main нет ни у C, ни у B: поиск дошел до текущего релиза A, зеленый пропуск без sha
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("sha=", self.out.read_text())
+        self.assertIn("::notice", r.stdout)
+        self.put("ci.yml_runs?head_sha=" + C, {"workflow_runs": [ci_run(C, 3)]})
+        self.put("runs_3_jobs", {"jobs": [{"name": n, "conclusion": "success"} for n in g.REQUIRED]})
+        self.out.write_text("")
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "deploy_auto_gate.py"), "--stage", "pick", C],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("sha=%s" % C, self.out.read_text())
 
     def test_prev_overrides_version_txt(self):
         Handler.body = (C + "\n").encode()  # сайт показывает другое, задание выката верит серверу
@@ -331,23 +620,93 @@ class WorkflowTests(unittest.TestCase):
         cls.jobs = cls.wf["jobs"]
         cls.on = cls.wf[True] if True in cls.wf else cls.wf["on"]  # PyYAML читает on как True
 
-    def test_push_paths_match_gate(self):
-        self.assertEqual(self.on["push"]["paths"], g.RELEASE_PATHS)
-        self.assertEqual(self.on["push"]["branches"], ["main"])
+    def test_ci_main_is_one_group_without_cancel(self):
+        # решение 932 (6), шаг 3 #931: push в main одной группой ci-main, идущий не прерывается; PR по ветке с отменой
+        ci = yaml.safe_load((DEPLOY.parent / "ci.yml").read_text(encoding="utf-8"))
+        on = ci[True] if True in ci else ci["on"]
+        self.assertEqual(set(on), {"pull_request", "push"})
+        self.assertEqual(on["push"], {"branches": ["main"]})
+        c = ci["concurrency"]
+        self.assertEqual(c["group"],
+                         "${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'ci-main' }}")
+        self.assertEqual(c["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertNotIn("queue", c)  # по умолчанию один ожидающий: пачка слияний дает один запуск вершины
+        self.assertNotIn("run_id", c["group"])
 
-    def test_verify_gate_only_on_push_and_closed_by_default(self):
+    def test_trigger_is_ci_completion_on_main(self):
+        self.assertNotIn("push", self.on)
+        wr = self.on["workflow_run"]
+        self.assertEqual(wr["workflows"], ["Проверка приложения"])
+        self.assertEqual(wr["types"], ["completed"])
+        self.assertEqual(wr["branches"], ["main"])
+        ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        self.assertEqual(ci["name"], "Проверка приложения")
+        self.assertIn("workflow_dispatch", self.on)
+
+    def test_auto_group_never_cancels_running(self):
+        c = self.wf["concurrency"]
+        self.assertIs(c["cancel-in-progress"], False)
+        self.assertNotIn("queue", c)  # по умолчанию: один ожидающий, новый заменяет прежний
+        grp = " ".join(c["group"].split())
+        self.assertTrue(grp.endswith("&& 'deploy-auto' || format('deploy-run-{0}', github.run_id) }}"), grp)
+
+    def test_auto_group_key_only_for_runs_that_pass_verify(self):
+        # Д2 приемки PR 932: отмененный CI или CI из форка не должен вытеснять ожидающий выкат
+        grp = " ".join(self.wf["concurrency"]["group"].split())
+        for part in ("github.event_name == 'workflow_run'", "github.event.workflow_run.event == 'push'",
+                     "github.event.workflow_run.head_branch == 'main'",
+                     "github.event.workflow_run.head_repository.full_name == github.repository",
+                     "github.event.workflow_run.conclusion != 'cancelled'"):
+            self.assertIn(part, grp)
+            self.assertIn(part.replace("github.event_name == 'workflow_run'", "github.event_name != 'workflow_run'")
+                          if part.startswith("github.event_name") else part, " ".join(self.jobs["verify"]["if"].split()))
+
+    def test_rollback_only_manual(self):
+        self.assertTrue(self.jobs["rollback"]["if"].replace(" ", "").startswith(
+            "${{github.event_name=='workflow_dispatch'&&inputs.rollback&&"))
+
+    def test_no_event_payload_used(self):
+        text = DEPLOY.read_text(encoding="utf-8")
+        for bad in ("workflow_run.head_sha", "workflow_run.id", "workflow_run.artifacts_url", "run-id:",
+                    "github-token:"):
+            self.assertNotIn(bad, text)
+
+    def test_verify_only_for_push_ci_of_this_repo(self):
+        cond = " ".join(self.jobs["verify"]["if"].split())
+        for part in ("github.event.workflow_run.event == 'push'", "github.event.workflow_run.head_branch == 'main'",
+                     "github.event.workflow_run.head_repository.full_name == github.repository",
+                     "github.event.workflow_run.conclusion != 'cancelled'", "github.ref == 'refs/heads/main'",
+                     "!inputs.rollback"):
+            self.assertIn(part, cond)
+
+    def test_verify_picks_then_checks_then_gates(self):
         v = self.jobs["verify"]
+        latest = step(self.jobs, "verify", lambda s: s.get("id") == "latest")
+        self.assertEqual(latest["if"].replace(" ", ""), "${{github.event_name=='workflow_run'}}")
+        self.assertIn('deploy_auto_gate.py --stage pick "$GITHUB_SHA"', latest["run"])
+        pick = step(self.jobs, "verify", lambda s: s.get("id") == "pick")
+        self.assertIn("steps.latest.outputs.sha", pick["env"]["INPUT_REF"])
+        self.assertIn("compare/${sha}...${GITHUB_SHA}", pick["run"])
         auto = step(self.jobs, "verify", lambda s: s.get("id") == "auto")
-        self.assertEqual(auto["if"].replace(" ", ""), "${{github.event_name=='push'}}")
+        self.assertEqual(auto["if"].replace(" ", ""), "${{github.event_name=='workflow_run'&&steps.pick.outputs.sha!=''}}")
         self.assertIn("deploy_auto_gate.py --stage verify", auto["run"])
         self.assertEqual(v["outputs"]["go"].replace(" ", ""),
-                         "${{github.event_name!='push'&&'true'||steps.auto.outputs.go}}")
+                         "${{github.event_name=='workflow_dispatch'&&'true'||steps.auto.outputs.go}}")
+        self.assertEqual(v["outputs"]["sha"].replace(" ", ""), "${{steps.pick.outputs.sha}}")
         self.assertEqual(v["permissions"].get("actions"), "read")
         self.assertEqual(v["permissions"].get("issues"), "read")
+        self.assertEqual(v["permissions"].get("checks"), "read")
         checkout = [s for s in v["steps"] if s.get("uses", "").startswith("actions/checkout")][0]
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertIn("scripts/deploy_auto_gate.py", checkout["with"]["sparse-checkout"])
+        self.assertIn("scripts/wait-checks.sh", checkout["with"]["sparse-checkout"])
         names = [s.get("id") or s.get("name") for s in v["steps"]]
-        self.assertGreater(names.index("auto"), names.index("Обязательные проверки CI этого коммита прошли"))
+        wait = "Обязательные проверки CI этого коммита прошли"
+        self.assertLess(names.index(names[0]), names.index("latest"))
+        self.assertLess(names.index("latest"), names.index("pick"))
+        self.assertLess(names.index("pick"), names.index(wait))
+        self.assertGreater(names.index("auto"), names.index(wait))
+        self.assertIn('scripts/wait-checks.sh "$SHA"', step(self.jobs, "verify", lambda s: s.get("name") == wait)["run"])
 
     def test_build_requires_go(self):
         self.assertIn("needs.verify.outputs.go == 'true'", self.jobs["build"]["if"])
@@ -380,7 +739,7 @@ class WorkflowTests(unittest.TestCase):
         st = d["steps"]
         ids = [s.get("id") or s.get("name") for s in st]
         regate = step(self.jobs, "deploy", lambda s: s.get("id") == "regate")
-        self.assertEqual(regate["if"].replace(" ", ""), "${{github.event_name=='push'}}")
+        self.assertEqual(regate["if"].replace(" ", ""), "${{github.event_name=='workflow_run'}}")
         self.assertIn('--stage deploy --prev "$PREV" "$SHA"', regate["run"])
         self.assertIn('echo "GO=0"', regate["run"])
         self.assertIn("set -euo pipefail", regate["run"])

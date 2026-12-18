@@ -948,13 +948,49 @@ export const scenarios = {
     await go("/admin/clients");
     await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
-    check((await page.getByText("Почты нет").count()) >= 1, "у клиента без почты так и написано");
-    check((await page.getByRole("img", { name: "Яндекс Метрика: Данные идут" }).count()) >= 1, "состояние источника словами для чтения с экрана");
+    // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
+    check((await page.getByText("Почта не указана").count()) >= 1, "у клиента без почты так и написано");
+    check((await page.getByText("Почта ждет подтверждения").count()) >= 1, "почта ждет кода из письма");
+    check(await page.getByText("oleg.flowers@yandex.example").first().isVisible(), "адрес из Яндекс ID виден");
+    check((await page.getByText("из Яндекс ID").count()) >= 1, "адрес из Яндекс ID подписан как неподтвержденный");
+    check((await page.getByText("Возможный дубль").count()) >= 2, "оба клиента с одним сайтом помечены");
+    // решение 946: Метрика без визитов в окне анализа нейтральна, нажатием (и с телефона) видны причина, дата, действие
+    const chip = page.getByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" }).first();
+    check((await chip.count()) >= 1, "состояние источника словами для чтения с экрана");
+    await chip.click();
+    const pop = page.getByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" }).first();
+    await pop.waitFor();
+    check((await pop.textContent()).includes("Последняя проверка данных"), "в окошке значка дата последней проверки");
+    await shot("clients-source-pop");
+    await page.keyboard.press("Escape");
+    // каждый значок: окошко в пределах экрана и не дает рамке таблицы прокрутки вбок (приемка PR 946, С1)
+    const chips = page.locator("button.cl-chip");
+    const n = await chips.count();
+    for (let i = 0; i < n; i++) {
+      const c = chips.nth(i);
+      await c.scrollIntoViewIfNeeded();
+      await c.click();
+      const id = await c.getAttribute("aria-controls");
+      const p = page.locator(`[id="${id}"]`);
+      await p.waitFor();
+      const r = await page.evaluate((pid) => {
+        const el = document.getElementById(pid);
+        const b = el.getBoundingClientRect();
+        const wraps = [...document.querySelectorAll(".table-wrap")].map((w) => w.scrollWidth - w.clientWidth);
+        return { left: b.left, right: b.right, vw: document.documentElement.clientWidth, over: Math.max(0, ...wraps), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      }, id);
+      const name = await c.getAttribute("aria-label");
+      check(r.left >= 0 && r.right <= r.vw + 1, `окошко значка ${i + 1} (${name}) в пределах экрана: ${Math.round(r.left)}..${Math.round(r.right)} из ${r.vw}`);
+      check(r.over <= 1, `окошко значка ${i + 1} (${name}) дает рамке таблицы прокрутку вбок на ${r.over} px`);
+      check(r.doc <= 1, `окошко значка ${i + 1} (${name}) дает странице прокрутку вбок на ${r.doc} px`);
+      await page.keyboard.press("Escape");
+    }
+    await page.keyboard.press("Escape");
     await shot("clients-list");
     // поиск по почте оставляет одного клиента, счетчики и сброс работают
     await page.getByRole("searchbox").fill("ventprom");
     await page.getByRole("searchbox").press("Enter");
-    await page.getByText("Найдено: 1 из 2").waitFor();
+    await page.getByText(/Найдено: 1 из \d+/).waitFor();
     check((await page.getByRole("link", { name: "Echo AI (демо)" }).count()) === 0, "поиск скрыл остальных");
     await page.getByRole("button", { name: "Сбросить" }).first().click();
     await page.getByRole("link", { name: "Echo AI (демо)" }).waitFor();
@@ -968,12 +1004,15 @@ export const scenarios = {
     check(await page.getByLabel("Шаги").getByText("Пакет назначен").isVisible(), "ход работы: шаги по порядку");
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
-    check((await page.getByText("Числа и даты Google видит только сам клиент.").count()) === 0, "у отключенного Google пояснения про числа нет");
+    // в демо у ВентПрома Google подключен (решение 946: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально
+    check((await page.getByText("Числа и даты Google видит только сам клиент.").count()) >= 1, "у подключенного Google пояснение про числа");
+    check((await page.getByText("Не выбрано (необязательно)").count()) >= 1, "невыбранный GA4 нейтрально, как необязательный");
     check(await page.getByRole("button", { name: "Войти как поддержка" }).isVisible(), "действия в карточке");
     await shot("clients-card");
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "Echo AI (демо)", level: 1 }).waitFor();
-    check(await page.getByText(/Почты клиента у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText("Как решить").first().isVisible(), "дубль: сравнение и порядок решения в карточке");
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });
       await page.waitForTimeout(150);

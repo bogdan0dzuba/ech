@@ -159,7 +159,7 @@ fi
 [[ $(id -u echo) -gt 0 && $(id -u echo) -lt 1000 ]] || fail "echo должен быть системным пользователем"
 [[ $(getent passwd echo | cut -d: -f7) == /usr/sbin/nologin ]] || fail "echo не должен иметь интерактивный вход"
 getent group echo >/dev/null || fail "отсутствует группа echo"
-for path in /opt/echo /opt/echo/bin /opt/echo/releases /opt/echo/shared /var/lib/echo /var/lib/echo/clients /var/lib/echo-blogs /var/backups/echo /etc/echo; do
+for path in /opt/echo /opt/echo/bin /opt/echo/releases /opt/echo/site-builds /opt/echo/shared /var/lib/echo /var/lib/echo/clients /var/lib/echo-blogs /var/backups/echo /etc/echo; do
   [[ ! -L "$path" ]] || fail "неожиданный симлинк: $path"
 done
 install -d -m 0755 -o root -g root /opt/echo /opt/echo/bin
@@ -169,6 +169,13 @@ install -d -m 0750 -o root -g echo /opt/echo/shared /etc/echo
 install -d -m 0750 -o echo -g echo /var/lib/echo /var/lib/echo/clients
 # Опубликованные блоги клиентов (только готовые страницы, без секретов): пишет echo-deploy (доставка из Actions), Caddy читает. Issue #105.
 install -d -m 2755 -o echo-deploy -g echo /var/lib/echo-blogs
+# Страницы echo-ai.tech со статьями блога (решение 895, часть 5а): сборки пишет echo-deploy, Caddy отдает их через симлинк
+# /opt/echo/site-live (переключает echo-ctl site-live-set); пока сборок нет, симлинк ведет на сайт релиза.
+install -d -m 2755 -o echo-deploy -g echo /opt/echo/site-builds
+if [[ ! -L /opt/echo/site-live ]]; then
+  [[ ! -e /opt/echo/site-live ]] || fail "/opt/echo/site-live не симлинк"
+  ln -s /opt/echo/current/site /opt/echo/site-live
+fi
 install -d -m 0700 -o root -g root /var/backups/echo
 # Журнал выкатов со стороны Actions (пишет echo-deploy); журнал переключений root ведет отдельно в /var/log/echo.
 install -d -m 0750 -o echo-deploy -g echo-deploy /var/log/echo-deploy

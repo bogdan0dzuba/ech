@@ -12,8 +12,9 @@ import pytest
 from helpers import seal_baseline
 from sqlalchemy import func, select, text
 
+from echo_api import publish_pace
 from echo_api.database import session_factory
-from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, ServicePackage, Site
 from echo_api.publishing import content as c
 from echo_api.publishing.base import (
     AMBIGUOUS,
@@ -1802,3 +1803,31 @@ def test_variant_body_changed_through_import_needs_new_approval(db):
     publisher(Source(tg=FakeChannel(plat_tg, channel="tg", auto=False)), FakeClock(),
               page_ok=lambda u: True).run_once()
     assert plat_tg.calls == 0 and pub(db, aid, "tg").status == "pending"
+
+
+def test_tariff_pace_one_a_day(db):
+    """Решение 957: пакет до 31 статьи в месяц публикует на сайт одну статью в сутки, хотя site_daily_limit 2;
+    пакет больше 31 в месяц две; без пакета прежний предел."""
+    cid = make_client(db, site_daily_limit=2)
+    db.add(ServicePackage(client_id=cid, plan_title="Т", articles_per_month=30, term_months=1,
+                          started_on=T0.date(), opening_balance=0))
+    db.commit()
+    for i in range(3):
+        new_article(db, cid, slug=f"pace-{i}")
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1
+    clock.advance(days=1)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 2
+    client = db.get(Client, cid)
+    assert publish_pace.site_limit(db, client, T0) == 1
+    db.query(ServicePackage).filter(ServicePackage.client_id == cid).update({"articles_per_month": 45})
+    assert publish_pace.site_limit(db, client, T0) == 2
+    later = T0.date() + timedelta(days=5)
+    db.query(ServicePackage).filter(ServicePackage.client_id == cid).update({"started_on": later})
+    assert publish_pace.site_limit(db, client, T0) == 2  # пакет еще не начался: прежний предел клиента
+    client.site_daily_limit = 0
+    db.query(ServicePackage).filter(ServicePackage.client_id == cid).update({"started_on": T0.date()})
+    assert publish_pace.site_limit(db, client, T0) == 0  # 0 у клиента остается нулем
+    db.rollback()

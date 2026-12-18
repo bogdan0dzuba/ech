@@ -44,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import service_hold, site_baseline
+from echo_api import publish_pace, service_hold, site_baseline
 from echo_api.models import Article, ArticleMedia, ArticleVariant, Client, Publication, PublisherGuard, Site
 
 from . import live_page, media, restore_guard
@@ -886,8 +886,9 @@ class Publisher:
                 .execution_options(populate_existing=True)
             ).all()
             used: dict[str, int] = {}
+            site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 957
             for pub, art, var in rows:
-                limit = client.site_daily_limit if pub.channel == "site" else client.channel_daily_limit
+                limit = site_cap if pub.channel == "site" else client.channel_daily_limit
                 if pub.channel not in used:
                     used[pub.channel] = self._used(db, client_id, pub.channel, now)
                 # своя прошлая попытка, которая могла дойти, место не занимает: повтор после сверки дает не больше 1 поста

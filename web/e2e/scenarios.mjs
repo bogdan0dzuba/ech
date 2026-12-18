@@ -521,7 +521,7 @@ export const scenarios = {
     const card = (id) => page.locator(`[data-service="${id}"]`);
     check((await page.getByRole("heading", { name: "Ваш сайт" }).count()) === 0, "первым открывается экран подключений, а не мастер");
     check(await page.getByRole("link", { name: "Подключения" }).first().isVisible(), "в меню есть «Подключения»");
-    check(await card("metrika").getByText(/Сначала укажите адрес сайта/).isVisible(), "Метрика без сайта: объяснение, формы нет");
+    check(await card("metrika").getByText(/Сначала нужен адрес сайта/).isVisible(), "Метрика без сайта: объяснение, формы нет");
     check((await page.getByLabel("Адрес сайта").count()) === 1 && (await card("site").getByLabel("Адрес сайта").isVisible()), "на пустом экране одна форма адреса, в строке «Сайт и движок»");
     check((await page.getByRole("button", { name: "Указать сайт здесь" }).count()) === 0, "в других строках «Указать сайт здесь» нет");
     check((await page.locator(".btn.primary").count()) === 1, "на экране одна синяя кнопка (в раскрытом шаге)");

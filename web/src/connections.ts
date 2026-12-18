@@ -157,7 +157,7 @@ function viaYandex(me: Me, picked: boolean, what: string): { state: ConnState; n
   if (st === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
   if (st === "connected") {
     if (picked) return { state: "connected", note: "" };
-    return { state: "in_progress", note: me.site ? `Осталось выбрать ${what}` : "Сначала укажите адрес сайта" }; // короткая фраза: заметка закрытой строки на компьютере в одну строку шириной 250 px; «Яндекс подключен» уже сказано строкой «Доступ к Яндексу»
+    return { state: "in_progress", note: me.site ? `Осталось выбрать ${what}` : "Сначала нужен адрес сайта" }; // короткая фраза: заметка закрытой строки на компьютере в одну строку шириной 250 px; «Яндекс подключен» уже сказано строкой «Доступ к Яндексу»
   }
   return { state: "not_connected", note: me.site ? "Нужен доступ к Яндексу: подключите Яндекс ID" : "Нужны доступ к Яндексу и адрес сайта" };
 }

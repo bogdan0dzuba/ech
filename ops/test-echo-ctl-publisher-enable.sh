@@ -23,11 +23,11 @@ FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
 SEC=$(printf 'k%.0s' {1..43}); printf 'ECHO_MARKER_SECRET=%s\n' "$SEC" > "$ETC/publisher.env"
 : > "$T/etc-systemd/echo-publisher.service"; : > "$T/etc-systemd/echo-publisher.timer"
 timeout() { shift 2; "$@"; }
-SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT='' SC_EXEC=100 SC_NEWEXEC=
+SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT='' SC_EXEC=100
 systemctl() {
   echo "systemctl $*" >> "$T/calls"
   case "$1" in
-    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; [[ "${SC_NOEXEC:-0}" == 1 ]] || SC_EXEC=$((SC_EXEC+1)); return "$SC_START_RC" ;;
+    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; case "${SC_NOEXEC:-0}" in 1) ;; 2) SC_EXEC=0 ;; *) SC_EXEC=$((SC_EXEC+1)) ;; esac; return "$SC_START_RC" ;;
     enable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=enabled; SC_TIMER_ACTIVE=active; fi; return "$SC_ENABLE_RC" ;;
     disable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive; fi; return "$SC_ENABLE_RC" ;;
     status) printf '%s\n' "$SC_STATUS_TXT" ;;
@@ -138,6 +138,19 @@ SC_COND=no SC_NOEXEC=1 JOURNAL_U=$(echo 'Unit secret-x is being skipped by secre
 run publisher_run >/dev/null
 [[ "$(grep -c 'systemd: служба стартовала' "$T/log")" == 8 ]] || fail "предел фраз журнала службы не 8: $(cat "$T/log")"
 grep -q 'secret' "$T/log" && fail "запись «being skipped» не про условие принята"
+# служба уже шла до вызова (повтор после кода 2, проход таймера): start ждет тот же проход, его итог показывается, код по Result
+SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes JOURNAL='claimed 3' JOURNAL_U=''
+[[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу: код не 0: $(cat "$T/log")"
+grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога идущего прохода"
+grep -q 'дождались прохода, начатого ранее' "$T/log" || fail "нет пояснения про идущий проход"
+grep -q 'нового запуска основного процесса нет' "$T/log" && fail "идущий проход принят за отсутствие запуска"
+SC_ACTIVE=inactive
+# значение запуска было пустым, стало 0: нового запуска нет (0 не число запуска)
+SC_EXEC='' SC_NOEXEC=2 SC_COND=no
+[[ "$(run publisher_run)" == 3 ]] || fail "пустое до и 0 после: код не 3"
+SC_EXEC=0
+[[ "$(run publisher_run)" == 3 ]] || fail "0 до и после: код не 3"
+SC_EXEC=100 SC_COND=yes
 SC_NOEXEC=0 JOURNAL_U='' JOURNAL=''
 
 SC_NDR=no SC_STATUS_TXT=''

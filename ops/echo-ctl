@@ -480,12 +480,15 @@ publisher_unit_journal() {  # publisher_unit_journal ВРЕМЯ: что systemd 
 publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
   # Проход делает то же, что таймер: берет только согласованные статьи (approved, хеш согласования равен хешу текста, не снята, срок publish_after наступил),
   # у клиента с выбранным каналом и действующим доступом; без таких статей проход ничего не публикует. Таймер при этом не включается.
-  local rc=0 cond res st inv inv_before jr l ms_before ms_after ran=no t0
+  local rc=0 cond res st inv inv_before jr l ms_before ms_after ran=no t0 act_before joined=no
   publisher_preflight publisher-run || return 3
   inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
   # ConditionResult у ни разу не запускавшейся службы «no» по умолчанию и сам по себе не доказывает отказ: был ли новый запуск, решает момент старта основного процесса.
   ms_before=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   t0=$(date '+%Y-%m-%d %H:%M:%S')
+  # Служба уже идет (повтор команды после кода 2 или проход таймера): start присоединяется к идущему заданию и ждет его конца, итог этого прохода и есть ответ.
+  act_before=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$act_before" =~ ^(activating|deactivating|reloading)$ ]] && joined=yes
   timeout --kill-after=10 "$PB_WAIT" systemctl start "$PB_UNIT" >/dev/null 2>&1 || rc=$?
   if (( rc == 124 || rc == 137 )); then log "publisher-run: проход еще идет (ждали ${PB_WAIT} с); это не ошибка: итог смотрите позже в «server-verify» или повторите команду"; return 2; fi
   if (( rc != 0 )) && [[ "$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)" == "$inv_before" ]]; then
@@ -499,6 +502,7 @@ publisher_run() {  # publisher_run: один проход службы публ�
   [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
   ms_after=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   [[ "$ms_after" =~ ^[1-9][0-9]{0,18}$ && "$ms_after" != "$ms_before" ]] && ran=yes
+  if [[ $joined == yes ]]; then ran=yes; log "publisher-run: служба уже шла (ActiveState до вызова: $act_before), дождались прохода, начатого ранее; итог его"; fi
   if [[ "$cond" == no && $ran == no ]]; then
     log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; publisher_unit_journal "$t0"; return 3
   fi

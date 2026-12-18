@@ -9,13 +9,12 @@
 - format_source: откуда подтвержденный формат: contract или detect (подтвердил владелец клиента предложение этого
   источника), admin (сохранил админ Echo AI). У форматов до миграции пусто (подтверждал админ).
 
-Номер 0099 дал координатор: 0098 у открытого PR 1016. Пока 1016 не слит, родитель 0097 (голова main); после его
-слияния родитель 0098. Перед слиянием родитель = голова main на момент слияния, голова одна
-(docs/COORDINATION.md, раздел 6).
+Номер 0099 дал координатор, родитель 0098 (сбор скорости сайта, PR 1016, голова main). Перед слиянием родитель =
+голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: столбцы удаляются; предложения теряются (их можно составить заново), подтвержденные форматы остаются.
 
 Revision ID: 0099
-Revises: 0097
+Revises: 0098
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -25,7 +24,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0099'
-down_revision: Union[str, Sequence[str], None] = '0097'
+down_revision: Union[str, Sequence[str], None] = '0098'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

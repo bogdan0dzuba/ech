@@ -4,6 +4,7 @@ import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import BaselinePanel, { baselineBadge } from "./Baseline";
 import BriefPublicPanel from "./BriefPublic";
+import ClientInvites from "./ClientInvites";
 import RepoFormatPanel from "./RepoFormat";
 import ServicePackagePanel from "./ServicePackage";
 import StrategyTopicsPanel from "./StrategyTopics";
@@ -80,6 +81,7 @@ export default function Clients() {
   return (
     <div className="stack-lg">
       {head}
+      <ClientInvites />
       <Banner kind="admin">
         Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>

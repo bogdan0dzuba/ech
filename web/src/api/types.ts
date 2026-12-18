@@ -917,6 +917,50 @@ export interface AdminSection {
   /** false: раздел только у суперадмина, выдать его нельзя. */
   grantable: boolean;
 }
+/** Приглашение клиента из раздела «Клиенты» (миграция 0083). status: invited (действует), expired (срок вышел),
+ * registered (клиент зарегистрировался; client_id null, если аккаунт с тех пор удален или объединен). */
+export type ClientInviteStatus = "invited" | "expired" | "registered";
+export type ClientInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "inactive";
+export interface ClientInvite {
+  id: string;
+  email: string;
+  company: string | null;
+  site_url: string | null;
+  plan_title: string | null;
+  status: ClientInviteStatus;
+  created_at: string;
+  created_by: string | null;
+  expires_at: string;
+  registered_at: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  mail_status: ClientInviteMailStatus | null;
+  mail_sent_at: string | null;
+  mail_count: number;
+  can_resend: boolean;
+  resend_after: string | null;
+}
+export interface ClientInvitePlan {
+  id: string;
+  title: string;
+  articles_per_month: number;
+  term_months: number;
+}
+export interface ClientInviteList {
+  items: ClientInvite[];
+  can_set_plan: boolean;
+  plans: ClientInvitePlan[];
+  ttl_days: number;
+  fresh_until: string | null;
+  strict_fresh_until: string | null;
+}
+export interface ClientInviteInput {
+  email: string;
+  company?: string;
+  site_url?: string;
+  plan_id?: string;
+}
+
 export type AdminInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
 /** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
 export interface AdminInvite {
@@ -2696,6 +2740,11 @@ export interface Api {
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
+  /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
+  listClientInvites(): Promise<ClientInviteList>;
+  createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
+  resendClientInvite(inviteId: string): Promise<ClientInvite>;
+  cancelClientInvite(inviteId: string): Promise<void>;
   /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются (свежий код). */
   resetAdminTotp(userId: string): Promise<AdminUser>;
   /** GET /api/account/totp (только админ). */

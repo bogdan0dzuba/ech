@@ -1,0 +1,132 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeClientInvite, normalizeClientInviteList } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type ClientInvite } from "../api/types";
+import ClientInvites from "./ClientInvites";
+import { inviteCopyText, inviteErrorText, mailText, resendWait, splitInvites } from "./clientInvites";
+
+const base = {
+  id: "i1", email: "shop@mail.ru", company: "ООО Ромашка", site_url: "https://romashka.ru", plan_title: null, status: "invited",
+  created_at: "2026-12-18T10:00:00Z", created_by: "Иван", expires_at: "2027-01-01T10:00:00Z", registered_at: null, client_id: null,
+  client_name: null, mail_status: "accepted", mail_sent_at: "2026-12-18T10:00:00Z", mail_count: 1, can_resend: true, resend_after: null,
+};
+const inv = (over: Record<string, unknown> = {}): ClientInvite => normalizeClientInvite({ ...base, ...over });
+const list = (items: ClientInvite[], over: Record<string, unknown> = {}) =>
+  normalizeClientInviteList({ items, can_set_plan: true, plans: [{ id: "p1", title: "Старт", articles_per_month: 4, term_months: 3 }], ttl_days: 14, ...over });
+
+function mount(over: Record<string, unknown> = {}) {
+  const api = {
+    listClientInvites: vi.fn().mockResolvedValue(list([inv()])),
+    createClientInvite: vi.fn().mockResolvedValue(inv({ id: "i2", email: "new@mail.ru" })),
+    resendClientInvite: vi.fn().mockResolvedValue(inv({ mail_count: 2 })),
+    cancelClientInvite: vi.fn().mockResolvedValue(undefined),
+    ...over,
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <ClientInvites />
+    </ApiProvider>,
+  );
+  return api;
+}
+
+describe("Пригласить клиента (админка)", () => {
+  it("отправляет только заполненные поля и пишет, что стало с письмом", async () => {
+    const api = mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), " new@mail.ru ");
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", plan_id: "p1" });
+    expect(await screen.findByText(/Приглашение для new@mail.ru создано\. Письмо принято/)).toBeTruthy();
+  });
+
+  it("пустая почта не уходит на сервер; ошибка сервера показана словами", async () => {
+    const api = mount({ createClientInvite: vi.fn().mockRejectedValue(new ApiRequestError("already_registered", 409)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("Введите адрес электронной почты клиента.");
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "a@b.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/уже есть аккаунт/);
+  });
+
+  it("без права на тарифы поля тарифа нет", async () => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { can_set_plan: false, plans: [] })) });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    expect(screen.queryByLabelText("Тариф (необязательно)")).toBeNull();
+  });
+
+  it("письмо не ушло: предлагает скопировать текст приглашения", async () => {
+    mount({ createClientInvite: vi.fn().mockResolvedValue(inv({ id: "i3", mail_status: "disabled" })) });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "shop@mail.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(await screen.findByText(/отправка писем выключена/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Скопировать текст приглашения" })).toBeTruthy();
+  });
+
+  it("повторная отправка и отмена с подтверждением", async () => {
+    const api = mount();
+    const row = (await screen.findByText("shop@mail.ru")).closest("tr")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Отправить заново" }));
+    expect(api.resendClientInvite).toHaveBeenCalledWith("i1");
+    await userEvent.click(within(row).getByRole("button", { name: "Отменить" }));
+    expect(api.cancelClientInvite).not.toHaveBeenCalled(); // сначала спрашивает
+    await userEvent.click(within(row).getByRole("button", { name: "Да, отменить" }));
+    expect(api.cancelClientInvite).toHaveBeenCalledWith("i1");
+  });
+
+  it("нужен свежий вход: плашка и текст у действия", async () => {
+    mount({ createClientInvite: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)), totpVerify: vi.fn() });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "a@b.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/нужен более свежий вход/);
+    expect(screen.getByText("Чтобы приглашать клиентов, подтвердите вход.")).toBeTruthy();
+  });
+
+  it("зарегистрированные отдельно и свернуты", async () => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv(), inv({ id: "r1", email: "done@mail.ru", status: "registered", registered_at: "2026-12-18T11:00:00Z", client_id: "c1", client_name: "Готово" })])) });
+    expect(await screen.findByText("shop@mail.ru")).toBeTruthy();
+    expect(screen.queryByText("done@mail.ru")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Зарегистрированы по приглашению: 1" }));
+    expect(screen.getByText("done@mail.ru")).toBeTruthy();
+    expect(screen.getByText(/клиент «Готово»/)).toBeTruthy();
+  });
+});
+
+describe("тексты приглашения", () => {
+  it("копия для клиента без ссылок, кроме адреса кабинета", () => {
+    const text = inviteCopyText(inv());
+    expect(text).toContain("сайт компании «ООО Ромашка»");
+    expect(text).toContain("https://app.echo-ai.tech/login");
+    expect(text).toContain("shop@mail.ru");
+    expect(text).toMatch(/до 01\.01\.2027/);
+  });
+
+  it("пауза повторной отправки и разделение списка", () => {
+    const at = Date.parse("2026-12-18T10:00:00Z");
+    expect(resendWait(inv({ resend_after: "2026-12-18T10:09:30Z" }), at)).toBe("Повторно через 10 мин.");
+    expect(resendWait(inv({ resend_after: "2026-12-18T09:00:00Z" }), at)).toBeNull();
+    const parts = splitInvites([inv(), inv({ id: "x", status: "expired" }), inv({ id: "y", status: "registered" })]);
+    expect([parts.open.length, parts.registered.length]).toEqual([2, 1]);
+  });
+
+  it("каждый код ошибки и статус письма называет действие", () => {
+    for (const code of ["invalid_email", "already_invited", "resend_too_soon", "resend_limit", "plan_inactive"]) {
+      expect(inviteErrorText(new ApiRequestError(code, 409))).not.toMatch(/^Ошибка|undefined/);
+    }
+    for (const s of ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive", null] as const) {
+      expect(mailText(s).length).toBeGreaterThan(10);
+    }
+  });
+
+  it("неизвестный статус приглашения от сервера: ошибка ответа, а не выдуманный статус", () => {
+    expect(() => normalizeClientInvite({ ...base, status: "weird" })).toThrow();
+    expect(normalizeClientInvite({ ...base, mail_status: "weird" }).mail_status).toBeNull();
+  });
+});

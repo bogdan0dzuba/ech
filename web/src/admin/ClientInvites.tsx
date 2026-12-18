@@ -1,0 +1,335 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useApi } from "../api/context";
+import type { ClientInvite, ClientInviteList } from "../api/types";
+import { Badge, Banner, toast } from "../ui/kit";
+import { fmtDateTime, isReauth } from "./aiKeys";
+import {
+  COMPANY_HINT,
+  dayText,
+  INVITE_HINT,
+  inviteCopyText,
+  inviteErrorText,
+  mailShort,
+  mailText,
+  PLAN_HINT,
+  REAUTH_HINT,
+  REAUTH_NEAR,
+  REAUTH_OFF,
+  REAUTH_TEXT,
+  resendWait,
+  SITE_HINT,
+  splitInvites,
+  STATUS,
+} from "./clientInvites";
+import { TotpReauth } from "./Totp";
+
+type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite };
+
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Текст приглашения скопирован");
+  } catch {
+    toast("Не удалось скопировать: выделите текст вручную");
+  }
+}
+
+/** Форма приглашения. Почта обязательна, остальное по желанию; тариф только у того, кто может назначать тарифы. */
+function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: { email: string; company: string; site: string; plan: string }) => Promise<boolean>; onCancel: () => void }) {
+  const [email, setEmail] = useState("");
+  const [company, setCompany] = useState("");
+  const [site, setSite] = useState("");
+  const [plan, setPlan] = useState("");
+  const [local, setLocal] = useState<string | null>(null);
+  const shown = local ?? error;
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!email.trim()) {
+      setLocal("Введите адрес электронной почты клиента.");
+      return;
+    }
+    setLocal(null);
+    if (await onSubmit({ email: email.trim(), company: company.trim(), site: site.trim(), plan })) {
+      setEmail("");
+      setCompany("");
+      setSite("");
+      setPlan("");
+    }
+  };
+  return (
+    <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
+      <h2>Пригласить клиента</h2>
+      <p className="muted">{INVITE_HINT}</p>
+      <div className="field">
+        <label htmlFor="ci-email">Электронная почта клиента</label>
+        <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => { setEmail(e.target.value); setLocal(null); }} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />
+      </div>
+      <div className="field">
+        <label htmlFor="ci-company">Компания (необязательно)</label>
+        <input id="ci-company" className="input" value={company} maxLength={200} onChange={(e) => setCompany(e.target.value)} aria-describedby="ci-company-h" />
+        <span id="ci-company-h" className="hint">{COMPANY_HINT}</span>
+      </div>
+      <div className="field">
+        <label htmlFor="ci-site">Сайт (необязательно)</label>
+        <input id="ci-site" className="input" value={site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => setSite(e.target.value)} aria-describedby="ci-site-h" />
+        <span id="ci-site-h" className="hint">{SITE_HINT}</span>
+      </div>
+      {data.can_set_plan && data.plans.length > 0 && (
+        <div className="field">
+          <label htmlFor="ci-plan">Тариф (необязательно)</label>
+          <select id="ci-plan" className="input" value={plan} onChange={(e) => setPlan(e.target.value)} aria-describedby="ci-plan-h">
+            <option value="">Без тарифа</option>
+            {data.plans.map((p) => (
+              <option key={p.id} value={p.id}>{`${p.title}: ${p.articles_per_month} в месяц, ${p.term_months} мес.`}</option>
+            ))}
+          </select>
+          <span id="ci-plan-h" className="hint">{PLAN_HINT}</span>
+        </div>
+      )}
+      {shown && <span id="ci-email-err" className="error-text" role="alert">{shown}</span>}
+      <div className="row">
+        <button type="submit" className="btn primary" disabled={busy}>{busy ? "Отправляем…" : "Отправить приглашение"}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
+      </div>
+    </form>
+  );
+}
+
+function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy: boolean; onResend: () => void; onCancel: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const st = STATUS[inv.status];
+  const ms = mailShort(inv.mail_status);
+  const wait = resendWait(inv);
+  return (
+    <tr>
+      <td className="card-title" data-label="Почта">
+        <span className="stack">
+          <span>{inv.email}</span>
+          {inv.company && <span className="xs muted">{inv.company}</span>}
+        </span>
+      </td>
+      <td data-label="Сайт и тариф">
+        <span className="stack">
+          <span>{inv.site_url ? inv.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</span>
+          <span className="xs muted">{inv.plan_title ? `Тариф: ${inv.plan_title}` : "без тарифа"}</span>
+        </span>
+      </td>
+      <td data-label="Статус">
+        <span className="stack">
+          <Badge tone={st.tone} plain={!st.tone}>{st.label}</Badge>
+          <span className="xs muted">
+            {inv.status === "registered"
+              ? `${dayText(inv.registered_at)}${inv.client_name ? `, клиент «${inv.client_name}»` : ", аккаунта уже нет"}`
+              : inv.status === "expired"
+                ? `истек ${dayText(inv.expires_at)}`
+                : `до ${dayText(inv.expires_at)}`}
+          </span>
+        </span>
+      </td>
+      <td data-label="Письмо">
+        <span className="stack">
+          <Badge tone={ms.tone} plain={!ms.tone}>{ms.label}</Badge>
+          {inv.mail_sent_at && <span className="xs muted">{`${fmtDateTime(inv.mail_sent_at)}, писем: ${inv.mail_count}`}</span>}
+        </span>
+      </td>
+      <td data-label="Действия">
+        {inv.status === "registered" ? (
+          <span className="xs muted">Дальше клиент подключает сайт сам</span>
+        ) : asking ? (
+          <span className="stack">
+            <span className="xs">Отменить приглашение? Регистрация для этого адреса закроется.</span>
+            <span className="row">
+              <button className="btn danger sm" disabled={busy} onClick={() => { setAsking(false); onCancel(); }}>Да, отменить</button>
+              <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(false)}>Нет</button>
+            </span>
+          </span>
+        ) : (
+          <span className="row">
+            <button className="btn sm" disabled={busy || !inv.can_resend || wait !== null} onClick={onResend} title={wait ?? undefined}>
+              {busy ? "Отправляем…" : "Отправить заново"}
+            </button>
+            <button className="btn ghost sm" disabled={busy} onClick={() => void copy(inviteCopyText(inv))}>Скопировать текст</button>
+            <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(true)}>Отменить</button>
+            {wait && <span className="xs muted">{wait}</span>}
+            {!inv.can_resend && <span className="xs muted">Писем больше не отправляем: передайте текст сами</span>}
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function InviteTable({ items, busyId, onResend, onCancel }: { items: ClientInvite[]; busyId: string | null; onResend: (i: ClientInvite) => void; onCancel: (i: ClientInvite) => void }) {
+  return (
+    <div className="table-wrap cards">
+      <table className="t t-cards">
+        <thead>
+          <tr>
+            <th>Почта</th>
+            <th>Сайт и тариф</th>
+            <th>Статус</th>
+            <th>Письмо</th>
+            <th>Действия</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((inv) => (
+            <InviteRow key={inv.id} inv={inv} busy={busyId === inv.id} onResend={() => onResend(inv)} onCancel={() => onCancel(inv)} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Кнопка «Пригласить клиента» и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. */
+export default function ClientInvites() {
+  const api = useApi();
+  const [data, setData] = useState<ClientInviteList | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [reauth, setReauth] = useState(false);
+  const [showRegistered, setShowRegistered] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api.listClientInvites();
+      if (!alive.current) return;
+      setData(d);
+      setLoadError(null);
+    } catch (e) {
+      if (alive.current) setLoadError(inviteErrorText(e));
+    }
+  }, [api]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const failure = (e: unknown): string => {
+    if (isReauth(e)) {
+      setReauth(true);
+      return REAUTH_NEAR;
+    }
+    return inviteErrorText(e);
+  };
+
+  async function create(v: { email: string; company: string; site: string; plan: string }): Promise<boolean> {
+    setBusy(true);
+    setFormError(null);
+    setNotice(null);
+    try {
+      const inv = await api.createClientInvite({
+        email: v.email,
+        ...(v.company ? { company: v.company } : {}),
+        ...(v.site ? { site_url: v.site } : {}),
+        ...(v.plan ? { plan_id: v.plan } : {}),
+      });
+      if (!alive.current) return false;
+      setReauth(false);
+      setOpen(false);
+      setNotice({ kind: inv.mail_status === "accepted" ? "info" : "warn", text: `Приглашение для ${inv.email} создано. ${mailText(inv.mail_status)}`, copy: inv.mail_status === "accepted" ? undefined : inv });
+      void load();
+      return true;
+    } catch (e) {
+      if (alive.current) setFormError(failure(e));
+      return false;
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  async function resend(inv: ClientInvite) {
+    setBusyId(inv.id);
+    setNotice(null);
+    try {
+      const next = await api.resendClientInvite(inv.id);
+      if (!alive.current) return;
+      setReauth(false);
+      setNotice({ kind: next.mail_status === "accepted" ? "info" : "warn", text: `${inv.email}: ${mailText(next.mail_status)}`, copy: next.mail_status === "accepted" ? undefined : next });
+      void load();
+    } catch (e) {
+      if (alive.current) {
+        setNotice({ kind: "crit", text: failure(e) });
+        void load();
+      }
+    } finally {
+      if (alive.current) setBusyId(null);
+    }
+  }
+
+  async function cancel(inv: ClientInvite) {
+    setBusyId(inv.id);
+    setNotice(null);
+    try {
+      await api.cancelClientInvite(inv.id);
+      if (!alive.current) return;
+      setReauth(false);
+      toast("Приглашение отменено");
+      void load();
+    } catch (e) {
+      if (alive.current) {
+        setNotice({ kind: "crit", text: failure(e) });
+        void load();
+      }
+    } finally {
+      if (alive.current) setBusyId(null);
+    }
+  }
+
+  const { open: pending, registered } = splitInvites(data?.items ?? []);
+  return (
+    <section className="stack" aria-label="Приглашения клиентов">
+      {!open && (
+        <div className="row">
+          <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
+            Пригласить клиента
+          </button>
+          {pending.length > 0 && <span className="muted">{`Ждут регистрации: ${pending.filter((i) => i.status === "invited").length}`}</span>}
+        </div>
+      )}
+      {loadError && (
+        <Banner kind="warn">
+          {`Приглашения не загрузились: ${loadError}`}{" "}
+          <button className="btn ghost sm" onClick={() => void load()}>Повторить</button>
+        </Banner>
+      )}
+      {reauth && <TotpReauth text={REAUTH_TEXT} hint={REAUTH_HINT} offText={REAUTH_OFF} onDone={() => setReauth(false)} />}
+      {notice && (
+        <Banner kind={notice.kind}>
+          {notice.text}
+          {notice.copy && (
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="btn sm" onClick={() => void copy(inviteCopyText(notice.copy!))}>Скопировать текст приглашения</button>
+            </div>
+          )}
+        </Banner>
+      )}
+      {open && data && <InviteForm data={data} busy={busy} error={formError} onSubmit={create} onCancel={() => setOpen(false)} />}
+      {pending.length > 0 && (
+        <>
+          <h2>Приглашения</h2>
+          <InviteTable items={pending} busyId={busyId} onResend={(i) => void resend(i)} onCancel={(i) => void cancel(i)} />
+        </>
+      )}
+      {registered.length > 0 && (
+        <div className="stack">
+          <button className="btn ghost sm" aria-expanded={showRegistered} onClick={() => setShowRegistered((x) => !x)}>
+            {showRegistered ? "Скрыть зарегистрированных по приглашению" : `Зарегистрированы по приглашению: ${registered.length}`}
+          </button>
+          {showRegistered && <InviteTable items={registered} busyId={busyId} onResend={() => {}} onCancel={() => {}} />}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -105,13 +105,22 @@ def _matching(db: Session, q: str) -> list[tuple]:
         select(Client.id, Client.name, Client.slug, Client.created_at, Client.status, Site.url)
         .outerjoin(Site, Site.client_id == Client.id)
     )
-    if q:
-        pattern = _like(q.strip().lower())
-        emails = (select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
-                  .where(func.lower(AppUser.email).like(pattern, escape="\\")))
-        query = query.where(or_(func.lower(Client.name).like(pattern, escape="\\"),
-                                func.lower(Site.url).like(pattern, escape="\\"), Client.id.in_(emails)))
-    return db.execute(query).all()
+    if not q:
+        return db.execute(query).all()
+    needle = q.strip().lower()
+    pattern = _like(needle)
+    # Кандидаты по почте любого участника отбираются в базе, затем остаются только те, у кого q есть в почте
+    # владельца, той самой, что показывает список: иначе поиск выдавал бы почты остальных участников (приемка PR 901).
+    members = (select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+               .where(func.lower(AppUser.email).like(pattern, escape="\\")))
+    rows = db.execute(query.where(or_(func.lower(Client.name).like(pattern, escape="\\"),
+                                      func.lower(Site.url).like(pattern, escape="\\"),
+                                      Client.id.in_(members)))).all()
+    by_email = [r[0] for r in rows
+                if needle not in (r[1] or "").lower() and needle not in (r[5] or "").lower()]
+    shown = owners(db, by_email) if by_email else {}
+    return [r for r in rows
+            if r[0] not in by_email or needle in ((shown.get(r[0]) or {}).get("email") or "").lower()]
 
 
 def _domain(url: str | None) -> str | None:
@@ -156,8 +165,8 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
-    Размер ограничен числом клиентов, запросов фиксированное число; тяжелая проверка публикации только у клиентов с
-    подключенной аналитикой."""
+    Размер ограничен числом клиентов. Предел: проверка публикации (около 5 запросов) идет у каждого клиента с
+    подключенной аналитикой, а не только у страницы; для десятков клиентов терпимо, пакетная проверка в Issue #913."""
     rows = _derive(db, _matching(db, q))
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:

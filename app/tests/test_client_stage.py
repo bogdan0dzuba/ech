@@ -73,7 +73,7 @@ def test_sources_not_connected_and_todo(db):
     started = make(db, yandex="active")  # подключено, но счетчик и сайт не выбраны
     assert states(db, started)["metrika"] == "todo" and states(db, started)["webmaster"] == "todo"
     google = make(db, google="active", gsc_site_url="sc-domain:example.test")
-    assert states(db, google)["gsc"] == "waiting" and states(db, google)["ga4"] == "todo"
+    assert states(db, google)["gsc"] == "ok" and states(db, google)["ga4"] == "todo"  # «выбран», без «ждем данных»
 
 
 def test_numbers_fresh_stale_and_failed(db):
@@ -103,6 +103,18 @@ def test_google_needs_action_and_no_rows(db):
     rec(db, ok, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
     rec(db, ok, "google_traffic", {"sessions": 3, "users": 2})
     assert states(db, ok)["gsc"] == "ok" and states(db, ok)["ga4"] == "ok"
+
+
+def test_google_freshness_and_no_rows_are_not_visible(db):
+    """Решение 110: данные давние и «Google не вернул строк» видит только клиент; админу одно состояние."""
+    stale = make(db, google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="12345")
+    rec(db, stale, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0},
+        fetched_at=now() - timedelta(days=60))
+    rec(db, stale, "google_traffic", {"sessions": 3, "users": 2}, fetched_at=now() - timedelta(days=60))
+    assert states(db, stale)["gsc"] == "ok" and states(db, stale)["ga4"] == "ok"
+    empty = make(db, google="active", gsc_site_url="sc-domain:example.test")
+    sh.record_error(db, empty, "google_search", "sc-domain:example.test", "no_rows")
+    assert states(db, empty)["gsc"] == "ok"
 
 
 SCENARIOS = {
@@ -149,6 +161,9 @@ def test_list_states_match_client_health_page(db, name):
     built = {s["key"]: s for s in sh.build(db, cid)["sources"]}
     pick = lambda key: _built(built[key]["status"], built[key]["reason"])  # noqa: E731
     expect = {"metrika": pick("goals"), "gsc": pick("google_search"), "ga4": pick("google_traffic")}
+    for key in ("gsc", "ga4"):  # решение 110: у Google свежесть и «нет строк» админу не видны
+        if expect[key] in ("stale", "waiting"):
+            expect[key] = "ok"
     rights, search = pick("webmaster"), pick("search")
     expect["webmaster"] = rights if rights != "ok" else search
     if built["connection"]["status"] == "action_required":  # клиенту «нужно действие» видно по подключению Яндекса

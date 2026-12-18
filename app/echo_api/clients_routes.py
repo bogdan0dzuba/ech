@@ -96,6 +96,8 @@ def clients_list(
     """Список клиентов для админки (раздел «Клиенты»): основное сразу, подробности в карточке `/clients/{id}/overview`.
     Поиск, фильтры и сортировка на сервере по всем клиентам; страница режется после них. Нет значения (нет почты,
     сайта, входов) в конце сортировки и в ответе null."""
+    if re.search(r"[\x00-\x1f\x7f]", q):
+        raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
     total = db.scalar(select(func.count()).select_from(Client))
     rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc")
     items = _items(db, rows[offset:offset + limit])

@@ -113,7 +113,10 @@ def _google(key: str, site: Site | None, gconn, row) -> dict:
         return _s("off", "google_scope_not_granted")
     if sh.subject_of(key, site) is None:
         return _s("todo", "gsc_not_selected" if key == "google_search" else "ga4_not_selected")
-    return _row_state(key, row, site, True)
+    state = _row_state(key, row, site, True)
+    # Решение 110: свежесть данных Google и факт «Google не вернул строк» видит только клиент. Админу и поддержке
+    # остается подключено и выбрано; сбой доступа и ошибки сбора (problem) остаются видны.
+    return _s("ok", "google_chosen") if state["state"] in ("ok", "stale", "waiting") else state
 
 
 def source_states(db: Session, client_ids) -> dict[uuid.UUID, dict]:

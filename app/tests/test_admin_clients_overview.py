@@ -65,6 +65,21 @@ def test_search_by_email_domain_name(web, db, gw, monkeypatch):
     assert r["matched"] == 1 and r["total"] == 3 and r["counts"]["site_added"] == 1
 
 
+def test_search_does_not_reveal_member_emails_and_rejects_control_chars(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Команда", url="https://team.example.test")
+    set_email(db, cid, "owner@example.test")
+    member = AppUser(display_name="Участник", email="hidden.member@secret.test", email_verified_at=now())
+    db.add(member)
+    db.flush()
+    db.add(Membership(client_id=cid, user_id=member.id, role="member"))
+    db.commit()
+    assert names(b.get("/api/admin/clients", params={"q": "owner@example"})) == ["Команда"]
+    assert names(b.get("/api/admin/clients", params={"q": "hidden.member"})) == []  # почта участника не находится
+    assert b.get("/api/admin/clients", params={"q": "a\x00b"}).status_code == 422
+    assert b.get("/api/admin/clients", params={"q": "a\nb"}).status_code == 422
+
+
 def test_filters_counts_and_pages(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
     for name, kw in (("Без сайта", {"site": False}), ("Только сайт", {}), ("Начато", {"yandex": "active"})):

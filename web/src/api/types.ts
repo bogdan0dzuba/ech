@@ -2229,7 +2229,7 @@ export interface Api {
   /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
   resumePublishing(): Promise<PublishingState>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
-  startConnect(): Promise<string>;
+  startConnect(opts?: { webmasterAccess: "statistics" }): Promise<string>;
   discover(): Promise<DiscoverResponse>;
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.

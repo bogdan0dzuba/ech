@@ -2217,8 +2217,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
-    startConnect: async () => {
-      const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
+    startConnect: async (opts?: { webmasterAccess: "statistics" }) => {
+      const body = opts?.webmasterAccess === "statistics" ? { webmaster_access: "statistics" } : undefined;
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start", body);
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },

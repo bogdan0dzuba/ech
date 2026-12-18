@@ -86,7 +86,8 @@ def status(db: Session, client_id) -> dict:
     elif reason in ("place_conflict", "engine_unknown", "engine_changed"):
         state, fix = "error", reason
     elif reason == "manual_section":
-        state = "manual"
+        # раздел сайта, куда сами мы не ставим: клиент передал подключение помощнику = ждем его, до тех пор публикует клиент
+        state = "developer_pending" if site.publish_handoff in ("agent", "developer") else "manual"
     elif reason in ("place_unknown", "no_access"):
         state = "developer_pending" if site.publish_handoff in ("agent", "developer") else "action_required"
         fix = "dns_pending" if _dns_pending(db, client_id, kind) else reason

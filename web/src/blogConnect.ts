@@ -125,7 +125,7 @@ export function statusView(pc: PublishConnection, now: number = Date.now()): Sta
     case "developer_pending": {
       const who = HANDOFF_WHO[pc.handoff ?? ""] ?? "помощнику";
       const when = pc.handoff_at ? sinceText(pc.handoff_at, now) : "";
-      return { tone: "info", title: pc.handoff === "agent" ? "Ожидается подключение ИИ-агентом" : "Ожидается подключение разработчиком", text: `Вы передали задачу ${who}${when}. Когда он закончит, нажмите «Проверить подключение».` };
+      return { tone: "info", title: pc.handoff === "agent" ? "Ожидается подключение ИИ-агентом" : "Ожидается подключение разработчиком", text: `Вы передали задачу ${who}${when}. Когда он закончит, нажмите «Проверить подключение».${pc.reason === "manual_section" ? " До тех пор статьи на сайт ставите вы." : ""}` };
     }
     case "manual":
       return {

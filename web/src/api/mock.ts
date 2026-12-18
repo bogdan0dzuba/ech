@@ -1550,7 +1550,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     }
     const kind = site.engine === "wordpress" ? "wordpress" : site.engine === "static" && site.blog_place !== "subdomain" && site.blog_place !== "none" ? "repo" : "blog";
     if (kind === "blog" && !site.blog_place) return waiting("blog", "place_unknown");
-    if (kind === "blog" && site.blog_place === "path") return { state: "manual", kind: "blog", reason: "manual_section", fix: null, ...base };
+    if (kind === "blog" && site.blog_place === "path") return { state: handoff?.mode === "agent" || handoff?.mode === "developer" ? "developer_pending" : "manual", kind: "blog", reason: "manual_section", fix: null, ...base };
     return waiting(kind, "no_access");
   };
   const blogView = (): BlogView => {

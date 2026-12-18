@@ -155,10 +155,15 @@ def test_handoff_moves_waiting_state_to_developer_pending(web, db):
     assert (j["state"], j["handoff"], j["handoff_at"]) == ("action_required", None, None)
 
 
-def test_handoff_does_not_hide_manual_or_connected(web, db, remote):
+def test_handoff_on_manual_section_waits_for_helper_never_connected(web, db, remote):
+    """Раздел сайта, куда сами не ставим: передача помощнику = «ждем подключения», «позже» и сброс = ручная публикация."""
     site(web)
     place(db, "path", "https://%s/blog/" % SITE_HOST)
+    assert state(web)["state"] == "manual"
     web.put(URL + "/handoff", json={"mode": "agent"}, headers=H)
+    j = state(web)
+    assert (j["state"], j["reason"]) == ("developer_pending", "manual_section")
+    web.put(URL + "/handoff", json={"mode": "later"}, headers=H)
     assert state(web)["state"] == "manual"
 
 

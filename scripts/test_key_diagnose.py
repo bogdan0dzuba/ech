@@ -89,12 +89,12 @@ class KeyDiagnose(unittest.TestCase):
         self.assertIn("лишние символы: были в секрете", self.run_with(self.key, mark="cleaned=1 wrapped=0"))
         body = self.run_with(self.key, mark="cleaned=0 wrapped=0")
         self.assertIn("лишние символы: нет", body)
-        self.assertNotIn("работа их добавила", body)
-        self.assertIn("работа их добавила", self.run_with(self.key, mark="cleaned=0 wrapped=1"))
+        self.assertNotIn("работа собрала ключ заново", body)
+        self.assertIn("работа собрала ключ заново", self.run_with(self.key, mark="cleaned=0 wrapped=1"))
 
     def test_body_only_named(self):
         body_only = "\n".join(self.key.splitlines()[1:-1]) + "\n"
-        self.assertIn("только тело ключа OpenSSH без строк", self.run_with(body_only))
+        self.assertIn("тело ключа OpenSSH без строки", self.run_with(body_only))
 
     def test_connection_reset(self):
         self.assertIn("нет соединения", self.run_with(self.key, "kex_exchange_identification: read: Connection reset by peer"))
@@ -119,6 +119,8 @@ class KeyDiagnose(unittest.TestCase):
         # секрет GitHub обычно без перевода строки в конце: printf добавляет его, ключ совпадает с файлом ssh-keygen
         key, mark = self.write(self.key.rstrip("\n"))
         self.assertEqual((key, mark), (self.key, "cleaned=0 wrapped=0"))
+        # перевод строки в конце секрета очисткой не считается
+        self.assertEqual(self.write(self.key + "\n"), (self.key, "cleaned=0 wrapped=0"))
 
     def test_write_cleans_crlf_blanks_and_empty_lines(self):
         key, mark = self.write("\r\n" + self.key.replace("\n", " \r\n") + "\n\n")
@@ -136,11 +138,42 @@ class KeyDiagnose(unittest.TestCase):
         self.assertEqual(mark, "cleaned=0 wrapped=1")  # пробелы внутри убирает дооформление, не очистка
         self.assertEqual(key.splitlines()[0], lines[0])
 
+    def test_write_wraps_body_with_end_line(self):
+        lines = self.key.splitlines()
+        self.assertEqual(self.write("\n".join(lines[1:])), (self.key, "cleaned=0 wrapped=1"))
+
+    def test_write_wraps_whole_key_in_one_line(self):
+        key, mark = self.write(self.key.replace("\n", " ").strip())
+        self.assertEqual((key, mark), (self.key, "cleaned=0 wrapped=1"))
+
+    def test_write_keeps_blank_line_of_encrypted_pem(self):
+        # зашифрованный PEM старого формата: пустая строка после DEK-Info обязательна, разбор должен назвать пароль, а не порчу
+        subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", "pwpwpw", "-C", "x", "-f", str(self.tmp / "pe")], check=True)
+        raw = (self.tmp / "pe").read_text()
+        self.assertIn("\n\n", raw)
+        d = Path(tempfile.mkdtemp(dir=self.tmp))
+        subprocess.run(["bash", str(HERE / "content-repo" / "key-write.sh"), str(d)], env={**os.environ, "KEY_TEXT": "\n" + raw + "\n\n"}, check=True)
+        self.assertEqual((d / "key").read_text(), raw)
+        self.assertIn("ключ с паролем", self.run_with((d / "key").read_text()))
+
     def test_write_does_not_wrap_other_text(self):
         d = Path(tempfile.mkdtemp(dir=self.tmp))
         for raw in ((self.tmp / "k.pub").read_text(), "b3BlbnNzaC1rZXktdjE notbase64!", "ghp_x"):
             subprocess.run(["bash", str(HERE / "content-repo" / "key-write.sh"), str(d)], env={**os.environ, "KEY_TEXT": raw}, check=True)
             self.assertIn("wrapped=0", (d / "cleaned").read_text())
+
+    def test_public_part_instead_of_private(self):
+        body = self.run_with((self.tmp / "k.pub").read_text())
+        self.assertIn("ОТКРЫТАЯ часть вместо закрытой", body)
+        self.assertIn("читается: нет", body)
+
+    def test_one_line(self):
+        self.assertIn("одной строкой", self.run_with(self.key.replace("\n", " ")))
+
+    def test_passphrase(self):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "pw", "-C", "x", "-f", str(self.tmp / "p")], check=True)
+        self.assertIn("ключ с паролем", self.run_with((self.tmp / "p").read_text()))
+
 
 
 if __name__ == "__main__":

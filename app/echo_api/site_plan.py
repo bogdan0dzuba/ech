@@ -21,7 +21,7 @@ import urllib.parse
 from collections import deque
 from datetime import UTC, datetime
 
-from echo_api import audit_checks, audit_crawl, audit_pages
+from echo_api import audit_checks, audit_crawl, audit_pages, site_plan_changes
 
 VERSION = 1
 MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
@@ -52,6 +52,9 @@ FIX_BY = {
     "broken_links": ("client",), "orphans": ("client",), "deep_pages": ("client", "developer"), "lang_missing": ("developer",),
     "jsonld_invalid": ("developer",), "structured_org": ("developer", "client"), "dup_host": ("developer", "hosting"),
     "dup_slash": ("developer", "hosting"), "speed_pagespeed": ("developer", "hosting"), "indexing_lag": ("client",),
+    "heading_skip": ("client", "developer"), "canonical_conflict": ("developer",), "redirect_loop": ("developer", "hosting"),
+    "no_outgoing_links": ("client", "developer"), "dup_description": ("client",), "dup_content": ("client", "developer"),
+    "js_shell": ("developer",), "pages_blocked": ("developer", "hosting"),
 }
 # какие пункты закрывает безопасная правка (WordPress, только записи, опубликованные нами, решения 76 и 109, #365):
 # заголовок и краткое описание записи. Разметка в теле записи (jsonld_invalid) в первую версию не вошла: тело записи правит
@@ -91,6 +94,15 @@ WHY = {
     "dup_slash": "Одна страница открывается и со слешем в конце, и без него как две разные: поиск делит между ними вес страницы.",
     "speed_pagespeed": "Низкая оценка скорости по замеру PageSpeed Insights: посетители с телефонов уходят, не дождавшись страницы.",
     "indexing_lag": "Опубликованные статьи долго не попадают в поиск Яндекса: стоит проверить, что страницы открыты для робота.",
+    "heading_skip": "Заголовки идут по уровням, как оглавление: после h2 следует h3, а не h4. Пропуск путает программы чтения с экрана и робота.",
+    "canonical_conflict": "Сайт называет основным два разных адреса: в коде страницы и в заголовке ответа сервера. Поиск выберет один сам.",
+    "redirect_loop": "Адрес переадресует на другой, тот обратно: страница не открывается ни у людей, ни у роботов.",
+    "no_outgoing_links": "С такой страницы некуда пойти дальше: посетитель и робот упираются в тупик.",
+    "dup_description": "Одинаковое описание (meta description) у разных страниц не помогает отличить их в выдаче.",
+    "dup_content": "Страницы с одним и тем же текстом конкурируют друг с другом: поиск оставит в выдаче одну, и не обязательно нужную.",
+    "js_shell": ("Страница в коде почти пустая, текст появляется только после запуска скриптов. Робот Echo AI скрипты не запускает: "
+                 "для таких страниц часть проверок (мало текста, нет h1, страницы без входящих ссылок) не выполнялась. Это предположение по коду страницы."),
+    "pages_blocked": "Защита сайта (например, от ботов) ответила роботу отказом или страницей-заглушкой. Такая страница не считается ни битой, ни проверенной.",
 }
 TITLES = {
     "canonical_broken": "Канонический адрес ведет на недоступную или закрытую страницу",
@@ -111,6 +123,14 @@ TITLES = {
     "dup_slash": "Страницы открываются и со слешем в конце, и без него",
     "speed_pagespeed": "Низкая скорость по замеру PageSpeed Insights",
     "indexing_lag": "Статьи не попадают в поиск дольше 14 дней",
+    "heading_skip": "На страницах пропущен уровень заголовков (например, h2, затем h4)",
+    "canonical_conflict": "Канонический адрес в коде страницы и в заголовке ответа не совпадает",
+    "redirect_loop": "Переадресации ходят по кругу",
+    "no_outgoing_links": "Страницы без ссылок на другие страницы сайта",
+    "dup_description": "Одинаковые описания (meta description) у разных страниц",
+    "dup_content": "Разные адреса с одинаковым текстом",
+    "js_shell": "Содержимое страниц, возможно, создается скриптом",
+    "pages_blocked": "Защита сайта не пустила робота на часть страниц",
 }
 FIXES = {
     "canonical_broken": "Указать каноническим адресом рабочую страницу, которая открыта для индексации, или убрать неверный канонический адрес.",
@@ -131,6 +151,14 @@ FIXES = {
     "dup_slash": "Выбрать вид адреса (со слешем или без) и поставить с другого постоянную переадресацию (301).",
     "speed_pagespeed": "Сжать картинки, включить кеширование, убрать лишние скрипты; открыть отчет PageSpeed Insights по адресу сайта.",
     "indexing_lag": "Проверить в Яндекс Вебмастере, нет ли запретов и ошибок у этих страниц, и отправить их на переобход.",
+    "heading_skip": "Расставить заголовки по порядку: h1, затем h2, внутри h2 уровень h3 и так далее, без пропуска уровня.",
+    "canonical_conflict": "Оставить один канонический адрес: либо в коде страницы, либо в заголовке ответа, либо сделать их одинаковыми.",
+    "redirect_loop": "Найти правило переадресации, которое возвращает на прежний адрес (часто сочетание правил www, слеша и https), и исправить его.",
+    "no_outgoing_links": "Добавить на страницу ссылки на связанные страницы сайта и в основное меню или подвал.",
+    "dup_description": "Написать для каждой страницы свое описание на 1-2 предложения о том, что на ней.",
+    "dup_content": "Оставить одну страницу, с остальных поставить переадресацию 301 или указать canonical на основную; если страницы нужны обе, сделать текст разным.",
+    "js_shell": "Проверить в коде страницы (Ctrl+U в браузере), что основной текст и заголовки там есть без запуска скриптов; если нет, включить серверную отрисовку или статическую сборку.",
+    "pages_blocked": "Если защита закрывает и поисковых роботов, настроить для них исключение; если защита от нашего робота намеренная, пункт можно оставить.",
 }
 PAGE_SKIP = ("page_status",)  # вместо нее «битые ссылки» с указанием, с каких страниц на них ведут
 
@@ -168,7 +196,17 @@ def _host_of(url):
 
 
 def _has_html(p):
-    return isinstance(p.get("status"), int) and p["status"] < 400
+    return audit_pages._has_html(p)  # ответ ниже 400 и не страница защиты
+
+
+def _blocked(p):
+    return p.get("response_class") in ("blocked", "rate_limited")
+
+
+def _row_addr(row):
+    """Адрес страницы в строке «Где» (адрес, пробел, пояснение); у строки без адреса весь текст. Ключ сравнения прогонов."""
+    row = str(row)
+    return row.split(" ", 1)[0].rstrip(":") if row.startswith(("/", "http")) else row
 
 
 def _indexable(p):
@@ -197,11 +235,34 @@ def _status_words(code: int) -> str:
     return "ответ с кодом %d" % code
 
 
-def _item(cid, group, severity, title, what, where, count, of, source, engine, why=None, fix=None, kind="problem"):
+def _item(cid, group, severity, title, what, where, count, of, source, engine, why=None, fix=None, kind="problem", keys=None):
+    """keys: все адреса проблемы для сравнения прогонов (в «Где» только первые MAX_WHERE); по умолчанию из строк «Где»."""
     return {"id": cid, "group": group, "kind": kind, "status": "problem", "severity": severity,
             "priority": PRIORITY[severity], "title": title, "what": what, "where": where[:MAX_WHERE], "count": count,
             "of": of, "why": why if why is not None else WHY.get(cid, ""), "fix": fix if fix is not None else FIXES.get(cid, ""),
-            "fix_by": _roles(cid), "adapter": _adapter(cid, engine), "source": source}
+            "fix_by": _roles(cid), "adapter": _adapter(cid, engine), "source": source,
+            "_keys": [_row_addr(r) for r in where] if keys is None else list(keys)}
+
+
+PROMPT_ROWS = 10
+
+
+def agent_prompt(item, site_url):
+    """Запрос для ИИ-агента или разработчика по пункту плана: готовый текст из полей пункта, без модели (идея fixPrompt
+    у OpenSEO). Только то, что уже есть в плане: адреса, причина, что сделать. Просит менять только перечисленное."""
+    rows = [str(r) for r in item.get("where") or []][:PROMPT_ROWS]
+    more = max(0, int(item.get("count") or 0) - len(rows))
+    lines = ["Нужно исправить на сайте %s: %s." % (site_url or "клиента", item["title"]),
+             "Что нашла проверка: %s." % str(item["what"]).rstrip(".")]
+    if rows:
+        lines.append("Где: %s%s." % ("; ".join(rows), " и еще %d" % more if more else ""))
+    if item.get("why"):
+        lines.append("Почему это важно: %s" % item["why"])
+    if item.get("fix"):
+        lines.append("Что сделать: %s" % item["fix"])
+    lines.append("Меняй только перечисленное, остальное на сайте не трогай. После правки открой перечисленные адреса и "
+                 "напиши, что изменил. Пароли и ключи не запрашивай.")
+    return "\n".join(lines)[:2500]
 
 
 def _cover(cid, title, group, status, reason=None, source=None):
@@ -240,16 +301,32 @@ class _Site:
 
 # ---------------------------------------------------------------- проверки с связями между страницами
 
+def _canon_of(p):
+    """Канонический адрес страницы: из кода, иначе из заголовка ответа Link (так поступают поисковые системы)."""
+    return p.get("canonical") or p.get("canonical_header")
+
+
 def _c_canonical(site, src, engine, out, cover):
-    pages = [p for p in site.got if _indexable(p) and p.get("canonical")]
+    pages = [p for p in site.got if _indexable(p) and _canon_of(p)]
     seen = [p for p in site.got if _has_html(p)]
     if not seen:
-        for cid in ("canonical_broken", "canonical_other"):
+        for cid in ("canonical_broken", "canonical_other", "canonical_conflict"):
             cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "страницы не открылись"))
         return
+    conflict = []
+    for p in seen:
+        if p.get("canonical") and p.get("canonical_header"):
+            html_url, header_url = _join(p["url"], p["canonical"]), _join(p["url"], p["canonical_header"])
+            if html_url and header_url and _key(html_url) != _key(header_url):
+                conflict.append("%s: в коде страницы %s, в заголовке ответа %s" % (_short(p["url"]), _short(html_url), _short(header_url)))
+    if conflict:
+        out.append(_item("canonical_conflict", "indexing", "warning", TITLES["canonical_conflict"],
+                         "%s: %d из %d страниц" % (TITLES["canonical_conflict"], len(conflict), len(seen)), conflict, len(conflict),
+                         len(seen), src, engine))
+    cover.append(_cover("canonical_conflict", TITLES["canonical_conflict"], "indexing", "problem" if conflict else "ok", source=src))
     broken, other = [], []
     for p in pages:
-        target = _join(p["url"], p["canonical"])
+        target = _join(p["url"], _canon_of(p))
         if target is None or _key(target) == _key(p["url"]):
             continue
         t = site.by_key.get(_key(target))
@@ -268,6 +345,17 @@ def _c_canonical(site, src, engine, out, cover):
 
 def _c_redirects(site, src, engine, out, cover):
     have = [p for p in site.got if "redirects" in p]
+    # цикл: страница не открылась, потому что переадресации вернулись на тот же адрес (признак ставит обход, Issue #970)
+    loops = [_short(p["url"]) for p in site.pages if p.get("loop")]
+    if loops:
+        out.append(_item("redirect_loop", "indexing", "warning", TITLES["redirect_loop"],
+                         "%s: %d адресов из %d проверенных" % (TITLES["redirect_loop"], len(loops), len(site.pages)), loops, len(loops),
+                         len(site.pages), src, engine))
+    if not have and not loops:
+        for cid in ("redirect_chain", "internal_redirects", "redirect_loop"):
+            cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "обход не передал переадресации"))
+        return
+    cover.append(_cover("redirect_loop", TITLES["redirect_loop"], "indexing", "problem" if loops else "ok", source=src))
     if not have:
         for cid in ("redirect_chain", "internal_redirects"):
             cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "обход не передал переадресации"))
@@ -296,7 +384,7 @@ def _c_sitemap(site, src, engine, out, cover):
     keys = {_key(u) for u in urls}
     found = [(u, site.by_requested.get(u) or site.by_key.get(_key(u))) for u in urls]
     found = [(u, p) for u, p in found if p is not None]
-    errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] not in (401, 403, 429)]
+    errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] >= 400 and not _blocked(p) and p["status"] not in (401, 403, 429)]
     noindex = [_short(u) for u, p in found if _has_html(p) and p.get("noindex")]
     # адрес из карты переадресует (в том числе с http на https или на другой путь): в карте должны стоять конечные адреса
     redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _has_html(p) and p.get("requested") == u]
@@ -328,7 +416,7 @@ def _c_sitemap(site, src, engine, out, cover):
 
 def _c_links(site, src, engine, out, cover):
     if not site.has_links:
-        for cid in ("broken_links", "orphans", "deep_pages"):
+        for cid in ("broken_links", "orphans", "deep_pages", "no_outgoing_links"):
             cover.append(_cover(cid, TITLES[cid], "links", "no_data", "обход не передал ссылки страниц"))
         return
     broken_rows, targets = [], 0
@@ -337,7 +425,7 @@ def _c_links(site, src, engine, out, cover):
         if p is None:
             continue
         targets += 1
-        if p["status"] >= 400 and p["status"] not in (401, 403, 429):
+        if p["status"] >= 400 and not _blocked(p) and p["status"] not in (401, 403, 429):  # защита сайта не битая ссылка
             names = sorted({_short(s["url"]) for s in sources})
             more = " и еще %d" % (len(names) - 3) if len(names) > 3 else ""
             broken_rows.append("%s (%s), ссылки с %s%s" % (_short(p["url"]), _status_words(p["status"]), ", ".join(names[:3]), more))
@@ -346,6 +434,17 @@ def _c_links(site, src, engine, out, cover):
                          "%s: %d из %d адресов, на которые ведут ссылки. Внешние ссылки не проверяются" % (TITLES["broken_links"], len(broken_rows), targets),
                          broken_rows, len(broken_rows), targets, src, engine))
     cover.append(_cover("broken_links", TITLES["broken_links"], "links", "problem" if broken_rows else "ok", source=src))
+    _no_links(site, src, engine, out, cover)
+    shells = [p for p in site.got if p.get("js_shell")]
+    excluded = int(site.crawl.get("excluded") or 0) or bool(site.crawl.get("exclude_paths"))
+    if shells or excluded:
+        # ссылки со страниц-оболочек не видны, а исключенные пути не обходились: «на страницу никто не ссылается» и глубину
+        # утверждать нельзя (исследование OpenSEO, раздел 4.10)
+        reason = ("на сайте есть страницы, содержимое которых создается скриптом (%d): ссылки с них робот не видит" % len(shells)
+                  if shells else "часть путей исключена из обхода: без них нельзя сказать, что на страницу никто не ссылается")
+        for cid in ("orphans", "deep_pages"):
+            cover.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
+        return
     if not site.complete or site.home is None:
         reason = "обход неполный (проверено %s из %s страниц): без всех страниц нельзя сказать, что на страницу никто не ссылается" % (
             len(site.got), max(int(site.crawl.get("found") or 0), len(site.got)))
@@ -375,6 +474,97 @@ def _c_links(site, src, engine, out, cover):
         out.append(_item("deep_pages", "links", "info", TITLES["deep_pages"], "%s: %d из %d страниц" % (TITLES["deep_pages"], len(deep), reachable),
                          ["%s (переходов: %d)" % (path, d) for d, path in deep], len(deep), reachable, src, engine))
     cover.append(_cover("deep_pages", TITLES["deep_pages"], "links", "problem" if deep else "ok", source=src))
+
+
+def _no_links(site, src, engine, out, cover):
+    """Страница без единой внутренней ссылки. Только страницы, прочитанные целиком (ссылки не обрезаны), открытые для
+    индексации и не оболочки со скриптом: у оболочки ссылки появляются после запуска скриптов."""
+    pool = [p for p in site.got if _indexable(p) and "links" in p and not p.get("js_shell")]
+    rows = [_short(p["url"]) for p in pool if not p.get("links_hidden")
+            and not [t for t in p["links"] if _key(t) != _key(p["url"])]]
+    cid = "no_outgoing_links"
+    if rows:
+        out.append(_item(cid, "links", "warning", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(pool)), rows,
+                         len(rows), len(pool), src, engine))
+    cover.append(_cover(cid, TITLES[cid], "links", "problem" if rows else ("ok" if pool else "no_data"),
+                        None if pool else "нет страниц, у которых прочитаны все ссылки", src))
+
+
+def _norm_desc(p):
+    d = p.get("description")
+    return " ".join(d.split()).casefold() if isinstance(d, str) and d.strip() else None
+
+
+def _dup_groups(pool, value):
+    """Группы страниц с одинаковым значением value(p) (None: у страницы значения нет). Размер группы 2 и больше."""
+    groups = {}
+    for p in pool:
+        v = value(p)
+        if v is not None:
+            groups.setdefault(v, []).append(p)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def _dup_rows(groups):
+    rows = []
+    for g in sorted(groups, key=lambda g: -len(g)):
+        names = [_short(p["url"]) for p in g]
+        for name in names:
+            others = [n for n in names if n != name]
+            more = " и еще %d" % (len(others) - 3) if len(others) > 3 else ""
+            rows.append("%s (то же у %s%s)" % (name, ", ".join(others[:3]), more))
+    return rows
+
+
+def _c_content(site, src, engine, out, cover):
+    """Проверки текста страниц: порядок заголовков, дубли описаний и текста, страницы-оболочки, защита сайта. Дубли берут
+    только страницы, которые поиск мог бы показать сам по себе: открытые для индексации, с ответом 2xx, не оболочки, у которых
+    основной адрес это они сами (исследование OpenSEO, разделы 4.1 и 4.10)."""
+    html = [p for p in site.got if _has_html(p)]
+    # порядок заголовков h1-h6
+    seen = [p for p in html if "heading_skip" in p]
+    cid = "heading_skip"
+    if seen:
+        rows = [_short(p["url"]) for p in seen if p["heading_skip"]]
+        if rows:
+            out.append(_item(cid, "metadata", "info", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(seen)), rows,
+                             len(rows), len(seen), src, engine))
+        cover.append(_cover(cid, TITLES[cid], "metadata", "problem" if rows else "ok", source=src))
+    else:
+        cover.append(_cover(cid, TITLES[cid], "metadata", "no_data", "обход не передал порядок заголовков"))
+
+    def own(p):
+        c = _canon_of(p)
+        target = _join(p["url"], c) if c else None
+        return 200 <= p["status"] < 300 and not p.get("noindex") and not p.get("js_shell") and (
+            not c or (target is not None and _key(target) == _key(p["url"])))
+
+    pool = [p for p in html if own(p)]
+    for cid, fn, label in (("dup_description", _norm_desc, "описание"),
+                           ("dup_content", lambda p: p.get("content_hash") if not p.get("truncated") else None, "текст")):
+        have = [p for p in pool if fn(p) is not None]
+        groups = _dup_groups(have, fn)
+        if groups:
+            rows = _dup_rows(groups)
+            n = len(rows)
+            out.append(_item(cid, "metadata", "warning", TITLES[cid], "%s: %d из %d страниц, групп: %d" % (TITLES[cid], n, len(have), len(groups)),
+                             rows, n, len(have), src, engine))
+        cover.append(_cover(cid, TITLES[cid], "metadata", "problem" if groups else ("ok" if len(have) > 1 else "no_data"),
+                            None if len(have) > 1 else "нет двух страниц с %s для сравнения" % label, src))
+    # страницы-оболочки и защита сайта: пояснение, почему часть проверок по этим страницам не выполнялась
+    shells = [_short(p["url"]) for p in html if p.get("js_shell")]
+    cid = "js_shell"
+    if shells:
+        out.append(_item(cid, "indexing", "info", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(shells), len(html)), shells,
+                         len(shells), len(html), src, engine, kind="recommendation"))
+    cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if shells else ("ok" if html else "no_data"),
+                        None if html else "страницы не открылись", src))
+    blocked = [_short(p["url"]) for p in site.got if _blocked(p)]
+    cid = "pages_blocked"
+    if blocked:
+        out.append(_item(cid, "indexing", "info", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(blocked), len(site.got)), blocked,
+                         len(blocked), len(site.got), src, engine, kind="recommendation"))
+    cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if blocked else "ok", source=src))
 
 
 def _c_markup(site, src, engine, out, cover):
@@ -595,6 +785,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     if crawl_ok:
         seen = _page_seen(site.got)
         issues = {i["id"]: i for i in pages_block.get("issues", [])}
+        full = {i["id"]: i["pages"] for i in audit_pages.analyze(site.got, cap=None)}  # все адреса для сравнения прогонов
         for cid, _sev, title, fix, _fn in audit_pages.PAGE_CHECKS:
             if cid in PAGE_SKIP:
                 continue
@@ -602,11 +793,11 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
             if i:
                 items.append(_item(cid, "metadata" if cid != "page_noindex" else "indexing", i["severity"], title,
                                    "%s: %d из %d страниц" % (title, i["count"], i["of"]), list(i.get("pages") or []), i["count"], i["of"],
-                                   src, engine))
+                                   src, engine, keys=full.get(cid)))
             cover_status = "problem" if i else ("ok" if seen.get(cid) else "no_data")
             coverage.append(_cover(cid, title, "metadata" if cid != "page_noindex" else "indexing", cover_status,
                                    None if cover_status != "no_data" else "для проверки не хватило страниц с данными", src))
-        for check in (_c_canonical, _c_redirects, _c_sitemap, _c_links, _c_markup, _c_variants):
+        for check in (_c_canonical, _c_redirects, _c_sitemap, _c_links, _c_content, _c_markup, _c_variants):
             try:
                 check(site, src, engine, items, coverage)
             except Exception:  # noqa: BLE001 - одна сломанная проверка не роняет план: по ней «нет данных»
@@ -618,7 +809,8 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
                 coverage.append(_cover(cid, title, "metadata", "no_data", reason))
         for cid in ("canonical_broken", "canonical_other", "redirect_chain", "internal_redirects", "sitemap_errors", "sitemap_noindex",
                     "sitemap_redirects", "not_in_sitemap", "broken_links", "orphans", "deep_pages", "lang_missing", "jsonld_invalid",
-                    "structured_org", "dup_host", "dup_slash"):
+                    "structured_org", "dup_host", "dup_slash", "canonical_conflict", "redirect_loop", "no_outgoing_links",
+                    "heading_skip", "dup_description", "dup_content", "js_shell", "pages_blocked"):
             coverage.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
     try:
         _c_health(health, engine, items, coverage)
@@ -633,6 +825,11 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     got = len(site.got)
     found = max(int(crawl.get("found") or 0), len(site.pages))
     partial = crawl.get("stop") is not None
+    complete_run = status == "ok" and crawl_ok and not partial
+    baseline = site_plan_changes.snapshot(items, coverage, checked_at, site_url) if complete_run else None
+    for it in items:
+        it["prompt"] = agent_prompt(it, site_url)
+        it.pop("_keys", None)
     totals = {"items": len(items), "high": sum(1 for i in items if i["priority"] == "high"),
               "medium": sum(1 for i in items if i["priority"] == "medium"), "low": sum(1 for i in items if i["priority"] == "low"),
               "checks": len(coverage), "ok": sum(1 for c in coverage if c["status"] == "ok"),
@@ -640,6 +837,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
                    "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
                                                 "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0),
+                                                "excluded": int(crawl.get("excluded") or 0),
                                                 "unreadable": _unreadable(site),
                                                 "offsite": sum(1 for p in site.pages if p.get("status") is None
                                                                and p.get("error") in _OFFSITE_ERRORS),
@@ -648,6 +846,8 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
                                                 "files": crawl.get("files"), "links_dropped": crawl.get("links_dropped"),
                                                 "sitemap": crawl.get("sitemap_state")},
                    "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
+                   # сравнение с прошлым полным прогоном дописывает запуск (site_plan_changes.attach); baseline внутренний
+                   "changes": None, "baseline": baseline,
                    # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
                    "pages": _pages_index(site) if crawl_ok else None})
 
@@ -656,7 +856,7 @@ def failed(site_url, reason, stamp=None):
     """План, который собрать не удалось: «нет данных» с причиной простыми словами, без технических деталей."""
     return {"v": VERSION, "status": "no_data", "reason": str(reason)[:200], "site_url": site_url, "engine": "unknown",
             "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
-            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "unreadable": 0,
+            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "excluded": 0, "unreadable": 0,
                      "offsite": 0, "files": None, "links_dropped": None, "sitemap": None},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
-            "groups": GROUPS, "note": NOTE, "pages": None}
+            "groups": GROUPS, "note": NOTE, "pages": None, "changes": None, "baseline": None}

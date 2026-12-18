@@ -1,0 +1,84 @@
+"""Сравнение двух прогонов плана оптимизации: что исправлено, что новое, что осталось (Issue #970, решение 970).
+
+Чистые функции, сети и базы нет. Идея из исследования OpenSEO (docs/research/openseo/04-site-audit.md, раздел 4.10), своя
+реализация: там сравнения прогонов нет.
+
+Ключ находки: вид проверки + адрес страницы (у проверок всего сайта адрес пуст). Сравниваются два последних ПОЛНЫХ
+прогона по одному адресу сайта. Неполный прогон (обход остановлен, по сайту «нет данных») не сравнивается и прежний полный
+не затирает: иначе страницы, которые мы просто не успели увидеть, выглядели бы как «исправлено». Сравниваются только те
+виды проверок, у которых в ОБОИХ прогонах был результат (ok или problem): проверка, которой в одном из прогонов не хватило
+данных, не дает ни «исправлено», ни «новое».
+
+Хранится компактный срез `baseline` внутри результата плана (отдельной таблицы и миграции нет): виды проверок с заголовками и
+адресами проблемных страниц (адреса как в плане, без текста страниц). Срез отдается клиенту только как итог `changes`.
+"""
+MAX_ADDRS = 300  # адресов одного вида проверки в срезе
+MAX_KEYS = 3000  # всего ключей в срезе; больше: срез помечен capped, сравнение «нет данных»
+MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
+
+
+def snapshot(items, coverage, checked_at, site_url):
+    """Срез полного прогона. items: пункты плана с полем `_keys` (все адреса проблемы, не только первые 20)."""
+    out, total, capped = {}, 0, False
+    for item in items:
+        keys = [k for k in item.get("_keys") or []]
+        if len(keys) > MAX_ADDRS:
+            keys, capped = keys[:MAX_ADDRS], True
+        total += len(keys)
+        out[item["id"]] = {"title": item["title"], "addrs": sorted(set(keys))}
+    if total > MAX_KEYS:
+        capped = True
+    checked = sorted(c["id"] for c in coverage if c.get("status") in ("ok", "problem"))
+    return {"at": checked_at, "site_url": site_url, "items": out if not capped else {}, "checked": checked, "capped": capped}
+
+
+def compare(old, new):
+    """Что изменилось между прежним и новым полным срезом."""
+    if old.get("capped") or new.get("capped"):
+        return {"status": "no_data", "reason": "Находок слишком много для точного сравнения прогонов", "since": old.get("at")}
+    comparable = set(old.get("checked") or []) & set(new.get("checked") or [])
+    fixed, fresh, remaining = [], [], 0
+    for cid in sorted(comparable):
+        before = set((old["items"].get(cid) or {}).get("addrs") or [])
+        after = set((new["items"].get(cid) or {}).get("addrs") or [])
+        remaining += len(before & after)
+        for addr in sorted(before - after):
+            fixed.append({"id": cid, "title": (old["items"].get(cid) or {}).get("title") or cid, "address": addr or None})
+        for addr in sorted(after - before):
+            fresh.append({"id": cid, "title": (new["items"].get(cid) or {}).get("title") or cid, "address": addr or None})
+    skipped = len((set(new.get("checked") or []) | set(old.get("checked") or [])) - comparable)
+    return {"status": "ok", "reason": None, "since": old.get("at"),
+            "counts": {"fixed": len(fixed), "new": len(fresh), "remaining": remaining},
+            "fixed": fixed[:MAX_SHOWN], "new": fresh[:MAX_SHOWN], "not_compared": skipped}
+
+
+def _no_data(reason, since=None):
+    return {"status": "no_data", "reason": reason, "since": since}
+
+
+def attach(plan, previous):
+    """Дописать в только что собранный план `changes` и `baseline`. previous: результат прошлого запуска (или None).
+    Полный прогон сравнивается с последним полным срезом по тому же адресу сайта и становится новым срезом. Неполный прогон
+    сравнения не получает, а прежний срез переносит дальше (следующий полный прогон сравнится с ним)."""
+    if not isinstance(plan, dict):
+        return plan
+    old = previous.get("baseline") if isinstance(previous, dict) and isinstance(previous.get("baseline"), dict) else None
+    if old is not None and old.get("site_url") != plan.get("site_url"):
+        old = None  # адрес сайта сменился: прежний срез относится к другому сайту
+    new = plan.get("baseline") if isinstance(plan.get("baseline"), dict) else None
+    if new is None:
+        plan["baseline"] = old
+        plan["changes"] = _no_data("Обход неполный или не удался: прогон не сравнивается, чтобы не принять невиденное за исправленное",
+                                   old.get("at") if old else None)
+    elif old is None:
+        plan["changes"] = _no_data("Это первый полный прогон по этому адресу: сравнивать пока не с чем")
+    else:
+        plan["changes"] = compare(old, new)
+    return plan
+
+
+def public(plan):
+    """План для ответа: без внутреннего среза (он нужен только следующему прогону)."""
+    if isinstance(plan, dict) and "baseline" in plan:
+        plan = {k: v for k, v in plan.items() if k != "baseline"}
+    return plan

@@ -32,6 +32,7 @@ from echo_api import (
     site_index,
     site_index_service,
     site_plan,
+    site_plan_changes,
     site_probe,
 )
 from echo_api.database import session_factory
@@ -56,8 +57,9 @@ class Tools:
         return site_probe.probe(url, same_site_only=True)
 
     @staticmethod
-    def crawl(result: dict) -> dict:
-        return audit_crawl.crawl(result, detail=True)
+    def crawl(result: dict, exclude_paths=None) -> dict:
+        extra = {"exclude_paths": exclude_paths} if exclude_paths else {}
+        return audit_crawl.crawl(result, detail=True, **extra)
 
     @staticmethod
     def reader(home_host: str, scheme: str):
@@ -186,6 +188,13 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
         stored = False
         try:
             with session_factory()() as db:
+                # сравнение с прошлым полным прогоном (Issue #970): «исправлено», «новое», «осталось»; неполный прогон
+                # не сравнивается и прежний полный срез переносит дальше. Сбой сравнения план не ломает
+                try:
+                    previous = db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id))
+                    site_plan_changes.attach(plan, previous)
+                except Exception:  # noqa: BLE001
+                    log.warning("план оптимизации: сравнение прогонов не собрано (%s)", type(sys.exc_info()[1]).__name__)
                 stored = store(db, client_id, slot, plan)
         except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
             log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
@@ -358,7 +367,8 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
-    out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
+    # пункты, которые закрывает правка (Issue #365); внутренний срез для сравнения прогонов клиенту не отдается (Issue #970)
+    out["plan"] = site_plan_changes.public(site_edit.overlay_plan(db, client_id, site, row.result))
     out["outdated"] = bool(row.result is not None and site is not None and row.site_url != site.url)
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)

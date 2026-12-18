@@ -15,6 +15,7 @@
 Пределы, пауза, robots.txt и защита адресов те же, что в обычном обходе; лишних страниц режим не запрашивает, сверх
 обхода идет не больше MAX_VARIANT_REQUESTS запросов вариантов адреса.
 """
+import hashlib
 import html.parser
 import json
 import re
@@ -45,6 +46,13 @@ OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address
                             "bad_url", "bad_host", "bad_port", "bad_scheme"})
 MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
 MAX_DETAIL_LINKS = 300
+MAX_ANCHOR = 200  # знаков анкора ссылки (входящие ссылки, Issue #971)
+MAX_EXCLUDE = 20  # исключаемых путей на сайт и знаков в шаблоне (Issue #970, раздел 4.8 исследования OpenSEO)
+MAX_EXCLUDE_LEN = 200
+MAX_HEADINGS = 300
+JS_SHELL_WORDS = 20  # меньше слов видимого текста при корне приложения и скрипте: страница, скорее всего, пустая оболочка
+APP_ROOT_IDS = frozenset({"root", "app", "__next", "__nuxt"})
+HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 LIMIT_SITEMAP = 1024 * 1024
 _INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
 SKIP_EXT = frozenset(
@@ -191,9 +199,37 @@ class PageParser(html.parser.HTMLParser):
         self.words = 0
         self.lang = None
         self._skip = 0
+        self.levels = []  # уровни заголовков h1-h6 в порядке следования (порядок заголовков, Issue #970)
+        self.anchors = {}  # адрес ссылки как в HTML -> первый непустой анкор до MAX_ANCHOR знаков (Issue #971)
+        self._a = None  # [адрес, накопленный текст] открытой ссылки
+        self._head = False
+        self.app_root = False  # корень приложения вне head и script: признак оболочки, которую наполняет скрипт
+        self.scripts = 0  # исполняемые скрипты (не JSON-LD и не данные)
+        self.text_words = 0  # слова видимого текста без title (для признака оболочки и хеша содержимого)
+        self._text = hashlib.sha256()  # хеш видимого текста: сам текст не хранится
+
+    def _close_anchor(self):
+        if self._a is not None:
+            href, text = self._a
+            text = " ".join(text.split())[:MAX_ANCHOR]
+            if text and href not in self.anchors and len(self.anchors) < MAX_LINKS_PER_PAGE:
+                self.anchors[href] = text
+            self._a = None
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "head":
+            self._head = True
+        if tag in HEADINGS and len(self.levels) < MAX_HEADINGS:
+            self.levels.append(int(tag[1]))
+        if (a.get("id") in APP_ROOT_IDS or tag == "app-root") and not self._head and not self._skip:
+            self.app_root = True
+        if tag == "script" and not a.get("type", "").lower().strip().endswith(("json", "ld+json", "importmap")):
+            self.scripts += 1
+        if tag == "a":
+            self._close_anchor()
+            if a.get("href", "").strip():
+                self._a = [a["href"].strip(), ""]
         if tag == "html":
             self.lang = a.get("lang") or None
         elif tag == "title" and self.title is None:
@@ -206,7 +242,7 @@ class PageParser(html.parser.HTMLParser):
             self._h = [tag, ""]
         elif tag == "img":
             self.imgs += 1
-            if not a.get("alt", "").strip():
+            if "alt" not in a:  # alt="" у декоративной картинки допустим (HTML, WCAG): пропуск это только отсутствие атрибута
                 self.imgs_no_alt += 1
         elif tag == "base" and a.get("href") and self.base is None:
             self.base = a["href"].strip()
@@ -232,6 +268,10 @@ class PageParser(html.parser.HTMLParser):
             self._skip += 1
 
     def handle_endtag(self, tag):
+        if tag == "head":
+            self._head = False
+        elif tag == "a":
+            self._close_anchor()
         if tag == "title":
             self._in_title = False
         elif tag in ("h1", "h2") and self._h and self._h[0] == tag:
@@ -256,8 +296,27 @@ class PageParser(html.parser.HTMLParser):
             return
         if self._h is not None and len(self._h[1]) < 500:
             self._h[1] += data
+        if self._a is not None and len(self._a[1]) < MAX_ANCHOR * 2 and not self._skip:
+            self._a[1] += data + " "
         if not self._skip:
-            self.words += len(data.split())
+            words = data.split()
+            self.words += len(words)
+            if words and not self._in_title:
+                self.text_words += len(words)
+                self._text.update((" ".join(words) + " ").encode("utf-8", "replace"))
+
+    @property
+    def js_shell(self):
+        """Оболочка, которую наполняет скрипт: корень приложения, исполняемый скрипт, меньше JS_SHELL_WORDS слов, нет
+        заголовков, ссылок и картинок. Все условия сразу (исследование OpenSEO, раздел 4.6): иначе обычная короткая страница
+        попала бы под «содержимое требует JavaScript». Это предположение по коду страницы, не доказательство."""
+        return (self.app_root and self.scripts > 0 and self.text_words < JS_SHELL_WORDS and not self.levels
+                and not self._seen_links and not self.imgs and not (self.tel or self.mail))
+
+    @property
+    def content_hash(self):
+        """sha256 видимого текста без title (None: текста нет). Текст страницы не хранится, только хеш."""
+        return self._text.hexdigest() if self.text_words else None
 
 
 def _ld_types(raws):
@@ -303,6 +362,41 @@ def _ld_invalid(raws):
     return bad
 
 
+_LINK_ENTRY = re.compile(r"<([^<>]{1,2048})>([^<]{0,512})")
+_REL = re.compile(r"""(?:^|;)\s*rel\s*=\s*(?:"([^"]*)"|([^;,\s]*))""", re.I)
+
+
+def header_canonical(response):
+    """Канонический адрес из заголовка ответа `Link: <адрес>; rel="canonical"` (исследование OpenSEO, раздел 4.2). Значение
+    делится по запятым между записями, rel сравнивается без учета регистра и может содержать несколько слов. Первый
+    адрес побеждает. None: заголовка нет. Относительный адрес разрешается от адреса ответа."""
+    for raw in response.header("link")[:5]:
+        for m in _LINK_ENTRY.finditer(raw[:8192]):
+            rel = _REL.search(m.group(2))
+            words = ((rel.group(1) if rel and rel.group(1) is not None else rel.group(2) if rel else "") or "").lower().split()
+            if "canonical" in words:
+                try:
+                    return urllib.parse.urljoin(response.url, m.group(1).strip()) or None
+                except ValueError:
+                    return None
+    return None
+
+
+def response_class(response, text):
+    """Класс ответа страницы (исследование OpenSEO, раздел 4.5): ok, blocked (защита сайта), rate_limited (429).
+    error (нет ответа вообще) ставится обходом на страницу без ответа. Порядок: 429 раньше защиты; 401, 403, 202 и заголовок
+    cf-mitigated это защита; страница-заглушка с кодом 2xx и 503 с признаками защиты тоже. Страницу защиты не считать битой
+    ссылкой и не разбирать как страницу сайта: ее title и h1 чужие."""
+    status = response.status
+    if status == 429:
+        return "rate_limited"
+    if status in (401, 403, 202) or response.header("cf-mitigated"):
+        return "blocked"
+    if (200 <= status < 300 or status == 503) and site_probe.is_bot_wall(text[:5000]):
+        return "blocked"
+    return "ok"
+
+
 def parse_page(url, response):
     """Ответ -> словарь признаков страницы (без текста страницы: хранится только то, что нужно проверкам)."""
     text = response.text
@@ -317,15 +411,19 @@ def parse_page(url, response):
     types, ld_contacts = _ld_types(parser.ld_raw)
     return {
         "url": url, "status": response.status, "elapsed_ms": response.elapsed_ms, "truncated": response.truncated,
+        "response_class": response_class(response, text),
         "title": re.sub(r"\s+", " ", parser.title).strip() if parser.title is not None else None,
         "description": re.sub(r"\s+", " ", parser.meta["description"]).strip() if "description" in parser.meta else None,
         "h1": len(parser.h1), "h1_text": parser.h1[0][:120] if parser.h1 else None, "h2": parser.h2,
-        "canonical": parser.canonical, "noindex": "noindex" in robots_meta or "noindex" in x_robots,
+        "heading_skip": any(b > a + 1 for a, b in zip(parser.levels, parser.levels[1:])),
+        "canonical": parser.canonical, "canonical_header": header_canonical(response),
+        "noindex": "noindex" in robots_meta or "noindex" in x_robots,
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
+        "js_shell": parser.js_shell, "content_hash": parser.content_hash,
         "lang": (parser.lang or "").strip()[:35] or None,
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
-        "links_base": parser.base,
+        "links_base": parser.base, "anchors": parser.anchors,
     }
 
 
@@ -481,12 +579,32 @@ def _no_data(reason, stop=None):
     return {"status": "no_data", "reason": reason, "pages": [], "found": 0, "stop": stop, "robots": {"status": "no_data"}}
 
 
+def clean_exclude(patterns):
+    """Исключаемые пути обхода (исследование OpenSEO, раздел 4.8; Issue #970): до MAX_EXCLUDE шаблонов, каждый начинается с
+    `/` или `*`, не длиннее MAX_EXCLUDE_LEN. `*` любая последовательность, `$` конец адреса, как в robots.txt. Лишнее и
+    неверное отбрасывается. Возвращает (шаблоны в виде для сверки с адресом, шаблоны как заданы). Шаблон `/` и `*` не
+    принимаются: они исключили бы весь сайт."""
+    shown = []
+    for raw in patterns if isinstance(patterns, (list, tuple)) else []:
+        if not isinstance(raw, str):
+            continue
+        raw = raw.strip()
+        if not raw or len(raw) > MAX_EXCLUDE_LEN or raw[0] not in "/*" or raw in ("/", "*", "/*") or raw in shown:
+            continue
+        shown.append(raw)
+        if len(shown) >= MAX_EXCLUDE:
+            break
+    return [canon(x)[:MAX_RULE] for x in shown], shown
+
+
 def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, progress=None, budget=BUDGET,
-          max_pages=MAX_PAGES, detail=False):
+          max_pages=MAX_PAGES, detail=False, exclude_paths=None):
     """Обойти до max_pages страниц. Не бросает исключений. Результат:
     {status: ok|no_data, reason, pages[], found (сколько страниц известно), stop (почему остановились или None), robots}.
     progress(checked, total) вызывается по ходу (запись прогресса для опроса).
-    detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса)."""
+    detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса).
+    exclude_paths: исключаемые пути (clean_exclude): такие адреса не запрашиваются, не входят в число страниц, а в
+    результате excluded показывает, сколько адресов пропущено (без полного обхода сирот считать нельзя)."""
     if not isinstance(probe_result, dict) or probe_result.get("status") != "ok":
         return _no_data("главная сайта не открылась, страницы не проверялись")
     response = probe_result.get("response") or {}
@@ -504,7 +622,7 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
     home = "%s://%s/" % (scheme, home_host)
     try:
         return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages,
-                      detail)
+                      detail, clean_exclude(exclude_paths))
     except ProbeError as error:
         return _no_data(error.message, "error")
     except Exception:  # noqa: BLE001 - последняя страховка: обход не роняет отчет
@@ -536,7 +654,13 @@ def read_robots(fetch, scheme, home_host):
     return rules, robots, unavailable
 
 
-def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False):
+def _redirect_loop(chain):
+    """Цикл переадресаций: адрес повторился в цепочке переходов (A -> B -> A). Просто длинная цепочка без повтора это не цикл."""
+    return isinstance(chain, (list, tuple)) and len(set(chain)) < len(chain)
+
+
+def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False,
+           exclude=((), ())):
     rules, robots, unavailable = read_robots(fetch, home.split("://")[0], home_host)
     if unavailable:
         # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
@@ -557,6 +681,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     queued = set(known)
     pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
     files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
+    excluded, exclude_rules = 0, exclude[0]
     i = 0
     while i < len(known) and len(pages) < max_pages:
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
@@ -573,6 +698,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         if not rules.allowed(_target(url)):
             skipped_robots += 1
             continue
+        if exclude_rules and i > 1 and any(_match(rule, canon(_target(url))) for rule in exclude_rules):
+            excluded += 1  # путь исключен по заданию: не запрашивается и не расходует предел страниц (главная не исключается)
+            continue
         if attempts:
             sleep(pause)
         attempts += 1
@@ -581,13 +709,17 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         except ProbeError as error:
             if error.code not in OFFSITE_ERRORS:
                 errors_in_row += 1
-            pages.append({"url": url, "status": None, "error": error.code})
+            entry = {"url": url, "status": None, "error": error.code, "response_class": "error"}
+            if error.code == "too_many_redirects" and _redirect_loop(getattr(error, "chain", None)):
+                entry["loop"] = True  # цикл переадресаций, а не просто длинная цепочка: отдельная находка плана
+            pages.append(entry)
             if errors_in_row >= MAX_ERRORS_IN_ROW:
                 stop = "errors"
                 break
             continue
         if response.status in (403, 429) and len(pages) >= 1:
-            pages.append({"url": url, "status": response.status, "error": "limited"})
+            pages.append({"url": url, "status": response.status, "error": "limited",
+                          "response_class": "rate_limited" if response.status == 429 else "blocked"})
             stop = "limited"
             break
         if response.status >= 500 or response.status == 408:
@@ -611,7 +743,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         partial = bool(page.pop("links_cut") or response.truncated)
         if partial and response.status < 400:
             dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
-        targets, cut = [], set()
+        anchors = page.pop("anchors")
+        targets, cut, target_anchors = [], set(), {}
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
             seen_targets = set()
             for href in links:
@@ -619,9 +752,15 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
+                    if anchors.get(href):
+                        target_anchors[n] = anchors[href]
             dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
+            page["anchors"] = {n: target_anchors[n] for n in targets[:MAX_DETAIL_LINKS] if n in target_anchors}
+            # часть ссылок не прочитана (страница обрезана, ссылок больше предела или адреса глубже предела): отсутствие
+            # внутренних ссылок на такой странице утверждать нельзя
+            page["links_hidden"] = bool(cut) or partial
             # своих ссылок не видно (индекс страниц, Issue #624): глубже предела пути и часть страницы или ссылок за
             # пределом чтения; ссылки с запросом это варианты страниц, индекс их не берет
             page["links_lost"] = (sum(1 for c in cut if "?" not in c) + (1 if partial and response.status < 400 else 0)
@@ -641,10 +780,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         elif response.status < 400:
             dropped += sum(1 for n in targets if n not in queued)  # список адресов полон: эти ссылки не проверены
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
-            progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
+            progress(len(pages), min(max(len(known) - skipped_robots - excluded, len(pages)), max_pages))
     if stop is None and i < len(known) and len(pages) >= max_pages:
         stop = "cap"
-    found = max(len(known) - skipped_robots, entries, len(pages))
+    found = max(len(known) - skipped_robots - excluded, entries, len(pages))
     variants = None
     if detail and pages and stop in (None, "cap") and clock() - started < budget:
         variants = _variants(fetch, pages, hosts, home_host, rules, pause, sleep)
@@ -653,7 +792,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     result = {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
                                                   else "страницы не открылись"),
               "pages": pages, "found": found, "stop": stop, "robots": robots,
-              "skipped_by_robots": skipped_robots}
+              "skipped_by_robots": skipped_robots, "excluded": excluded, "exclude_paths": exclude[1]}
     if detail:
         result["sitemap_urls"] = sitemap_list
         result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)
